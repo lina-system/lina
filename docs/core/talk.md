@@ -153,7 +153,8 @@ the base texts, who the agent is and its persona, as it was before the briefing.
 
 A compiled text over its limit keeps its whole lines that fit and ends with the page's `page:` ref. A line is written
 `- <text> (<date>, line:<id>)`, with `from someone else` before the ref for a confirmed `external` line. The ref is what
-`open` takes. A card shows lines of grade `owner` and `agent`, and `external` lines only once confirmed. It leaves out
+`open` takes. A card shows lines of grade `owner` and `agent`, and `external` lines only once confirmed, and only lines that
+are `current` or `contested`: a line a newer one replaced, or that ended, is left out. It leaves out
 a line that its shown compiled text already says, compared after `memory.fold`. Dates of rules and files are in the
 agent's time zone. Room one card leaves free does not go to another.
 

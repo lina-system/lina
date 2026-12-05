@@ -530,7 +530,7 @@ async fn drawn(model: &impl Model, batch: &Batch) -> Draw {
     let drawn: Vec<Drawn> = parsed::<Extracted>(&answer)
         .map_or_else(Vec::new, |extracted| extracted.conclusions)
         .into_iter()
-        .filter(|drawn| !drawn.text.trim().is_empty() && !secret(&drawn.text))
+        .filter(|drawn| !drawn.text.trim().is_empty() && !redact::would_mask(&drawn.text))
         .collect();
     if drawn.is_empty() {
         return Draw::Lines(Vec::new());
@@ -570,12 +570,6 @@ fn shown(said: &[Said]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-/// Whether the redactor of file content would mask part of `text`: a token, a key, a credential in a URL or header,
-/// or a secret-named field. A line on the person's page reaches every agent's prompt.
-fn secret(text: &str) -> bool {
-    redact::file_content(text, true) != text
 }
 
 /// The JSON between the answer's first `{` and its last `}`.

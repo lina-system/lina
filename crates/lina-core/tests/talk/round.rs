@@ -24,6 +24,7 @@ const OFFERED: &[&str] = &[
     "open",
     "patch",
     "read_file",
+    "remember",
     "report",
     "routine_set",
     "search",

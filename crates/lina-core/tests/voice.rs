@@ -1460,7 +1460,14 @@ fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_t
         .collect();
     assert_eq!(
         names,
-        ["clarify", "goal_open", "open", "search", "todo_open"]
+        [
+            "clarify",
+            "goal_open",
+            "open",
+            "remember",
+            "search",
+            "todo_open"
+        ]
     );
     assert!(
         !home.join("mcp.log").exists(),

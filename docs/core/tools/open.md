@@ -14,10 +14,16 @@ oldest first, each as a line `[sum:<id>]` followed by its text. A blank line sep
 answers that it is not readable, as a message does.
 
 A `line:<id>` ref opens a line of a brain page ([brain.md](../brain.md)) and returns its kind `line`, its date
-(`YYYY-MM-DD`), grade, its page's ref `page:<slug>` (null for a line no page claims yet), its text, and `sources`, the
-`msg:` refs of its sources that the agent may read and that are not forgotten. A `page:<slug>` ref opens a brain page
+(`YYYY-MM-DD`), grade, its page's ref `page:<slug>` (null for a line no page claims yet), its text, and `state` (`current`, `replaced`, `ended` or `contested`), and `sources`, the
+`msg:` refs of its sources that the agent may read and that are not forgotten. A replaced line adds `replaced_by`, the
+ref `line:<id>` of its successor (absent when the successor was deleted with its source), and `now`, the successor's
+text, unless the successor is graded `external`: its own ref opens it inside the quoted block. An ended line adds
+`ended_at` (UTC, `YYYY-MM-DDTHH:MM:SSZ`) and `end_reason`, and a contested one `contested_with`, the ref of the line it
+disagrees with. A `page:<slug>` ref opens a brain page
 and returns its kind `page` and title; its text is the page's compiled truth, then a blank line and its lines, oldest
-first, each as `[line:<id>] <date> <grade> <text>`. Opening a person's shared page adds `own`, the ref of the caller's
+first, each as `[line:<id>] <date> <grade> <text>`. A replaced line is listed with its state in place of its text,
+`[line:<id>] <date> <grade> replaced by line:<id>`, and an ended one as `[line:<id>] <date> <grade> ended <date> <reason>`;
+a contested one has `contested with line:<id>` before its text. Opening a person's shared page adds `own`, the ref of the caller's
 own page about the same person, when that page exists. Opening the caller's own page adds `shared`, the ref of the
 shared page, when that page exists. The value is the ref to pass back to `open`. A page that is not a person's, and a
 person's page whose other page does not exist, carries neither. Both are paged as a message is. Another agent's

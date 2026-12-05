@@ -17,6 +17,7 @@ mod plan;
 #[cfg(feature = "test-tools")]
 mod probe;
 mod read_file;
+mod remember;
 mod report;
 mod routine_set;
 mod run_note;
@@ -170,6 +171,7 @@ impl Tools {
                     clarify::register(&mut tools);
                     goal_open::register(&mut tools, needs);
                     open::register(&mut tools, needs);
+                    remember::register(&mut tools, needs);
                     search::register(&mut tools, needs);
                     if needs.services.secrets.is_some() {
                         secrets::register(&mut tools, needs);
@@ -191,6 +193,7 @@ impl Tools {
                     #[cfg(feature = "test-tools")]
                     probe::register(&mut tools);
                     read_file::register(&mut tools, needs);
+                    remember::register(&mut tools, needs);
                     report::register(&mut tools, needs);
                     routine_set::register(&mut tools, needs);
                     search::register(&mut tools, needs);
@@ -673,6 +676,7 @@ mod tests {
             ("patch", "writing_a_file"),
             ("plan", "goal"),
             ("read_file", "reading_a_file"),
+            ("remember", "memory"),
             ("report", "report"),
             ("routine_set", "other"),
             ("run_note", "goal"),

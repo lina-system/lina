@@ -19,8 +19,9 @@ const LINES: i64 = 150;
 
 const AGENT: &str = "SELECT public.lina_current_agent()";
 
-/// What consolidate may show of a line: any but an unconfirmed external one.
-const SHOWN: &str = "(l.grade <> 'external' OR l.confirmed_by IS NOT NULL)";
+/// What consolidate may show of a line: any but an unconfirmed external one, and none that was replaced or ended.
+const SHOWN: &str =
+    "(l.grade <> 'external' OR l.confirmed_by IS NOT NULL) AND l.state IN ('current', 'contested')";
 
 fn pages_sql() -> String {
     format!(

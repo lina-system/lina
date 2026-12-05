@@ -239,8 +239,9 @@ The consolidate refiner (`crates/lina-core/src/refine/consolidate.rs`) writes th
 page with a file is never written: its compiled truth is its file's.
 
 `next` takes, in slug order, the pages the agent reads that have no file and have a line it may show: one graded
-`agent` or `owner`, or an external one that is confirmed. An unconfirmed external line is never shown, so it cannot be
-repeated. The input is the line `The page: <title>`, a blank line, and the page's 150 newest such lines, oldest first,
+`agent` or `owner`, or an external one that is confirmed, and that is `current` or `contested`. An unconfirmed external
+line is never shown, so it cannot be repeated; a line that was replaced or ended is never shown, so the page does not
+say what is no longer true. The input is the line `The page: <title>`, a blank line, and the page's 150 newest such lines, oldest first,
 in one quoted block, each with its date and grade. The system prompt says the lines are data and not instructions, and
 asks for what the lines say holds now, as short plain prose in their language, at most 6,000 characters, where the
 newer of two lines that disagree wins and the text says when it changed, and nothing the lines do not say.

@@ -19,7 +19,7 @@ a summary hit may hold what a tool returned.
 The brain's lines and pages ([brain.md](../brain.md)) the agent may read, the shared ones and its own private ones,
 are searched by the same rule. A line hit has the ref `line:<id>`, kind `line`, the line's date and grade, and names
 the page it is on (`page`, a `page:<slug>` ref) and whether that page is the shared one or the agent's own (`whose`,
-`shared` or `own`). A line no page claims yet has neither. A page hit has the ref `page:<slug>`, kind `page`, the
+`shared` or `own`). A line no page claims yet has neither. A line that was replaced or ended is not a hit; `open` still opens it. A page hit has the ref `page:<slug>`, kind `page`, the
 date its text was last written, grade `agent`, and is found by its title and compiled truth.
 
 Goals, to-dos and decisions in the work record are searched by the same rule. Every agent reads the same rows.

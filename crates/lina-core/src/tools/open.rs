@@ -6,7 +6,8 @@
 //! indexes, and every agent may open every one of them. The agent's rights read a message, a summary or a brain row,
 //! so another agent's private row is not readable, and a line lists only the sources the agent may open.
 //! A message or a line from outside gives its page of text inside the quoted block ([`crate::quoted`]) under
-//! 'external', never as 'text', and a brain page lists such a line without its text.
+//! 'external', never as 'text', and a brain page lists such a line without its text. A line that was replaced or ended
+//! still opens, with its state and its successor, and a brain page lists it by its state in place of its text.
 //! A `goal:` ref may carry a title instead of an id: one goal of that title opens as its id would, and several answer
 //! with their refs. A `file:<run>/<name>` ref is a file a proven or accepted run of a goal of the agent's own handed in,
 //! by the name its result gives; its text is paged like a message's, and no other agent may open it.
@@ -56,16 +57,22 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
         END, '') AS text) AS body
     WHERE s.summary_id = $1";
 
-/// A line with its page's ref and the refs of its sources.
+/// A line with its page's ref, the refs of its sources, and its state: when replaced, its successor and that
+/// successor's text; when ended, when and why; when contested, with which line.
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
         ARRAY(SELECT 'msg:' || m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
               WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id),
-        coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin
-    FROM brain.lines AS l WHERE l.line_id = $1";
+        coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
+        l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
+        to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
+        l.contested_with
+    FROM brain.lines AS l LEFT JOIN brain.lines AS successor ON successor.line_id = l.replaced_by
+    WHERE l.line_id = $1";
 
 /// A page's text is its compiled truth, then each of its lines behind its ref, date and grade, oldest first. A line
-/// from outside shows no text: its own ref opens it inside the quoted block.
+/// from outside shows no text: its own ref opens it inside the quoted block. A replaced or ended line shows its state
+/// in place of its text, and a contested one names its partner before its text.
 /// `other` is the caller's own page about the same person, or the shared one, when that page exists.
 const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
         p.agent_id = '*' AS is_shared,
@@ -74,7 +81,14 @@ const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, lengt
              AND other.agent_id = CASE WHEN p.agent_id = '*' THEN public.lina_current_agent() ELSE '*' END) AS other
     FROM brain.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
             (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
-                                   || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END, E'\\n'
+                                   || CASE l.state
+                                          WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                                          WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+                                                            || ' ' || l.end_reason
+                                          ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                                                    ELSE '' END
+                                               || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
+                                      END, E'\\n'
                                ORDER BY l.at, l.line_id)
              FROM brain.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
     WHERE p.slug = $1";
@@ -179,8 +193,9 @@ fn entry(agent: AgentId, store: Store, disk: Disk) -> Entry {
              A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries \
              under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and \
              the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each \
-             behind its own ref. A goal, to-do or decision ref is a row of the work record, and every agent may open \
-             every one of them. Its text is the text search indexes. A decision's grade says who made it: \
+             behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or \
+             decision ref is a row of the work record, and every agent may open every one of them. Its text is the \
+             text search indexes. A decision's grade says who made it: \
              owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's \
              title instead of its id: one goal of that title opens, several answer with their refs. A \
              file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result \
@@ -299,16 +314,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Valu
             "text": text,
             "next": next,
         }),
-        Target::Line(_) => json!({
-            "ref": reference,
-            "kind": "line",
-            "date": row.get::<_, String>(0),
-            "grade": row.get::<_, String>(1),
-            "page": row.get::<_, Option<String>>(2),
-            "text": text,
-            "next": next,
-            "sources": row.get::<_, Vec<String>>(5),
-        }),
+        Target::Line(_) => line_open(reference, &row, &text, next),
         Target::Page(_) => page_open(reference, &row, &text, next),
         Target::Goal(_) => work_page(reference, "goal", &row, &text, next),
         Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
@@ -415,6 +421,42 @@ async fn file(
         "text": text,
         "next": next,
     })
+}
+
+/// A line with its state: a replaced one names its successor and gives the successor's text unless it came from
+/// outside, whose own ref opens it inside the quoted block.
+fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {
+    let state: String = row.get("state");
+    let mut line = json!({
+        "ref": reference,
+        "kind": "line",
+        "date": row.get::<_, String>(0),
+        "grade": row.get::<_, String>(1),
+        "page": row.get::<_, Option<String>>(2),
+        "state": state,
+        "text": text,
+        "next": next,
+        "sources": row.get::<_, Vec<String>>(5),
+    });
+    match state.as_str() {
+        "replaced" => {
+            if let Some(successor) = row.get::<_, Option<i64>>("replaced_by") {
+                line["replaced_by"] = json!(format!("line:{successor}"));
+                if row.get::<_, Option<String>>("successor_grade").as_deref() != Some("external") {
+                    line["now"] = json!(row.get::<_, Option<String>>("successor_text"));
+                }
+            }
+        }
+        "ended" => {
+            line["ended_at"] = json!(row.get::<_, Option<String>>("ended_at"));
+            line["end_reason"] = json!(row.get::<_, Option<String>>("end_reason"));
+        }
+        "contested" => {
+            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")));
+        }
+        _ => {}
+    }
+    line
 }
 
 fn page_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {

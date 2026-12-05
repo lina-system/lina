@@ -634,6 +634,13 @@ pub fn holds_secret(text: &str) -> bool {
     prefixed(text) != text
 }
 
+/// Whether the redactor of file content would mask part of `text`: a token, a key, a credential in a URL or header,
+/// or a secret-named field. A line on the person's page reaches every agent's prompt, so the person refiner and
+/// `remember` keep none that this finds.
+pub fn would_mask(text: &str) -> bool {
+    file_content(text, true) != text
+}
+
 /// URL parameter names whose value is a credential, matched decoded and lower-cased; `_SENSITIVE_QUERY_PARAMS` of
 /// agent/redact.py.
 const SENSITIVE_URL_PARAMS: &[&str] = &[
