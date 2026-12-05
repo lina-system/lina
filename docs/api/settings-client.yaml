@@ -1,7 +1,8 @@
 # The work settings over the client API (lina#256): devices and caps, runners and their models, model aliases,
 # defaults per mode and fallback, routing rules; their revisions, one-step rollback, the magpie model list and the route
-# resolver. `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PATCH and
-# rollback also pass its owner-device gate (docs/core/settings.md). The change stream's settings events
+# resolver; and the app's paired devices, each with its own token (lina#1424). `lina-core serve` (crates/lina-core)
+# serves every path here but /pair behind the token check of /api/lina; PATCH, rollback, a new pairing and a removal
+# also pass its owner-device gate (docs/core/settings.md). The change stream's settings events
 # (SettingsChangeEvent) come on /api/lina/events (docs/api/board-client.yaml, ChangeMessage).
 # crates/lina-core/tests/contract.rs and crates/lina-core/tests/settings.rs validate served JSON against it, so a shape
 # change here and in the code land together.
@@ -197,6 +198,119 @@ paths:
           $ref: "#/components/responses/CoreRefused"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
+  /pairings:
+    get:
+      operationId: getPairings
+      summary: The paired devices, oldest paired first; one started and not yet paired, or removed, is not listed.
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The paired devices.
+          headers:
+            ETag:
+              description: A hash of the view without its `at`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairingsView"
+        "304":
+          description: Unchanged since the ETag sent.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/StoreError"
+    post:
+      operationId: startPairing
+      summary: >
+        Start a pairing: a code a new device trades once at /pair for its own token, within `expires_in` seconds.
+        The code goes only in a JSON body, never in an address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PairingRequest"
+      responses:
+        "200":
+          description: The pairing and its code; only this answer carries the code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairingStarted"
+        "400":
+          description: "`invalid_name`: the name, trimmed, is not 1 to 64 characters; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
+        "500":
+          $ref: "#/components/responses/StoreError"
+  /pair:
+    post:
+      operationId: pair
+      summary: >
+        Trade a pairing code for this device's own token, which then goes in X-Hermes-Session-Token. The one call with
+        no token. The code and the token go only in a JSON body, never in an address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PairRequest"
+      responses:
+        "200":
+          description: The device's token; only this answer carries it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Paired"
+        "400":
+          description: "`invalid_code`: the body is not {code: text}."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "`bad_code`: the code is unknown, used or past its time."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/StoreError"
+  /pairings/{id}/remove:
+    post:
+      operationId: removePairing
+      summary: Take a device's token back; its next call is refused 401. The other devices keep theirs.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: >
+            `removed` false when the id names no pairing or one removed already, so a second removal answers the same
+            state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairingRemoved"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotOwnerDevice"
         "500":
           $ref: "#/components/responses/StoreError"
 components:
@@ -791,6 +905,85 @@ components:
           type: string
           nullable: true
         matched:
+          type: boolean
+    PairingRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: The device's name, trimmed; 1 to 64 characters.
+    PairingStarted:
+      type: object
+      additionalProperties: false
+      required: [ok, id, name, code, expires_in]
+      properties:
+        ok:
+          type: boolean
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        code:
+          type: string
+          description: >
+            10 letters and digits of ABCDEFGHJKLMNPQRSTUVWXYZ23456789. /pair reads only its letters and digits,
+            upper-cased, so one typed in lower case or with a dash still pairs.
+        expires_in:
+          type: integer
+          description: Seconds the code works.
+    PairRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+    Paired:
+      type: object
+      additionalProperties: false
+      required: [token, id, name]
+      properties:
+        token:
+          type: string
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    Pairing:
+      type: object
+      additionalProperties: false
+      required: [id, name, paired_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        paired_at:
+          type: integer
+    PairingsView:
+      type: object
+      additionalProperties: false
+      required: [version, at, pairings]
+      properties:
+        version:
+          type: integer
+        at:
+          type: number
+        pairings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Pairing"
+    PairingRemoved:
+      type: object
+      additionalProperties: false
+      required: [ok, removed]
+      properties:
+        ok:
+          type: boolean
+        removed:
           type: boolean
     SettingsChangeEvent:
       type: object

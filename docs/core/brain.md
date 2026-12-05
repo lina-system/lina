@@ -113,8 +113,10 @@ Lines already on an install are not rewritten.
 
 The JSON is read between the answer's first `{` and its last `}`; a conclusion with an empty text is dropped, and so
 is one that holds a secret: one the redactor of file content would mask ([refine.md](refine.md)). With none left
-the verify request is not made. A request that fails writes one line to the core's standard error and
-leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
+the verify request is not made. A request the model refuses as too long is tried once more on the first 24,000
+characters of the person's text. One that is still too long is recorded in `memory.refine_passed` and the mark moves,
+so the turns after it are read. A request that fails for another reason writes one line to the core's standard error
+and leaves the batch for the next wake. An answer that is not that shape gives no conclusion, and the mark moves on.
 
 `store`, in one transaction, adds each conclusion with `brain.add_line` on the person page of `'owner'`: the shared
 one when it is about `person`, else the agent's private one. Its sources are the cited messages of the batch, or
