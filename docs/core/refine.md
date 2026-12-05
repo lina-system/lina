@@ -32,7 +32,7 @@ The person refiner keeps a fact about the person, `person`: what holds of their 
 preferences. Or it keeps a fact about the person with this agent, `us`: how they want it to speak and work, what they
 think of its answers, what the two did together. One rule of the extract instruction says this and leaves out the
 rest: talk about building, setting up or testing the product that says nothing lasting about the person or the two of
-them, what the agent's own prompt already tells it, conversational mechanics, and what is true of nearly everyone.
+them, conversational mechanics, and what is true of nearly everyone.
 `crates/lina-core/tests/fixtures/refine/person.json` is an invented batch with each kind.
 
 The person refiner writes each line in the language of the person's own words. The extract instruction says so at
