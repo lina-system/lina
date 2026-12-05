@@ -141,6 +141,22 @@ test.describe("the chat list", () => {
     await expect(side(page)).toBeVisible();
   });
 
+  test("a to-do the search finds opens the to-do list with its keeper's chat at the to-do's card", async ({ page }, info) => {
+    await page.goto(`${SCENE}#/talk`);
+    await page.getByTestId("chat-search").click();
+    const palette = page.getByTestId("search-palette");
+    await palette.getByRole("textbox", { name: "검색" }).fill("세탁소");
+    await expect(palette.getByTestId("search-row")).toHaveCount(1);
+    await palette.locator("[data-testid=search-row][data-kind=todo]").click();
+    await expect(palette).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/todos/);
+    // The panel's head names the agent on a wide window; on a phone the panel is the screen and the chat's bar does.
+    if (onPhone(info)) await expect(page.getByTestId("agent-talk-name")).toHaveText("Pesk");
+    else await expect(page.getByTestId("todo-panel").getByTestId("panel-name")).toHaveText("Pesk");
+    await expect(chat(page)).toBeVisible();
+    await expect(goalCard(page, "c-todo")).toBeInViewport();
+  });
+
   test("Control+K opens the search, Escape and its close button close it", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
     await page.keyboard.press("Control+k");

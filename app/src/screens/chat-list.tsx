@@ -44,7 +44,8 @@ interface Found {
 
 /**
  * What the search holds (lina-app#514): the agents, the agents' open goals and the person's open to-dos, in that order.
- * The text filters as it is typed; with none, everything is listed.
+ * The text filters as it is typed; with none, everything is listed. A to-do opens the to-do list with its keeper's chat
+ * in the panel at the to-do's card, as the row's own way to that chat does; with no keeper in the list it opens the list alone.
  */
 function found(model: Model, goals: AgentGoals, text: string): readonly Found[] {
   const query = text.trim().toLowerCase();
@@ -55,10 +56,11 @@ function found(model: Model, goals: AgentGoals, text: string): readonly Found[] 
   const open = goals.flatMap(({ agent, goals: each }) =>
     each.filter((goal) => match(goal.title)).map((goal): Found => ({ key: `goal:${goal.id}`, kind: "goal", title: goal.title, meta: agent.name, agent: agent.id, to: { name: "talk", id: agent.id, side: { kind: "item", id: goal.id } } })),
   );
+  const listed = new Set(model.agents.map((agent) => agent.id));
   const todos = model.todoList.groups
     .flatMap((group) => group.rows)
     .filter((row) => match(row.title))
-    .map((row): Found => ({ key: `todo:${row.id}`, kind: "todo", title: row.title, meta: W.todo, agent: null, to: { name: "todos" } }));
+    .map((row): Found => ({ key: `todo:${row.id}`, kind: "todo", title: row.title, meta: W.todo, agent: null, to: listed.has(row.keeper) ? { name: "todos", panel: { kind: "chat", agent: row.keeper, card: row.id } } : { name: "todos" } }));
   return [...agents, ...open, ...todos];
 }
 
