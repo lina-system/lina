@@ -157,7 +157,7 @@ a vector.
 ([README.md](README.md)), asking for 1,024 dimensions. Each vector of the answer is cut to its first 1,024 values and
 L2-normalised again; an answer with fewer vectors than texts or with a narrower vector is a failure. The call is made
 once and ends after 30 seconds. A batch the model refuses as too long is embedded one row at a time. A row that is
-still too long is recorded in `memory.refine_passed` and left out of later passes until its text changes. Any other
+still too long is recorded in `memory.refine_passed` with the embedding model, and left out of later passes until its text or that model changes. Any other
 failure writes a line to the core's standard error and leaves the rows for the next wake.
 
 `store` writes each vector through `vec.put`, which gives it its row's owner, `'*'` for a shared row. `vec.put` also
@@ -175,7 +175,7 @@ summaries; `memory.refine_marks` has none.
 | --- | --- |
 | `memory.summaries` | one summary: `summary_id`, its agent and conversation, `depth` (0 or more), `from_turn` and `to_turn` (the `memory.turns.seq` of the first and last turn it stands for), `grade`, `text` and `made_at` |
 | `memory.refine_marks` | how far a refiner got for one subject: `refiner` (its name), `subject` (a conversation, a page, or `*`) and `mark` (a turn, a message id, or a digest), one row for each refiner and subject. The person refiner, the extract refiner and the brain's index write it ([brain.md](brain.md)) |
-| `memory.refine_passed` | one row a refiner passed over or read only in part (migration `0166_refine_passed.sql`): `refiner`, `subject` (the extract message's ref, the person's conversation and turn, or the embed row's kind, id and digest) and `reason`. A row stays once written |
+| `memory.refine_passed` | one row a refiner passed over or read only in part (migration `0166_refine_passed.sql`): `refiner`, `subject` (the extract message's ref, the person's conversation and turn, or the embed row's kind, id, embedding model and digest) and `reason`. A row stays once written |
 
 The messages under a summary are the rows of `memory.messages` whose turn is of the summary's conversation and has a
 `seq` from `from_turn` to `to_turn`. The store grades a summary by them, deletes it with them, and `open` renders
