@@ -53,6 +53,7 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose,
+                        'area', g.area,
                         'direction', g.direction,
                         'decided', ARRAY(SELECT d.sentence FROM work.decisions d
                             WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),

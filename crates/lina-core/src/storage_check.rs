@@ -22,8 +22,6 @@ use crate::{DEFAULT_LARGE_FILES_REGION, Error, home, required};
 /// A pointer is under this, so only smaller blobs of a history are read.
 const POINTER_BELOW: usize = 200;
 
-const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
-
 const NEWEST: &str =
     "SELECT greatest((SELECT max(at) FROM memory.events), (SELECT max(state_at) FROM work.runs))";
 
@@ -81,8 +79,12 @@ struct Row {
 struct Db {
     newest: Option<SystemTime>,
     areas: Vec<String>,
+    /// Areas a goal names now. An inventory name that is not among them may have no repository.
+    current: Vec<String>,
     rows: Vec<Row>,
 }
+
+const CURRENT_AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL";
 
 async fn read_db(dsn: &str) -> Result<Db, Error> {
     let mut config: Config = dsn.parse().map_err(|_| Error::Connect)?;
@@ -90,10 +92,12 @@ async fn read_db(dsn: &str) -> Result<Db, Error> {
     let (client, connection) = config.connect(NoTls).await.map_err(|_| Error::Connect)?;
     tokio::spawn(connection);
     let newest = client.query_one(NEWEST, &[]).await?.get(0);
-    let areas = client.query(AREAS, &[]).await?;
+    let current = client.query(CURRENT_AREAS, &[]).await?;
+    let areas = client.query(lina_core::work::AREA_REPOS, &[]).await?;
     let rows = client.query(ROWS, &[]).await?;
     Ok(Db {
         newest,
+        current: current.iter().map(|row| row.get(0)).collect(),
         areas: areas.iter().map(|row| row.get(0)).collect(),
         rows: rows
             .iter()
@@ -270,7 +274,12 @@ async fn read_repo(url: &str, dir: &Path, name: String) -> Result<Repo, ForgeErr
 
 /// The Desk repositories the forge has: the inbox, the brain repository when the forge has it, and the areas. Their
 /// clones are in `scratch`.
-async fn read_forge(url: &str, areas: &[String], scratch: &Path) -> Result<Vec<Repo>, Error> {
+async fn read_forge(
+    url: &str,
+    areas: &[String],
+    current: &[String],
+    scratch: &Path,
+) -> Result<Vec<Repo>, Error> {
     let areas = areas
         .iter()
         .map(String::as_str)
@@ -284,7 +293,12 @@ async fn read_forge(url: &str, areas: &[String], scratch: &Path) -> Result<Vec<R
         let dir = scratch.join(n.to_string());
         match read_repo(&url.replace("{repo}", name), &dir, name.to_owned()).await {
             Ok(repo) => repos.push(repo),
-            Err(error) if name == forge::BRAIN && forge::repository_absent(&error) => {}
+            // The brain is optional, and so is an area the last goal left before its repository existed.
+            // The inbox is not: a Desk that holds only the inbox must still be read.
+            Err(error)
+                if forge::repository_absent(&error)
+                    && name != forge::INBOX
+                    && (name == forge::BRAIN || !current.iter().any(|one| one == name)) => {}
             Err(error) => return Err(Error::Storage(format!("the forge: {name}: {error}"))),
         }
     }
@@ -292,9 +306,14 @@ async fn read_forge(url: &str, areas: &[String], scratch: &Path) -> Result<Vec<R
 }
 
 /// [`read_forge`] in a scratch folder of the LINA home, where the forge's other clones are, removed however it ended.
-async fn clone_forge(url: &str, areas: &[String], home: &Path) -> Result<Vec<Repo>, Error> {
+async fn clone_forge(
+    url: &str,
+    areas: &[String],
+    current: &[String],
+    home: &Path,
+) -> Result<Vec<Repo>, Error> {
     let scratch = home.join("forge").join(Uuid::new_v4().to_string());
-    let repos = read_forge(url, areas, &scratch).await;
+    let repos = read_forge(url, areas, current, &scratch).await;
     let _ = std::fs::remove_dir_all(&scratch);
     repos
 }
@@ -460,7 +479,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     let home = home()?;
     // The DB first and the store last: an object arrives before the row or the pointer that names it.
     let db = read_db(&dsn).await?;
-    let repos = clone_forge(flags.forge, &db.areas, &home).await?;
+    let repos = clone_forge(flags.forge, &db.areas, &db.current, &home).await?;
     let held = match &store {
         Some(store) => Held::list(store).await?,
         None => Held::default(),
