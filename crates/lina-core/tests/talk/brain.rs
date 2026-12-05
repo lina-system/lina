@@ -925,11 +925,5 @@ async fn a_batch_too_long_for_the_model_is_passed_and_the_next_turn_is_read() {
             "too long for the model".to_owned(),
         )]
     );
-    assert!(
-        core.stderr()
-            .iter()
-            .any(|line| line.contains("the person refiner passed over 1")),
-        "{:?}",
-        core.stderr()
-    );
+    core.logged("the person refiner passed over 1").await;
 }

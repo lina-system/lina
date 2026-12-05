@@ -138,7 +138,7 @@ Neither act is built. No group can be made in the product, so no line can move (
 | Into a group | A line moves only by an act of the person it is about, or of the owner when a group is set up. Not built. |
 | What the prompt carries | The briefing: the person's fixed rules, the person card, the agent's relationship card and its self card. By default it follows the base text and comes before who the agent is, the list of the other agents and its persona; both orders are measured. |
 | What it does not carry | To-dos, goals, decisions, search hits, the agent's own notes. The date is in the head the core computes per request, not in the briefing. |
-| When it is rendered | The stored part, briefing included, when a conversation or a goal session is created and at each compression. Never between. The head before it is computed per request (#1704). |
+| When it is rendered | The stored part, briefing included, when a conversation or a goal session is created, at each compression, and at an app conversation's first turn after a pause longer than the cache's life. Never between two turns inside the cache's life. The head before it is computed per request (#1704). |
 | Caps | Fixed rules 4,000 characters. Person card 6,000. Relationship card 2,000. The two cards start at 8,000 together and come down only where the voice check is worse with the larger size. 4,000, 8,000 and 16,000 are measured. |
 | Where the card reads from | The person's page file marked `person: owner` is the compiled part. The newest lines from the refiners and `remember` follow it. With no file, the card is the lines alone. Two marked files are reported as data. A line the file already says is not shown. |
 | Caps of the new parts | Self card 2,000 characters. A card about another agent 2,000. The list of the other agents is not cut. No cap is measured yet (#1752 is open), so the new caps start from the built ones. |
@@ -326,18 +326,18 @@ A card under its cap is not padded, so the cost below is the most the two cards 
 
 ### When it is rendered
 
-The core renders the stored text when it creates a conversation or a goal session, and at each compression. It stores it in `memory.conversations.system_prompt` (`services/store/migrations/0034_core_turns.sql`), as it does today (`crates/lina-core/src/turn.rs:496-501`, `crates/lina-core/src/compress.rs:33`). `request()` computes only the head and puts it before the stored text (`crates/lina-core/src/turn.rs:1292` at `dev` 4c3ba4f310).
+The core renders the stored text when it creates a conversation or a goal session, at each compression, and before the first turn of an app conversation after a pause longer than the cache's life (`docs/core/talk.md`). It stores it in `memory.conversations.system_prompt` (`services/store/migrations/0034_core_turns.sql`), as it does today (`crates/lina-core/src/turn.rs:496-501`, `crates/lina-core/src/compress.rs:33`). `request()` computes only the head and puts it before the stored text (`crates/lina-core/src/turn.rs:1292` at `dev` 4c3ba4f310).
 
-- The stored text changes only at a compression. The whole system message also changes when the day does.
-- A new line on the person's page reaches a running conversation at its next compression, never between.
+- The stored text changes only at a compression or after such a pause. The whole system message also changes when the day does.
+- A new line on the person's page reaches a running conversation at its next compression or its first turn after a pause, whichever comes first, never between two turns inside the cache's life.
 - A failed turn and a restart reuse the stored text.
 - A goal session is never compressed (`docs/core/compress.md`). Its stored text is the one of the moment it was created, and it is rendered again whole when the fixed rules changed since (`crates/lina-core/src/goal.rs:309-327` at `dev` 175c95795a).
 
-Not taken: a render at every turn, or after each `remember`. Either would write the whole cached start again. What changed in the conversation is already in its history: the person said it, and the tool's result said it was kept.
+Not taken: a render at every turn, or after each `remember`. Either would write the whole cached start again inside the cache's life. What changed in the conversation is already in its history: the person said it, and the tool's result said it was kept. The render after a pause is taken because the provider writes the whole cached start again after it anyway, so it costs nothing more.
 
 ### What it costs
 
-A briefing frozen per conversation is written to the cache once and read on every later turn. The table gives its cost for the three measured sizes of the two cards together. The cost is given in input-token equivalents, using the published multipliers of 1.25× for a cache write with the five-minute life, 2× with the one-hour life (#1727), and 0.1× for a cache read.
+A briefing held inside the cache's life is written to the cache once and read on every later turn. The table gives its cost for the three measured sizes of the two cards together. The cost is given in input-token equivalents, using the published multipliers of 1.25× for a cache write with the five-minute life, 2× with the one-hour life (#1727), and 0.1× for a cache read.
 
 Tokens are an estimate at 2.75 characters a token, the figure the Python tree uses (`hermes_cli/config_defaults.py:1251-1252`). Korean text takes more tokens a character, so the measurement replaces this figure. For scale, the three base files are 32,266 characters (`wc -m library/base/*.md`), or about 11,700 tokens on the same estimate.
 
@@ -593,7 +593,7 @@ Each wording waits for the voice check like every base-text change.
 | Identity on a route that adds context | With and without the briefing, on a route that puts its own system text in front of the prompt: how often an agent names what carries its requests, or reads out context the route added. | That the briefing keeps the agent's identity and the person's. |
 | Recall at the three sizes | The two real checks below at each size. Count answers from the card and answers that needed `search`. | A floor: a size with worse recall is not taken. It does not lower a cap by itself. |
 | Writes in a real conversation | Writes per twenty turns of a real conversation, from `remember` and from the refiner, and how many of them the person would not have wanted kept. | The trigger and the duplicate threshold. |
-| The cached start | Twenty turns, a failed turn and a restart: each recorded request starts with the whole previous request and its answer. The stored part of the system message changes only at a compression; the whole message also changes when the day does. | That the briefing is frozen (T7 of #1410). |
+| The cached start | Twenty turns, a failed turn and a restart: each recorded request starts with the whole previous request and its answer. The stored part of the system message changes only at a compression or after a pause longer than the cache's life; the whole message also changes when the day does. | That the briefing is held within the cache's life (T7 of #1410). |
 | Real check: next day | Something said in passing today, with no word about remembering, is known in a new conversation the next day. | That the background path and the card work across days. |
 | Real check: another agent | Something said in passing to agent `a`, with no word about remembering, is known to agent `b` in a new conversation the next day. | That a write lands where every agent looks. |
 | Voice with the new parts | The same voice check with the list of the other agents, and with a seeded self card of 2,000 characters before the persona (the default) and after it. | Whether the list changes the voice. The place and the cap of the self card. |
