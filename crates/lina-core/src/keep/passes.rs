@@ -32,26 +32,28 @@ const GOOD: &str = "INSERT INTO channel.passes (channel, machine, good_at, good_
      VALUES ($1, $2, $3::text::timestamptz, $4)
      ON CONFLICT (channel, machine) DO UPDATE SET good_at = EXCLUDED.good_at,
          good_messages = EXCLUDED.good_messages,
-         told = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity') THEN false ELSE passes.told END
+         told = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity') THEN false ELSE passes.told END,
+         lifted = false
      WHERE passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(passes.good_at, '-infinity')";
 
 /// A failed pass is taken only when it is newer than the stored one and the row is not held, and leaves `told` as it
-/// is, so a second failure of the same fault is not told again. `$5` is a refusal: it holds the row, unless a good
-/// pass is already later than it (that fault was over, and no notice would tell the hold).
+/// is, so a second failure of the same fault is not told again. The first failure after a lift is a new fault and is
+/// told. `$5` is a refusal: it holds the row, unless a good pass is already later than it (that fault was over, and no
+/// notice would tell the hold).
 const FAILED: &str = "INSERT INTO channel.passes (channel, machine, failed_at, failed_code, held_at)
      VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END)
      ON CONFLICT (channel, machine) DO UPDATE SET failed_at = EXCLUDED.failed_at,
          failed_code = EXCLUDED.failed_code,
-         told = CASE WHEN $5::boolean AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity')
+         told = CASE WHEN passes.lifted OR ($5::boolean AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity'))
              THEN false ELSE passes.told END,
+         lifted = false,
          held_at = coalesce(passes.held_at, CASE WHEN $5::boolean
              AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity') THEN EXCLUDED.failed_at END)
      WHERE passes.held_at IS NULL AND EXCLUDED.failed_at > coalesce(passes.failed_at, '-infinity')";
 
-/// Lifting clears the failed pass too: it was told, and left in place it would be told again as a fault of its own at
-/// the next pass of the driver. A refusal after the lift is a new fault, so `told` is false.
-const LIFT: &str =
-    "UPDATE channel.passes SET held_at = NULL, told = false, failed_at = NULL, failed_code = NULL
+/// Lifting keeps the failed pass, told, as the mark a replay of that refusal is older than, so a replay neither holds
+/// the row again nor is told again. `lifted` makes the next failed pass after it a new fault.
+const LIFT: &str = "UPDATE channel.passes SET held_at = NULL, told = true, lifted = true
      WHERE channel = $1 AND machine = $2 AND held_at IS NOT NULL";
 
 const HELD: &str =

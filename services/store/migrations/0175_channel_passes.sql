@@ -5,6 +5,8 @@
 -- last good pass was told (a good pass sets it false again). held_at: when the channel itself refused a pass (sign-in
 -- or grant refused, a challenge, signed out, a limit beyond the wait it states); null is not held. A held row takes no
 -- further pass until the person lifts the hold, so the reader does not keep knocking on a door that was shut to it.
+-- lifted: the stored failed pass is a refusal the person lifted. It stays as the mark a replay of it is older than, and
+-- the next failed pass after it is a new fault.
 CREATE TABLE channel.passes (
     channel text NOT NULL CHECK (length(channel) > 0),
     machine text NOT NULL CHECK (length(machine) > 0),
@@ -14,6 +16,7 @@ CREATE TABLE channel.passes (
     failed_code text,
     told boolean NOT NULL DEFAULT false,
     held_at timestamptz,
+    lifted boolean NOT NULL DEFAULT false,
     PRIMARY KEY (channel, machine),
     CHECK ((good_at IS NULL) = (good_messages IS NULL)),
     CHECK ((failed_at IS NULL) = (failed_code IS NULL))
