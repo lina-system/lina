@@ -66,6 +66,38 @@ fn failed(database: &Database, at: &str, code: &str) {
     );
 }
 
+/// What a command that fails writes to stderr; it fails, or the test does.
+fn refused(database: &Database, args: &[&str]) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(args)
+        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
+        .env("LINA_STORE_DSN", database.app_dsn())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{args:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+/// Whether the reader may read: what `held` prints.
+fn held(database: &Database) -> String {
+    database
+        .lina_core(&["keep", "channels", "held", "talk", "mac-a"])
+        .trim()
+        .to_owned()
+}
+
+/// The whole row of `talk` on `mac-a`, as text.
+async fn row(client: &Client) -> String {
+    client
+        .query_one(
+            "SELECT p::text FROM channel.passes AS p WHERE channel = 'talk' AND machine = 'mac-a'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
 /// The notices written so far, oldest first: (kind, data, sentence).
 async fn notices(client: &Client) -> Vec<(String, Value, Option<String>)> {
     client
@@ -130,7 +162,7 @@ async fn a_failed_pass_is_one_notice_until_a_good_pass_and_the_row_holds_both() 
         read,
         [(
             "channel_failing".to_owned(),
-            json!({"channel": "talk", "machine": "mac-a", "code": "no_access"}),
+            json!({"channel": "talk", "machine": "mac-a", "code": "no_access", "held": false}),
             Some(SENTENCE.to_owned())
         )]
     );
@@ -302,4 +334,191 @@ async fn a_bad_argument_writes_nothing_and_names_the_argument() {
         .unwrap()
         .get(0);
     assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts_it() {
+    let (database, client) = start("channel_pass_held", Some(true)).await;
+    // A kept sentence is one sentence, so the reply folds the hold into it.
+    let sentence = "talk on mac-a refused the reader, so reading stops until you lift the hold.";
+    let magpie = Magpie::start(vec![Reply::Stream(vec![sentence.into()], None)]);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    assert_eq!(held(&database), "not held");
+
+    failed(&database, &ago(&client, "0 seconds").await, "signed_out");
+    let read = until_told(&client, 1).await;
+    assert_eq!(
+        read,
+        [(
+            "channel_failing".to_owned(),
+            json!({"channel": "talk", "machine": "mac-a", "code": "signed_out", "held": true}),
+            Some(sentence.to_owned())
+        )]
+    );
+    assert!(asked(&magpie).contains("on hold: until the person lifts it"));
+    assert_eq!(held(&database), "held");
+
+    // No further pass: both are refused and no row changes.
+    let before = row(&client).await;
+    let (now, later) = (
+        ago(&client, "0 seconds").await,
+        ago(&client, "0 seconds").await,
+    );
+    let said = refused(
+        &database,
+        &["keep", "channels", "pass", "talk", "mac-a", &now, "2"],
+    );
+    assert!(
+        said.contains("talk on mac-a is on hold until the person lifts it"),
+        "{said}"
+    );
+    let said = refused(
+        &database,
+        &[
+            "keep",
+            "channels",
+            "failed",
+            "talk",
+            "mac-a",
+            &later,
+            "no_access",
+        ],
+    );
+    assert!(
+        said.contains("talk on mac-a is on hold until the person lifts it"),
+        "{said}"
+    );
+    assert_eq!(row(&client).await, before);
+
+    // The channel has been switched on for three days with no good pass, and the hold already told the person.
+    assert_eq!(settled(&client).await.len(), 1);
+
+    let said = database.lina_core(&["keep", "channels", "lift", "talk", "mac-a"]);
+    assert_eq!(said.trim(), "lina-core: lifted the hold of talk on mac-a");
+    assert_eq!(held(&database), "not held");
+    let at = ago(&client, "0 seconds").await;
+    pass(&database, &at, "2");
+    assert_eq!(settled(&client).await.len(), 1);
+    // The pass after the lift is taken, not dropped.
+    let (taken, held_at): (bool, bool) = {
+        let row = client
+            .query_one(
+                "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL
+                 FROM channel.passes",
+                &[&at],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    assert!(taken && held_at);
+}
+
+#[tokio::test]
+async fn a_refusal_after_a_told_fault_of_our_side_is_told_again_as_a_hold() {
+    let (database, client) = start("channel_pass_fault_then_hold", Some(true)).await;
+    let held_sentence =
+        "talk on mac-a refused the reader, so reading stops until you lift the hold.";
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec![SENTENCE.into()], None),
+        Reply::Stream(vec![held_sentence.into()], None),
+    ]);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+
+    // A good pass first, so no silence notice is owed among these.
+    pass(&database, &ago(&client, "2 hours").await, "1");
+    failed(&database, &ago(&client, "1 hour").await, "no_access");
+    until_told(&client, 1).await;
+    failed(&database, &ago(&client, "0 seconds").await, "signed_out");
+    let read = until_told(&client, 2).await;
+    assert_eq!(
+        read[1].1,
+        json!({"channel": "talk", "machine": "mac-a", "code": "signed_out", "held": true})
+    );
+    assert_eq!(held(&database), "held");
+    assert_eq!(settled(&client).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_fault_on_our_side_is_not_a_hold_and_the_next_pass_is_taken() {
+    let (database, client) = start("channel_pass_fault", Some(true)).await;
+    let sentence = "talk on mac-a could not be read: store unreadable.";
+    let magpie = Magpie::start(vec![Reply::Stream(vec![sentence.into()], None)]);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+
+    failed(
+        &database,
+        &ago(&client, "0 seconds").await,
+        "store_unreadable",
+    );
+    let read = until_told(&client, 1).await;
+    assert_eq!(
+        read[0].1,
+        json!({"channel": "talk", "machine": "mac-a", "code": "store_unreadable", "held": false})
+    );
+    assert_eq!(held(&database), "not held");
+    pass(&database, &ago(&client, "0 seconds").await, "1");
+    let good: i32 = client
+        .query_one("SELECT good_messages FROM channel.passes", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(good, 1);
+}
+
+#[tokio::test]
+async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again() {
+    let (database, client) = start("channel_pass_order", Some(true)).await;
+    let (t1, t2, t3) = (
+        ago(&client, "3 hours").await,
+        ago(&client, "2 hours").await,
+        ago(&client, "1 hour").await,
+    );
+    pass(&database, &t1, "1");
+    failed(&database, &t2, "no_access");
+    let magpie = Magpie::start(vec![Reply::Stream(vec![SENTENCE.into()], None)]);
+    let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    until_told(&client, 1).await;
+
+    // The good pass of T1 reported again is no new good pass, so the told fault stays told.
+    pass(&database, &t1, "9");
+    let at = |column: &'static str, time: String| {
+        let sql = format!("SELECT {column} = $1::text::timestamptz, told FROM channel.passes");
+        let client = &client;
+        async move {
+            let row = client.query_one(&sql, &[&time]).await.unwrap();
+            (row.get::<_, bool>(0), row.get::<_, bool>(1))
+        }
+    };
+    assert_eq!(at("good_at", t1.clone()).await, (true, true));
+    assert_eq!(settled(&client).await.len(), 1);
+
+    // A failed pass of T3, then the report of T2 late: the failed pass stays T3.
+    failed(&database, &t3, "no_access");
+    failed(&database, &t2, "no_access");
+    assert_eq!(at("failed_at", t3).await, (true, true));
+    assert_eq!(settled(&client).await.len(), 1);
+}
+
+#[tokio::test]
+async fn lifting_a_hold_that_is_not_there_fails_and_writes_nothing() {
+    let (database, client) = start("channel_pass_lift_none", Some(true)).await;
+    let said = refused(&database, &["keep", "channels", "lift", "talk", "mac-a"]);
+    assert!(said.contains("talk on mac-a is not on hold"), "{said}");
+    let rows: i64 = client
+        .query_one("SELECT count(*) FROM channel.passes", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 0);
+
+    failed(
+        &database,
+        &ago(&client, "0 seconds").await,
+        "store_unreadable",
+    );
+    let before = row(&client).await;
+    let said = refused(&database, &["keep", "channels", "lift", "talk", "mac-a"]);
+    assert!(said.contains("talk on mac-a is not on hold"), "{said}");
+    assert_eq!(row(&client).await, before);
 }

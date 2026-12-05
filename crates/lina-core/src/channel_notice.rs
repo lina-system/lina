@@ -13,7 +13,7 @@ use crate::work::{self, Notice};
 /// What the model is asked. No code as the store holds it, no exit code.
 pub(crate) const ASKING: &str = "Write one sentence for the person in the language of the reference. When the \
     reference is empty, write in English. Name the channel, the machine when a line names one, and what happened. \
-    Reply with that sentence alone.";
+    Reply with that sentence alone. Say that reading stops until the person lifts the hold when a line says so.";
 
 /// What the store says is due at `now`, as (kind, data) rows, each marked as told by the same call.
 const DUE: &str = "SELECT kind, data FROM channel.notices_due($1::text::timestamptz)";
@@ -66,10 +66,20 @@ fn day(data: &Value) -> String {
         .map_or_else(String::new, |time| time.format("%Y-%m-%d").to_string())
 }
 
+/// Whether the channel refused the reader, so that reading stops until the person lifts the hold.
+fn held(data: &Value) -> bool {
+    data.get("held").and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// The message of a `channel_failing` request.
 pub(crate) fn failing_request(data: &Value, reference: &str) -> String {
+    let hold = if held(data) {
+        "\non hold: until the person lifts it"
+    } else {
+        ""
+    };
     format!(
-        "reference: {reference}\nchannel: {}\nmachine: {}\ncould not read: {}",
+        "reference: {reference}\nchannel: {}\nmachine: {}\ncould not read: {}{hold}",
         text(data, "channel"),
         text(data, "machine"),
         code_words(data)
@@ -85,38 +95,75 @@ pub(crate) fn silent_request(data: &Value, reference: &str) -> String {
     )
 }
 
-/// The sentence of a `channel_failing` notice when none was kept, in the language of `reference`.
+/// The words of a `channel_failing` sentence in `language`: the line with a machine and without one (`{c}` the
+/// channel, `{m}` the machine), and the line that follows the code, which is only for a hold.
+fn failing_words(language: Language, held: bool) -> (&'static str, &'static str, &'static str) {
+    match (language, held) {
+        (Language::English, false) => ("{c} on {m} could not be read", "{c} could not be read", ""),
+        (Language::English, true) => (
+            "{c} on {m} refused the reader",
+            "{c} refused the reader",
+            " Reading stops until you lift the hold.",
+        ),
+        (Language::Korean, false) => (
+            "{m}에서 {c} 채널을 읽지 못했습니다",
+            "{c} 채널을 읽지 못했습니다",
+            "",
+        ),
+        (Language::Korean, true) => (
+            "{m}에서 {c} 채널이 읽기를 거부했습니다",
+            "{c} 채널이 읽기를 거부했습니다",
+            " 보류를 풀 때까지 읽지 않습니다.",
+        ),
+        (Language::Spanish, false) => ("{c} en {m} no se pudo leer", "{c} no se pudo leer", ""),
+        (Language::Spanish, true) => (
+            "{c} en {m} rechazó al lector",
+            "{c} rechazó al lector",
+            " La lectura se detiene hasta que levantes la retención.",
+        ),
+        (Language::Russian, false) => (
+            "{c} на {m} не удалось прочитать",
+            "{c} не удалось прочитать",
+            "",
+        ),
+        (Language::Russian, true) => (
+            "{c} на {m} отклонил чтение",
+            "{c} отклонил чтение",
+            " Чтение остановлено, пока вы не снимете блокировку.",
+        ),
+        (Language::Japanese, false) => (
+            "{m}の{c}を読み取れませんでした",
+            "{c}を読み取れませんでした",
+            "",
+        ),
+        (Language::Japanese, true) => (
+            "{m}の{c}が読み取りを拒否しました",
+            "{c}が読み取りを拒否しました",
+            "保留を解除するまで読み取りません。",
+        ),
+    }
+}
+
+/// The sentence of a `channel_failing` notice when none was kept, in the language of `reference`. A held one says the
+/// channel refused the reader and reading stops until the person lifts the hold.
 pub(crate) fn failing_sentence(data: &Value, reference: &str) -> String {
     let (channel, machine, code) = (
         text(data, "channel"),
         text(data, "machine"),
         code_words(data),
     );
-    let at = |with: &str, without: &str| {
-        if machine.is_empty() { without } else { with }.replace("{m}", machine)
-    };
-    let line = match language(reference) {
-        Language::English => at("{c} on {m} could not be read", "{c} could not be read"),
-        Language::Korean => at(
-            "{m}에서 {c} 채널을 읽지 못했습니다",
-            "{c} 채널을 읽지 못했습니다",
-        ),
-        Language::Spanish => at("{c} en {m} no se pudo leer", "{c} no se pudo leer"),
-        Language::Russian => at(
-            "{c} на {m} не удалось прочитать",
-            "{c} не удалось прочитать",
-        ),
-        Language::Japanese => at(
-            "{m}の{c}を読み取れませんでした",
-            "{c}を読み取れませんでした",
-        ),
-    };
-    let stop = if language(reference) == Language::Japanese {
+    let language = language(reference);
+    let (with, without, hold) = failing_words(language, held(data));
+    let line = if machine.is_empty() { without } else { with };
+    let stop = if language == Language::Japanese {
         "。"
     } else {
         "."
     };
-    format!("{}: {code}{stop}", line.replace("{c}", channel))
+    format!(
+        "{}: {code}{stop}{hold}",
+        line.replace("{m}", machine).replace("{c}", channel)
+    )
 }
 
 /// The sentence of a `channel_silent` notice when none was kept, in the language of `reference`.
@@ -179,6 +226,43 @@ mod tests {
         ] {
             assert_eq!(failing_sentence(&data, reference), want);
         }
+    }
+
+    #[test]
+    fn a_held_notice_says_the_channel_refused_and_reading_stops() {
+        let data =
+            json!({"channel": "talk", "machine": "mac-a", "code": "signed_out", "held": true});
+        assert_eq!(
+            failing_request(&data, ""),
+            "reference: \nchannel: talk\nmachine: mac-a\ncould not read: signed out\non hold: until the person lifts it"
+        );
+        for (reference, want) in [
+            (
+                "",
+                "talk on mac-a refused the reader: signed out. Reading stops until you lift the hold.",
+            ),
+            (
+                "기차표",
+                "mac-a에서 talk 채널이 읽기를 거부했습니다: signed out. 보류를 풀 때까지 읽지 않습니다.",
+            ),
+            (
+                "Quiero la casa",
+                "talk en mac-a rechazó al lector: signed out. La lectura se detiene hasta que levantes la retención.",
+            ),
+            (
+                "привет",
+                "talk на mac-a отклонил чтение: signed out. Чтение остановлено, пока вы не снимете блокировку.",
+            ),
+            (
+                "これは",
+                "mac-aのtalkが読み取りを拒否しました: signed out。保留を解除するまで読み取りません。",
+            ),
+        ] {
+            assert_eq!(failing_sentence(&data, reference), want);
+        }
+        let not_held =
+            json!({"channel": "talk", "machine": "mac-a", "code": "signed_out", "held": false});
+        assert!(!failing_request(&not_held, "").contains("on hold"));
     }
 
     #[test]

@@ -2,7 +2,9 @@
 -- records passes, not messages: a quiet channel has passes with nothing new and gives no notice.
 
 -- One row per channel and machine: its last good pass and its last failed one. told: the fault that began after the
--- last good pass was told (a good pass sets it false again).
+-- last good pass was told (a good pass sets it false again). held_at: when the channel itself refused a pass (sign-in
+-- or grant refused, a challenge, signed out, a limit beyond the wait it states); null is not held. A held row takes no
+-- further pass until the person lifts the hold, so the reader does not keep knocking on a door that was shut to it.
 CREATE TABLE channel.passes (
     channel text NOT NULL CHECK (length(channel) > 0),
     machine text NOT NULL CHECK (length(machine) > 0),
@@ -11,6 +13,7 @@ CREATE TABLE channel.passes (
     failed_at timestamptz,
     failed_code text,
     told boolean NOT NULL DEFAULT false,
+    held_at timestamptz,
     PRIMARY KEY (channel, machine),
     CHECK ((good_at IS NULL) = (good_messages IS NULL)),
     CHECK ((failed_at IS NULL) = (failed_code IS NULL))
@@ -30,7 +33,8 @@ ALTER TABLE work.notices ADD CONSTRAINT notices_kind_check
 -- The notices owed for the channels that are switched on (the newest settings revision holds true under
 -- channels.<name>), marked as told in the same call, so a second call returns none of them. A switched-off channel
 -- returns nothing and marks nothing: its fault is told when it is switched on while the fault lasts. The silence of a
--- channel starts at its last good pass on any machine, or when it was switched on, whichever is later.
+-- channel starts at its last good pass on any machine, or when it was switched on, whichever is later. A channel with
+-- a held row has no silence notice: the hold already told the person.
 CREATE FUNCTION channel.notices_due(now timestamptz) RETURNS TABLE (kind text, data jsonb)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -44,10 +48,10 @@ BEGIN
         UPDATE channel.passes AS p SET told = true
         FROM on_channels AS o
         WHERE p.channel = o.channel AND NOT p.told AND p.failed_at > coalesce(p.good_at, '-infinity')
-        RETURNING p.channel, p.machine, p.failed_code
+        RETURNING p.channel, p.machine, p.failed_code, p.held_at IS NOT NULL AS held
     )
     SELECT 'channel_failing'::text,
-        jsonb_build_object('channel', m.channel, 'machine', m.machine, 'code', m.failed_code)
+        jsonb_build_object('channel', m.channel, 'machine', m.machine, 'code', m.failed_code, 'held', m.held)
     FROM marked AS m;
 
     RETURN QUERY
@@ -65,6 +69,7 @@ BEGIN
                                          WHERE q.settings -> 'channels' -> o.channel IS DISTINCT FROM 'true'::jsonb),
                                         0))) AS since
         FROM on_channels AS o
+        WHERE NOT EXISTS (SELECT 1 FROM channel.passes AS h WHERE h.channel = o.channel AND h.held_at IS NOT NULL)
     ),
     due AS (
         SELECT s.channel, s.since FROM silent AS s
