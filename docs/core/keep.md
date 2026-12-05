@@ -2,8 +2,17 @@
 
 `lina-core keep <spool file>` stores each external message of the collectors' spool raw, once, in `memory.messages`
 (`crates/lina-core/src/keep.rs`). It runs on the owner's connection, `LINA_STORE_OWNER_DSN`, because `lina_app` may
-not write a shared row. It runs by hand for now. It prints one line: how many lines it read and how many rows it
-stored.
+not write a shared row. It prints one line: how many lines it read and how many rows it stored.
+
+## When it runs
+
+A person can run the command at any time. `lina-core serve` also runs it every 5 minutes, from the `keep` routine
+([routines.md](routines.md#core-jobs)), when it has `--spool <spool file>`. The core starts the command as a child
+process, which connects with `LINA_STORE_OWNER_DSN` from the core's environment. When the process ends, its output
+goes to the core's standard error, and the refine loop wakes, so the extract refiner reads what was stored
+([refine.md](refine.md#the-extract-refiner)). A run that fails also writes
+`lina-core: the keep job ended with <status>`. Without `--spool` the job stores nothing, and the core says so when it
+starts: `lina-core: no --spool: the keep job stores nothing`.
 
 ## What it reads
 

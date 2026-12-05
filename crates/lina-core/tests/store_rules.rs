@@ -4,6 +4,8 @@
 
 #[path = "store_rules/brain.rs"]
 mod brain;
+#[path = "store_rules/confirm.rs"]
+mod confirm;
 #[path = "store_rules/ctx.rs"]
 mod ctx;
 #[path = "store_rules/grants.rs"]

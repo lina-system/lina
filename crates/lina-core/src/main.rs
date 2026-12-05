@@ -47,8 +47,8 @@ const USAGE: &str = "usage: lina-core migrate
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
-                       [--safe-mode on|off] [--secrets <vault>] [--tailscale <command>] [--ticket-life <seconds>]
-                       [--tool-limit <seconds>] [--web-seed on|off]
+                       [--safe-mode on|off] [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
@@ -192,6 +192,8 @@ struct ServeFlags<'a> {
     safe_mode: bool,
     /// The install's one vault.
     secrets: Option<&'a str>,
+    /// The collectors' spool the keep job reads.
+    spool: Option<&'a str>,
     ticket_life: Duration,
     tool_limit: Duration,
     /// Whether a home without an mcp.json is given the default web servers.
@@ -234,6 +236,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut safe_mode = false;
     let mut secrets = None;
+    let mut spool = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     let mut web_seed = true;
@@ -272,6 +275,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             }
             "--safe-mode" => safe_mode = switch(value)?,
             "--secrets" => secrets = Some(value),
+            "--spool" => spool = Some(value),
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -299,6 +303,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         question_limit,
         safe_mode,
         secrets,
+        spool,
         ticket_life,
         tool_limit,
         web_seed,
@@ -371,6 +376,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
+    if flags.spool.is_none() {
+        eprintln!("lina-core: no --spool: the keep job stores nothing");
+    }
     let secrets = vault(flags.secrets)?.map(Arc::new);
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
@@ -403,6 +411,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         question_limit: flags.question_limit,
         secrets,
         servers,
+        spool: flags.spool.map(PathBuf::from),
         store,
         ticket_life: flags.ticket_life,
         tool_limit: flags.tool_limit,

@@ -73,6 +73,7 @@ async fn core(name: &str, database: &Database, magpie: &Magpie) -> String {
         question_limit: Duration::from_secs(600),
         secrets: Some(Arc::new(vault)),
         servers,
+        spool: None,
         store,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),

@@ -17,6 +17,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use futures_util::stream;
 use serde::Deserialize;
+use tokio::process::Command;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
@@ -31,6 +32,7 @@ use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::tick;
 use crate::turn::{self, Admission, History, Target, Turn};
+use crate::work::Job;
 
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
@@ -346,12 +348,19 @@ pub(super) fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
     }
 }
 
-/// Fires the due routines every TICK, the first at once, and queues their turns. The lock is held from before the
-/// tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
+/// Fires the due routines every TICK, the first at once, starts their jobs and queues their turns. The lock is held
+/// from before the tick to the last push, as in [`enqueue`], so a queue's order is `seq` order.
 pub(super) async fn routines(app: Arc<App>) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;
+        for job in tick::jobs(&app.services.store, SystemTime::now().into()).await {
+            match job {
+                Job::Keep => keep(&app),
+                // The refine loop runs it, so no refiner runs twice at once.
+                Job::Nightly => app.night.notify_one(),
+            }
+        }
         let mut waiting = app.waiting.lock().await;
         for turn in tick::tick(&app.services.store, SystemTime::now().into()).await {
             // A fire has no client to read its frames.
@@ -359,6 +368,33 @@ pub(super) async fn routines(app: Arc<App>) {
             push(&app, &mut waiting, (turn, frames, app.stops.subscribe()));
         }
     }
+}
+
+/// `lina-core keep` on the spool, in a process of its own: it writes shared rows, so it connects with the owner's
+/// connection string from the core's environment. Its lines go to the core's standard error. When it ends, the refine
+/// loop wakes, so the extract refiner reads what it stored.
+fn keep(app: &Arc<App>) {
+    let Some(spool) = app.spool.clone() else {
+        return;
+    };
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let ended = match std::env::current_exe() {
+            Ok(core) => Command::new(core).arg("keep").arg(&spool).output().await,
+            Err(error) => Err(error),
+        };
+        match ended {
+            Ok(output) => {
+                eprint!("{}", String::from_utf8_lossy(&output.stdout));
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                if !output.status.success() {
+                    eprintln!("lina-core: the keep job ended with {}", output.status);
+                }
+            }
+            Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
+        }
+        app.services.refine.notify_one();
+    });
 }
 
 /// Runs the goals' rules (crate::drive) at once, after every commit that appended an event since the last pass, and at

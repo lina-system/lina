@@ -78,7 +78,7 @@ const INSERT: &str =
     VALUES (public.lina_current_agent(), $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING";
 
 /// Which turns the refiner covers. The loop's refiner covers every conversation of the agent and waits for a backlog
-/// of CHUNK; a compression's covers one conversation, leaves it a tail sized to its window, and has no minimum.
+/// of CHUNK, and the nightly batch's has no minimum; a compression's covers one conversation, leaves it a tail sized to its window, and has no minimum.
 pub struct Summary {
     conversation: Option<Uuid>,
     /// The newest turns that stay out of every leaf total at most this, and at least the newest turn.
@@ -92,6 +92,13 @@ impl Summary {
         conversation: None,
         tail: TAIL,
         backlog: CHUNK,
+    };
+
+    /// The nightly batch's: every conversation, with no minimum backlog.
+    pub const NIGHT: Self = Self {
+        conversation: None,
+        tail: TAIL,
+        backlog: 1,
     };
 
     /// The refiner a compression of `conversation` runs: the tail is a quarter of a window of `window` tokens, at
