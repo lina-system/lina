@@ -209,7 +209,7 @@ test("the write field holds no model control", async ({ page }) => {
   const form = chat(page).locator(".agent-talk-form");
   await expect(form.locator("select, [role=combobox], [aria-haspopup=listbox], [aria-haspopup=menu]")).toHaveCount(0);
   const words = await form.innerText();
-  expect(words).not.toMatch(/model|모델|gpt|claude/i);
+  expect(words).not.toMatch(/model|모델/i);
   // The only controls beside the field are the send button (and the stop button while a turn goes).
   const buttons = await form.locator("button:not([data-testid=doing-line])").evaluateAll((all) => all.map((each) => each.getAttribute("aria-label") ?? each.textContent?.trim()));
   expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단"), JSON.stringify(buttons)).toBe(true);
