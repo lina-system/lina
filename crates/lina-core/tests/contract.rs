@@ -463,6 +463,7 @@ async fn stand(store: &Store, goal: GoalId) -> Value {
         .unwrap()
         .unwrap();
     let state = match stand.reading {
+        Reading::NotStarted => "not_started",
         Reading::Running => "running",
         Reading::Waiting => "waiting",
         Reading::Stopped => "stopped",

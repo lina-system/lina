@@ -14,7 +14,11 @@ The agent opens a goal from its app conversation with `goal_open`. One transacti
 whose system prompt is the one an app conversation gets ([talk.md](talk.md#how-a-turn-is-stored)), then the fixed goal
 section (`crates/lina-core/src/goal.md`, the same for every agent), the goal row, and the goal's one card in the turn's
 conversation ([What the person sees](#what-the-person-sees)). The goal then reads `running` with the detail `plan`, and the
-driver wakes its session. `purpose` is why the person wants it, stored on the goal, and the item read returns it.
+driver wakes its session. While the person's open judgement to-dos are at the ceiling, a goal with no task and no wake
+reads `not_started` instead, and its detail is `judgement to-dos are at the ceiling`. The driver does not wake that
+goal. When the count falls below the ceiling it reads `running` with `plan`, and the next pass wakes its session. A
+goal that already has a task or a wake is read and driven as before. `purpose` is why the person wants it, stored on
+the goal, and the item read returns it.
 
 ## A turn stands alone
 
@@ -111,7 +115,7 @@ same way, for the sentence of each notice a core event wrote ([notices.md](notic
 | 3. Limits | the goal's runs since it last opened reach `runs`, or its wakes reach `wakes` | stop the goal (the reason is the cause `runs` or `wakes`) and open one to-do (`limit:<goal>`) carrying state `stopped`, that cause, and the options `continue` and `stop` with `continue` recommended. The card has no text. The goal's agent then writes the sentence in one request; a failed request, an empty reply, a reply that is not one line and one sentence, or a reply in another language leaves it empty |
 | 4. Follow-up | a planned task's latest run was rejected by the core for a cause other than `lost`, and no open to-do names the task | queue one follow-up run whose brief adds the rejection's cause and the run's result, within `follow_ups` and `attempts` |
 | 5. Start | a task is ready: planned, not handed, never run, every `after` task done, no open to-do names it | queue its first run, in task order, while the goal has fewer than `live` runs queued or running |
-| 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail |
+| 6. Wake | the goal reads `running` and no turn of its conversation is queued or running | count a wake and admit a turn whose why is the reading's detail. A goal that reads `not_started` is not woken. When the open judgement count falls below the ceiling, that goal reads `running` with `plan` and the next pass wakes it |
 | 7. Stuck | the goal reads `stuck` and no turn of its conversation is queued or running | open one to-do (`stuck:<goal>`) carrying state `stuck`, the cause `no_progress` or the latest failed turn's error as it was recorded, and the options `change` and `stop` with `change` recommended. The card has no text. The sentence is the same one request as rule 3 |
 
 In rule 2 a to-do is answered when it is `done` and the person ended it through the record after the session's last
@@ -341,6 +345,8 @@ draws from the item read ([work.md](work.md)); the record changes, and the item 
 
 - The goal's one card, written by `goal_open` in the conversation the goal was opened from, or, for a linked goal, by
   `plan` in the app conversation of the agent that handed the part. No task gets a card.
+- While the open judgement to-dos are at the ceiling, a goal with no task and no wake has state `not_started` and one
+  detail line, `judgement to-dos are at the ceiling`.
 - The goal's counts: the item's `goal.tasks_verified` of `goal.tasks_planned`, its tasks `done` of its tasks not
   `dropped`, read from the rows, both null while no task is left that is not dropped. A task is done when the core
   proved its run ([verify.md](verify.md)), the session accepted it with `verify`, or, for a handed task, its linked goal
