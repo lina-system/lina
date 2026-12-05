@@ -15,7 +15,8 @@ agent's rows.
 ## How a turn is stored
 
 The system prompt is assembled when the conversation is created and changes only at a compression
-([compress.md](compress.md)), or in a goal's conversation when the fixed rules change
+([compress.md](compress.md)) or at the first turn after a pause longer than the cache's life (below), or in a goal's
+conversation when the fixed rules change
 ([goal.md](goal.md#a-turn-stands-alone)): LINA's three base texts, compiled in from `library/base/`
 (`how-lina-works.md`, `talking-to-the-person.md`, `cards-and-questions.md`, in that order), then the briefing
 ([below](#the-briefing)), then the agent's name, its field and its persona; a goal's conversation has the goal section
@@ -37,7 +38,14 @@ when the day does, so on a conversation's first request of the new day its
 whole prompt is written to the cache again, once, and only when its last request was within the cache's life. That is
 the price of one place every kind of turn reads, with nothing added to stored rows, that a compression leaves as it
 was. A conversation keeps the prompt it was stored with until
-its next compression, which stores the prompt of the build that compresses it. A turn in a goal's conversation stands
+its next compression, which stores the prompt of the build that compresses it, or until its first turn after a pause:
+when none of an app conversation's turns ended within the cache's life (`CACHE_LIFE` in
+`crates/lina-core/src/model.rs`, the provider's default five minutes, since a request names none until #1727), the
+turn's start renders the prompt again with the briefing as it reads then, and stores it when it differs. So a change
+to the person's page, the fixed rules or the persona, and a prompt an earlier build stored, reach a running
+conversation at its first message after a pause; a turn inside the cache's life never renders. It costs nothing more:
+after such a pause the whole cached start is written again anyway. The summary block, `after_turn` and `stale` stay as
+they are, and no compression starts. A turn in a goal's conversation stands
 alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
 ([goal.md](goal.md)). Each request of any other turn is the head, that prompt, then the conversation's summary
 block when it has one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
