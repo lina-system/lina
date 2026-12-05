@@ -29,8 +29,10 @@ const KEYS: [&str; 4] = ["who", "when", "what", "source_id"];
 
 const AGENT: &str = "SELECT public.lina_current_agent()";
 
-/// The oldest kept message past the shared mark. Every agent reads these rows (`scope = 'agents'`). A message the
-/// Python extract already wrote a line for (brain.extracted) has its item, so a store Python fed gets no fact twice.
+/// The oldest kept message past the shared mark. Every agent reads these rows (`scope = 'agents'`). A version stored
+/// before the Python extract last wrote its message's line (brain.extracted, `last_at`) is passed: Python read the
+/// version current then, so each one stored by that time has its item, and a store Python fed gets no fact twice. A
+/// version kept afterwards is an edit Python never read, and is asked as its own row.
 const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''),
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'),
         concat_ws(' in ', m.author, m.conversation_id)
@@ -39,7 +41,8 @@ const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''
         AND m.message_id > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
                                      WHERE mark.refiner = 'extract' AND mark.subject = '*'), 0)
         AND NOT EXISTS (SELECT FROM brain.extracted AS done
-                        WHERE done.source_ref = 'msg:' || split_part(m.uid, '#', 1) AND done.outcome = 'written')
+                        WHERE done.source_ref = 'msg:' || split_part(m.uid, '#', 1) AND done.outcome = 'written'
+                            AND done.last_at >= m.observed_at)
     ORDER BY m.message_id
     LIMIT 1";
 
