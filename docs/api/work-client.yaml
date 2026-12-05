@@ -1,7 +1,8 @@
 # The work view the app reads and writes (lina#1365, lina#1367, design on lina#1099): one list of items, where a goal, a
 # task and a to-do on the person are each one Item. `lina-core serve` (crates/lina-core) serves GET /work/items,
 # GET /work/items/{id}, POST /work/items, POST /work/items/{id}/answer, POST /work/items/{id}/reopen, POST /runs/{run}/cancel, GET /notices,
-# POST /notices/{id}/read, POST /notices/read, GET /reports, GET /reports/{id} and GET /runs/{run}/artifacts/{name}, and
+# POST /notices/{id}/read, POST /notices/read, GET /reports, GET /reports/{id}, GET /runs/{run}/artifacts/{name}, and the five routes of an agent's
+# automations (GET /agents/{agent}/automations, POST .../{id}/pause, .../resume and .../run, and DELETE .../{id}), and
 # crates/lina-core/tests/contract.rs validates what it serves against this file. The other paths and the schemas of the
 # Python work API below stay until their tests go: tests/hermes_cli/test_kanban_work_api.py and
 # tests/hermes_cli/test_lina_reports_api.py validate served JSON against them. Where the core's shape differs from the relay's, the core's schema is named Core<Name> and the relay's keeps
@@ -696,6 +697,219 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           description: "`store_error`: the store cannot be read."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents/{agent}/automations:
+    get:
+      operationId: listAutomations
+      summary: An agent's automations, by name.
+      description: >
+        The agent's routines, each with its last ten fires. Core jobs (`keep`, `nightly`) and removed routines are not
+        listed. Monitors join this list with lina#1905.
+      parameters:
+        - name: agent
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The agent's automations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [automations]
+                properties:
+                  automations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Automation"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`: the core serves no agent with this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents/{agent}/automations/{id}:
+    delete:
+      operationId: removeAutomation
+      summary: Removes an automation and keeps its fires.
+      description: >
+        The routine is no longer listed or fired, and its name is free for a new routine with no history. It passes the
+        owner-device gate. One `work` event of kind `routine`.
+      parameters:
+        - name: agent
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents/{agent}/automations/{id}/pause:
+    post:
+      operationId: pauseAutomation
+      summary: Pauses an automation.
+      description: >
+        A routine that is `on` becomes `off`: the tick skips it and it has no `next_run`. A routine that is already `off`
+        is answered as it is, with nothing written. It passes the owner-device gate. One `work` event of kind `routine`
+        when it changes.
+      parameters:
+        - name: agent
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The automation's line after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents/{agent}/automations/{id}/resume:
+    post:
+      operationId: resumeAutomation
+      summary: Resumes an automation.
+      description: >
+        A routine that is `off` becomes `on`, due at the first slot after now, so no slot of the pause fires. A routine
+        that is already `on` is answered as it is, with nothing written. It passes the owner-device gate. One `work`
+        event of kind `routine` when it changes.
+      parameters:
+        - name: agent
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The automation's line after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agents/{agent}/automations/{id}/run:
+    post:
+      operationId: runAutomation
+      summary: Runs an automation now.
+      description: >
+        Queues one turn with the routine's prompt in its conversation, as the tick does, and records one fire for the
+        slot of now with no missed slots. It runs on or off and leaves `next_run` alone. It passes the owner-device
+        gate. One `work` event of kind `routine`.
+      parameters:
+        - name: agent
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The automation's line after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Automation"
+        "401":
+          description: "`unauthorized`: no token, or a wrong one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`unknown_agent`, or `unknown_automation`: the id is not a live routine of this agent (another agent's, a core job, one removed, or no uuid); nothing written."
           content:
             application/json:
               schema:
@@ -1724,6 +1938,49 @@ components:
           $ref: "#/components/schemas/WorkState"
         reason:
           $ref: "#/components/schemas/Reason"
+    Automation:
+      type: object
+      description: >
+        One automation of an agent. Only routines exist so far; a monitor will be a second `kind` (lina#1905).
+      required: [id, kind, name, when, state, next_run, fires]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [routine]
+        name:
+          type: string
+        when:
+          type: string
+          description: The cron expression and the time zone, such as `0 9 * * * Asia/Seoul`.
+        state:
+          type: string
+          enum: ["on", "off"]
+        next_run:
+          type: integer
+          nullable: true
+          description: Unix epoch seconds of the next slot. Null while the routine is off.
+        fires:
+          type: array
+          description: The last ten fires, newest first.
+          items:
+            type: object
+            required: [slot, missed, turn, at]
+            properties:
+              slot:
+                type: integer
+                description: Unix epoch seconds of the slot that fired.
+              missed:
+                type: integer
+                description: The earlier due slots this fire stood for.
+              turn:
+                type: string
+                format: uuid
+              at:
+                type: integer
+                description: Unix epoch seconds when it fired.
     Error:
       type: object
       required: [error]

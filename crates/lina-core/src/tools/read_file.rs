@@ -1,5 +1,6 @@
 //! read_file: a page of a file the policy granted. Every line a private key block touches is masked
-//! while the whole file is scanned, and the page is redacted before it enters the result.
+//! while the whole file is scanned, and the page is redacted before it enters the result. The file's whole text, redacted
+//! the same way, is left beside the page as the original the call read (crate::sources).
 
 mod macos;
 
@@ -10,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::file_policy::{self, Grant, Identity};
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::large_files::POINTER_LIMIT;
 use crate::redact::{self, KeyBlocks, KeyLine};
+use crate::sources::{Held, Kind, Original};
 #[cfg(target_os = "macos")]
 use macos::open_granted;
 
@@ -131,21 +135,40 @@ impl ReadState {
         }
         let identity = grant.identity.clone();
         let secret = file_policy::is_secret_file(&grant.resolved);
-        let read = tokio::task::spawn_blocking(move || -> Result<Value, Value> {
-            let mut result = read_page(&grant, offset, limit)?;
+        // The path the file was found at, not the one the model wrote, which may be relative to a folder no later
+        // reader knows.
+        let origin = redact::file_content(&grant.resolved.to_string_lossy(), false);
+        let read = tokio::task::spawn_blocking(move || -> Result<(Value, Held), Value> {
+            let (mut result, held) = read_page(&grant, offset, limit)?;
             let content =
                 redact::file_content(result["content"].as_str().unwrap_or_default(), secret);
             result["content"] = json!(content);
-            Ok(result)
+            // The whole text is masked as the page is, so a file of secrets never reaches the store as it is.
+            let held = match held {
+                Held::Whole(text) => {
+                    Held::text(redact::file_content(&redact::key_blocks(&text), secret))
+                }
+                reference @ Held::Reference { .. } => reference,
+            };
+            Ok((result, held))
         })
         .await;
         let Ok(page) = read else {
             return json!({"error":"Failed to read authorized file."});
         };
-        let mut result = match page {
-            Ok(result) => result,
+        let (mut result, held) = match page {
+            Ok(page) => page,
             Err(refusal) => return refusal,
         };
+        // An empty file has no passage to cite.
+        if !matches!(&held, Held::Whole(text) if text.is_empty()) {
+            Original {
+                kind: Kind::File,
+                origin,
+                held,
+            }
+            .leave(&mut result);
+        }
         add_hints(&mut result, limit);
         let mut seen = self.seen();
         if seen.len() >= 1024 {
@@ -214,7 +237,39 @@ fn extension_refusal(ext: &str, raw: &str) -> Option<Value> {
         .then(|| json!({"error":format!("Cannot read binary file '{raw}' (.{ext}).")}))
 }
 
-fn read_page(grant: &Grant, offset: u64, limit: u64) -> Result<Value, Value> {
+/// The file as it is read, counted, and hashed when it is above the large-file limit: such a file is kept as the digest
+/// of its bytes, so it is never held to be hashed.
+struct Digested<R> {
+    inner: R,
+    digest: Option<Sha256>,
+    bytes: u64,
+}
+
+impl<R: Read> Read for Digested<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        if let Some(digest) = &mut self.digest {
+            digest.update(&buf[..read]);
+        }
+        self.bytes += read as u64;
+        Ok(read)
+    }
+}
+
+impl<R> Digested<R> {
+    /// How a file above the limit is kept, once all of it was read; None for one below it.
+    fn reference(self) -> Option<Held> {
+        self.digest.map(|digest| Held::Reference {
+            sha256: format!("{:x}", digest.finalize()),
+            bytes: self.bytes,
+        })
+    }
+}
+
+/// The page, and what is kept of the file beside it: its whole text as the page decodes it, unredacted, or the digest
+/// of its bytes when it is above the large-file limit. A UTF-16 file and a notebook are kept as the text their pages
+/// are cut from, since that is what a reader of the page can cite.
+fn read_page(grant: &Grant, offset: u64, limit: u64) -> Result<(Value, Held), Value> {
     let ext = extension(&grant.resolved);
     if let Some(reason) = extension_refusal(&ext, &grant.display) {
         return Err(reason);
@@ -222,7 +277,11 @@ fn read_page(grant: &Grant, offset: u64, limit: u64) -> Result<Value, Value> {
     let size = grant.identity.size;
     let file = open_granted(grant)?;
     let io_error = |_: io::Error| json!({"error":"Failed to read authorized file."});
-    let mut reader = BufReader::new(file.take(size));
+    let mut reader = BufReader::new(Digested {
+        inner: file.take(size),
+        digest: (size > POINTER_LIMIT).then(Sha256::new),
+        bytes: 0,
+    });
     let buf = reader.fill_buf().map_err(io_error)?;
     let sample = &buf[..buf.len().min(1000)];
     if sample.contains(&0)
@@ -234,7 +293,10 @@ fn read_page(grant: &Grant, offset: u64, limit: u64) -> Result<Value, Value> {
         {
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).map_err(io_error)?;
-            return utf16_page(&bytes, little, grant, offset, limit).map_err(io_error);
+            let (page, text) =
+                utf16_page(&bytes, little, grant, offset, limit).map_err(io_error)?;
+            let held = reader.into_inner().reference().unwrap_or(Held::Whole(text));
+            return Ok((page, held));
         }
         let mut result = blank(size);
         result["is_binary"] = json!(true);
@@ -248,14 +310,33 @@ fn read_page(grant: &Grant, offset: u64, limit: u64) -> Result<Value, Value> {
         if size > 50 * 1024 * 1024 {
             return Err(json!({"error":"Notebook exceeds the 50 MiB document extraction limit."}));
         }
-        let notebook: Value = serde_json::from_reader(reader)
+        let notebook: Value = serde_json::from_reader(&mut reader)
             .map_err(|_| json!({"error":"Cannot extract notebook: invalid notebook JSON."}))?;
         let text = notebook_text(&notebook)?;
-        let result = stream_page(text.as_bytes(), grant, offset, limit, Format::Notebook)
+        let page = stream_page(text.as_bytes(), grant, offset, limit, Format::Notebook)
             .map_err(io_error)?;
-        return Ok(result);
+        let held = reader.into_inner().reference().unwrap_or(Held::Whole(text));
+        return Ok((page, held));
     }
-    stream_page(reader, grant, offset, limit, Format::Text).map_err(io_error)
+    if size > POINTER_LIMIT {
+        let page =
+            stream_page(&mut reader, grant, offset, limit, Format::Text).map_err(io_error)?;
+        let held = reader.into_inner().reference();
+        return Ok((
+            page,
+            held.expect("a file above the limit is hashed as it is read"),
+        ));
+    }
+    // Read whole, the page is cut from the same bytes the text is.
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or_default());
+    reader.read_to_end(&mut bytes).map_err(io_error)?;
+    let page = stream_page(&bytes[..], grant, offset, limit, Format::Text).map_err(io_error)?;
+    let mut text = String::from_utf8(bytes)
+        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    Ok((page, Held::Whole(text)))
 }
 
 fn utf16_order(sample: &[u8]) -> Option<bool> {
@@ -282,7 +363,7 @@ fn utf16_page(
     grant: &Grant,
     offset: u64,
     limit: u64,
-) -> io::Result<Value> {
+) -> io::Result<(Value, String)> {
     let (pairs, remainder) = bytes.as_chunks::<2>();
     let units = pairs.iter().map(|p| {
         if little {
@@ -302,7 +383,8 @@ fn utf16_page(
         .unwrap_or(&text)
         .replace("\r\n", "\n");
     let label = if little { "UTF-16-LE" } else { "UTF-16-BE" };
-    stream_page(text.as_bytes(), grant, offset, limit, Format::Utf16(label))
+    let page = stream_page(text.as_bytes(), grant, offset, limit, Format::Utf16(label))?;
+    Ok((page, text))
 }
 
 fn binary_description(sample: &[u8], size: u64) -> String {

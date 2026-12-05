@@ -16,12 +16,16 @@ mod heart;
 mod identity;
 #[path = "store_rules/line_events.rs"]
 mod line_events;
+#[path = "store_rules/pages.rs"]
+mod pages;
 #[path = "store_rules/repeated.rs"]
 mod repeated;
 #[path = "store_rules/reports.rs"]
 mod reports;
 #[path = "store_rules/shared_rows.rs"]
 mod shared_rows;
+#[path = "store_rules/sources.rs"]
+mod sources;
 mod support;
 #[path = "store_rules/vectors.rs"]
 mod vectors;

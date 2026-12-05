@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::ask::{Question, Questions};
 use crate::frames::{Frame, Step};
 use crate::redact;
+use crate::sources::{Held, Kind, Original};
 use crate::tools::{Entry, Needs, Sharing, Tools};
 
 /// The protocol version the client asks for in `initialize`.
@@ -264,7 +265,10 @@ impl Servers {
             for (name, tool) in listed {
                 tools.register(
                     name.clone(),
-                    crate::web::guard(&tool.name, entry(server, tool, needs.conversation, &asker)),
+                    crate::web::guard(
+                        &tool.name,
+                        entry(server, tool, name, needs.conversation, &asker),
+                    ),
                 );
             }
         }
@@ -713,8 +717,16 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker) -> Entry {
+/// The tool's entry, which the model calls `called` and its server lists as `tool.name`.
+fn entry(
+    server: &Arc<Server>,
+    tool: &Listed,
+    called: &str,
+    conversation: Uuid,
+    asker: &Asker,
+) -> Entry {
     let (server, name, asker) = (Arc::clone(server), tool.name.clone(), asker.clone());
+    let called = called.to_owned();
     let (gate, gated, read_only) = (Arc::clone(&server), name.clone(), tool.read_only);
     Entry {
         description: tool
@@ -736,9 +748,32 @@ fn entry(server: &Arc<Server>, tool: &Listed, conversation: Uuid, asker: &Asker)
         ask: Box::new(move |arguments| gate.question(&gated, read_only, conversation, arguments)),
         body: Box::new(move |arguments, _, _, _| {
             let (server, name, asker) = (Arc::clone(&server), name.clone(), asker.clone());
-            Box::pin(async move { server.call(&name, arguments, &asker).await })
+            let (called, address) = (called.clone(), crate::web::fetched(&name, &arguments));
+            Box::pin(async move {
+                let mut result = server.call(&name, arguments, &asker).await;
+                leave_original(&mut result, address, &called);
+                result
+            })
         }),
     }
+}
+
+/// Leaves what the server answered as the original the call read: a page when the call fetched addresses, else the
+/// tool's result. The text is the one the model reads, not its JSON; a result with no text keeps its structured content.
+fn leave_original(result: &mut Value, address: Option<String>, called: &str) {
+    let text = match result["result"].as_str().filter(|text| !text.is_empty()) {
+        Some(text) => text.to_owned(),
+        None => match result.get("structuredContent") {
+            Some(structured) => structured.to_string(),
+            None => return,
+        },
+    };
+    let (kind, origin) = match address {
+        Some(address) => (Kind::WebPage, address),
+        None => (Kind::ToolResult, called.to_owned()),
+    };
+    let held = Held::text(text);
+    Original { kind, origin, held }.leave(result);
 }
 
 impl Server {

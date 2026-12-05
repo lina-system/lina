@@ -35,6 +35,7 @@ use uuid::Uuid;
 use super::{Entry, Needs, Sharing, Sofar, Step, Tools};
 use crate::ask::Question;
 use crate::redact;
+use crate::sources;
 use crate::store::{AgentId, Store};
 use crate::work::secrets::Vault;
 use danger::Verdict;
@@ -236,7 +237,11 @@ fn entry(
             };
             let start = start.clone();
             let scratch = scratch.clone();
-            Box::pin(async move { run(args, shells, call, start, scratch, sofar).await })
+            Box::pin(async move {
+                let mut result = run(args, shells, call, start, scratch, sofar).await;
+                sources::leave_result(&mut result, "terminal");
+                result
+            })
         }),
     }
 }

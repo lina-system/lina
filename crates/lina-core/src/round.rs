@@ -20,6 +20,7 @@ use crate::failure::Failure;
 use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
+use crate::sources::{self, Original};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
@@ -37,7 +38,8 @@ const STAGED: &str = "SELECT state, (SELECT content FROM memory.messages
 const TOOL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, scope, content, content_sha256, ts, tool_call_id, tool_name, native)
     VALUES ($1, 'agent', $2, $3, $3, $4, 'tool', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
-            $6, $7, $8)";
+            $6, $7, $8)
+    RETURNING message_id";
 
 /// What a call asked the person, as they were asked it.
 const ASKED: &str = "UPDATE memory.tool_calls SET question = $3, asked_at = now()
@@ -268,7 +270,7 @@ impl Round {
         }
         // A call a steer kept from starting never ran, so no post_tool_call hook hears it.
         let started: Vec<AtomicBool> = runs.iter().map(|_| AtomicBool::new(false)).collect();
-        let results = self
+        let mut results = self
             .tools
             .run(&named, steered, |index, progress| {
                 let (call, arguments, _) = &calls[runs[index]];
@@ -293,6 +295,15 @@ impl Round {
                 );
             })
             .await;
+        // What a call read is kept beside its tool row and never reaches a hook, the guard, a frame or the model. A
+        // result with an error read nothing the model can cite.
+        let originals: Vec<Option<Original>> = results
+            .iter_mut()
+            .map(|result| {
+                let original = Original::take(result);
+                original.filter(|_| result.get("error").is_none())
+            })
+            .collect();
         let ran: Vec<(&Call, &Value, &Value)> = runs
             .iter()
             .zip(&results)
@@ -313,7 +324,9 @@ impl Round {
         // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
         // that are never JSON still end the turn. A stored text that is not JSON is a shortened result.
         let mut results = results.into_iter();
+        let mut originals = originals.into_iter();
         let mut halt = None;
+        let mut kept = Vec::with_capacity(calls.len());
         let mut texts = Vec::with_capacity(calls.len());
         let mut images = Vec::with_capacity(calls.len());
         for (call, arguments, answer) in &calls {
@@ -329,6 +342,11 @@ impl Round {
                     None,
                 ),
             };
+            kept.push(if answer.is_none() {
+                originals.next().flatten()
+            } else {
+                None
+            });
             // The guard hears the images too: a screenshot that changed is not the same result.
             halt = halt.or(self.guard.after(&call.name, arguments, &result));
             images.push(if answer.is_none() {
@@ -355,11 +373,11 @@ impl Round {
                 if let Some(todo) = &todo {
                     todo.open(transaction, &turn.agent).await?;
                 }
-                for ((call, (content, native)), staged) in
-                    reply.calls.iter().zip(&rows).zip(&staged)
+                for (((call, (content, native)), staged), original) in
+                    reply.calls.iter().zip(&rows).zip(&staged).zip(&kept)
                 {
-                    transaction
-                        .execute(
+                    let row = transaction
+                        .query_one(
                             TOOL_MESSAGE,
                             &[
                                 &uid(&turn.agent),
@@ -373,6 +391,9 @@ impl Round {
                             ],
                         )
                         .await?;
+                    if let Some(original) = original {
+                        sources::keep(transaction, turn, row.get(0), original).await?;
+                    }
                     if *staged {
                         transaction
                             .execute(DONE, &[&turn.conversation, &call.id])
