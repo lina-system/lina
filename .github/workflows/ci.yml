@@ -85,6 +85,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
+
+      - name: Store migration numbers
+        run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
 
       - uses: ./.github/actions/setup-pm
         with:
