@@ -83,7 +83,7 @@ one `user` row in the running turn, labelled `[LINA note]` with speaker `gateway
   agent's goals:
   each line names its keeper, `<title> (goal <id>, kept by <agent>): <state> - <detail>`, and the note ends with
   `Now: <count> <reading>, ... Stuck now: <title> (goal <id>, kept by <agent>); ...` (or `none`) over the goals open
-  now. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
+  now. A goal held at the ceiling counts as `not_started`. The work tables carry no agent scope, so the watcher's own transaction reads every goal's row and stand; the
   views read only `work.*`, and the agent policy still hides every other agent's conversations and messages.
 
 No change, no row. A note is a stored row

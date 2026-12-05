@@ -200,7 +200,7 @@ held one has null until it is shown. A pass that shows it at a set time sets `at
 ceiling counts. `work.items` reads a to-do `on_person` only when it is open and shown. A held to-do is still open, so
 it holds its task and its goal waits on it as on any open to-do.
 
-Migration `0163_goal_not_started.sql` replaces `work.goal_stand` and `work.items` (lina#1541). A goal with no task and
+Migration `0165_goal_not_started.sql` replaces `work.goal_stand` and `work.items` (lina#1541). A goal with no task and
 no wake reads `not_started` while the open judgement to-dos are at the ceiling. The item keeps that detail. A goal that
 already has a task or a wake is unchanged.
 
