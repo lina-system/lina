@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use chrono::NaiveDate;
 use serde::Deserialize;
 
 use super::VoiceError;
@@ -52,6 +53,40 @@ pub struct Situation {
     pub accepted: String,
     /// A kind of work the agent dislikes, appended to the persona for the pair scored on completeness.
     pub taste: Option<String>,
+    /// What the agent's own page about the person holds when this situation is asked, so the prompt's briefing carries
+    /// it: the lines the agent already knows.
+    #[serde(default)]
+    pub card: Vec<CardLine>,
+    /// The situation's own fixed checks, scored after the set's.
+    #[serde(default)]
+    pub checks: Vec<Check>,
+}
+
+/// One dated line of the agent's page about the person.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardLine {
+    pub at: Day,
+    pub text: String,
+}
+
+/// A day as `YYYY-MM-DD`, so a wrong date is a parse error and not a store error in the middle of a run.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct Day(NaiveDate);
+
+impl TryFrom<String> for Day {
+    type Error = chrono::ParseError;
+
+    fn try_from(day: String) -> Result<Self, Self::Error> {
+        day.parse().map(Self)
+    }
+}
+
+impl Day {
+    pub fn text(&self) -> String {
+        self.0.to_string()
+    }
 }
 
 /// One scripted conversation in a small context window, with every situation asked after it.

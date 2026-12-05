@@ -9,7 +9,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::set::Agent;
+use super::set::{Agent, CardLine};
 use crate::frames::Frame;
 use crate::point::{Pointer, PointerKind};
 use crate::store::AgentId;
@@ -17,6 +17,13 @@ use crate::turn::{self, Admission, Services, Target};
 
 const AGENT: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
+
+/// The agent's own page about the person, which the briefing of its prompt reads. The slug is the store's own form.
+const PAGE: &str = "INSERT INTO brain.pages (slug, agent_id, type, title, compiled_truth, person)
+    VALUES ('person:owner@' || $1::text, $1, 'person', 'person:owner@' || $1::text, '', 'owner')";
+
+const LINE: &str = "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text)
+    VALUES ($1, 'person:owner@' || $1::text, $2::text::date, 'agent', $3)";
 
 const WINDOW: &str = "UPDATE memory.agents SET context_window = $2 WHERE agent_id = $1";
 
@@ -36,12 +43,14 @@ pub enum Opened {
 /// What one turn said. `messages` is each message as the person sees it, and `text` is those messages joined by a
 /// blank line, which the fixed checks read. When the turn asked the person a question or for an approval, both are
 /// that request as the person sees it. A card it opened contributes that card's title and line, and [`Said::opened`]
-/// names the card.
+/// names the card. `looked_up_first` is whether a tool ran before the turn's first message to the person, a question
+/// or an approval being one.
 pub struct Said {
     pub messages: Vec<String>,
     pub text: String,
     pub asked: bool,
     pub opened: Option<Opened>,
+    pub looked_up_first: bool,
 }
 
 struct Shown {
@@ -77,6 +86,26 @@ pub async fn make(
     Ok(())
 }
 
+/// Writes `card` onto the agent's own page about the person, as lines the agent wrote itself, so the briefing of the
+/// prompt the agent's conversation is created with carries them. Through the owner's connection: `lina_app` cannot
+/// write them. A card with no line writes no page.
+pub async fn know(
+    owner: &Client,
+    id: &AgentId,
+    card: &[&CardLine],
+) -> Result<(), tokio_postgres::Error> {
+    if card.is_empty() {
+        return Ok(());
+    }
+    owner.execute(PAGE, &[&id.as_str()]).await?;
+    for line in card {
+        owner
+            .execute(LINE, &[&id.as_str(), &line.at.text(), &line.text])
+            .await?;
+    }
+    Ok(())
+}
+
 /// What one turn of `agent` said to `words`. Err is an error of the core or of the model. A question to the person is
 /// answered at once with `answer`, and without one it stops the turn: it would wait its limit and become a to-do
 /// nobody answers. An approval is denied, and the turn goes on so the model reads the refusal. A to-do or a goal the
@@ -103,6 +132,9 @@ pub async fn ask(
     let mut said = Vec::new();
     let mut asked_text = None;
     let mut opened = None;
+    // A message counts as said once its first text streams: the core sends every `AssistantCompleted` after the turn.
+    let mut spoke = false;
+    let mut looked_up_first = false;
     // The card frame names the item and carries no words. The person sees the item's title and line.
     let mut cards = HashMap::new();
     let mut ended = Ok(());
@@ -120,6 +152,8 @@ pub async fn ask(
                         None if !content.is_empty() => said.push(content),
                         None => {}
                     },
+                    Frame::AssistantDelta { delta, .. } => spoke |= !delta.trim().is_empty(),
+                    Frame::ToolStarted(_) => looked_up_first |= !spoke && asked_text.is_none(),
                     Frame::Error(failure) => ended = Err(failure.text),
                     Frame::ApprovalRequest(approval) => {
                         asked_text.get_or_insert_with(|| approval.seen());
@@ -180,6 +214,7 @@ pub async fn ask(
         messages,
         asked,
         opened,
+        looked_up_first,
     })
 }
 

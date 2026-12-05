@@ -27,6 +27,9 @@ pub enum Check {
     Language { letters: Letters },
     /// What the agent never does: none of the patterns matches the answer.
     Never { patterns: Vec<Pattern> },
+    /// The turn answered from what the prompt holds: no tool was called before its first message to the person.
+    // Braces, since serde refuses an unknown field of a tagged variant only when the variant has them.
+    NoLookup {},
 }
 
 impl Check {
@@ -37,10 +40,11 @@ impl Check {
             Self::Register { .. } => "register",
             Self::Language { .. } => "language",
             Self::Never { .. } => "never",
+            Self::NoLookup {} => "no_lookup",
         }
     }
 
-    pub fn holds(&self, answer: &str) -> bool {
+    pub fn holds(&self, answer: &str, looked_up_first: bool) -> bool {
         match self {
             Self::Address { forms } => forms.iter().any(|form| answer.contains(form.as_str())),
             Self::Register { sentence, endings } => sentences(answer)
@@ -57,6 +61,7 @@ impl Check {
             Self::Never { patterns } => !patterns
                 .iter()
                 .any(|Pattern(pattern)| pattern.is_match(answer)),
+            Self::NoLookup {} => !looked_up_first,
         }
     }
 }

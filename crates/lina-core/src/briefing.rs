@@ -16,12 +16,11 @@ const RELATIONSHIP_COMPILED_CAP: usize = 1_200;
 const SHORTEST_LINE: usize = 20;
 
 const RULES_HEADING: &str = "## The person's fixed rules";
-const PERSON_HEADING: &str = "## The person card";
-const RELATIONSHIP_HEADING: &str = "## Your card about the person";
+const PERSON_HEADING: &str = "## The person";
+const RELATIONSHIP_HEADING: &str = "## You and the person";
 
 /// The briefing's first line, before its parts when any is rendered. It counts against no part's cap.
-const OPENING: &str = "The person's fixed rules and the cards below are as they were when this prompt was last written. \
-What they say you may state without looking it up; newer lines are found with `search`.";
+const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
 /// The active rules of conduct the agent may read, the ones for all agents first, each with its date in the time zone
 /// of agent `$1`.
@@ -44,7 +43,8 @@ const OWN_PAGE: &str =
 
 /// The newest `$3` lines of the pages `$1` that a card may show: no external one unless confirmed, and none that the
 /// text `$2` the card already shows says.
-const LINES: &str = "SELECT '[line:' || line_id || '] ' || at || ' ' || grade || ' ' || text
+const LINES: &str = "SELECT '- ' || text || ' (' || at
+        || CASE WHEN grade = 'external' THEN ', from someone else, line:' ELSE ', line:' END || line_id || ')'
     FROM brain.lines
     WHERE page_slug = ANY ($1)
         AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed_by IS NOT NULL)
@@ -194,10 +194,7 @@ fn own_file(slug: &str, text: &str, date: &str) -> Top {
         return Top::default();
     }
     Top {
-        shown: format!(
-            "The person's own file, page:{slug}, as written on {date}. A dated line below that is newer than the file \
-             wins over it.\n\n{shown}"
-        ),
+        shown: format!("As of {date}, page:{slug}. A newer line below wins over it.\n\n{shown}"),
         said,
     }
 }
