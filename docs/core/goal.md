@@ -159,12 +159,13 @@ for a tool that does not. The session drops that task and adds it again with a t
 joined machine offers one, it stops the goal with that as `why`.
 
 A task `plan` adds may carry `needs`, what the machine that runs it must have: `os` (`linux` or `macos`), `memory`, the
-least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and `fast_link`
-([work.md](work.md)). Left out, any machine does. `plan` refuses a need or a value it does not know, naming the task.
+least in MiB, `gpu_memory`, the least memory in MiB of the one GPU the run holds, `permissions`
+(`screen_recording`, `accessibility`), `steady` and `fast_link`
+([work.md](work.md)). A task with `gpu_memory` is a batch GPU run ([runner.md](runner.md)). Left out, any machine does.
+`plan` refuses a need or a value it does not know, naming the task.
 It also refuses needs on a subagent task, which the core runs, and on a handed part.
 
-A skill may say the same keys as `needs:` in its frontmatter, and `gpu_memory`, the least memory in MiB of the one GPU
-the run holds, which makes its tasks batch GPU runs ([runner.md](runner.md)); `plan` does not offer that key. `plan`
+A skill may say the same keys as `needs:` in its frontmatter. `plan`
 joins a task's own needs with those of the row of its tool ([runner.md](runner.md)), of its skills and of the skills
 they call. It refuses the plan on a need or a value it does not know in a skill, and on two different `os` values, as
 `the needs of '<title>': ...`, which names the tool or the skill.

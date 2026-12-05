@@ -230,8 +230,8 @@ signed address from the core. A runner that was restarted and no longer has its 
 and continue in the task's folder.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. It starts a batch run's tool with
+`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with its
+tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. It starts a batch run's tool with
 `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, so the tool sees the run's GPU only, numbered as
 `nvidia-smi` numbers it.
 
