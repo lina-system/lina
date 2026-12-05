@@ -239,6 +239,27 @@ fn tongue(text: &str) -> Option<Tongue> {
     }
 }
 
+/// The language a tool notice's sentence is written in. The same reading as [`keeps`]. Empty text, and text this
+/// check cannot place, is English.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Language {
+    Korean,
+    English,
+    Spanish,
+    Russian,
+    Japanese,
+}
+
+pub(crate) fn language(text: &str) -> Language {
+    match tongue(text) {
+        Some(Tongue::Korean) => Language::Korean,
+        Some(Tongue::Spanish) => Language::Spanish,
+        Some(Tongue::Russian) => Language::Russian,
+        Some(Tongue::Japanese) => Language::Japanese,
+        Some(Tongue::English) | None => Language::English,
+    }
+}
+
 /// Drops quotations and `code`, which the check does not read.
 fn aside(text: &str) -> String {
     let mut out = String::new();
