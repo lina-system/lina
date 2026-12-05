@@ -84,6 +84,7 @@ fn refused(answered: Answered) -> Refusal {
         Answered::Judgement => {
             bad_request("judgement", "a judgement takes the person's own answer")
         }
+        Answered::NotEndable => bad_request("not_endable", "this to-do needs an answer"),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }
@@ -288,7 +289,10 @@ async fn answer(
             "the body holds exactly one of option, text and rest: as_recommended",
         )
     })?;
-    let answer = body.answer();
+    let answer = match body.answer() {
+        Answer::Text(words) if words.trim().is_empty() => Answer::Text(""),
+        other => other,
+    };
     let todo = TodoId(id);
     let keeper = app
         .services
