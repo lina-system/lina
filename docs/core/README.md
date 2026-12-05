@@ -14,7 +14,8 @@ It commits and rolls back as `Store::scoped` does; every table with the agent po
 Storage is three addresses, so no single machine's disk limits LINA.
 
 - **The DB.** `LINA_STORE_DSN` (`lina_app` role for `lina-core serve` and `lina-core storage check`;
-  `LINA_STORE_OWNER_DSN` for `lina-core migrate` and `lina-core storage backup`).
+  `LINA_STORE_OWNER_DSN` for `lina-core migrate`, `lina-core storage backup` and the [keep job](keep.md) of
+  `lina-core serve`).
 - **The forge.** `--forge <git url with {repo}>` holds the Desk repositories (each area, `inbox`, and `brain` when the
   forge has it) and every file of 8 MiB or less, or up to 64 MiB on a core with no large-file store
   ([verify.md](verify.md#files), [desk.md](desk.md)).
@@ -115,6 +116,10 @@ started without one of the two flags says so in one line on standard error:
 `lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`. `--hold <seconds>`
 (1,800 by default) sets the shortest hold for a silent work machine's run ([runner.md](runner.md)).
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
+`--spool <spool file>` names the collectors' spool that the keep job reads every 5 minutes ([keep.md](keep.md)). The
+job connects with `LINA_STORE_OWNER_DSN`, so a core with `--spool` needs it in its environment; the core starts
+without it, and each run of the job then fails. Without `--spool` the job stores nothing, and the core says so in one
+line on standard error: `lina-core: no --spool: the keep job stores nothing`.
 `--secrets <vault>` names the install's one vault and `LINA_SECRETS_TOKEN` the token that reaches it, read once when
 the core starts ([the secrets design](../design/secrets.md)). Secrets are on only with both, and the core does not call
 the backend at start. Without one the core starts and says which in one line on standard error:
@@ -155,11 +160,12 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [push.md](push.md): the push key, the devices to push to, and the sender
 - [questions.md](questions.md): approval and clarify questions to the person, and their answer paths
 - [compress.md](compress.md): when a turn compresses its conversation, and what a compression writes
-- [refine.md](refine.md): the refine loop off the turn path, the summary, extract and embed refiners and their tables
+- [refine.md](refine.md): the refine loop off the turn path, the nightly batch, the summary, extract, promote,
+  consolidate and embed refiners and their tables
 - [reports.md](reports.md): the view `work.reports` and the reads of reports
 - [runner.md](runner.md): the runner protocol of a work machine, the lease, the hold, the lost-run rule, and a work
   machine's local copy
-- [routines.md](routines.md): `lina-core routine set` and the routines' tick
+- [routines.md](routines.md): `lina-core routine set`, the routines' tick and the core's jobs
 - [secrets.md](secrets.md): the secrets interface, the `op` backend and `lina-core secrets check`
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
 - [storage.md](storage.md): `lina-core storage backup` and `lina-core storage check` after a restore

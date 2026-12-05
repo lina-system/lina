@@ -206,7 +206,7 @@ fn read(batch: &Batch, answer: &str) -> Option<Item> {
 }
 
 /// The JSON object of the answer, alone or in one code fence.
-fn object(answer: &str) -> Option<Map<String, Value>> {
+pub(super) fn object(answer: &str) -> Option<Map<String, Value>> {
     let answer = answer.trim();
     let json = answer
         .strip_prefix("```")
@@ -230,7 +230,7 @@ fn field(value: &Value, most: usize) -> Option<String> {
 }
 
 /// Whether `said` repeats a run of [`VERBATIM_RUN`] characters of `raw`, case, width and spacing aside.
-fn copies(said: &str, raw: &str) -> bool {
+pub(super) fn copies(said: &str, raw: &str) -> bool {
     let (said, raw) = (folded(said), folded(raw));
     let said: Vec<char> = said.chars().collect();
     said.windows(VERBATIM_RUN)
