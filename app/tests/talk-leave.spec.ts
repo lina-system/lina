@@ -5,9 +5,9 @@ import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source"
 // ends and comes back. The page's clock runs only when the spec says, so the owner is always away mid-reply.
 const APP = "/app/?source=synthetic";
 
-/** Opens the agent at `index` from the sidebar, which a phone opens from the chat's menu. */
+/** Opens the agent at `index` from the chat list, which a phone reaches by the chat's back control. */
 async function openAgent(page: Page, index: number, phone: boolean): Promise<void> {
-  if (phone) await page.getByRole("button", { name: "메뉴" }).click();
+  if (phone && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
   await page.getByTestId(`nav-talk-${index}`).getByRole("link").click();
   await expect(page.getByTestId("agent-talk")).toBeVisible();
 }
