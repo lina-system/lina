@@ -60,7 +60,22 @@ group its tool led is still alive. The runner holds a run until its end report i
 once, its GPU only when that group is gone. The core trusts `free_gpus` as it trusts `room` and leaves no GPU out
 because of its own rows. So a machine that comes back still driving a batch run, or still holding a result it has not
 handed in, keeps that GPU out of `free_gpus`, and the core hands it no second run. A poll without `free_gpus` gets no
-batch run. The runner proves no tool on a GPU yet.
+batch run.
+
+A row of the tool table (`crates/lina-core/src/runner_tools.rs`) may carry `needs`, with the same keys as a task's,
+and a proof of its own. `plan` joins the row of the tool a task names into the task's needs, and the poll's join again
+does the same, so a GPU program's least `gpu_memory` and `steady` are on every task that names it. A tool whose row has
+needs takes only the runs that name it: a run that names no tool is given the first tool of the poll whose row has no
+needs, and a machine with no such tool is not handed it. The `no_machine` rule does not read rows yet, so such a run
+still reads as queued while only a machine with GPU tools is joined. No shipped row has needs yet.
+
+A row's own proof is the brief of the program's smallest real job and the file it must leave. It passes when the
+program ends with code 0 within the proof's 5 minutes and that file is in the proof folder and not empty; otherwise it
+fails with `timeout` or `no_token`. The clock, the version check, the update and what the poll reports are the coding
+tools' own. A row with `gpu_memory` is proved on a free offered GPU with at least that memory, the smallest that fits,
+started with `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, and that GPU is left out of
+`free_gpus` while the proof runs. A proof that is due waits for such a GPU. On a machine whose offered GPUs are all
+smaller, the runner never proves the tool, and the poll names it in neither `tools` nor `failing`.
 
 - `POST /poll` renews the lease of every claim the runner sends and lists under `stop` each one that no longer holds
   its run. When the runner has a free slot and names a tool, it hands out at most one queued run under a new claim,

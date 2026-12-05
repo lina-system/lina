@@ -38,6 +38,12 @@ const AFTER: &str =
 
 const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
 
+/// Repositories an area has had, including one the last goal has left, plus any area a goal names now.
+pub const AREA_REPOS: &str = "SELECT area FROM work.area_repos
+    UNION
+    SELECT area FROM work.goals WHERE area IS NOT NULL AND area <> 'inbox' AND area <> 'brain'
+    ORDER BY 1";
+
 /// The rows of a name of a goal's runs whose repository is $1 ($4 for a goal with no area), oldest run first: nothing
 /// moves `not_before` from the time the run was queued.
 const LOOKUP: &str = "SELECT a.run_id, t.task_id, t.goal_id, a.commit, a.accepted_at IS NOT NULL
@@ -145,6 +151,16 @@ pub async fn artifact_claim_holds(
 pub async fn areas(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
     Ok(transaction
         .query(AREAS, &[])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// The area repositories removal, backup and the forge move still read, in name order.
+pub async fn area_repos(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    Ok(transaction
+        .query(AREA_REPOS, &[])
         .await?
         .iter()
         .map(|row| row.get(0))
