@@ -20,11 +20,12 @@ its sources goes: deleting a message deletes its source rows by the foreign key,
 A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
 `lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
-`brain.line_channel_sources`. Seven functions with the store owner's rights are the only writers, each holding its rule:
+`brain.line_channel_sources`. Eight functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
-| `brain.person_page(person, private)` | the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
+| `brain.page_for(kind, name, codes, private, make)` | the slug of the page of type `kind` that `name` and `codes` name, among the shared pages or the caller's private ones, or NULL; with `make`, a new page when none matches ([below](#finding-a-page)) |
+| `brain.person_page(person, private)` | `brain.page_for('person', person, ARRAY['person:' || person], private, true)`: the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
 | `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay |
 | `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
@@ -38,6 +39,41 @@ Migration `0173_nightly_batch.sql` adds `brain.confirm_line` and `brain.set_comp
 the later message is not a copy of an earlier source. The same fact twice from one room does not, and neither does a
 message copied into another room. A card and a search still show that one line. Deleting the message that
 confirmed a line clears its `confirmed_by`.
+
+## Finding a page
+
+`brain.page_for(kind, name, codes, private, make)` is the one place that picks a page from a name. The extract
+refiner and the person refiner call it, and no other code of the core does. It looks at pages of type `kind` that are
+shared, or the caller's own when `private`. A blank name, or a code that is not `scheme:value` with both parts, is
+refused.
+
+A code identifies a page: a listing code with its market (`krx:005930`) or a registry number (`lei:...`). A page's
+`codes` hold them, folded by `brain.name_key`, which is the Python `alias_key`: NFC, lower case, white space collapsed.
+The `person` of a rows-only person page is its identity and counts as the code `person:<person>`; it is not copied into
+`codes`. The first step that matches anything decides:
+
+1. code: a page that holds one of the given codes;
+2. title: a page whose folded title is the folded name;
+3. alias: a page with an alias of that folded name.
+
+The code comes first, though the title is the commoner way in. When a name's title is page B's and its code is page A's,
+finding B first would put A's code on B and make two pages for one code.
+
+A page that conflicts is never a match: for some scheme both it and the given codes have codes, and it holds none of the
+given values of that scheme. So two codes that differ never join two pages, even when the names agree.
+
+With one match, the page gains each given code it lacks, but never a `person:` code, since an identity is set only
+when a page is made. When the name is neither its title nor an alias, it becomes an alias with origin `name`, on a
+shared page only: `brain.aliases` has no owner and every agent reads it. With two or more matches the answer is NULL
+and no page is made, so a line keeps only its `who`. With none it is NULL, or with `make` a new rows-only page whose
+title is the name. Its slug is `person:<person>` for a page with a person code, else `<kind>:<name>`, with
+` (<first code>)` after the name when it has codes, and `@<agent>` when private. Two passes that make the same thing
+take a lock on the type and owner and so take turns: the second finds the first's page.
+
+A trigger on `brain.pages` keeps every other writer from making a second page. It refuses a rows-only insert, or a
+page with codes, when another page of the same type and owner shares one of its codes, and a rows-only insert when
+`brain.page_for` would match another page for its title and codes. The error names the existing page. A file page with
+no codes is the person's own: the index and the Python import never meet the trigger.
 
 ## The index
 
@@ -146,6 +182,9 @@ trigger fills it on each insert and update from `marked_person`, or `person` whe
 owner row, `roster:<n>` names row n or the row person n was joined into, and any other mark names none. A line carries the row through its page.
 Deleting a page leaves the roster as it was, and deleting a roster row sets `roster_person` to NULL
 ([channels.md](channels.md#the-roster-id-on-a-page)).
+
+Migration `0182_page_finder.sql` adds `brain.pages.codes` with a GIN index, the alias origin `name`, `brain.name_key`,
+`brain.page_for` and the trigger, and makes `brain.person_page` call `brain.page_for`.
 
 | Table | What it holds |
 | --- | --- |
