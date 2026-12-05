@@ -70,6 +70,23 @@ function show(overrides: Partial<PushShowMessage> = {}): PushShowMessage {
   return { v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", ...overrides };
 }
 
+// A browser offers the Home Screen install only for a worker that answers fetches; this one answers from the network.
+test("a page request is answered from the network", async () => {
+  const listeners = new Map<string, (event: object) => void>();
+  const requested: unknown[] = [];
+  const self = { registration: { scope: SCOPE }, clients: {}, skipWaiting() {}, addEventListener: (type: string, listener: (event: object) => void) => listeners.set(type, listener) };
+  const network = async (request: unknown) => {
+    requested.push(request);
+    return "from the network";
+  };
+  runInNewContext(readFileSync("public/sw.js", "utf8"), { self, URL, console, fetch: network });
+  const request = { method: "GET", url: `${SCOPE}index.html` };
+  let answer: Promise<unknown> | undefined;
+  listeners.get("fetch")?.({ request, respondWith: (response: Promise<unknown>) => (answer = response) });
+  expect(await answer).toBe("from the network");
+  expect(requested).toEqual([request]);
+});
+
 describe("the service worker's push messages", () => {
   test("show draws the item's title, its kind line and a readable body, tagged with the item's key", async () => {
     const sw = worker();

@@ -30,9 +30,6 @@ test("the manifest and icons can install on a phone Home Screen", () => {
     "512x512 maskable",
   ]);
 
-  const worker = readFileSync("public/sw.js", "utf8");
-  expect(worker).toContain('addEventListener("fetch"');
-
   expect(pngSize(readFileSync("public/icons/icon-192.png"))).toEqual({ width: 192, height: 192 });
   expect(pngSize(readFileSync("public/icons/icon-512.png"))).toEqual({ width: 512, height: 512 });
   expect(pngSize(readFileSync("public/icons/icon-maskable-512.png"))).toEqual({ width: 512, height: 512 });
