@@ -2,12 +2,15 @@
 //! unused one of the request's key, or what a function answers to it, and records every request
 //! for the test to read. Each connection carries one request, so a client that restarts or goes
 //! away mid-request does not disturb the next one. A request for embeddings takes no scripted reply
-//! and is not recorded: [`Magpie::embeddings`] says what answers it.
+//! and is not recorded: [`Magpie::embeddings`] says what answers it. The first `GET /models` is the
+//! core's startup read of the list, so it also takes no scripted reply and is not recorded. After
+//! [`Magpie::models`], every `GET /models` answers with that list the same way. Any later `GET /models`
+//! takes the next scripted reply, which is how the app's model reads are played.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,6 +71,8 @@ pub enum Embed {
     TooLong,
     /// The endpoint failed.
     Fail,
+    /// The gateway refuses the model as unknown.
+    Unknown,
 }
 
 /// What one text embeds as.
@@ -75,6 +80,8 @@ type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
 
 pub struct Magpie {
     address: SocketAddr,
+    /// Ids `GET /models` answers with, once set. None leaves the first read unanswered and the rest scripted.
+    catalog: Arc<Mutex<Option<Vec<String>>>>,
     embedder: Arc<Mutex<Option<Embedder>>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
@@ -96,6 +103,10 @@ impl Magpie {
         let count = Arc::clone(&written);
         let embedder = Arc::new(Mutex::new(None));
         let embeds = Arc::clone(&embedder);
+        let catalog = Arc::new(Mutex::new(None));
+        let listed = Arc::clone(&catalog);
+        let probed = Arc::new(AtomicBool::new(false));
+        let startup = Arc::clone(&probed);
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for socket in listener.incoming() {
@@ -106,6 +117,10 @@ impl Magpie {
                 if request.path.ends_with("/embeddings") {
                     // A client that went away must not stop the next one.
                     let _ = write_reply(socket, embedded(&embeds, &request));
+                    continue;
+                }
+                if let Some(reply) = models_reply(&request.path, &listed, &startup) {
+                    let _ = write_reply(socket, reply);
                     continue;
                 }
                 recorded.lock().unwrap().push(request.clone());
@@ -119,6 +134,7 @@ impl Magpie {
         });
         Self {
             address,
+            catalog,
             embedder,
             requests,
             written,
@@ -137,17 +153,25 @@ impl Magpie {
         let (recorded, count) = (Arc::clone(&requests), Arc::clone(&written));
         let embedder = Arc::new(Mutex::new(None));
         let embeds = Arc::clone(&embedder);
+        let catalog = Arc::new(Mutex::new(None));
+        let probed = Arc::new(AtomicBool::new(false));
+        let (listed, startup) = (Arc::clone(&catalog), Arc::clone(&probed));
         std::thread::spawn(move || {
             for socket in listener.incoming() {
                 let (recorded, count) = (Arc::clone(&recorded), Arc::clone(&count));
                 let (replies, held) = (Arc::clone(&replies), Arc::clone(&held));
                 let embeds = Arc::clone(&embeds);
+                let (listed, startup) = (Arc::clone(&listed), Arc::clone(&startup));
                 std::thread::spawn(move || {
                     let Ok((socket, request)) = socket.and_then(read_request) else {
                         return;
                     };
                     if request.path.ends_with("/embeddings") {
                         let _ = write_reply(socket, embedded(&embeds, &request));
+                        return;
+                    }
+                    if let Some(reply) = models_reply(&request.path, &listed, &startup) {
+                        let _ = write_reply(socket, reply);
                         return;
                     }
                     let reply = {
@@ -166,10 +190,17 @@ impl Magpie {
         });
         Self {
             address,
+            catalog,
             embedder,
             requests,
             written,
         }
+    }
+
+    /// `GET /models` answers with these ids and takes no scripted reply. The core reads the list once before it listens.
+    pub fn models<S: AsRef<str>>(&self, ids: impl IntoIterator<Item = S>) {
+        *self.catalog.lock().unwrap() =
+            Some(ids.into_iter().map(|id| id.as_ref().to_owned()).collect());
     }
 
     /// Answers each later request for embeddings with the vector `embedder` gives each of its texts, and with HTTP 500
@@ -201,6 +232,33 @@ impl Magpie {
     }
 }
 
+/// The startup `GET /models`, or every one of them once [`Magpie::models`] is set. None leaves the request to the script.
+fn models_reply(
+    path: &str,
+    catalog: &Mutex<Option<Vec<String>>>,
+    probed: &AtomicBool,
+) -> Option<Reply> {
+    let path = path.split('?').next().unwrap_or(path);
+    if !path.ends_with("/models") {
+        return None;
+    }
+    if let Some(ids) = catalog.lock().unwrap().clone() {
+        let data: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+        return Some(Reply::Status(
+            200,
+            json!({"object": "list", "data": data}).to_string(),
+        ));
+    }
+    // The core reads the list before it listens. That read must not take the first chat step.
+    if probed.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    Some(Reply::Status(
+        404,
+        json!({"error": {"message": "models unread"}}).to_string(),
+    ))
+}
+
 /// The reply to a request for embeddings.
 fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
     let failed = |status, message: &str| {
@@ -226,6 +284,7 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
                 );
             }
             Embed::Fail => return failed(500, "the embedder failed"),
+            Embed::Unknown => return failed(404, "magpie knows no model"),
         }
     }
     Reply::Status(200, json!({"data": data}).to_string())
