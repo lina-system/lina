@@ -469,4 +469,70 @@ mod tests {
             format!("id {SECRET} and {SECRET}")
         );
     }
+
+    #[test]
+    fn a_secret_named_field_is_masked_and_ordinary_text_stays() {
+        let mask = |text: &str| text.replace("hunter2", SECRET).replace("abc123xyz", SECRET);
+        let masked = [
+            r#"{"user":"casey","password":"hunter2"}"#,
+            r#"{"accessToken":"abc123xyz"}"#,
+            "{'api_key': 'abc123xyz'}",
+            r#"login password="hunter2" now"#,
+            "set token='abc123xyz' please",
+            "a=1&password=hunter2&b=2",
+            "password=hunter2&a=1",
+            "user casey password: hunter2",
+            "password: hunter2",
+        ];
+        let kept = [
+            "I reset the password yesterday",
+            "Remember the password: never write it down",
+            r#""token_count": 12"#,
+            "token_count: 12",
+            "password_policy: strict",
+            "The meeting is at: 09:15",
+            "password: 09:15",
+            "Call 415-555-0199 or +82 10 1234 5678 tomorrow",
+            "a=1&phone=415-555-0199",
+            "I set password=hunter2 in prose",
+            "a=1&token=/usr/bin",
+            "a=1&token=$HOME",
+            "a=1&password=$HOME",
+            "tokenizer: cl100k",
+        ];
+        for secret_file in [false, true] {
+            for text in masked {
+                assert_eq!(
+                    file_content(text, secret_file),
+                    mask(text),
+                    "secret_file={secret_file} {text}"
+                );
+            }
+            for text in kept {
+                assert_eq!(
+                    file_content(text, secret_file),
+                    text,
+                    "secret_file={secret_file} {text}"
+                );
+            }
+        }
+        let assignments = [
+            ("export API_KEY=abc123xyz\n", false, false),
+            ("export API_KEY=abc123xyz\n", true, true),
+            ("KEYBOARD=clicky\n", true, false),
+            ("SSH_AUTH_SOCK=/run/agent.sock\n", true, false),
+        ];
+        for (text, secret_file, hide) in assignments {
+            let expected = if hide { mask(text) } else { text.to_owned() };
+            assert_eq!(
+                file_content(text, secret_file),
+                expected,
+                "secret_file={secret_file} {text}"
+            );
+        }
+        assert_eq!(
+            file_content("a=1&password=/tmp/hunter2", false),
+            format!("a=1&password={SECRET}")
+        );
+    }
 }
