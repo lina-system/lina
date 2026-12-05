@@ -417,11 +417,12 @@ fn secret_fields(text: &str) -> String {
     mask_fields(&text, &COLON_FIELD, true)
 }
 
-/// `name=value` pairs separated by an unescaped `&`. The whole name is classified, so `monkey`
-/// is not `key` and `accessToken` is. A pair may also start after a newline or the `12|` gutter
-/// `read_file` writes. One assignment is left whole, so a shell value keeps an `&` inside it.
+/// `name=value` pairs joined by an unescaped `&`. The whole name is classified, so `monkey` is
+/// not `key` and `accessToken` is. A pair may also start after a newline or the `12|` gutter
+/// `read_file` writes. An empty value still makes a pair. A run is only the pairs joined to each
+/// other, so one shell assignment stays whole.
 fn form_fields(text: &str) -> String {
-    if !text.contains('&') || form_pair_count(text) < 2 {
+    if !text.contains('&') {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
@@ -429,19 +430,9 @@ fn form_fields(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if form_bound(text, i)
-            && let Some(end) = form_pair(text, i)
+            && let Some(end) = form_run(text, i)
         {
-            let pair = &text[i..end];
-            let eq = pair.find('=').unwrap();
-            let name = &pair[..eq];
-            let value = &pair[eq + 1..];
-            out.push_str(name);
-            out.push('=');
-            if conceal(name, value, false) {
-                out.push_str(SECRET);
-            } else {
-                out.push_str(value);
-            }
+            out.push_str(&mask_run(&text[i..end]));
             i = end;
             continue;
         }
@@ -452,25 +443,51 @@ fn form_fields(text: &str) -> String {
     out
 }
 
-/// How many form pairs `text` holds, stopping at two.
-fn form_pair_count(text: &str) -> usize {
+/// The end of two or more pairs joined by `&`, starting at `at`. `None` when `at` is not a form.
+fn form_run(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut count = 0;
+    let mut pairs = 0;
+    let mut i = at;
+    loop {
+        let end = form_pair(text, i)?;
+        pairs += 1;
+        if end >= bytes.len() || bytes[end] != b'&' {
+            return (pairs >= 2).then_some(end);
+        }
+        let next = end + 1;
+        if form_pair(text, next).is_none() {
+            return (pairs >= 2).then_some(end);
+        }
+        i = next;
+    }
+}
+
+fn mask_run(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if form_bound(text, i)
-            && let Some(end) = form_pair(text, i)
-        {
-            count += 1;
-            if count == 2 {
-                return count;
-            }
-            i = end;
-            continue;
+        let Some(end) = form_pair(text, i) else {
+            break;
+        };
+        let pair = &text[i..end];
+        let eq = pair.find('=').unwrap();
+        let name = &pair[..eq];
+        let value = &pair[eq + 1..];
+        out.push_str(name);
+        out.push('=');
+        if conceal(name, value, false) {
+            out.push_str(SECRET);
+        } else {
+            out.push_str(value);
         }
-        i += text[i..].chars().next().map_or(1, char::len_utf8);
+        i = end;
+        if i < bytes.len() && bytes[i] == b'&' {
+            out.push('&');
+            i += 1;
+        }
     }
-    count
+    out
 }
 
 /// A pair starts at the beginning, after an unescaped `&` or a newline, or after a `12|` gutter.
@@ -510,11 +527,7 @@ fn form_pair(text: &str, at: usize) -> Option<usize> {
         return None;
     }
     let value_at = i + 1;
-    let end = value_stop(bytes, value_at);
-    if end == value_at {
-        return None;
-    }
-    Some(end)
+    Some(value_stop(bytes, value_at))
 }
 
 fn name_byte(byte: u8) -> bool {
@@ -522,10 +535,11 @@ fn name_byte(byte: u8) -> bool {
 }
 
 /// The first unescaped `&`, whitespace or quote at or after `at`, else the end of `bytes`.
+/// `\&`, `\"` and `\'` stay inside the value.
 fn value_stop(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' if i + 1 < bytes.len() && bytes[i + 1] == b'&' => i += 2,
+            b'\\' if i + 1 < bytes.len() && matches!(bytes[i + 1], b'&' | b'"' | b'\'') => i += 2,
             b'&' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' => return i,
             _ => i += 1,
         }
@@ -830,6 +844,8 @@ mod tests {
             "set token='abc123xyz' please",
             "a=1&password=hunter2&b=2",
             "password=hunter2&a=1",
+            "a=&password=hunter2",
+            "password=hunter2&a=",
             "a=1&accessToken=abc123xyz",
             "1|password=hunter2&a=1",
             "note\npassword=hunter2&a=1",
@@ -916,6 +932,10 @@ mod tests {
         assert_eq!(
             file_content("PASSWORD=alpha\\&beta\n", false),
             "PASSWORD=alpha\\&beta\n"
+        );
+        assert_eq!(
+            file_content("PASSWORD=alpha\\\"beta\nX=1&Y=2\n", true),
+            format!("PASSWORD={SECRET}\nX=1&Y=2\n")
         );
     }
 }
