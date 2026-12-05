@@ -758,6 +758,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "board",
+            operation: "GET /usage/agents",
+            succeeds: Call::to("/usage/agents"),
+            fails: None,
+        },
+        Row {
+            file: "board",
             operation: "GET /devices",
             succeeds: Call::to("/devices"),
             // It takes no input, so with the token it cannot fail.

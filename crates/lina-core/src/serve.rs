@@ -2,6 +2,7 @@
 //! errors in the contract's `Error` shape. Each part is a file of `serve/` with its own routes, handlers and refusals;
 //! this file only composes them.
 
+mod agent_usage;
 mod artifacts;
 mod brain;
 mod cors;
@@ -218,6 +219,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     });
     // The parts, in name order. One layer over the whole prefix, so a route added later cannot miss the token check.
     let api = Router::new()
+        .merge(agent_usage::routes())
         .merge(artifacts::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
