@@ -270,14 +270,6 @@ async function freshnessReads(page, line) {
   await page.getByTestId("freshness-line").filter({ hasText: new RegExp("^" + line + "$") }).waitFor({ state: "attached", timeout: 10_000 });
 }
 
-// On a phone the 작업 tab's first screen is the home; the sidebar's rows open from 메뉴 in its header as a sheet
-// (lina-app#124). Anywhere else (a wide window, another screen) there is no 메뉴 and this does nothing.
-async function openMenu(page) {
-  if (!(await page.getByTestId("menu").count()) || (await page.getByRole("dialog", { name: "메뉴" }).count())) return;
-  await page.getByTestId("menu").click();
-  await page.getByRole("dialog", { name: "메뉴" }).waitFor();
-}
-
 async function freshnessLine(page) {
   return (await page.getByTestId("freshness-line").innerText()).trim();
 }
@@ -929,6 +921,211 @@ const drivers = {
     });
   },
 
+  // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or as a sheet over it, and the
+  // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
+  async sidebar(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    const QUERY = "&chats=demo&cards=demo&reports=demo";
+    const side = () => page.getByTestId("side-panel");
+    const panel = () => page.getByTestId("talk-panel");
+    const card = () => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리" });
+    const hash = () => new URL(page.url()).hash;
+    const openChat = async () => {
+      await openApp(page, "#/talk/ag-1", QUERY);
+      await page.getByTestId("agent-talk").waitFor();
+    };
+    // The top of the conversation's scroller: the message that reaches below its top edge and where it starts under it.
+    const edge = () =>
+      page.evaluate((phone) => {
+        const scroller = document.querySelector(phone ? ".phone-main" : ".agent-talk-turns");
+        const top = scroller.getBoundingClientRect().top;
+        const items = [...document.querySelectorAll("ol.talk > li")];
+        const index = items.findIndex((item) => item.getBoundingClientRect().bottom > top + 1);
+        return { index, offset: Math.round(items[index].getBoundingClientRect().top - top), scroll: Math.round(scroller.scrollTop) };
+      }, !wide);
+    const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
+    await step("the panel button opens the agent's page with one close and no back; a card's item has back and close; back returns; closing clears the stack", async () => {
+      await openChat();
+      await panel().click();
+      await side().getByTestId("side-agent").waitFor();
+      check((await side().getByTestId("side-back").count()) === 0 && (await side().getByTestId("side-close").count()) === 1, "the agent's page has a back control or not one close");
+      check(hash() === "#/talk/ag-1/me", "the address is " + hash());
+      await side().getByTestId("side-close").click();
+      await side().waitFor({ state: "detached" });
+      await card().click();
+      await waitFor(() => location.hash === "#/talk/ag-1/items/G7");
+      check((await text(side().getByTestId("side-title"))) === "목표", "the head reads " + (await text(side().getByTestId("side-title"))));
+      check((await side().getByTestId("side-back").count()) === 1 && (await side().getByTestId("side-close").count()) === 1, "the item has no back and close");
+      await side().getByTestId("side-back").click();
+      await side().getByTestId("side-agent").waitFor();
+      await card().click();
+      await side().getByTestId("side-back").waitFor();
+      await side().getByTestId("side-close").click();
+      await side().waitFor({ state: "detached" });
+      await panel().click();
+      await side().getByTestId("side-agent").waitFor();
+      check((await side().getByTestId("side-back").count()) === 0, "the panel button reopened on the item");
+      return "me -> items/G7 -> back -> close -> panel: the agent's page";
+    });
+    await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
+      await openChat();
+      await page.getByTestId("doing-line").click();
+      await side().getByTestId("side-activity").waitFor();
+      check((await text(side().getByTestId("side-title"))) === "활동", "the head reads " + (await text(side().getByTestId("side-title"))));
+      const goals = await side().getByTestId("side-goal").count();
+      check(goals >= 2, "the activity lists " + goals + " goals");
+      await side().getByTestId("side-goal").first().getByRole("button").click();
+      check((await text(side().getByTestId("side-title"))) === "목표" && (await side().getByTestId("side-back").count()) === 1, "the goal is not on top with a back control");
+      await side().getByTestId("side-back").click();
+      await side().getByTestId("side-activity").waitFor();
+      return goals + " goals; " + hash();
+    });
+    await step("the browser's back returns to the plain conversation in one step, from the agent's page, an item and a goal in the activity", async () => {
+      const opens = [
+        ["the agent's page", () => panel().click()],
+        ["a card's item", () => card().click()],
+        [
+          "a goal in the activity",
+          async () => {
+            await page.getByTestId("doing-line").click();
+            await side().getByTestId("side-goal").first().getByRole("button").click();
+            await side().getByTestId("side-back").waitFor();
+          },
+        ],
+      ];
+      const read = [];
+      for (const [name, open] of opens) {
+        await openChat();
+        await open();
+        await side().waitFor();
+        await page.goBack();
+        await side().waitFor({ state: "detached", timeout: 5_000 });
+        check(hash() === "#/talk/ag-1", "from " + name + " back went to " + hash());
+        read.push(name);
+      }
+      return read.join(", ");
+    });
+    await step(wide ? "another agent has its own state, and the first agent's open sidebar is still there on return" : "another agent opens plain, from the list", async () => {
+      await openChat();
+      await card().click();
+      await side().getByTestId("side-back").waitFor();
+      if (!wide) await page.getByTestId("chat-back").click();
+      await page.getByTestId("nav-talk-2").getByRole("link").click();
+      await page.getByTestId("agent-talk").waitFor();
+      check((await side().count()) === 0, "another agent's chat opened with a sidebar");
+      if (!wide) return "the third agent opens plain";
+      await page.getByTestId("nav-talk-0").getByRole("link").click();
+      await waitFor(() => location.hash === "#/talk/ag-1/items/G7");
+      check((await side().getByTestId("side-back").count()) === 1, "the first agent's item is not open on return");
+      return hash();
+    });
+    await step("the chat never moves: the top message and its offset hold while the sidebar opens, switches and closes", async () => {
+      await openChat();
+      await page.getByTestId("agent-talk").getByTestId("report-card").first().waitFor();
+      const scroller = page.locator(wide ? ".agent-talk-turns" : ".phone-main");
+      await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight - element.clientHeight - 700));
+      await page.waitForTimeout(300);
+      const start = await edge();
+      check(start.scroll > 0, "the chat is not scrolled up");
+      const moves = [
+        ["opened", () => panel().click()],
+        ["switched to the activity", async () => {
+          await side().getByTestId("side-close").click();
+          await side().waitFor({ state: "detached" });
+          await page.getByTestId("doing-line").click();
+          await side().getByTestId("side-activity").waitFor();
+        }],
+        ["switched to a goal", () => side().getByTestId("side-goal").first().getByRole("button").click()],
+        ["went back", () => side().getByTestId("side-back").click()],
+      ];
+      const seen = [];
+      for (const [name, move] of moves) {
+        await move();
+        await page.waitForTimeout(400);
+        const now = await edge();
+        check(now.index === start.index && now.offset === start.offset, name + ": the top message is " + now.index + " at " + now.offset + ", it was " + start.index + " at " + start.offset);
+        seen.push(name);
+      }
+      await side().getByTestId("side-close").click();
+      await side().waitFor({ state: "detached" });
+      await page.waitForTimeout(400);
+      const closed = await edge();
+      check(closed.index === start.index && closed.offset === start.offset && closed.scroll === start.scroll, "after the close the chat reads " + JSON.stringify(closed) + ", it was " + JSON.stringify(start));
+      // At its end the last message stays above the status line, closed and with the sidebar open.
+      await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      const clear = () =>
+        page.evaluate(() => {
+          const last = [...document.querySelectorAll("ol.talk > li")].at(-1).getBoundingClientRect();
+          return Math.round(document.querySelector("[data-testid=doing-line]").getBoundingClientRect().top - last.bottom);
+        });
+      check((await clear()) >= 0, "closed, the last message is under the status line");
+      await panel().click();
+      await side().waitFor();
+      await page.waitForTimeout(400);
+      check((await clear()) >= 0, "open, the last message is under the status line");
+      return seen.join(", ") + "; start " + JSON.stringify(start);
+    });
+    await step(wide ? "beside the chat at 1280, a sheet at 900 wide" : "a sheet at half height, dragged to full, back to half, then closed", async () => {
+      await openChat();
+      await panel().click();
+      await side().waitFor();
+      if (wide) {
+        check((await side().getAttribute("data-form")) === "aside", "the form is " + (await side().getAttribute("data-form")));
+        const size = page.viewportSize();
+        await page.setViewportSize({ width: 900, height: size.height });
+        await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "sheet");
+        await page.setViewportSize(size);
+        await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "aside");
+        return "aside, sheet at 900, aside again";
+      }
+      check((await side().getAttribute("data-form")) === "sheet" && (await side().getAttribute("data-height")) === "half", "the sheet is not at half height");
+      await side().evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+      const height = page.viewportSize().height;
+      const box = await side().boundingBox();
+      check(box.height / height > 0.4 && box.height / height < 0.7, "the sheet is " + Math.round((100 * box.height) / height) + " % tall");
+      const head = await page.getByTestId("agent-talk-name").boundingBox();
+      check(head.y + head.height < box.y, "the chat's head is under the sheet");
+      const drag = async (by) => {
+        const grab = await page.getByTestId("side-grab").boundingBox();
+        const x = grab.x + grab.width / 2;
+        const y = grab.y + grab.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x, y + by, { steps: 8 });
+        await page.mouse.up();
+      };
+      await drag(-300);
+      await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
+      await drag(200);
+      await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "half");
+      await drag(300);
+      await side().waitFor({ state: "detached", timeout: 5_000 });
+      return "half, full, half, closed";
+    });
+    await step("the list: the agents by newest message, a dot on a chat not shown, gone after opening it and after a reload", async () => {
+      const dotted = () => page.locator("[data-testid^=nav-talk-]").evaluateAll((rows) => rows.filter((row) => row.querySelector("[data-testid=talk-unseen]")).map((row) => row.dataset.testid));
+      // A device that has shown no chat yet: the earlier steps opened chats and this page keeps what it showed.
+      await page.evaluate(() => localStorage.removeItem("lina-app:seen"));
+      await openApp(page, wide ? "" : "#/talk", "&chats=demo");
+      await page.getByTestId("nav-talk-0").waitFor();
+      const order = await page.locator("[data-testid^=nav-talk-]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-talk-0", "nav-talk-2", "nav-talk-1"]), "the rows read " + JSON.stringify(order));
+      const first = await dotted();
+      check(JSON.stringify(first) === JSON.stringify(wide ? ["nav-talk-2"] : ["nav-talk-0", "nav-talk-2"]), "the dots read " + JSON.stringify(first));
+      await page.getByTestId("nav-talk-2").getByRole("link").click();
+      await page.getByTestId("agent-talk").waitFor();
+      if (!wide) await page.getByTestId("chat-back").click();
+      await waitFor(() => !document.querySelector("[data-testid=nav-talk-2] [data-testid=talk-unseen]"));
+      await page.reload();
+      await page.getByTestId("freshness-line").filter({ hasText: /^$/ }).waitFor({ state: "attached" });
+      if (!wide && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
+      await page.getByTestId("nav-talk-0").waitFor();
+      const after = await dotted();
+      check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
+      return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
+    });
+  },
+
   async talk(page, step) {
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
@@ -990,9 +1187,8 @@ const drivers = {
       await page.getByTestId("screen-settings").waitFor();
     };
 
-    await step("open 설정 from the sidebar's foot, or from the menu on a phone", async () => {
+    await step("open 설정 from the chat list's foot", async () => {
       await openApp(page, "#/");
-      await openMenu(page);
       await page.getByTestId("nav-settings").getByRole("link").click();
       await settled(page);
       await page.getByTestId("screen-settings").waitFor();

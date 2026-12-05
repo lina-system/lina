@@ -11,7 +11,7 @@ A goal's detail has no talk box. Its head names the keeper and gives one way to 
 ## Intended behavior
 
 - A goal's detail (`#/goals/<id>`, or `#/items/<id>` of a goal) shows `<agent> 챙김` and `<agent>와 대화 ›` (`item-chat`). It has no `대화` box, no `메시지` field and no row per message of the goal's session (lina-app#430).
-- The way opens the agent's chat at the goal's card. It is not drawn when the detail stands beside that agent's chat at wide width.
+- The way opens the agent's chat at the goal's card. It is not drawn when the detail is in that agent's sidebar, where the chat stays beside it or under it (lina-app#514).
 - The 할 일 panel head of a goal has no `대화` button (`panel-chat`); it keeps the agent's name and `panel-wide`.
 - A goal's decision box and answer choices stay; the owner answers them from 수신함 (inbox.md). The recommended choice is first and filled, with no word on it.
 - Sending, steering, stopping, refusals and the typing dots are the agent's chat (talk-tab.md).
