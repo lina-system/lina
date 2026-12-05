@@ -11,7 +11,11 @@ use crate::turn;
 /// Indexes the brain repository at once and then every TICK, so a pass that failed is tried again. A failure is
 /// reported when it is not the one before it: a forge with no brain repository fails every pass the same way.
 pub(super) async fn indexing(app: Arc<App>) {
-    let forge = app.forge.as_ref().expect("the core indexes only a forge");
+    let forge = app
+        .services
+        .forge
+        .as_deref()
+        .expect("the core indexes only a forge");
     let mut interval = tokio::time::interval(TICK);
     let mut failed = None;
     loop {
