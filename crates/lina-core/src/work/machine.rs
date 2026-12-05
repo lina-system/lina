@@ -52,9 +52,10 @@ const FACTS: &str =
     "UPDATE work.machines SET facts = $2 WHERE machine_id = $1 AND facts IS DISTINCT FROM $2";
 
 /// A tool keeps its `since` while it stays failing. It returns a row only when `failing` changed: the machine's name,
-/// its keeper, and the tools that were not failing before, by name, with no `tail`.
+/// its keeper, and the tools that were in `tools` and were not failing before, by name, with `since` and no `tail`.
+/// A poll calls this before [`machine_seen`], which replaces `tools`, so `tools` here is the set that was working.
 const FAILING: &str = "WITH next AS (
-        SELECT m.machine_id, m.failing AS was, (
+        SELECT m.machine_id, m.failing AS was, m.tools AS working, (
             SELECT coalesce(jsonb_object_agg(f->>'tool', jsonb_build_object(
                 'kind', f->'kind', 'exit_code', f->'exit_code', 'tail', f->'tail',
                 'since', coalesce(m.failing->(f->>'tool')->'since',
@@ -65,8 +66,10 @@ const FAILING: &str = "WITH next AS (
     WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing
     RETURNING m.name, m.keeper, (
         SELECT coalesce(jsonb_agg(jsonb_build_object(
-            'tool', t.key, 'kind', t.value->'kind', 'exit_code', t.value->'exit_code') ORDER BY t.key), '[]')
-        FROM jsonb_each(next.failing) AS t WHERE NOT next.was ? t.key)";
+            'tool', t.key, 'kind', t.value->'kind', 'exit_code', t.value->'exit_code',
+            'since', t.value->'since') ORDER BY t.key), '[]')
+        FROM jsonb_each(next.failing) AS t
+        WHERE NOT next.was ? t.key AND next.working ? t.key)";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -303,8 +306,9 @@ pub struct FailingTool {
 }
 
 /// Records the tools that fail on the machine as of this poll; one it does not name fails no more. A change appends one
-/// `machine` event. No to-do: a failing tool is not the person's to mend. Tools that begin to fail write one notice of
-/// the keeper, whose sentence is owed; a tool that stays failing writes none.
+/// `machine` event. No to-do: a failing tool is not the person's to mend. Tools that were working and stop write one
+/// notice of the keeper, whose sentence is owed. A tool that was never in `tools`, or that stays failing, writes none.
+/// Call this before [`machine_seen`] in a poll, so `tools` is still the set that was working.
 pub async fn machine_tools(
     transaction: &Transaction<'_>,
     machine: MachineId,

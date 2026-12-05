@@ -589,13 +589,14 @@ const NOTICE_SENTENCE: &str = "Write one sentence for the person about what the 
 /// messages.
 const OWED: &str = "SELECT DISTINCT agent FROM work.notices WHERE sentence IS NULL ORDER BY agent";
 
-/// One request in an agent's voice, with no tools, for one sentence for the person.
+/// One request, with no tools, for one sentence for the person. `prompt` is the agent's voice. None is the core's own
+/// instruction and nothing of the agent's prompt, which is how a tool notice is asked.
 struct Sentence<'a> {
     agent: &'a AgentId,
     /// What the sentence is for and its id: the log names both, and the id is the request's conversation.
     what: &'static str,
     id: uuid::Uuid,
-    prompt: Prompt,
+    prompt: Option<Prompt>,
     instruction: &'static str,
     /// The one message, data only.
     content: String,
@@ -623,20 +624,25 @@ impl Sentence<'_> {
         };
         let model: String = row.get("model");
         let effort: String = row.get("reasoning_effort");
-        let display_name: String = row.get("display_name");
-        let specialty: String = row.get("specialty");
-        let persona: String = row.get("persona");
-        let system = format!(
-            "{}\n\n{}",
-            (self.prompt)(
-                self.agent.as_str(),
-                &display_name,
-                &specialty,
-                &persona,
-                &Briefing::default()
-            ),
-            self.instruction
-        );
+        let system = match self.prompt {
+            Some(prompt) => {
+                let display_name: String = row.get("display_name");
+                let specialty: String = row.get("specialty");
+                let persona: String = row.get("persona");
+                format!(
+                    "{}\n\n{}",
+                    prompt(
+                        self.agent.as_str(),
+                        &display_name,
+                        &specialty,
+                        &persona,
+                        &Briefing::default()
+                    ),
+                    self.instruction
+                )
+            }
+            None => self.instruction.to_owned(),
+        };
         let messages = [model::Message::User {
             content: self.content,
             parts: Vec::new(),
@@ -681,7 +687,7 @@ pub(crate) async fn phrase(services: &turn::Services, say: Say) {
         agent: &say.agent,
         what: "to-do",
         id: say.todo.0,
-        prompt: crate::prompt::goal_system,
+        prompt: Some(crate::prompt::goal_system),
         instruction: TODO_SENTENCE,
         content: format!(
             "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
@@ -738,24 +744,38 @@ pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
     owed
 }
 
-/// One request, in the notice's agent's conversation voice, for the sentence of a core event's notice [`owed`]
-/// claimed. Its message is the reference, labelled, then the kind and the data; the core adds no sentence of its own.
-/// Anything but a kept sentence leaves the notice's sentence empty.
+/// One request for the sentence of a core event's notice [`owed`] claimed. A tool notice is asked with the core's own
+/// prompt and only what the person can use. Any other notice is asked in the agent's voice, its message the
+/// reference, the kind and the data. Anything but a kept sentence leaves the stored sentence empty. The read of a
+/// tool notice then builds one.
 pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
     let (label, reference) = match &owed.reference {
-        work::Reference::Title(title) => ("goal", title),
-        work::Reference::Words(words) => ("the person's last words", words),
+        work::Reference::Title(title) => ("goal", title.as_str()),
+        work::Reference::Words(words) => ("the person's last words", words.as_str()),
     };
+    let tool = owed.kind == "tool_failing";
+    let content;
+    let instruction;
+    let prompt;
+    if tool {
+        content = crate::tool_notice::request(&owed.data, reference);
+        instruction = crate::tool_notice::ASKING;
+        prompt = None;
+    } else {
+        content = format!(
+            "{label}: {reference}\nkind: {}\ndata: {}",
+            owed.kind, owed.data
+        );
+        instruction = NOTICE_SENTENCE;
+        prompt = Some(crate::prompt::system as Prompt);
+    }
     let asked = Sentence {
         agent: &owed.agent,
         what: "notice",
         id: owed.notice.0,
-        prompt: crate::prompt::system,
-        instruction: NOTICE_SENTENCE,
-        content: format!(
-            "{label}: {reference}\nkind: {}\ndata: {}",
-            owed.kind, owed.data
-        ),
+        prompt,
+        instruction,
+        content,
         reference,
     };
     let Some(sentence) = asked.ask(services).await else {

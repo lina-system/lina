@@ -44,7 +44,7 @@ pub enum Notice<'a> {
     Word(&'a str),
     /// The data of a secrets write in a goal's session, as the goal's decision holds it.
     SecretWrite(&'a Value),
-    /// `{machine, tools: [{tool, kind, exit_code}]}`: the tools that began to fail their proof on a machine.
+    /// `{machine, tools: [{tool, kind, exit_code, since}]}`: the tools that were working and stopped on a machine.
     ToolFailing(&'a Value),
 }
 

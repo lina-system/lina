@@ -19,7 +19,8 @@ use crate::work::{self, NoticeId, NoticeRead};
 /// How many notices the read holds.
 const NEWEST: i64 = 100;
 
-/// A notice's fields, from one row of `work.notices`. A sentence not yet come, or never come, reads as "".
+/// A notice's fields, from one row of `work.notices`. A sentence not yet come, or never come, reads as "". A tool
+/// notice with that empty sentence is filled in Rust from its data.
 macro_rules! notice {
     () => {
         "jsonb_build_object('id', notice_id, 'agent', agent, 'kind', kind, 'sentence', coalesce(sentence, ''),
@@ -27,9 +28,24 @@ macro_rules! notice {
     };
 }
 
+/// The same reference a tool notice's sentence is asked in: the goal's title, else the person's newest words.
+macro_rules! reference {
+    () => {
+        "CASE WHEN kind = 'tool_failing' AND coalesce(sentence, '') = '' THEN coalesce(
+            (SELECT g.title FROM work.goals g WHERE g.goal_id = item_id),
+            (SELECT left(m.content, 300) FROM memory.messages m
+                 JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
+             WHERE c.agent_id = agent AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
+             ORDER BY m.message_id DESC LIMIT 1),
+            '') ELSE '' END"
+    };
+}
+
 const LIST: &str = concat!(
     "SELECT ",
     notice!(),
+    ", ",
+    reference!(),
     " FROM work.notices ORDER BY at DESC, notice_id DESC LIMIT $1"
 );
 
@@ -38,6 +54,8 @@ const LIST: &str = concat!(
 const LIST_BEFORE: &str = concat!(
     "SELECT ",
     notice!(),
+    ", ",
+    reference!(),
     " FROM work.notices
       WHERE (at, notice_id) < (SELECT at, notice_id FROM work.notices WHERE notice_id = $1)
       ORDER BY at DESC, notice_id DESC LIMIT $2"
@@ -50,6 +68,8 @@ const HAS: &str = "SELECT FROM work.notices WHERE notice_id = $1";
 const ONE: &str = concat!(
     "SELECT ",
     notice!(),
+    ", ",
+    reference!(),
     " FROM work.notices WHERE notice_id = $1"
 );
 
@@ -58,6 +78,18 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/notices", get(list))
         .route("/notices/read", post(read_through))
         .route("/notices/{id}/read", post(read))
+}
+
+/// A tool notice with no kept sentence reads as the sentence the core builds. Every other notice is unchanged.
+fn show(mut notice: Value, reference: String) -> Value {
+    if notice.get("kind").and_then(Value::as_str) == Some("tool_failing")
+        && notice.get("sentence").and_then(Value::as_str) == Some("")
+    {
+        let built =
+            crate::tool_notice::sentence(notice.get("data").unwrap_or(&Value::Null), &reference);
+        notice["sentence"] = json!(built);
+    }
+    notice
 }
 
 fn unknown_notice() -> Refusal {
@@ -86,7 +118,10 @@ async fn list(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refu
                 Some(id) => transaction.query(LIST_BEFORE, &[&id, &NEWEST]).await?,
                 None => transaction.query(LIST, &[&NEWEST]).await?,
             };
-            let notices: Vec<Value> = rows.iter().map(|row| row.get(0)).collect();
+            let notices: Vec<Value> = rows
+                .iter()
+                .map(|row| show(row.get(0), row.get(1)))
+                .collect();
             let unread: i64 = transaction.query_one(UNREAD, &[]).await?.get(0);
             Ok(Some((notices, unread)))
         })
@@ -137,7 +172,8 @@ async fn read(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Jso
             if work::notice_read(transaction, NoticeId(id)).await? == NoticeRead::Unknown {
                 return Ok(None);
             }
-            Ok(Some(transaction.query_one(ONE, &[&id]).await?.get(0)))
+            let row = transaction.query_one(ONE, &[&id]).await?;
+            Ok(Some(show(row.get(0), row.get(1))))
         })
         .await
         .map_err(Refusal::store)?;
