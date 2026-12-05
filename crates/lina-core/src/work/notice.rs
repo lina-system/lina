@@ -56,6 +56,10 @@ pub enum Notice<'a> {
     SecretWrite(&'a Value),
     /// `{machine, tools: [{tool, kind, exit_code, since}]}`: the tools that were working and stopped on a machine.
     ToolFailing(&'a Value),
+    /// `{channel, machine, code}`: a pass of a channel source on a machine that could not read.
+    ChannelFailing(&'a Value),
+    /// `{channel, since}`: a channel with no good pass for a day, `since` the epoch second its silence began.
+    ChannelSilent(&'a Value),
 }
 
 impl<'a> Notice<'a> {
@@ -65,6 +69,8 @@ impl<'a> Notice<'a> {
             Notice::Word(sentence) => ("word", None, Some(sentence)),
             Notice::SecretWrite(data) => ("secret_write", Some(data), None),
             Notice::ToolFailing(data) => ("tool_failing", Some(data), None),
+            Notice::ChannelFailing(data) => ("channel_failing", Some(data), None),
+            Notice::ChannelSilent(data) => ("channel_silent", Some(data), None),
         }
     }
 }
@@ -96,7 +102,7 @@ pub enum Reference {
 pub struct NoticeOwed {
     pub notice: NoticeId,
     pub agent: AgentId,
-    /// `secret_write` or `tool_failing`.
+    /// `secret_write`, `tool_failing`, `channel_failing` or `channel_silent`.
     pub kind: String,
     pub data: Value,
     pub reference: Reference,

@@ -303,7 +303,9 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
 /// reported and the pass moves on.
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
-    show_held(store, SystemTime::now().into()).await;
+    let now = SystemTime::now().into();
+    show_held(store, now).await;
+    crate::channel_notice::channel_notices(store, now).await;
     let goals = store
         .shared(async |transaction| {
             Ok(transaction
@@ -744,21 +746,17 @@ pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
     owed
 }
 
-/// One request for the sentence of a core event's notice [`owed`] claimed. A tool notice is asked with the core's own
-/// prompt and only what the person can use. Any other notice is asked in the agent's voice, its message the
+/// One request for the sentence of a core event's notice [`owed`] claimed. A tool or channel notice is asked with the
+/// core's own prompt and only what the person can use. Any other notice is asked in the agent's voice, its message the
 /// reference, the kind and the data. Anything but a kept sentence leaves the stored sentence empty. The read of a
-/// tool notice then builds one.
+/// tool or channel notice then builds one.
 pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
     let (label, reference) = match &owed.reference {
         work::Reference::Title(title) => ("goal", title.as_str()),
         work::Reference::Words(words) => ("the person's last words", words.as_str()),
     };
-    let (content, instruction, prompt) = if owed.kind == "tool_failing" {
-        (
-            crate::tool_notice::request(&owed.data, reference),
-            crate::tool_notice::ASKING,
-            None,
-        )
+    let (content, instruction, prompt) = if let Some(speech) = crate::speech::speech(&owed.kind) {
+        ((speech.request)(&owed.data, reference), speech.asking, None)
     } else {
         (
             format!(

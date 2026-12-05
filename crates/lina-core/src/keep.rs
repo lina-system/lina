@@ -5,6 +5,7 @@
 //! hermes_cli/external_messages.py and hermes_state_store.py, so a store the Python reader fed gets nothing twice.
 
 pub mod channels;
+pub mod passes;
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};

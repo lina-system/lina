@@ -62,12 +62,17 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/notices/{id}/read", post(read))
 }
 
-/// A tool notice with no kept sentence reads as the sentence the core builds, in the language of the reference only
+/// A tool or channel notice with no kept sentence reads as the sentence the core builds, in the language of the reference only
 /// the agent's transaction can see. Every other notice is unchanged.
 async fn with_sentence(store: &Store, mut notice: Value) -> Result<Value, StoreError> {
-    if notice.get("kind").and_then(Value::as_str) != Some("tool_failing")
-        || notice.get("sentence").and_then(Value::as_str) != Some("")
-    {
+    let Some(speech) = notice
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(crate::speech::speech)
+    else {
+        return Ok(notice);
+    };
+    if notice.get("sentence").and_then(Value::as_str) != Some("") {
         return Ok(notice);
     }
     let agent = AgentId::new(notice.get("agent").and_then(Value::as_str).unwrap_or(""));
@@ -81,8 +86,7 @@ async fn with_sentence(store: &Store, mut notice: Value) -> Result<Value, StoreE
             work::notice_reference(transaction, item, &id).await
         })
         .await?;
-    let built =
-        crate::tool_notice::sentence(notice.get("data").unwrap_or(&Value::Null), &reference);
+    let built = (speech.sentence)(notice.get("data").unwrap_or(&Value::Null), &reference);
     notice["sentence"] = json!(built);
     Ok(notice)
 }
