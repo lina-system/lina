@@ -29,7 +29,7 @@ work record has none ([work.md](work.md)). `lina_app` can read, add and change r
 
 | Kind | Written by | `data` | `item_id` |
 | --- | --- | --- | --- |
-| `word` | the [`notice`](tools/notice.md) tool, in a goal's session | null; the agent's line is the sentence | the session's goal |
+| `word` | the [`notice`](tools/notice.md) tool, or an agent's tier-2 decision `plan` records ([work.md](work.md)), in a goal's session | null; the agent's line or the decision's sentence is the sentence | the session's goal |
 | `secret_write` | a write of the [`secrets`](tools/secrets.md) tool in a goal's session, in the transaction of its decision | the write's data, as the goal's decision holds it: `{action, title, vault}` with `fields` for `add` and `change`, or `restorable` for `archive` | the session's goal |
 | `tool_failing` | a runner's poll that names a tool which was working on that machine and is failing now ([runner.md](runner.md)), one notice for the poll, of the machine's keeper | `{machine, tools}`: the machine's name and each tool that stopped, `{tool, kind, exit_code, since}`, by tool name, with no `tail`. `since` is the epoch second it began to fail | null |
 

@@ -196,6 +196,16 @@ item read's `todo.reason` carries it. That item read gives `todo.decision`, the 
 for a to-do whose `once_key` is `decision:<decision_id>` and for no other to-do. The `once_key` itself is not given
 out.
 
+A `decided` entry of `plan` is the agent's unless it says `by: person` (lina#1858). The person's is stored with origin
+`person` and `message_id`, the person's message it cites: `message`, when that is a message of the person to the goal's
+agent in the goal's conversation, pointed at the goal, or marked as the one that opened it
+([goal.md](goal.md#a-turn-stands-alone)); with `message` left out, the person's latest message of the turn. With no
+such message `plan` refuses the call in words, and nothing of it is written. The person's entry keeps no `why` and
+opens no to-do at the goal's end. An agent's tier-3 `why` says what the decision rests on and what changes if it is
+wrong, in one or two sentences, in the one field; the goal's end gives it to the to-do as its reason, as before. An agent's tier-2 entry is also its notice: `plan` writes the entry's sentence as a
+notice of kind `word` about the goal in the same transaction ([notices.md](notices.md)), so the session calls nothing
+more for it. No migration: the columns are those of 0091.
+
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
 write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the

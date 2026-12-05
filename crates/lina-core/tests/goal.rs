@@ -348,6 +348,23 @@ async fn persons(store: &Store) -> Vec<(String, Value)> {
         .unwrap()
 }
 
+/// The id of the person's message with these words.
+async fn said_id(store: &Store, words: &str) -> i64 {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT message_id FROM memory.messages
+                     WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0",
+                    &[&words],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap()
+}
+
 /// How many of alpha's messages point at the item.
 async fn pointing(store: &Store, item: Uuid) -> i64 {
     one(
@@ -1753,7 +1770,10 @@ async fn the_persons_words_reach_an_existing_goal() {
     let digest = messages(&asked(&magpie, "goal")[0]);
     let first = content(&digest[0]);
     assert!(
-        first.contains(&format!("The person said about this goal:\n- {words}")),
+        first.contains(&format!(
+            "The person said about this goal:\n- message {}: {words}",
+            said_id(&store, words).await
+        )),
         "{first}"
     );
     assert!(
@@ -1805,7 +1825,10 @@ async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
     let digest = messages(&asked(&magpie, "goal")[3]);
     let first = content(&digest[0]);
     assert!(
-        first.contains(&format!("The person said about this goal:\n- {words}")),
+        first.contains(&format!(
+            "The person said about this goal:\n- message {}: {words}",
+            said_id(&store, words).await
+        )),
         "{first}"
     );
     assert!(
@@ -1876,7 +1899,9 @@ async fn words_wake_a_failing_goal_three_times_then_wait_for_the_next() {
     let first = content(&digest[0]);
     assert!(
         first.contains(&format!(
-            "The person said about this goal:\n- {delivery}\n- {berlin}"
+            "The person said about this goal:\n- message {}: {delivery}\n- message {}: {berlin}",
+            said_id(&store, delivery).await,
+            said_id(&store, berlin).await
         )),
         "{first}"
     );
@@ -1945,7 +1970,9 @@ async fn a_stopped_goal_turn_leaves_the_persons_words_to_the_next() {
     let first = content(&digest[0]);
     assert!(
         first.contains(&format!(
-            "The person said about this goal:\n- {delivery}\n- {berlin}"
+            "The person said about this goal:\n- message {}: {delivery}\n- message {}: {berlin}",
+            said_id(&store, delivery).await,
+            said_id(&store, berlin).await
         )),
         "{first}"
     );
@@ -2068,7 +2095,10 @@ async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
     let note = content(&step[result + 1]);
     assert!(note.starts_with("[LINA note]"), "{note}");
     assert!(
-        note.ends_with(&format!("The person said about this goal:\n- {words}")),
+        note.ends_with(&format!(
+            "The person said about this goal:\n- message {}: {words}",
+            said_id(&store, words).await
+        )),
         "{note}"
     );
     let [(carried, _)] = <[_; 1]>::try_from(turns(&store, conversation).await).unwrap();
