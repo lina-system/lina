@@ -200,7 +200,7 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     );
     let (_, again) = act(&core, "pause", "alpha", yearly.0).await;
     assert_eq!(again, paused);
-    let (events, cursor) = changes(&store, cursor).await;
+    let (events, _) = changes(&store, cursor).await;
     assert_eq!(events, [yearly.0]);
     // Only beta's routine, which is still on, fires.
     let turns = tick(&store, instant("2100-01-01T00:00:00Z")).await;
