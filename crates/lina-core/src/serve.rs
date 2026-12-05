@@ -92,6 +92,8 @@ pub struct Core {
     pub secrets: Option<Arc<Vault>>,
     /// The MCP servers of the home; every turn offers their tools.
     pub servers: Servers,
+    /// The collectors' spool the keep job reads; None stores nothing.
+    pub spool: Option<PathBuf>,
     pub store: Store,
     /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
@@ -101,14 +103,16 @@ pub struct Core {
 }
 
 struct App {
-    forge: Option<Git>,
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
+    /// Wakes the refine loop for the nightly batch.
+    night: Notify,
     owner: Owner,
     /// The public key of the VAPID key in the environment when the core started; None when push is off.
     push_key: Option<String>,
     services: Services,
+    spool: Option<PathBuf>,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
     /// The agents the owner stopped. A talk turn hears them from when its request is accepted, before a reference
@@ -181,20 +185,19 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let cors = core.cors;
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
-    let inbox = core.forge.as_ref().map(|forge| forge.inbox.clone());
     let app = Arc::new(App {
-        forge: core.forge,
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
+        night: Notify::new(),
         owner: core.owner,
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
             app_tools: AppTools::All,
             embed: core.model.embedding(),
+            forge: core.forge.map(Arc::new),
             home: core.home,
             hooks: core.hooks,
-            inbox,
             model: core.model,
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
@@ -206,6 +209,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             store: core.store,
             tool_limit: core.tool_limit,
         },
+        spool: core.spool,
         started: Instant::now(),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: events::Tickets::new(core.ticket_life),
@@ -258,16 +262,16 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     } else {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
-    if app.forge.is_some() {
+    if app.services.forge.is_some() {
         tokio::spawn(artifacts::committing(Arc::clone(&app)));
         tokio::spawn(brain::indexing(Arc::clone(&app)));
     }
     let refining = Arc::clone(&app);
-    tokio::spawn(async move { refine::run(&refining.services).await });
+    tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let services = &removing.services;
-        let (forge, large_files) = (removing.forge.as_ref(), removing.large_files.as_ref());
+        let (forge, large_files) = (services.forge.as_deref(), removing.large_files.as_ref());
         removal::daily(&services.store, &services.home, forge, large_files).await;
     });
     tokio::spawn(talk::routines(app));

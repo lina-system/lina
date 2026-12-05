@@ -32,7 +32,7 @@ use crate::store::{StoreError, Transaction};
 
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
-    artifact_add, artifact_claim_holds, artifact_lookup, artifacts_after,
+    artifact_add, artifact_claim_holds, artifact_kept, artifact_lookup, artifacts_after,
 };
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
@@ -48,6 +48,7 @@ pub use machine::{
     machine_tools,
 };
 pub use note::{Noted, run_note, run_notes_hand};
+pub(crate) use notice::notice_reference;
 pub use notice::{
     Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
     notices_read_through,
@@ -63,7 +64,10 @@ pub use read::{
     Agent, Filter, Item, Machine, Person, Reading, Stand, Told, agent_served, agents, item, items,
     machines, person, stand, todo_keeper, todo_told, todos_raised,
 };
-pub use routine::{Due, Fire, RoutineChange, routine_fire, routine_set, routines_due};
+pub use routine::{
+    Due, Fire, Job, JobDue, RoutineChange, job_fire, jobs_due, routine_fire, routine_set,
+    routines_due,
+};
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_queue, run_renew,

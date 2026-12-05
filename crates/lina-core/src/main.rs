@@ -3,6 +3,7 @@ mod keep;
 mod machine_invite;
 mod migrate;
 mod person;
+mod roster;
 mod routine_set;
 mod secrets_check;
 mod storage_backup;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, iter};
 
+use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
 use lina_core::hooks::Hooks;
 use lina_core::large_files::{Address, LargeFiles};
@@ -36,9 +38,13 @@ const USAGE: &str = "usage: lina-core migrate
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>]
        lina-core keep <spool file>
+       lina-core keep channels <export file>
+       lina-core keep channels leave-out <channel> <account> <room>
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--state on|off]
+       lina-core roster answer <pair> same|different|later
+       lina-core roster split <channel> <account>
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
@@ -47,8 +53,8 @@ const USAGE: &str = "usage: lina-core migrate
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
-                       [--safe-mode on|off] [--secrets <vault>] [--tailscale <command>] [--ticket-life <seconds>]
-                       [--tool-limit <seconds>] [--web-seed on|off]
+                       [--safe-mode on|off] [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
@@ -97,6 +103,22 @@ enum Error {
     Storage(String),
     #[error("the spool line at byte {offset} breaks a rule: {rule}")]
     Spool { offset: u64, rule: &'static str },
+    #[error("line {line} of the export breaks a rule: {rule}")]
+    Export { line: usize, rule: &'static str },
+    #[error("no stored room {room} is read through the account {account} of channel {channel}")]
+    NoRoom {
+        channel: String,
+        account: String,
+        room: String,
+    },
+    #[error("no open linking to-do holds the pair {0}")]
+    NoPair(i32),
+    #[error(
+        "the pair {0} would put two accounts answered as different people under one person; answer it different or later"
+    )]
+    Apart(i32),
+    #[error("the account {account} of channel {channel} is linked to no person")]
+    NoLink { channel: String, account: String },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error(transparent)]
@@ -127,6 +149,18 @@ async fn owner_client() -> Result<Client, Error> {
         .map_err(|_| Error::Connect)?;
     tokio::spawn(connection);
     Ok(client)
+}
+
+/// The owner's connection as the work functions take it, whose transactions are deadpool's.
+async fn owner_store() -> Result<ClientWrapper, Error> {
+    let (client, connection) = owner_config()?
+        .connect(NoTls)
+        .await
+        .map_err(|_| Error::Connect)?;
+    let task = tokio::spawn(async {
+        let _ = connection.await;
+    });
+    Ok(ClientWrapper::new(client, task))
 }
 
 fn required(name: &'static str) -> Result<String, Error> {
@@ -192,6 +226,8 @@ struct ServeFlags<'a> {
     safe_mode: bool,
     /// The install's one vault.
     secrets: Option<&'a str>,
+    /// The collectors' spool the keep job reads.
+    spool: Option<&'a str>,
     ticket_life: Duration,
     tool_limit: Duration,
     /// Whether a home without an mcp.json is given the default web servers.
@@ -234,6 +270,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut safe_mode = false;
     let mut secrets = None;
+    let mut spool = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
     let mut web_seed = true;
@@ -272,6 +309,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             }
             "--safe-mode" => safe_mode = switch(value)?,
             "--secrets" => secrets = Some(value),
+            "--spool" => spool = Some(value),
             "--tailscale" => value.clone_into(&mut owner.tailscale),
             "--ticket-life" => {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
@@ -299,6 +337,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         question_limit,
         safe_mode,
         secrets,
+        spool,
         ticket_life,
         tool_limit,
         web_seed,
@@ -371,9 +410,15 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
             "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
         );
     }
+    if flags.spool.is_none() {
+        eprintln!("lina-core: no --spool: the keep job stores nothing");
+    }
     let secrets = vault(flags.secrets)?.map(Arc::new);
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
+    // Before the listening line, so a test that waits for it cannot take the gateway's first reply, and the embed
+    // refiner already knows whether its model is listed.
+    model.stop_unlisted_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
@@ -403,6 +448,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         question_limit: flags.question_limit,
         secrets,
         servers,
+        spool: flags.spool.map(PathBuf::from),
         store,
         ticket_life: flags.ticket_life,
         tool_limit: flags.tool_limit,
@@ -482,10 +528,26 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             };
             agent::set(&mut owner_client().await?, id, &settings, &levels).await
         }
+        ["keep", "channels", "leave-out", channel, account, room] => {
+            keep::channels::leave_out(&mut owner_client().await?, channel, account, room).await
+        }
+        ["keep", "channels", export] => {
+            let mut owner = owner_store().await?;
+            keep::channels::keep(&mut owner, export).await?;
+            roster::propose(&mut owner).await
+        }
         ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
         ["person", "set", flags @ ..] => {
             let set = person::Set::parse(flags)?;
             person::set(&mut owner_client().await?, &set).await
+        }
+        ["roster", "answer", pair, answer] => {
+            let pair = pair.parse().map_err(|_| Error::Usage)?;
+            let answer = roster::Answer::parse(answer)?;
+            roster::answer(&mut owner_store().await?, pair, answer).await
+        }
+        ["roster", "split", channel, account] => {
+            roster::split(&mut owner_store().await?, channel, account).await
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check::run(flags).await,

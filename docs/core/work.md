@@ -17,7 +17,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.area_repos` | one area repository the core still reads after the last goal leaves it (migration `0163_area_repos.sql`). A row is never removed |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
-| `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
+| `work.routines` | one routine of an agent, a timed prompt, or a job of the core ([routines.md](routines.md#core-jobs)): cron, time zone, state `on` or `off` and the next time it is due |
 | `work.fires` | one time a routine fired, and the turn it started |
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
 | `work.run_notes` | one note the goal session left for a running run, handed once to its runner by the next poll that renews the run's claim (migration `0161_run_notes.sql`, [runner.md](runner.md)) |
@@ -84,8 +84,9 @@ of a goal, whose decision it records.
   added with no `agent` is kept by `lina_agent`. With neither an agent nor `lina_agent`, the answer is `400 no_agent`
   and nothing is written. It answers `201` with the item, `400 empty_text`, `400 invalid_due`, or `404 unknown_agent`.
 - `POST /api/lina/work/items/{id}/answer` takes exactly one of `{option}`, `{text}` and `{rest: "as_recommended"}`.
-  It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation` or
-  `judgement` (`rest` on a judgement), `404 unknown_item`, or `409 not_open` for an item that is not an open to-do.
+  It answers `200 {items}` with the to-dos it ended, `400 invalid_answer`, `not_an_option`, `no_recommendation`,
+  `judgement` (`rest` on a judgement) or `not_endable` (empty `text` where `todo.endable` is false), `404 unknown_item`,
+  or `409 not_open` for an item that is not an open to-do.
 - `POST /api/lina/work/items/{id}/reopen` opens again a to-do the person ended (`ended_by` person). Its state goes
   back to `open`, its answer, its note and who ended it are cleared, and the change is one `todo` event. It answers
   the item. A to-do an answer ended (`ended_by` agent) or the core ended (`ended_by` core), and one that is open,
@@ -102,8 +103,16 @@ Who is told of the person's answer, by the kind of to-do:
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
 | a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
-| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person. Empty text ends the to-do and starts no turn |
+| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person |
 | one the person added | `opened_by` person | nobody |
+
+The person can end a to-do with nothing said when the item read's `todo.endable` is true, and only then. It is true for
+the person's own to-do, and for one an agent opened with no choices that is no judgement and no question that became a
+to-do (`once_key` starting with `question:`), and that has no goal or whose goal is done or stopped. `{text: ""}`, or
+text that is only space, is that tick: the to-do ends with an empty answer. Where `endable` is false the answer is
+`400 not_endable` and the words are `this to-do needs an answer`, and nothing is written. A tick of an endable to-do
+whose goal is done wakes no session. A tick of a to-do with no goal is not listed in any goal session's digest as an
+answer. A tick of one an agent opened outside a goal starts no turn.
 
 A to-do an agent opened with `todo_open` ends by no message because of where it comes (lina#1790). The person ends
 it in the to-do view or by their answer on its card, or the agent that keeps it ends it with `todo_close` and source
@@ -133,8 +142,7 @@ A keeper the core no longer serves hears nothing: the answer ends the to-do and 
 has no `recommend`, while `rest` leaves the to-do open as for any to-do with none. Who opened a to-do is its own mark,
 `opened_by`: `POST /work/items` writes `person`, and `todo_open` with `own` true writes `person`. A to-do opened with
 `own` true, offered only in a conversation with the person, needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, a named goal is refused, and it is not counted
-against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, so the to-do view draws the
-person's tick and places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
+against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, and the to-do view places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
 a to-do write `agent`. The item read carries `opened_by` beside `answered_by`, and no rule reads the recommendation
 to tell the two apart.
 
@@ -187,6 +195,16 @@ and 2, and the rows before it hold none. A goal's end gives it to the decision's
 item read's `todo.reason` carries it. That item read gives `todo.decision`, the id of the decision the to-do quotes,
 for a to-do whose `once_key` is `decision:<decision_id>` and for no other to-do. The `once_key` itself is not given
 out.
+
+A `decided` entry of `plan` is the agent's unless it says `by: person` (lina#1858). The person's is stored with origin
+`person` and `message_id`, the person's message it cites: `message`, when that is a message of the person to the goal's
+agent in the goal's conversation, pointed at the goal, or marked as the one that opened it
+([goal.md](goal.md#a-turn-stands-alone)); with `message` left out, the person's latest message of the turn. With no
+such message `plan` refuses the call in words, and nothing of it is written. The person's entry keeps no `why` and
+opens no to-do at the goal's end. An agent's tier-3 `why` says what the decision rests on and what changes if it is
+wrong, in one or two sentences, in the one field; the goal's end gives it to the to-do as its reason, as before. An agent's tier-2 entry is also its notice: `plan` writes the entry's sentence as a
+notice of kind `word` about the goal in the same transaction ([notices.md](notices.md)), so the session calls nothing
+more for it. No migration: the columns are those of 0091.
 
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
@@ -253,10 +271,12 @@ the largest `gpu_memory`, every permission, `steady` and `fast_link` when any na
 a task also holds `skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task
 again when that version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without
 `skills` whose task names skills is not joined yet, as is one whose skills the core could not give when it was planned.
-The migration also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every
-permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing.
-`run_claim` and `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
-([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+The migration also adds `work.machine_has(facts, needs)`, the one match of one needs object: `os` equal, `memory` at
+least the need, every permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left
+out asks nothing. `run_claim`, `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) read `machine_can_take` (`crates/lina-core/src/work/run.rs`). It calls
+`work.machine_has` with `needs->'joined'` and, when the run names a tool, with that row's needs as well. A run that
+names no tool counts a machine only when one of its proven tools has a row with no needs.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,

@@ -1,6 +1,7 @@
 //! todo_close: ends an open to-do this agent keeps, as the agent's, saying where the answer came from. Only on the
 //! person's message of this turn are their words its answer; on something they said earlier, or on evidence, it has no
-//! answer and the agent's line is its note.
+//! answer and the agent's line is its note. A judgement is on the person's ground, so only their words of this turn end
+//! it.
 
 use serde_json::json;
 use uuid::Uuid;
@@ -12,7 +13,9 @@ use crate::work::{self, EndedBy, Source, TodoId};
 /// A result is a to-do id, with its stored answer when it had ended, or one short refusal.
 const BUDGET: usize = 1_000;
 
-const KEEPER: &str = "SELECT FROM work.todos WHERE todo_id = $1 AND keeper = $2";
+/// Whether the to-do is kept by the agent, and whether it is an open judgement.
+const KEEPER: &str =
+    "SELECT judgement AND state = 'open' FROM work.todos WHERE todo_id = $1 AND keeper = $2";
 
 const ENDED: &str = "SELECT answer, ended_by FROM work.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'done'";
@@ -28,6 +31,9 @@ const NO_SOURCE: &str = "todo_close needs a source: this_turn, earlier or eviden
 
 const NO_WORD: &str = "this turn holds no message of the person's: say earlier or evidence";
 
+const JUDGEMENT: &str = "a judgement is the person's to answer: close it only with this_turn, on their words of this \
+    turn; your reading of earlier talk or of evidence is not their answer";
+
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let (store, agent, id) = (
         needs.services.store.clone(),
@@ -39,7 +45,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Entry {
             description: "End an open to-do you keep, with one line of what was decided or done, and where that came \
                 from: this_turn when the person's message of this turn answers this to-do, earlier when they said or \
-                chose it before, evidence when it is settled with no word of theirs."
+                chose it before, evidence when it is settled with no word of theirs. A judgement ends only with \
+                this_turn."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -84,10 +91,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     };
                     store
                         .scoped(&agent, async |transaction| {
-                            let kept = transaction
+                            let row = transaction
                                 .query_opt(KEEPER, &[&todo, &agent.as_str()])
-                                .await?
-                                .is_some();
+                                .await?;
+                            let kept = row.is_some();
+                            if source.is_some() && row.is_some_and(|row| row.get::<_, bool>(0)) {
+                                return Ok(json!({"error": JUDGEMENT}));
+                            }
                             let (source, stored) = match source {
                                 Some(source) => (source, None),
                                 None => {

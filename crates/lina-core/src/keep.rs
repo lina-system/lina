@@ -4,6 +4,8 @@
 //! a line that fails a check stores nothing of the run. The checks, the digest and the row shape carry from
 //! hermes_cli/external_messages.py and hermes_state_store.py, so a store the Python reader fed gets nothing twice.
 
+pub mod channels;
+
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 
@@ -251,7 +253,7 @@ impl Message {
 /// A private key block is masked as read_file masks one, each line it touches; a secret as the person refiner finds
 /// one; then the credentials of a URL as the Python intake masked them, last as there; a NUL is dropped, since no text
 /// column holds it.
-fn mask(text: &str) -> String {
+pub fn mask(text: &str) -> String {
     redact::url_credentials(&redact::file_content(&redact::key_blocks(text), true))
         .replace('\0', "")
 }

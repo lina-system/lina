@@ -33,5 +33,14 @@ and grade `agent`. A `todo:<uuid>` ref opens a to-do and returns its kind `todo`
 (`owner` when the person opened it, otherwise `agent`). A `decision:<integer>` ref opens a decision and returns its
 kind `decision`, the date it was recorded, and its grade, which says who made it (`owner` the person, `agent` the
 agent's assumption, `default` the default). The text of each is the text search indexes, the whole text, paged as a
-message is. Every agent may open every work row. A missing id answers that it is not readable. A ref that does not
-parse answers that it is not a reference, and that answer names `goal:`, `todo:` and `decision:` too.
+message is. Every agent may open every work row. A missing id answers that it is not readable. `goal:` followed by a
+title that is not an id opens the goal of that title, under its own `goal:<uuid>` ref; when several goals have that
+title it answers with their refs under `goals`. A ref that does not parse answers that it is not a reference, and that
+answer names `goal:`, `todo:`, `decision:` and `file:` too.
+
+A `file:<run>/<name>` ref opens a file that a proven or accepted run handed in, by the name its result gives
+([goal.md](../goal.md#a-turn-stands-alone)). It returns its kind `file`, its goal's ref `goal:<uuid>`, its size in
+`bytes`, and its text, paged as a message is. Only the agent that keeps the run's goal may open it, from the goal's
+session or from its conversation with the person; for any other agent, as for a run that was not proven, it is not
+readable, and the Desk gives it what is shared there. A file of more than 8 MiB is kept in the large-file store, and
+`open` answers with its size and that it is on the Desk. A file that is not UTF-8 text answers that it is not text.

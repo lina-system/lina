@@ -91,6 +91,12 @@ jobs:
       - name: Store migration numbers
         run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
 
+      - name: Agent-facing text is short and names files that exist
+        run: bash scripts/ci/check_agent_text.sh
+
+      - name: Outside actions are pinned to a commit SHA
+        run: bash scripts/ci/check_action_pins.sh
+
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: true

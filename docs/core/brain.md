@@ -4,8 +4,9 @@ The brain is the wiki's pages: the page files of the forge's `brain` repository,
 rows only. A page holds lines, each one dated item with its grade and the messages it was drawn from. The core keeps
 an index of the page files at the repository's head, and the person refiner adds what the person states to an agent
 as lines on the person's page. The extract refiner adds one line, graded `external`, for each kept external message
-([refine.md](refine.md#the-extract-refiner)). [`search`](tools/search.md) finds lines and pages, and [`open`](tools/open.md) opens
-them. Nothing of the brain runs on a turn.
+([refine.md](refine.md#the-extract-refiner)). The nightly batch confirms external lines and writes the compiled truth
+of the pages with no file ([refine.md](refine.md#the-nightly-batch)). [`search`](tools/search.md) finds lines and
+pages, and [`open`](tools/open.md) opens them. Nothing of the brain runs on a turn.
 
 ## Private and shared pages
 
@@ -16,15 +17,22 @@ read. Row security does not reach a file, so a page with a file is always shared
 A line and its source rows take their page's owner. A line's grade is that of the least trusted of its sources and
 never above `agent`: a conclusion is an agent's inference, even from the owner's own words. A line goes when any of
 its sources goes: deleting a message deletes its source rows by the foreign key, and a trigger deletes their lines.
+A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
-`lina_app` reads pages, lines and source rows and writes none of them. Three functions with the store owner's rights
-are the only writers, each holding its rule:
+`lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
+`brain.line_channel_sources`. Six functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
 | `brain.person_page(person, private)` | the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
 | `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`), and skips, returning NULL, a text the page already holds after `memory.fold` |
+| `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
+| `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
+| `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
+
+Migration `0173_nightly_batch.sql` adds the last two. Deleting the message that confirmed a line clears its
+`confirmed_by`.
 
 ## The index
 
@@ -85,8 +93,9 @@ A message that just arrived, an assistant reply included, keeps the conversation
 characters the conversation is not due. The refiner makes no model call and leaves the mark, so a later message is
 read in the same batch. Fewer than four characters cannot state a fact. A pause in a sitting is minutes, and an hour
 of silence means the sitting has ended, so the facts are on the page before the person comes back. A long sitting is still read
-at 1,500 characters, at once. The batch is the oldest whole turns of the first due conversation up to 12,000
-characters, and at least one turn. An agent the core does not serve has no batch.
+at 1,500 characters, at once. [The nightly batch](refine.md#the-nightly-batch) does not wait for either: it reads
+every conversation with at least 4 characters. The batch is the oldest whole turns of the first due conversation up to
+12,000 characters, and at least one turn. An agent the core does not serve has no batch.
 
 `refine` makes two requests to magpie, each one attempt with no tools and the agent's model and effort. That model is
 whatever the agent runs, a `claude/` id on the install where Korean messages became English lines.
@@ -97,8 +106,8 @@ whatever the agent runs, a `claude/` id on the install where Korean messages bec
    conclusion's text is in the language of the person's own words, the text inside `<person>`, and that the English
    instruction and the agent's reply do not choose it. The user message numbers the person's messages from 1, each
    with its date, the person's words, then the agent's reply, and ends on that same language line. The answer is
-   `{"conclusions": [{"text", "messages", "about"}]}`, where `about` is `person` for a fact about the person and `us`
-   for a fact about the person and this agent.
+   `{"conclusions": [{"text", "messages", "about"}]}`, where `about` is `person` or `us`, what the fact is about
+   ([refine.md](refine.md)).
 2. Verify. The same messages and the numbered conclusions; the answer is `{"supported": [...]}`. The conclusions it
    leaves out are dropped; nothing is rewritten or reordered.
 
@@ -127,14 +136,20 @@ wiki) and `compiled_at` (when the page's text was last written), with one page f
 imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
 only when it is shared. `person` is the rows-only page (`brain.person_page`). Migration `0136_page_marked_person.sql`
 adds `marked_person`, the file's mark, which is not unique, and clears the index mark so the next pass fills it.
+Migration `0172_channel_roster.sql` adds `roster_person`, the `roster.people` row of the page's person. A store
+trigger fills it on each insert and update from `marked_person`, or `person` when there is no mark. `owner` names the
+owner row, `roster:<n>` names row n or the row person n was joined into, and any other mark names none. A line carries the row through its page.
+Deleting a page leaves the roster as it was, and deleting a roster row sets `roster_person` to NULL
+([channels.md](channels.md#the-roster-id-on-a-page)).
 
 | Table | What it holds |
 | --- | --- |
 | `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by` and `made_at` |
 | `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id` and the owner |
+| `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0172) |
 
-The three tables carry the agent policy and a policy that shows every agent the shared rows. The migration moves the
-rows of `brain.timeline` into lines: one for each text of a page, the first entry's date and grade, as a line of its
-file, and a source row for each entry whose `source_ref` names a stored message. `brain.timeline` stays, since
-Python still writes it. The migration also adds the gram indexes `lines_grams` and `pages_grams` and replaces
+`brain.pages`, `brain.lines` and `brain.line_sources` carry the agent policy and a policy that shows every agent the
+shared rows. The migration moves the rows of `brain.timeline` into lines: one for each text of a page, the first
+entry's date and grade, as a line of its file, and a source row for each entry whose `source_ref` names a stored
+message. `brain.timeline` stays, since Python still writes it. The migration also adds the gram indexes `lines_grams` and `pages_grams` and replaces
 `memory.search` ([`search`](tools/search.md)).

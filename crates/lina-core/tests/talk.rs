@@ -12,6 +12,8 @@ mod support;
 mod brain;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/channels.rs"]
+mod channels;
 #[path = "talk/checklist.rs"]
 mod checklist;
 #[path = "talk/clarify.rs"]
@@ -50,6 +52,8 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/nightly.rs"]
+mod nightly;
 #[path = "talk/pages.rs"]
 mod pages;
 #[path = "talk/parts.rs"]

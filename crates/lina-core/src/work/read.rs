@@ -1,5 +1,6 @@
 //! Reads of the record's views. They write nothing and take no lock.
 
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -12,10 +13,14 @@ use crate::store::{AgentId, StoreError, Transaction};
 const STAND: &str = "SELECT reading, detail, since FROM work.goal_stand WHERE goal_id = $1";
 
 /// A queued run a machine would take, when none joined can. `r` is the run and `t` its task. The item read and the
-/// goal digest share this, so the card and the session name the same wait.
-macro_rules! no_machine {
-    () => {
-        "r.state = 'queued'
+/// goal digest share this, so the card and the session name the same wait. Whether a joined machine can take the run
+/// is [`super::run::machine_can_take`].
+pub(crate) fn no_machine() -> &'static str {
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        let fit =
+            super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
+        format!(
+            "r.state = 'queued'
             AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
             AND NOT EXISTS (
                 SELECT 1 FROM work.machines able
@@ -25,19 +30,13 @@ macro_rules! no_machine {
                       SELECT count(*) FROM work.runs taken
                       WHERE taken.machine_id = able.machine_id
                         AND taken.state = 'running')
-                  AND CASE
-                        WHEN jsonb_typeof(able.tools) = 'object'
-                         AND able.tools <> '{}'::jsonb
-                        THEN r.tool IS NULL OR able.tools ? r.tool
-                        ELSE false
-                      END
+                  AND {fit}
                   AND (r.pin IS NULL OR r.pin = able.machine_id
-                       OR r.state_at < now() - interval '5 minutes')
-                  AND work.machine_has(able.facts, t.needs->'joined')
-            )"
-    };
+                       OR r.state_at < now() - interval '5 minutes'))"
+        )
+    });
+    SQL.as_str()
 }
-pub(crate) use no_machine;
 
 /// One item of `work.items` in the contract's `Item` shape, built whole by the SELECT, so the contract has one model. A
 /// goal counts its tasks done of those not dropped, so a proven task moves the goal's item and writes no message.
@@ -73,9 +72,7 @@ macro_rules! item_select {
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state,
                                 'line', r.line,
-                                'no_machine', ",
-            no_machine!(),
-            ",
+                                'no_machine', NO_MACHINE_PREDICATE,
                                 'result', r.result, 'machine', m.name,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.machine_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
@@ -92,13 +89,20 @@ macro_rules! item_select {
                     FROM work.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
-                          'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by, 'judgement', w.judgement)
+                          'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
+                          'judgement', w.judgement, 'endable',
+                          (w.opened_by = 'person'
+                           OR (cardinality(w.options) = 0 AND NOT w.judgement
+                               AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
+                               AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
                                   ELSE '{}'::jsonb END)::json
-                      FROM work.todos w WHERE w.todo_id = i.item_id)
+                      FROM work.todos w
+                      LEFT JOIN work.goals g ON g.goal_id = w.goal_id
+                      WHERE w.todo_id = i.item_id)
             END)
         FROM work.items i"
         )
@@ -116,20 +120,29 @@ macro_rules! item_filter {
 
 /// The person's items first by keeper, then each agent's; earliest due, oldest, and a goal's tasks in plan order.
 /// `item_id` only makes the order total. A conversation shows every state, else only what is still open.
-const ITEMS: &str = concat!(
-    item_select!("$4"),
-    item_filter!(),
-    " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
+fn with_no_machine(sql: &str) -> String {
+    sql.replace("NO_MACHINE_PREDICATE", no_machine())
+}
+
+static ITEMS: LazyLock<String> = LazyLock::new(|| {
+    with_no_machine(concat!(
+        item_select!("$4"),
+        item_filter!(),
+        " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
-);
+    ))
+});
 
-const FINISHED: &str = concat!(
-    item_select!("$5"),
-    item_filter!(),
-    " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
-);
+static FINISHED: LazyLock<String> = LazyLock::new(|| {
+    with_no_machine(concat!(
+        item_select!("$5"),
+        item_filter!(),
+        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
+    ))
+});
 
-const ITEM: &str = concat!(item_select!("$2"), " WHERE i.item_id = $1");
+static ITEM: LazyLock<String> =
+    LazyLock::new(|| with_no_machine(concat!(item_select!("$2"), " WHERE i.item_id = $1")));
 
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1 AND model IS NOT NULL)";
@@ -199,6 +212,14 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
 pub struct Item(serde_json::Value);
 
 impl Item {
+    /// Whether the person can end this to-do with nothing said. False on a goal or a task.
+    fn endable(&self) -> bool {
+        self.0
+            .pointer("/todo/endable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
     fn read(mut row: serde_json::Value) -> Self {
         let runs = row
             .pointer_mut("/task/runs")
@@ -360,7 +381,7 @@ pub async fn items(
         Some(limit) => {
             transaction
                 .query(
-                    FINISHED,
+                    FINISHED.as_str(),
                     &[
                         &filter.on_person,
                         &agent,
@@ -374,13 +395,23 @@ pub async fn items(
         None => {
             transaction
                 .query(
-                    ITEMS,
+                    ITEMS.as_str(),
                     &[&filter.on_person, &agent, &filter.conversation, &hold],
                 )
                 .await?
         }
     };
     Ok(rows.iter().map(|row| Item::read(row.get(0))).collect())
+}
+
+/// Whether the person can end this to-do with nothing said, the same `todo.endable` the item read gives.
+pub(super) async fn todo_endable(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<bool, StoreError> {
+    Ok(item(transaction, todo.0, Duration::ZERO)
+        .await?
+        .is_some_and(|item| item.endable()))
 }
 
 /// The item, or None when no goal, task or to-do has that id.
@@ -390,7 +421,7 @@ pub async fn item(
     hold: Duration,
 ) -> Result<Option<Item>, StoreError> {
     let row = transaction
-        .query_opt(ITEM, &[&id, &hold.as_secs_f64()])
+        .query_opt(ITEM.as_str(), &[&id, &hold.as_secs_f64()])
         .await?;
     Ok(row.map(|row| Item::read(row.get(0))))
 }

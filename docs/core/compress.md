@@ -12,8 +12,9 @@ Every request of a turn is read from the store: the head (the day's calendar and
 the turns whose `seq` is above `after_turn` ([talk.md](talk.md#how-a-turn-is-stored)). A tool result of an ended turn
 goes out cut to its first 3,000 characters ([talk.md](talk.md#how-a-turn-is-stored)), a function of its stored text
 alone. Only the head is computed when a request is sent, so a request starts with the one before it and its answer,
-across a restart too, until a compression changes the row, the day changes in the agent's time zone, or the agent's
-model or effort or the person's name changes; the one exception is the first request after a turn ends, which carries
+across a restart too, until a compression or a turn after a pause longer than the cache's life changes the row
+([talk.md](talk.md#how-a-turn-is-stored)), the day changes in the agent's time zone, or the agent's model or effort
+or the person's name changes; the one exception is the first request after a turn ends, which carries
 that turn's long results cut. The cut keeps a web-heavy turn from filling the window, and compression's trigger stays
 where it is.
 
@@ -54,8 +55,9 @@ with magpie's message.
    with the briefing as it reads then ([talk.md](talk.md#the-briefing)), `summary` to the block, `after_turn` to the `to_turn` of the newest leaf, and `stale` to false. The row is whole or unchanged,
    so a core killed during a compression leaves no block half applied.
 
-A changed persona, and a new line or file text for a card, reaches a conversation at its next compression, never between
-two.
+A changed persona, and a new line or file text for a card, reaches a conversation at its next compression or at its
+first turn after a pause longer than the cache's life, whichever comes first
+([talk.md](talk.md#how-a-turn-is-stored)).
 
 The refine loop and a compression may make a summary of the same turns at once; the store keeps the first and drops
 the second (`ON CONFLICT DO NOTHING` on the exclusion constraint), and the refiner reads what is due again.

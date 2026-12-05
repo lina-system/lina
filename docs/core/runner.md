@@ -37,15 +37,16 @@ Each poll also names in `failing` the tools that failed their proof run, each wi
 `{"<tool>": {"kind", "exit_code", "tail", "since"}}`, `since` in epoch seconds. A tool keeps its `since` while it stays
 failing, of any kind. It leaves the object when it passes or the poll no longer names it. When the object changes, the
 core appends one `work` event of kind `machine`. The devices read shows each failing tool with this data
-([devices.md](devices.md)). A failing tool opens no to-do. Tools that begin to fail write one notice to the machine's
-keeper ([notices.md](notices.md)). A tool whose binary is gone, or whose `--version` ends with 126 or 127 (the
+([devices.md](devices.md)). A failing tool opens no to-do. Tools that were working on that machine and then stop
+write one notice for the poll to the machine's keeper ([notices.md](notices.md)). A tool whose binary is gone, or
+whose `--version` ends with 126 or 127 (the
 shell's codes for a command it cannot run, as a shim left on the `PATH` gives once its tool is removed: 127 on Linux,
 126 from the bash of macOS), is not on the
 machine: the poll names it in neither list.
 
-A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule match the task's
-joined needs against these facts with `work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays
-queued.
+A task may say what it needs from a machine ([goal.md](goal.md)). The claim and the `no_machine` rule both read
+`machine_can_take` (`crates/lina-core/src/work/run.rs`), which matches the task's joined needs against these facts with
+`work.machine_has` ([work.md](work.md)). A run no machine has the needs for stays queued.
 
 A run whose task's joined needs have `gpu_memory` is a batch GPU run. For the `no_machine` rule a machine has that need
 when it offers a GPU that large, busy or not. `run_claim` and `run_take` also ask for a free one. Of the GPUs the poll
@@ -66,8 +67,14 @@ A row of the tool table (`crates/lina-core/src/runner_tools.rs`) may carry `need
 and a proof of its own. `plan` joins the row of the tool a task names into the task's needs, and the poll's join again
 does the same, so a GPU program's least `gpu_memory` and `steady` are on every task that names it. A tool whose row has
 needs takes only the runs that name it: a run that names no tool is given the first tool of the poll whose row has no
-needs, and a machine with no such tool is not handed it. The `no_machine` rule does not read rows yet, so such a run
-still reads as queued while only a machine with GPU tools is joined. No shipped row has needs yet.
+needs, and a machine with no such tool is not handed it. `machine_can_take` reads the same rows. A run that names no
+tool counts only a machine that offers a proven tool whose row has no needs, so it reads `no_machine` while only a
+machine with GPU tools is joined. A run that names a tool counts only a machine that offers it and whose facts meet
+the task's needs with that row's needs joined in. `transcribe` is the shipped row with needs.
+Its binary `transcribe` is on `PATH`, started with no arguments and the brief on standard input. It needs `gpu_memory`
+8000 and `steady`. Its proof brief is `Transcribe the sample this install ships, and write the text to transcript.txt.`
+and the file is `transcript.txt`. The sample and the model files are part of installing the program. It answers
+`--version` and `update` as the coding tools do.
 
 A row's own proof is the brief of the program's smallest real job and the file it must leave. It passes when the
 program ends with code 0 within the proof's 5 minutes and that file is in the proof folder and not empty; otherwise it
@@ -226,8 +233,8 @@ signed address from the core. A runner that was restarted and no longer has its 
 and continue in the task's folder.
 
 `lina-runner run <folder>` (`crates/lina-core/src/bin/lina-runner`) is the client on a work machine. It reads
-`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with a
-coding tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. It starts a batch run's tool with
+`state.json` in the folder (`core`, `token`, `room`, `steady`, `fast_link`, `gpus`, `gpu_slots` and `unconfined`), polls at a third of the lease, and drives each run with its
+tool in `tasks/<task id>/work`. It looks for the tools on its `PATH` only. It starts a batch run's tool with
 `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<index>`, so the tool sees the run's GPU only, numbered as
 `nvidia-smi` numbers it.
 
