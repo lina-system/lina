@@ -394,7 +394,7 @@ fn pointer_sized(bytes: u64) -> bool {
     (length(0)..=length(u64::MAX)).contains(&bytes)
 }
 
-/// The head of a clone of `url` made in `dir` with every commit and tree, and the `log --name-only -z` of the head
+/// The head of a clone of `url` made in `dir` with every commit and tree, and the `log --name-status -z` of the head
 /// whose commits start with `\x01<at>\x1f<name>\x1f<email>`, newest first; None and nothing while the branch is unborn.
 async fn changes(dir: &Path, url: &str) -> Result<(Option<String>, Vec<u8>), ForgeError> {
     let (dir, head) = clone(dir, url, NO_CONTENTS).await?;
@@ -406,7 +406,7 @@ async fn changes(dir: &Path, url: &str) -> Result<(Option<String>, Vec<u8>), For
         "--first-parent",
         "--diff-merges=first-parent",
         "--no-renames",
-        "--name-only",
+        "--name-status",
         "-z",
         "--format=%x01%at%x1f%an%x1f%ae",
         &head,
@@ -470,10 +470,24 @@ fn listed(entries: Vec<(String, EntryKind, u64)>, log: &[u8]) -> Result<Vec<List
         .map(|(path, ..)| (path.as_str(), None))
         .collect();
     let mut commit: Option<(i64, &str, &str)> = None;
-    let mut first = false;
+    // A path is the token right after a change's one-letter status, taken as it is, so no name is read as a header or
+    // a status. A commit's first status has a newline before it.
+    let mut path_next = false;
     let log = String::from_utf8_lossy(log);
     for token in log.split('\0') {
-        if let Some(header) = token.strip_prefix('\x01') {
+        if std::mem::take(&mut path_next) {
+            if let (Some(slot @ None), Some((at, name, email))) = (changes.get_mut(token), commit) {
+                *slot = Some((
+                    at,
+                    Author {
+                        name: name.to_owned(),
+                        email: email.to_owned(),
+                    },
+                ));
+            }
+        } else if let [b'A'..=b'Z'] | [b'\n', b'A'..=b'Z'] = token.as_bytes() {
+            path_next = true;
+        } else if let Some(header) = token.strip_prefix('\x01') {
             let mut fields = header.splitn(3, '\x1f');
             let (Some(at), Some(name), Some(email)) = (fields.next(), fields.next(), fields.next())
             else {
@@ -483,23 +497,8 @@ fn listed(entries: Vec<(String, EntryKind, u64)>, log: &[u8]) -> Result<Vec<List
                 .parse()
                 .map_err(|_| ForgeError::Git("log".to_owned(), header.to_owned()))?;
             commit = Some((at, name, email));
-            first = true;
-            continue;
-        }
-        // git puts a newline between a commit's header and its first path only; a later path is the name as it is.
-        let path = if std::mem::take(&mut first) {
-            token.strip_prefix('\n').unwrap_or(token)
-        } else {
-            token
-        };
-        if let (Some(slot @ None), Some((at, name, email))) = (changes.get_mut(path), commit) {
-            *slot = Some((
-                at,
-                Author {
-                    name: name.to_owned(),
-                    email: email.to_owned(),
-                },
-            ));
+        } else if !token.is_empty() {
+            return Err(ForgeError::Git("log".to_owned(), token.to_owned()));
         }
     }
 
