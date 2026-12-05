@@ -1,6 +1,6 @@
 import type { Approval, Item, TodoItem } from "../api/client";
 import { span } from "../time";
-import { APPROVAL_RULE, GOAL_ASK, SEP, W } from "../words";
+import { APPROVAL_RULE, DECISION_CHOICE, GOAL_ASK, SEP, W } from "../words";
 
 export function quickAddKeeper(text: string, agents: readonly { readonly id: string; readonly name: string }[]): { readonly agent: string | null; readonly text: string } {
   for (const mention of text.matchAll(/(?<=^|\s)@(\S+)/g)) {
@@ -54,7 +54,28 @@ export function todoTitle(item: Item, goalTitle: string | undefined): string {
   return item.line || [goalTitle, GOAL_ASK.state[item.title]].filter(Boolean).join(SEP);
 }
 
-/** An option as drawn: a goal's to-do's code by the app's word, any other option as it is. */
-export function choiceLabel(item: Item, option: string): string {
-  return goalAsk(item) && Object.hasOwn(GOAL_ASK.choice, option) ? GOAL_ASK.choice[option] : option;
+/** The app's words for a to-do whose options are codes: a goal's (lina#1510) and a decision's (lina#1836). */
+function codeWords(item: Item): Readonly<Record<string, string>> | null {
+  if (goalAsk(item)) return GOAL_ASK.choice;
+  return item.kind === "todo" && item.todo.decision !== undefined ? DECISION_CHOICE : null;
+}
+
+/**
+ * An option or answer as drawn: a code by the app's word, any other option or the person's own words as they are. A
+ * code the app does not know is null, so it is never drawn as it is.
+ */
+function choiceLabel(item: Item, option: string): string | null {
+  const words = codeWords(item);
+  if (words && Object.hasOwn(words, option)) return words[option];
+  return words && item.kind === "todo" && item.todo.options.includes(option) ? null : option;
+}
+
+/** An answer as drawn: a code the app does not know reads 답함. */
+export function answerLabel(item: Item, answer: string): string {
+  return choiceLabel(item, answer) ?? W.answered;
+}
+
+/** A to-do's options the app can draw: each but a code it does not know. */
+export function choices(item: Item): string[] {
+  return item.kind !== "todo" ? [] : item.todo.options.filter((option) => choiceLabel(item, option) !== null);
 }

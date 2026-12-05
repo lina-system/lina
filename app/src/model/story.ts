@@ -1,6 +1,6 @@
 import type { GoalItem, Item, TaskItem, TodoItem } from "../api/client";
 import { RUN_STATE_WORD, SECRET_WRITE, SEP, STATE_WORD, W } from "../words";
-import { choiceLabel, goalAsk, todoTitle } from "./todos";
+import { answerLabel, goalAsk, todoTitle } from "./todos";
 
 /** One line of an item's history. `at` is null when the contract holds no time for it. */
 export interface StoryLine {
@@ -52,7 +52,7 @@ export function story(item: Item, items: readonly Item[]): Story {
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
     const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);
-    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, choiceLabel(todo, todo.todo.answer)].filter(Boolean).join(SEP) });
+    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, answerLabel(todo, todo.todo.answer)].filter(Boolean).join(SEP) });
     else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: title });
   }
   if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
