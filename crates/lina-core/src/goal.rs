@@ -227,8 +227,9 @@ const ANSWERED_APP: &str = concat!(
     " ORDER BY w.state_at, w.todo_id"
 );
 
-/// The readings of the watcher's account, in its order; a done goal is left out.
-const READINGS: [&str; 4] = ["running", "waiting", "stuck", "stopped"];
+/// The readings of the watcher's account, in its order; a done goal is left out. `not_started` is a goal
+/// held while the open judgement to-dos are at the ceiling.
+const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stopped"];
 
 /// The goal and to-do lines the conversation's last note carried.
 const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM memory.messages
