@@ -99,6 +99,11 @@ const NEW_PERSON: &str = "INSERT INTO roster.people (name)
      RETURNING person_id";
 const LINK: &str = "INSERT INTO roster.links (account_id, person_id) VALUES ($1, $2)";
 const MOVE: &str = "UPDATE roster.links SET person_id = $1 WHERE person_id = $2";
+/// The joined person's id, and every id joined into it earlier, now names the kept person $1.
+const JOIN: &str = "INSERT INTO roster.joined (person_id, kept) VALUES ($2, $1)";
+const JOINED_BEFORE: &str = "UPDATE roster.joined SET kept = $1 WHERE kept = $2";
+/// A page's roster row is filled from its mark by the store's trigger, which now reads the mark as the kept person.
+const PAGES: &str = "UPDATE brain.pages SET roster_person = $1 WHERE roster_person = $2";
 const DROP_PERSON: &str = "DELETE FROM roster.people WHERE person_id = $1";
 const LINKED: &str = "SELECT l.account_id, l.person_id FROM roster.links AS l
      JOIN channel.accounts AS a ON a.account_id = l.account_id
@@ -250,7 +255,7 @@ async fn material(transaction: &Transaction<'_>) -> Result<Option<String>, Error
 }
 
 /// Links accounts `a` and `b` to one person: a new one named after `a`, the one either is linked to, or, when they
-/// are linked to two, the lower, which takes every link of the higher.
+/// are linked to two, the lower, which takes every link and every page of the higher.
 async fn same(transaction: &Transaction<'_>, a: i64, b: i64) -> Result<(), Error> {
     let person_of = async |account: i64| {
         let row = transaction.query_opt(PERSON, &[&account]).await?;
@@ -269,8 +274,11 @@ async fn same(transaction: &Transaction<'_>, a: i64, b: i64) -> Result<(), Error
             transaction.execute(LINK, &[&a, &person]).await?;
         }
         (Some(p), Some(q)) if p != q => {
-            transaction.execute(MOVE, &[&p.min(q), &p.max(q)]).await?;
-            transaction.execute(DROP_PERSON, &[&p.max(q)]).await?;
+            let (kept, joined) = (p.min(q), p.max(q));
+            for statement in [JOIN, JOINED_BEFORE, MOVE, PAGES] {
+                transaction.execute(statement, &[&kept, &joined]).await?;
+            }
+            transaction.execute(DROP_PERSON, &[&joined]).await?;
         }
         (Some(_), Some(_)) => {}
     }

@@ -132,7 +132,7 @@ only when it is shared. `person` is the rows-only page (`brain.person_page`). Mi
 adds `marked_person`, the file's mark, which is not unique, and clears the index mark so the next pass fills it.
 Migration `0172_channel_roster.sql` adds `roster_person`, the `roster.people` row of the page's person. A store
 trigger fills it on each insert and update from `marked_person`, or `person` when there is no mark. `owner` names the
-owner row, `roster:<n>` names row n, and any other mark names none. A line carries the row through its page.
+owner row, `roster:<n>` names row n or the row person n was joined into, and any other mark names none. A line carries the row through its page.
 Deleting a page leaves the roster as it was, and deleting a roster row sets `roster_person` to NULL
 ([channels.md](channels.md#the-roster-id-on-a-page)).
 

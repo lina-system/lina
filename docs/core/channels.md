@@ -5,7 +5,8 @@ LINA keeps the person's own messages from their channels in schema `channel`, ap
 accounts and when each link was confirmed. It holds no opinion about a person. Both schemas come from
 `services/store/migrations/0172_channel_roster.sql` and hold private data.
 `services/store/migrations/0174_linking.sql` adds the linking tables `roster.proposals` and `roster.answers`, private
-too, and the index `messages_ts` on `channel.messages (ts)`.
+too, the table `roster.joined`, and the index `messages_ts` on `channel.messages (ts)`. It also replaces
+`roster.person_of`, so the mark of a joined person names the person that kept its links.
 
 `lina_app` has no grant on a table of either schema. It has USAGE on schema `channel` and EXECUTE on two functions
 with the store owner's rights, `channel.extract_next(text)` and `brain.add_channel_line(text, text, date, text,
@@ -34,6 +35,8 @@ bigint)`. These are the extract refiner's only way into the channel tables ([bel
   is never empty. An answered pair's row is deleted, so no row records a merge.
 - `roster.answers`. A row is what the person said of a pair that is not a link, by `account_a` and `account_b`.
   `answer` is `different` or `later`, and `at` is when it was said.
+- `roster.joined`. A row is the id of a person that the answer the same person joined into another, and `kept`, the
+  person that took its links. It goes when the kept person goes.
 
 ## The command
 
@@ -172,8 +175,8 @@ number it fails with `no open linking to-do holds the pair <n>` and writes nothi
 
 - `same` links the two accounts to one person. When neither is linked, it adds a person named after `account_a` and
   links both. When one is linked, it links the other to that person. When the two are linked to different people, it
-  moves every link of the person with the higher id to the lower one and deletes the higher. A page marked for the
-  deleted person keeps its mark and names no roster row until it is marked for the other. It deletes any answer
+  moves every link of the person with the higher id to the lower one and deletes the higher. The deleted person's id
+  is kept in `roster.joined`, so a page marked for it names the kept person from then on. It deletes any answer
   stored for the pair. Every other proposed pair whose two accounts are then linked to one person leaves the to-do
   too, as answered. It prints `lina-core: pair <n>: the same person`. When the one person would hold two accounts
   the person answered are different people, it is refused with `the pair <n> would put two accounts answered as
@@ -227,7 +230,8 @@ update of a page, so no writer of a page passes it. The mark is the file's front
 a rows-only page its `person`. Two marks name a row:
 
 - `owner` names the owner row.
-- `roster:<n>` names row n, when that row exists.
+- `roster:<n>` names row n, when that row exists, or the row that person n was joined into
+  ([above](#the-answers)).
 
 Any other mark leaves `roster_person` NULL. A page marked `roster:<n>` before row n exists keeps NULL until the page
 row is written again. A conclusion about the person is a line on the page, and it carries the row through its page.

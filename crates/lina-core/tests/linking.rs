@@ -280,37 +280,45 @@ async fn one_linking_todo_holds_at_most_twenty_pairs_the_most_frequent_first() {
     assert_eq!(todos[0].0, "open");
 }
 
+/// An export where each account writes once in a room of its channel and the person answers. An account is its
+/// channel, the person's own account there, its key, and the phone, mail and name it shows.
+fn accounts(accounts: &[[&str; 6]]) -> String {
+    fn given(value: &str) -> Option<&str> {
+        (!value.is_empty()).then_some(value)
+    }
+    let mut lines = Vec::new();
+    for [channel, own, key, phone, mail, name] in accounts {
+        lines.push(json!({
+            "channel": channel, "account": own, "room": key, "id": "1", "sender": key,
+            "sender_phone": given(phone), "sender_mail": given(mail), "sender_name": given(name),
+            "ts": "2026-10-05T09:00:00Z", "text": "See you at noon.",
+        }));
+        lines.push(json!({
+            "channel": channel, "account": own, "room": key, "id": "2", "sender": own,
+            "ts": "2026-10-05T09:05:00Z", "text": "I'll be there.",
+        }));
+    }
+    lines
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// One invented person with three accounts that share a phone, so one to-do holds all three pairs of them.
 fn three_accounts() -> String {
-    let line = |channel: &str, own: &str, room: &str, id: &str, sender: &str| {
-        json!({
-            "channel": channel, "account": own, "room": room, "id": id, "sender": sender,
-            "sender_phone": if sender == own { Value::Null } else { json!("+15550401") },
-            "ts": "2026-10-05T09:00:00Z", "text": "See you at noon.",
-        })
-        .to_string()
-    };
-    [
-        line("talk", "t-me", "r-ana", "a1", "t-ana"),
-        line("talk", "t-me", "r-ana", "a2", "t-me"),
-        line("sms", "+15550400", "+15550401", "b1", "+15550401"),
-        line("sms", "+15550400", "+15550401", "b2", "+15550400"),
-        line(
+    accounts(&[
+        ["talk", "t-me", "t-ana", "+15550401", "", ""],
+        ["sms", "+15550400", "+15550401", "+15550401", "", ""],
+        [
             "mail",
             "me@example.test",
             "ana@example.test",
-            "c1",
-            "ana@example.test",
-        ),
-        line(
-            "mail",
-            "me@example.test",
-            "ana@example.test",
-            "c2",
-            "me@example.test",
-        ),
-    ]
-    .join("\n")
+            "+15550401",
+            "",
+            "",
+        ],
+    ])
 }
 
 #[tokio::test]
@@ -361,4 +369,89 @@ async fn the_answers_to_three_pairs_of_one_person_never_contradict_the_roster() 
     assert_eq!(people(&client).await, vec![2]);
     assert_eq!(pairs(&client).await.len(), 1);
     assert_eq!(todos(&client).await[0].0, "open");
+}
+
+#[tokio::test]
+async fn a_page_of_a_person_joined_into_another_names_the_kept_person() {
+    // Pair 1 is talk and sms by the phone, pair 2 talk and mail by the name, pair 3 mail and chat by the mail.
+    let export = Path::new(env!("CARGO_TARGET_TMPDIR")).join("linking_joined.jsonl");
+    let four = accounts(&[
+        ["talk", "t-me", "t-ana", "+15550401", "", "Ana Voss"],
+        ["sms", "+15550400", "+15550401", "+15550401", "", ""],
+        [
+            "mail",
+            "me@example.test",
+            "ana@example.test",
+            "",
+            "ana@example.test",
+            "Ana Voss",
+        ],
+        ["chat", "c-me", "c-ana", "", "ana@example.test", ""],
+    ]);
+    fs::write(&export, four).unwrap();
+    let (database, client) = store("linking_joined").await;
+    keep(&database, export.to_str().unwrap());
+    answer(&database, "1", "same");
+    answer(&database, "3", "same");
+    let people: Vec<i64> = client
+        .query(
+            "SELECT person_id FROM roster.people WHERE NOT owner ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let [kept, joined] = people[..] else {
+        panic!("two people before the join, got {people:?}");
+    };
+    let page = json!([{
+        "slug": "ana-voss", "path": "people/Ana Voss.md", "type": "person", "title": "Ana Voss",
+        "compiled": "A friend from the climbing gym.\n", "sha256": "a1", "person": format!("roster:{joined}"),
+        "lines": [],
+    }]);
+    let index = async || {
+        client
+            .execute("SELECT brain.index('head', $1)", &[&page])
+            .await
+            .unwrap();
+        client
+            .query_one(
+                "SELECT roster_person FROM brain.pages WHERE slug = 'ana-voss'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, Option<i64>>(0)
+    };
+    assert_eq!(index().await, Some(joined));
+
+    answer(&database, "2", "same");
+    let linked: Vec<i64> = client
+        .query("SELECT DISTINCT person_id FROM roster.links", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(linked, vec![kept]);
+    let page_of = client
+        .query_one(
+            "SELECT roster_person FROM brain.pages WHERE slug = 'ana-voss'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, Option<i64>>(0);
+    assert_eq!(page_of, Some(kept));
+    // The file still says the joined person's id; a page row written again reads it as the kept person.
+    client
+        .execute(
+            "UPDATE brain.pages SET marked_person = NULL WHERE slug = 'ana-voss'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(index().await, Some(kept));
 }

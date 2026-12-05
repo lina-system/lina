@@ -27,3 +27,26 @@ CREATE TABLE roster.answers (
 
 -- Proposing reads the newest message and the messages of the recent window, on a table of millions of rows.
 CREATE INDEX messages_ts ON channel.messages (ts);
+
+-- A person the answer the same person joined into another: the id it had, and the person that took its links. A page
+-- marked `roster:<n>` for the joined person names the kept one, whenever its row is written. The row goes with the
+-- kept person, so a split that ends that person leaves nothing of the join.
+CREATE TABLE roster.joined (
+    person_id bigint PRIMARY KEY,
+    kept bigint NOT NULL REFERENCES roster.people (person_id) ON DELETE CASCADE
+);
+
+-- As in 0172, and `roster:<n>` of a joined person names the person that kept its links.
+CREATE OR REPLACE FUNCTION roster.person_of(mark text) RETURNS bigint
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    WITH named AS (
+        SELECT CASE
+            WHEN person_of.mark = 'owner' THEN (SELECT o.person_id FROM roster.people AS o WHERE o.owner)
+            WHEN person_of.mark ~ '^roster:[1-9][0-9]{0,17}$' THEN substr(person_of.mark, 8)::bigint
+        END AS id
+    )
+    SELECT p.person_id FROM named
+    JOIN roster.people AS p
+        ON p.person_id = coalesce((SELECT j.kept FROM roster.joined AS j WHERE j.person_id = named.id), named.id);
+END;
