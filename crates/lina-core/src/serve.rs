@@ -13,6 +13,7 @@ mod items;
 mod large_files;
 mod local;
 mod magpie;
+mod notices;
 mod push;
 mod questions;
 mod reports;
@@ -187,6 +188,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         push_key: vapid.as_ref().map(|vapid| vapid.public.clone()),
         services: Services {
             app_tools: AppTools::All,
+            embed: core.model.embedding(),
             home: core.home,
             hooks: core.hooks,
             inbox,
@@ -216,6 +218,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(items::routes())
         .merge(local::routes())
         .merge(magpie::routes())
+        .merge(notices::routes())
         .merge(push::routes())
         .merge(questions::routes())
         .merge(reports::routes())

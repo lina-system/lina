@@ -27,6 +27,7 @@ use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::tools::Shells;
 use crate::turn::{AppTools, Running, Services};
+use crate::work::secrets::Vault;
 use compare::Compare;
 use scores::{After, Failed, Long, Scored, Scores, Situation};
 use set::Set;
@@ -55,6 +56,9 @@ pub struct Run {
     pub tool_limit: Duration,
     /// When set, an app turn offers every tool `serve` offers, including the terminal, file writes and MCP servers.
     pub all_tools: bool,
+    /// The vault a situation's writes reach, as `serve`'s `--secrets` names it; None answers every secrets operation
+    /// `secrets_off`.
+    pub secrets: Option<Vault>,
     /// Also write `<agent id>.turns.json`: each turn's messages as the person sees them, which are the agent's answers.
     pub transcripts: bool,
 }
@@ -117,6 +121,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     };
     let services = Services {
         app_tools,
+        embed: run.model.embedding(),
         servers,
         // The home's hooks fire as in `serve`, so the check hears the agent as its home runs it.
         hooks: Hooks::read(&run.home, false),
@@ -129,8 +134,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         running: Running::default(),
-        // A voice check has no vault.
-        secrets: None,
+        secrets: run.secrets.map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
         store,

@@ -5,9 +5,10 @@
 
 use std::time::Duration;
 
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Kind, MachineId, event, lock};
+use super::{Kind, MachineId, Notice, event, lock, notice_add};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The machine an ask names, whether a run of it is running, and whether its runner reports the runner `$2`, passing or
@@ -50,9 +51,10 @@ const SEEN: &str = "UPDATE work.machines
 const FACTS: &str =
     "UPDATE work.machines SET facts = $2 WHERE machine_id = $1 AND facts IS DISTINCT FROM $2";
 
-/// A tool keeps its `since` while it stays failing. Its row count says whether `failing` changed.
+/// A tool keeps its `since` while it stays failing. It returns a row only when `failing` changed: the machine's name,
+/// its keeper, and the tools that were not failing before, by name, with no `tail`.
 const FAILING: &str = "WITH next AS (
-        SELECT m.machine_id, (
+        SELECT m.machine_id, m.failing AS was, (
             SELECT coalesce(jsonb_object_agg(f->>'tool', jsonb_build_object(
                 'kind', f->'kind', 'exit_code', f->'exit_code', 'tail', f->'tail',
                 'since', coalesce(m.failing->(f->>'tool')->'since',
@@ -60,7 +62,11 @@ const FAILING: &str = "WITH next AS (
             FROM jsonb_array_elements($2) AS f) AS failing
         FROM work.machines m WHERE m.machine_id = $1)
     UPDATE work.machines m SET failing = next.failing FROM next
-    WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing";
+    WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing
+    RETURNING m.name, m.keeper, (
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'tool', t.key, 'kind', t.value->'kind', 'exit_code', t.value->'exit_code') ORDER BY t.key), '[]')
+        FROM jsonb_each(next.failing) AS t WHERE NOT next.was ? t.key)";
 
 const REMOVE: &str = "UPDATE work.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
@@ -151,6 +157,15 @@ impl Permissions {
 pub enum Os {
     Linux,
     Macos,
+}
+
+impl Os {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Os::Linux => "linux",
+            Os::Macos => "macos",
+        }
+    }
 }
 
 /// What the owner asks of a machine.
@@ -254,7 +269,8 @@ pub enum FailureKind {
     Version,
     /// `--version` or the proof run passed its time limit.
     Timeout,
-    /// The proof run ended and wrote no token.
+    /// The proof run ended and wrote no token, or a tool's own proof ended with another code than 0 or left its file
+    /// missing or empty.
     NoToken,
     /// The machine cannot start the tool's sandbox, and its runner is not set to run it without one; `tail` is the
     /// tool's own line that says so.
@@ -287,7 +303,8 @@ pub struct FailingTool {
 }
 
 /// Records the tools that fail on the machine as of this poll; one it does not name fails no more. A change appends one
-/// `machine` event. No to-do: a failing tool is not the person's to mend.
+/// `machine` event. No to-do: a failing tool is not the person's to mend. Tools that begin to fail write one notice of
+/// the keeper, whose sentence is owed; a tool that stays failing writes none.
 pub async fn machine_tools(
     transaction: &Transaction<'_>,
     machine: MachineId,
@@ -295,12 +312,23 @@ pub async fn machine_tools(
 ) -> Result<(), StoreError> {
     lock(transaction).await?;
     let failing = serde_json::to_value(failing).expect("failures are strings and numbers");
-    if transaction
-        .execute(FAILING, &[&machine.0, &failing])
+    let Some(row) = transaction
+        .query_opt(FAILING, &[&machine.0, &failing])
         .await?
-        > 0
-    {
-        event(transaction, Kind::Machine, machine.0).await?;
+    else {
+        return Ok(());
+    };
+    event(transaction, Kind::Machine, machine.0).await?;
+    let (name, keeper, began): (String, String, Value) = (row.get(0), row.get(1), row.get(2));
+    if began.as_array().is_some_and(|tools| !tools.is_empty()) {
+        let data = json!({"machine": name, "tools": began});
+        notice_add(
+            transaction,
+            &AgentId::new(keeper),
+            Notice::ToolFailing(&data),
+            None,
+        )
+        .await?;
     }
     Ok(())
 }

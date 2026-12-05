@@ -196,6 +196,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 GOAL,
                 "Find each deadline.",
                 None,
+                None,
             )
             .await?;
             let task = NewTask {
@@ -222,6 +223,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 options: if held == WHAT { &options } else { &[] },
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &agent, new).await?;
@@ -565,7 +567,8 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
                 ("발매 홍보 일정 조사", second_conversation),
             ] {
                 goals.push(
-                    work::goal_open(transaction, &agent, conversation, title, "", None).await?,
+                    work::goal_open(transaction, &agent, conversation, title, "", None, None)
+                        .await?,
                 );
             }
             let new = |goal: GoalId, what| NewTodo {
@@ -579,6 +582,7 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
                 options: &options,
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             let first = work::todo_open(transaction, &agent, new(goals[0], WHAT))
@@ -701,6 +705,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Agent,
                 };
                 work::todo_open(transaction, &agent, new).await?;

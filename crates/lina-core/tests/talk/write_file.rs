@@ -19,12 +19,12 @@ fn write(path: &str, content: &str) -> Reply {
 }
 
 /// The core's app paths, `http://<address>/api/lina`.
-fn api(core: &Core) -> String {
+pub(super) fn api(core: &Core) -> String {
     core.agents.strip_suffix("/agents").unwrap().to_owned()
 }
 
 /// Reads the stream until its whole approval.request frame, and returns that frame's data.
-async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
+pub(super) async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
     read(stream, body, Some("event: approval.request\n")).await;
     while !body.ends_with("\n\n") {
         read(stream, body, Some("\n\n")).await;
@@ -32,7 +32,7 @@ async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
     data(&frames(body), "approval.request")[0].clone()
 }
 
-async fn decide(api: &str, request: &Value, decision: &str) {
+pub(super) async fn decide(api: &str, request: &Value, decision: &str) {
     let id = request["request_id"].as_str().unwrap();
     let response = client()
         .post(format!("{api}/approvals/{id}"))

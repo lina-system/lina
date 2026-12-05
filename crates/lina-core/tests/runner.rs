@@ -3,9 +3,14 @@
 //! holder's hold is over the other machine's poll takes its task's next attempt, and an end report under a claim that
 //! does not hold the run changes no row and no event. Then the real `lina-runner` against it: a lost machine's next attempt
 //! starts from the branch it pushed, a code task starts from its base and its next run continues in its folder, a run
-//! past its wall time times out, and a stopped run ends its tool.
+//! past its wall time times out, a stopped run ends its tool, and a note to a running run reaches its tool. The
+//! runner's git on that checkout runs no hook and no program the checkout names, on a confined machine and on one joined
+//! unconfined.
 
-#[expect(dead_code, reason = "no machine of this test is joined unconfined")]
+#[expect(
+    dead_code,
+    reason = "not every helper of the runner harness is called from this file"
+)]
 mod lina_runner;
 use lina_mock_magpie as magpie;
 #[expect(dead_code, reason = "this test starts its core with arguments only")]
@@ -14,12 +19,13 @@ mod support;
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::work::{
-    self, Check, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind,
+    self, Check, GoalId, MachineId, NewRun, NewTask, Noted, RunId, StartedBy, TaskId, TaskKind,
 };
 use lina_runner::{Scratch, git};
 use magpie::Magpie;
@@ -49,6 +55,9 @@ const TABLES: [&str; 11] = [
 
 /// The cause the core gives an ended run of another kind than code that left no RESULT.md, after the end's own cause.
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
+
+/// What the stand-in prints when the runner starts claude, and so the last line of a run that writes nothing else.
+const CLAUDE_SAID: &str = "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --input-format stream-json --output-format stream-json --verbose";
 
 /// What a scripted machine says it has.
 fn facts() -> Value {
@@ -129,8 +138,16 @@ async fn queued_task(store: &Store, kind: TaskKind, brief: &str) -> (GoalId, Tas
         .await
         .unwrap();
     shared(store, async |transaction| {
-        let goal: GoalId =
-            work::goal_open(transaction, &owner, conversation, "ship", "do it", None).await?;
+        let goal: GoalId = work::goal_open(
+            transaction,
+            &owner,
+            conversation,
+            "ship",
+            "do it",
+            None,
+            None,
+        )
+        .await?;
         let task = NewTask {
             title: "ship".to_owned(),
             purpose: "ship".to_owned(),
@@ -620,8 +637,8 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(
         starts,
         [
-            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode",
-            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --continue"
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --input-format stream-json --output-format stream-json --verbose",
+            "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --continue --input-format stream-json --output-format stream-json --verbose"
         ]
     );
 }
@@ -647,7 +664,10 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     );
     // The core verifies an ended run of this kind at once; with no RESULT.md it is unverified, its end's cause kept.
     let ending = reaches(&store, timed, "unverified").await;
-    assert_eq!(ending, (format!("timeout{UNREAD}"), None, None, None));
+    assert_eq!(
+        ending,
+        (format!("timeout: {CLAUDE_SAID}{UNREAD}"), None, None, None)
+    );
     let work = scratch.0.join(format!("timed/tasks/{}/work", timed_task.0));
     assert!(work.is_dir() && !work.join(".git").exists());
     drop(timed_runner);
@@ -674,9 +694,8 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     assert_eq!(state, "cancelled");
 }
 
-/// Commits behind a pre-push hook that stalls and says who it is, then hangs: every push of the branch stalls.
+/// Commits, then hangs. The push stalls in the repository it is sent to, not in a hook the checkout planted.
 const STALLED_PUSH: &str = "echo $$ > ../tool.pid
-printf '#!/bin/sh\\necho $$ > ../hook.pid\\nsleep 20\\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
 echo a > a.txt; git add a.txt; git commit -qm a; sleep 20
 ";
 
@@ -702,6 +721,17 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
         &["--push-every", "1"],
     );
     let folder = scratch.0.join(format!("machine/tasks/{}", task.0));
+    // The repository's own hook stalls the push. A hook in the checkout is not run.
+    let receive = origin.join("hooks/pre-receive");
+    fs::write(
+        &receive,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nsleep 20\n",
+            folder.join("hook.pid").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&receive, fs::Permissions::from_mode(0o755)).unwrap();
     let tool = tool_pid(&folder).await;
     let hook = eventually(|| {
         fs::read_to_string(folder.join("hook.pid"))
@@ -754,7 +784,82 @@ async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_r
 
     gate.open();
     let (cause, exit_code, _, _) = reaches(&store, run_id, "unverified").await;
-    assert_eq!((cause, exit_code), (format!("exit{UNREAD}"), Some(0)));
+    assert_eq!(
+        (cause, exit_code),
+        (format!("exit 0: done{UNREAD}"), Some(0))
+    );
+}
+
+/// Names itself, then stays in one command long enough for several polls, then writes a file and a RESULT.md for it.
+const BUSY: &str = "echo $$ > ../tool.pid
+sleep 8
+echo notes > notes.md
+printf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: notes.md\\n\\nSee the file.\\n' > RESULT.md
+";
+
+#[tokio::test]
+async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
+    let (database, store, magpie) = core_and_store("runner_note").await;
+    let scratch = Scratch::new("note");
+    let (_, task, run_id) = queued_task(&store, TaskKind::Other { doer: None }, BUSY).await;
+    let (_, token) = machine(&store, "noted").await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+    let folder = scratch.0.join(format!("machine/tasks/{}", task.0));
+    let tool = tool_pid(&folder).await;
+    let claim = async || -> Option<Uuid> {
+        shared(&store, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT claim FROM work.runs WHERE run_id = $1",
+                    &[&run_id.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+    };
+    let held = claim().await;
+    assert!(held.is_some());
+
+    let noted = shared(&store, async |transaction| {
+        work::run_note(transaction, run_id, "Use the new list.").await
+    })
+    .await;
+    assert_eq!(noted, Noted::Left);
+
+    let notes = eventually(|| {
+        fs::read_to_string(folder.join("notes.txt"))
+            .ok()
+            .filter(|notes| notes.ends_with('\n'))
+    })
+    .await;
+    assert_eq!(notes, "Use the new list.\n");
+    // The note came while the tool's one command was still under way, and the run is held as before.
+    assert!(test_kill_process(tool).is_ok());
+    assert!(!folder.join("work/RESULT.md").exists());
+    assert_eq!(claim().await, held);
+
+    // The command ran to its end: a cut one would have ended the script before its RESULT.md.
+    let (cause, exit_code, _, _) = reaches(&store, run_id, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    assert_eq!(
+        fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "Use the new list.\n"
+    );
+    let rows: (i64, i64) = shared(&store, async |transaction| {
+        let row = transaction
+            .query_one(
+                "SELECT count(*), count(handed_at) FROM work.run_notes WHERE run_id = $1",
+                &[&run_id.0],
+            )
+            .await?;
+        Ok((row.get(0), row.get(1)))
+    })
+    .await;
+    assert_eq!(rows, (1, 1), "the note is stored once and was handed");
 }
 
 /// Writes two files, one in a folder, and a RESULT.md that names both.
@@ -1045,7 +1150,11 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     let (cause, exit_code, run_result, _) = reaches(&store, run, "unverified").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref()),
-        (format!("exit{UNREAD}").as_str(), Some(0), Some("done"))
+        (
+            format!("exit 0: done{UNREAD}").as_str(),
+            Some(0),
+            Some("done")
+        )
     );
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -1069,4 +1178,79 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     assert_eq!(named, ["aside"]);
+}
+
+/// The stand-in commits, then leaves a pre-push hook and a `core.sshCommand` that each write a marker, points
+/// origin at an ssh URL so the command would run, and hides the commit behind a graft and a replacement object.
+/// The push still lands the file, and neither marker is written.
+const PLANTED: &str = r#"echo planted > planted.txt
+git add planted.txt
+git commit -qm planted
+sha=$(git rev-parse HEAD)
+blob=$(git rev-parse HEAD:planted.txt)
+mkdir -p .git/info
+printf '%s %s\n' "$sha" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > .git/info/grafts
+git update-ref "refs/replace/$sha" "$blob"
+url=$(git remote get-url origin)
+mkdir -p .git/hooks
+printf '%s\n' '#!/bin/sh' 'touch ../hook-marker' > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+printf '%s\n' '#!/bin/sh' 'touch ../ssh-marker' "exec git-receive-pack '$url'" > ../ssh-stand-in
+chmod +x ../ssh-stand-in
+git config core.sshCommand "$PWD/../ssh-stand-in"
+git remote set-url origin ssh://127.0.0.1/not-a-repo
+printf planted > RESULT.md
+"#;
+
+async fn planted_git_is_not_run(name: &str, unconfined: bool) {
+    let (database, store, magpie) = core_and_store(name).await;
+    let scratch = Scratch::new(name);
+    let origin = lina_runner::origin(&scratch.0);
+    let repo = origin.to_str().unwrap().to_owned();
+    let (_, task, run) = queued_task(&store, TaskKind::Code { repo, base: None }, PLANTED).await;
+    let (_, token) = machine(&store, name).await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let folder = scratch.0.join("machine");
+    let _runner = if unconfined {
+        lina_runner::Runner::start_unconfined(&folder, &core, &token, &bin)
+    } else {
+        lina_runner::Runner::start(&folder, &core, &token, 1, &bin, &[])
+    };
+
+    let (cause, exit_code, _, head) = reaches(&store, run, "checking").await;
+    let task_folder = folder.join("tasks").join(task.0.to_string());
+    let hook = task_folder.join("hook-marker");
+    let ssh = task_folder.join("ssh-marker");
+    assert!(
+        !hook.exists() && !ssh.exists(),
+        "hook {} ssh {}\n{}",
+        hook.exists(),
+        ssh.exists(),
+        fs::read_to_string(task_folder.join("log.txt")).unwrap_or_default()
+    );
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    let head = head.expect("the push did not land");
+    let branch = format!("lina/{}", task.0);
+    assert_eq!(lina_runner::tip(&origin, &branch).as_ref(), Some(&head));
+    assert_eq!(
+        git(&origin, &["show", &format!("{head}:planted.txt")]),
+        "planted"
+    );
+    let seals: Vec<_> = fs::read_dir(&task_folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("seal-"))
+        .collect();
+    assert!(seals.is_empty(), "{seals:?}");
+}
+
+#[tokio::test]
+async fn the_runners_git_runs_nothing_a_checkout_names() {
+    planted_git_is_not_run("runner_planted", false).await;
+}
+
+#[tokio::test]
+async fn an_unconfined_machine_runs_nothing_a_checkout_names() {
+    planted_git_is_not_run("runner_planted_open", true).await;
 }

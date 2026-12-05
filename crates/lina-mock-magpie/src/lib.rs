@@ -1,7 +1,8 @@
 //! A mock magpie on a local port: it plays one reply per request, the next scripted one, the first
 //! unused one of the request's key, or what a function answers to it, and records every request
 //! for the test to read. Each connection carries one request, so a client that restarts or goes
-//! away mid-request does not disturb the next one.
+//! away mid-request does not disturb the next one. A request for embeddings takes no scripted reply
+//! and is not recorded: [`Magpie::embeddings`] says what answers it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -46,6 +47,8 @@ pub enum Reply {
     Said(Vec<String>, Vec<(String, String, String)>),
     /// Nothing until the test sends on (or drops) the gate's sender, then the calls as `Calls`.
     GatedCalls(Vec<(String, String, Value)>, Receiver<()>),
+    /// The tool-call deltas of `Calls` with no content, no finish and no `[DONE]`, so the stream ends early.
+    BrokenCalls(Vec<(String, String, Value)>),
 }
 
 #[derive(Clone, Debug)]
@@ -57,8 +60,12 @@ pub struct Request {
     pub body: Value,
 }
 
+/// The vector of one text, or None to fail the request that holds it.
+type Embedder = Box<dyn Fn(&str) -> Option<Vec<f32>> + Send>;
+
 pub struct Magpie {
     address: SocketAddr,
+    embedder: Arc<Mutex<Option<Embedder>>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
 }
@@ -77,6 +84,8 @@ impl Magpie {
         let recorded = Arc::clone(&requests);
         let written = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&written);
+        let embedder = Arc::new(Mutex::new(None));
+        let embeds = Arc::clone(&embedder);
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for socket in listener.incoming() {
@@ -84,6 +93,11 @@ impl Magpie {
                 let Ok((socket, request)) = socket.and_then(read_request) else {
                     continue;
                 };
+                if request.path.ends_with("/embeddings") {
+                    // A client that went away must not stop the next one.
+                    let _ = write_reply(socket, embedded(&embeds, &request));
+                    continue;
+                }
                 recorded.lock().unwrap().push(request.clone());
                 let reply = answer(&request);
                 // A client that went away mid-reply must not stop the next one.
@@ -95,6 +109,7 @@ impl Magpie {
         });
         Self {
             address,
+            embedder,
             requests,
             written,
         }
@@ -110,14 +125,21 @@ impl Magpie {
         let replies = Arc::new(Mutex::new(replies));
         let held = Arc::new(Mutex::new(Vec::new()));
         let (recorded, count) = (Arc::clone(&requests), Arc::clone(&written));
+        let embedder = Arc::new(Mutex::new(None));
+        let embeds = Arc::clone(&embedder);
         std::thread::spawn(move || {
             for socket in listener.incoming() {
                 let (recorded, count) = (Arc::clone(&recorded), Arc::clone(&count));
                 let (replies, held) = (Arc::clone(&replies), Arc::clone(&held));
+                let embeds = Arc::clone(&embeds);
                 std::thread::spawn(move || {
                     let Ok((socket, request)) = socket.and_then(read_request) else {
                         return;
                     };
+                    if request.path.ends_with("/embeddings") {
+                        let _ = write_reply(socket, embedded(&embeds, &request));
+                        return;
+                    }
                     let reply = {
                         // Recorded under the replies' lock, so the requests are in the order their replies were taken.
                         let mut replies = replies.lock().unwrap();
@@ -134,9 +156,16 @@ impl Magpie {
         });
         Self {
             address,
+            embedder,
             requests,
             written,
         }
+    }
+
+    /// Answers each later request for embeddings with the vector `embedder` gives each of its texts, and with HTTP 500
+    /// when it gives one of them none. Until then such a request gets HTTP 404.
+    pub fn embeddings(&self, embedder: impl Fn(&str) -> Option<Vec<f32>> + Send + 'static) {
+        *self.embedder.lock().unwrap() = Some(Box::new(embedder));
     }
 
     pub fn base_url(&self) -> String {
@@ -151,6 +180,31 @@ impl Magpie {
     pub fn written(&self) -> usize {
         self.written.load(Ordering::SeqCst)
     }
+}
+
+/// The reply to a request for embeddings.
+fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
+    let failed = |status, message: &str| {
+        Reply::Status(status, json!({"error": {"message": message}}).to_string())
+    };
+    let embedder = embedder.lock().unwrap();
+    let Some(embedder) = embedder.as_ref() else {
+        return failed(404, "no embeddings");
+    };
+    let data: Option<Vec<Value>> = request.body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, text)| {
+            let vector = embedder(text.as_str().unwrap_or_default())?;
+            Some(json!({"index": index, "embedding": vector}))
+        })
+        .collect();
+    data.map_or_else(
+        || failed(500, "the embedder failed"),
+        |data| Reply::Status(200, json!({"data": data}).to_string()),
+    )
 }
 
 fn none_left() -> Reply {
@@ -291,6 +345,15 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             (200, "text/event-stream", stream(events))
         }
         Reply::Said(chunks, calls) => (200, "text/event-stream", stream(said(chunks, calls))),
+        Reply::BrokenCalls(calls) => {
+            let mut tool = asked(calls);
+            tool.pop();
+            let parts = tool
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect();
+            (200, "text/event-stream", parts)
+        }
     };
     let length: usize = parts.iter().map(String::len).sum();
     write!(

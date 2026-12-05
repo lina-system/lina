@@ -23,9 +23,8 @@ HEAVY_KEYS = {"lcm-x-tests", "lcm-x-tests-postgres", *SHARDS}
 HOSTED = "ubuntu-24.04"
 ACTORS = '["owner", "queue[bot]"]'
 ROUTED = {
-    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "rust-turn-host": ["rust-turn-host"],
-               "ci-scripts": ["ci-scripts"], "linux": SHARDS, "linux-result": ["linux-result"],
-               "macos-result": ["macos-result"],
+    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"],
+               "ci-scripts": ["ci-scripts"], "linux": SHARDS,
                "diff-checks": ["diff-checks"], "uv-lockfile": ["uv-lockfile"]},
     "lcm-x.yml": {"subtree": ["lcm-x-subtree"], "tests": ["lcm-x-tests"], "tests-postgres": ["lcm-x-tests-postgres"]},
 }
@@ -92,11 +91,12 @@ def test_the_variables_switch_routing_off(workflow, job, key):
 
 
 def test_every_other_job_names_a_github_runner_outright():
-    # Every such job is a macOS job, except machine-needs: Docker, systemd and tmux exist only on GitHub's image.
+    # Every such job is a macOS job, except machine-needs and parity: Docker, systemd and tmux exist only on
+    # GitHub's image.
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                expected = HOSTED if (workflow, job) == ("ci.yml", "machine-needs") else "macos-latest"
+                expected = HOSTED if workflow == "ci.yml" and job in ("machine-needs", "parity") else "macos-latest"
                 assert body["runs-on"] == expected, f"{workflow}:{job}"
 
 

@@ -336,6 +336,48 @@ async fn a_rollback_restores_the_previous_revision_as_a_new_one_and_an_invalid_p
 }
 
 #[tokio::test]
+async fn the_ceiling_and_the_set_times_are_stored_and_a_bad_time_or_no_time_is_refused() {
+    let database = support::database("settings_todos");
+    let store = store(&database).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = start(&database, &magpie, "settings_todos");
+    let owner = App {
+        core: &core,
+        from: Some(OWNER_ADDRESS),
+    };
+    let etag = revise(&store, &json!({"worker": {"default_runner": "claude"}})).await;
+
+    let todos = json!({"ceiling": 2, "times": ["00:00", "19:30", "23:59"]});
+    let written = owner.patch(Some(&etag), &json!({"todos": todos})).await;
+    assert_eq!(written.status, 200, "{}", written.body);
+    let read = owner.read().await;
+    assert_eq!(read.body["settings"]["todos"], todos);
+
+    for (patch, fault) in [
+        (
+            json!({"times": ["09:00", "24:00"]}),
+            "todos.times[1]: must be a time HH:MM",
+        ),
+        (
+            json!({"times": ["9:00"]}),
+            "todos.times[0]: must be a time HH:MM",
+        ),
+        (json!({"times": []}), "todos.times: at least one time"),
+        (
+            json!({"ceiling": 0}),
+            "todos.ceiling: must be a whole number of at least 1",
+        ),
+    ] {
+        let refused = owner
+            .patch(read.etag.as_deref(), &json!({"todos": patch}))
+            .await;
+        assert_refused(&refused, 422, "invalid_settings");
+        assert_eq!(refused.body["error"]["message"], fault);
+    }
+    assert_eq!(revisions(&store).await, 2);
+}
+
+#[tokio::test]
 async fn a_change_from_a_device_that_is_not_the_owner_s_is_refused_and_writes_nothing() {
     let database = support::database("settings_gate");
     let store = store(&database).await;

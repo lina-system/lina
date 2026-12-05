@@ -88,7 +88,7 @@ async fn open_goal(store: &Store, agent: &AgentId, title: &str) -> GoalId {
         .unwrap();
     store
         .shared(async |transaction| {
-            work::goal_open(transaction, agent, conversation, title, "do it", None).await
+            work::goal_open(transaction, agent, conversation, title, "do it", None, None).await
         })
         .await
         .unwrap()
@@ -167,6 +167,7 @@ async fn open_todo(store: &Store, agent: &AgentId, goal: GoalId, what: &str) {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     store

@@ -1,10 +1,15 @@
 //! The goal driver's rules (build 3 design on lina#1306). [`pass`] reads the rows and applies an ordered rule table to
 //! each goal that is open or stopped; every action is guarded by state, so running it again changes nothing, and no
 //! rule calls the model. It admits the goal session's turns, which the caller runs. The sentence of a to-do from the
-//! stuck rule or the limits rule is not a turn: [`phrase`] makes one request after that to-do has committed.
+//! stuck rule or the limits rule is not a turn: [`phrase`] makes one request after that to-do has committed. Nor is the
+//! sentence of a core event's notice: [`owed`] claims the notices owed one, and [`tell`] makes one request for each.
 
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
 use tokio_postgres::Row;
 
+use crate::briefing::Briefing;
 use crate::events;
 use crate::goal::{self, Goal};
 use crate::goal_end;
@@ -85,6 +90,8 @@ const SAID: &str = "the person said something about this goal";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 
 const ANSWERED_OPEN: &str = "a to-do of this goal was answered";
+
+const ZONE: &str = "SELECT timezone FROM memory.agents WHERE agent_id = $1";
 
 /// What the caller asks the goal's agent to say about a to-do this pass opened.
 pub(crate) struct Say {
@@ -218,12 +225,85 @@ pub(crate) async fn live(transaction: &Transaction<'_>, goal: GoalId) -> Result<
     Ok(transaction.query_one(LIVE, &[&goal.0]).await?.get(0))
 }
 
-/// One pass: the checking runs are checked (rule 1), then each goal that is open or stopped gets the rules in one
-/// transaction of its agent; then each goal that ended gets its keeper's turn (crate::goal_end). Returns the turns it
-/// admitted, for the caller to run in their conversations' queues, and the sentences to ask for after those
-/// transactions commit. An error in one goal is reported and the pass moves on.
+/// The person's time zone: their LINA agent's, or UTC when none is named. The agent's row is under row-level security,
+/// so it is read in that agent's scope.
+pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
+    let person = store
+        .shared(async |transaction| work::person(transaction).await)
+        .await?;
+    let Some(lina) = person.lina_agent.map(AgentId::new) else {
+        return Ok("UTC".to_owned());
+    };
+    store
+        .scoped(&lina, async |transaction| {
+            let row = transaction.query_opt(ZONE, &[&lina.as_str()]).await?;
+            Ok(row.map_or_else(|| "UTC".to_owned(), |row| row.get(0)))
+        })
+        .await
+}
+
+/// Shows the person the held to-dos whose goal has no other work (work::todos_idle), outside the day's count, then
+/// those due at `at` (work::todos_due). An error in one is reported and the next one goes on.
+pub async fn show_held(store: &Store, at: DateTime<Utc>) {
+    // The idle ones go first, so none of them takes a place under the ceiling.
+    let idle = store
+        .shared(async |transaction| work::todos_idle(transaction).await)
+        .await;
+    match idle {
+        Ok(idle) => {
+            for (todo, keeper) in idle {
+                show(store, &keeper, todo, None).await;
+            }
+        }
+        Err(error) => turn::report(&error),
+    }
+    let due = async {
+        let zone = person_zone(store).await?;
+        let due = store
+            .shared(async |transaction| work::todos_due(transaction, at, &zone).await)
+            .await?;
+        Ok::<_, StoreError>((zone, due))
+    };
+    let (zone, due) = match due.await {
+        Ok(due) => due,
+        Err(error) => return turn::report(&error),
+    };
+    for (todo, keeper) in due {
+        show(store, &keeper, todo, Some((at, &zone))).await;
+    }
+}
+
+/// Shows one held to-do, with its card in its keeper's chat in the same commit; a to-do of an agent the core does not
+/// serve is shown with no card. With `set` it is shown as one due at that instant and zone, else at once. An error is
+/// reported.
+async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTime<Utc>, &str)>) {
+    let shown = store
+        .scoped(keeper, async |transaction| {
+            let row = turn::agent(transaction, keeper).await?;
+            let shown = match set {
+                Some((at, zone)) => work::todo_show(transaction, todo, at, zone).await?,
+                None => work::todo_release(transaction, todo).await?,
+            };
+            if shown && let Some(row) = row {
+                let chat = turn::app_conversation(transaction, keeper, &row).await?;
+                point::card(transaction, chat, todo.0).await?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = shown {
+        turn::report(&error);
+    }
+}
+
+/// One pass: the checking runs are checked (rule 1), the held to-dos that are idle or due are shown ([`show_held`]),
+/// then each goal that is open or stopped gets the rules in one transaction of its agent; then each goal that ended
+/// gets its keeper's turn (crate::goal_end). Returns the turns it admitted, for the caller to run in their
+/// conversations' queues, and the sentences to ask for after those transactions commit. An error in one goal is
+/// reported and the pass moves on.
 pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
+    show_held(store, SystemTime::now().into()).await;
     let goals = store
         .shared(async |transaction| {
             Ok(transaction
@@ -477,6 +557,7 @@ async fn ask(
         options: asked.options,
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
@@ -494,78 +575,196 @@ async fn ask(
     }))
 }
 
-/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened. The agent is asked to
-/// write in the language of the goal's title. The reply is kept only when it is one line and one sentence and
-/// [`crate::voice::checks::keeps`] says it is in the title's language, the same reading as a reply's language check.
-/// Anything else, or a failed request, leaves the line empty. The caller does not ask again: the to-do's key is
+/// The system prompt of an agent from its row's name, specialty and persona (crate::prompt).
+type Prompt = fn(&str, &str, &str, &str, &Briefing) -> String;
+
+const TODO_SENTENCE: &str = "Write one sentence for the person about this goal, in the language of the goal's title. \
+                             Reply with that sentence alone.";
+
+const NOTICE_SENTENCE: &str = "Write one sentence for the person about what the data says happened, in the language \
+                               of the goal's title, or of the person's last words when there is no goal. Reply with \
+                               that sentence alone.";
+
+/// The owed notices' agents. The claim runs in each agent's own transaction, the only one that sees its turns and
+/// messages.
+const OWED: &str = "SELECT DISTINCT agent FROM work.notices WHERE sentence IS NULL ORDER BY agent";
+
+/// One request in an agent's voice, with no tools, for one sentence for the person.
+struct Sentence<'a> {
+    agent: &'a AgentId,
+    /// What the sentence is for and its id: the log names both, and the id is the request's conversation.
+    what: &'static str,
+    id: uuid::Uuid,
+    prompt: Prompt,
+    instruction: &'static str,
+    /// The one message, data only.
+    content: String,
+    /// The text whose language the sentence must be in.
+    reference: &'a str,
+}
+
+impl Sentence<'_> {
+    /// The reply, kept only when it is one line and one sentence and [`crate::voice::checks::keeps`] says it is in
+    /// the reference's language, the same reading as a reply's language check. None for an agent the core does not
+    /// serve, a failed request or any other reply.
+    async fn ask(self, services: &turn::Services) -> Option<String> {
+        let loaded = services
+            .store
+            .scoped(self.agent, async |transaction| {
+                turn::agent(transaction, self.agent).await
+            })
+            .await;
+        let row = match loaded {
+            Ok(row) => row?,
+            Err(error) => {
+                turn::report(&error);
+                return None;
+            }
+        };
+        let model: String = row.get("model");
+        let effort: String = row.get("reasoning_effort");
+        let display_name: String = row.get("display_name");
+        let specialty: String = row.get("specialty");
+        let persona: String = row.get("persona");
+        let system = format!(
+            "{}\n\n{}",
+            (self.prompt)(
+                self.agent.as_str(),
+                &display_name,
+                &specialty,
+                &persona,
+                &Briefing::default()
+            ),
+            self.instruction
+        );
+        let messages = [model::Message::User {
+            content: self.content,
+            parts: Vec::new(),
+        }];
+        let conversation = self.id.to_string();
+        let request = model::Request {
+            model: &model,
+            effort: &effort,
+            conversation: &conversation,
+            system: &system,
+            messages: &messages,
+            tools: &[],
+        };
+        let (sender, mut deltas) = tokio::sync::mpsc::channel(32);
+        let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
+            while deltas.recv().await.is_some() {}
+        });
+        let text = match completion {
+            Ok(completion) => completion.text,
+            Err(error) => {
+                eprintln!(
+                    "lina-core: {} {} keeps no sentence: {}",
+                    self.what,
+                    self.id,
+                    error.into_message()
+                );
+                return None;
+            }
+        };
+        let sentence = text.trim();
+        (crate::voice::checks::sole_sentence(sentence)
+            && crate::voice::checks::keeps(self.reference, sentence))
+        .then(|| sentence.to_owned())
+    }
+}
+
+/// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened, in the language of the
+/// goal's title. Anything but a kept sentence leaves the line empty. The caller does not ask again: the to-do's key is
 /// already held.
 pub(crate) async fn phrase(services: &turn::Services, say: Say) {
-    let loaded = services
-        .store
-        .scoped(&say.agent, async |transaction| {
-            turn::agent(transaction, &say.agent).await
-        })
-        .await;
-    let row = match loaded {
-        Ok(Some(row)) => row,
-        Ok(None) => return,
-        Err(error) => {
-            turn::report(&error);
-            return;
-        }
+    let asked = Sentence {
+        agent: &say.agent,
+        what: "to-do",
+        id: say.todo.0,
+        prompt: crate::prompt::goal_system,
+        instruction: TODO_SENTENCE,
+        content: format!(
+            "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
+            say.title, say.state, say.cause, say.recommend
+        ),
+        reference: &say.title,
     };
-    let model: String = row.get("model");
-    let effort: String = row.get("reasoning_effort");
-    let display_name: String = row.get("display_name");
-    let specialty: String = row.get("specialty");
-    let persona: String = row.get("persona");
-    let system = format!(
-        "{}\n\nWrite one sentence for the person about this goal, in the language of the goal's title. \
-         Reply with that sentence alone.",
-        crate::prompt::goal_system(say.agent.as_str(), &display_name, &specialty, &persona)
-    );
-    let content = format!(
-        "goal: {}\nstate: {}\ncause: {}\nrecommend: {}",
-        say.title, say.state, say.cause, say.recommend
-    );
-    let messages = [model::Message::User {
-        content,
-        parts: Vec::new(),
-    }];
-    let conversation = say.todo.0.to_string();
-    let request = model::Request {
-        model: &model,
-        effort: &effort,
-        conversation: &conversation,
-        system: &system,
-        messages: &messages,
-        tools: &[],
-    };
-    let (sender, mut deltas) = tokio::sync::mpsc::channel(32);
-    let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
-        while deltas.recv().await.is_some() {}
-    });
-    let text = match completion {
-        Ok(completion) => completion.text,
-        Err(error) => {
-            eprintln!(
-                "lina-core: to-do {} keeps no sentence: {}",
-                say.todo.0,
-                error.into_message()
-            );
-            return;
-        }
-    };
-    let sentence = text.trim();
-    if !crate::voice::checks::sole_sentence(sentence)
-        || !crate::voice::checks::keeps(&say.title, sentence)
-    {
+    let Some(sentence) = asked.ask(services).await else {
         return;
-    }
+    };
     if let Err(error) = services
         .store
         .scoped(&say.agent, async |transaction| {
-            work::todo_line(transaction, say.todo, sentence).await
+            work::todo_line(transaction, say.todo, &sentence).await
+        })
+        .await
+    {
+        turn::report(&error);
+    }
+}
+
+/// Claims every owed notice, agent by agent; each is asked for once. An error in one agent's claim is reported and the
+/// others go on.
+pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
+    let agents = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(OWED, &[])
+                .await?
+                .iter()
+                .map(|row| AgentId::new(row.get::<_, String>(0)))
+                .collect::<Vec<_>>())
+        })
+        .await;
+    let agents = match agents {
+        Ok(agents) => agents,
+        Err(error) => {
+            turn::report(&error);
+            return Vec::new();
+        }
+    };
+    let mut owed = Vec::new();
+    for agent in &agents {
+        match store
+            .scoped(agent, async |transaction| {
+                work::notices_owed(transaction, agent).await
+            })
+            .await
+        {
+            Ok(claimed) => owed.extend(claimed),
+            Err(error) => turn::report(&error),
+        }
+    }
+    owed
+}
+
+/// One request, in the notice's agent's conversation voice, for the sentence of a core event's notice [`owed`]
+/// claimed. Its message is the reference, labelled, then the kind and the data; the core adds no sentence of its own.
+/// Anything but a kept sentence leaves the notice's sentence empty.
+pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
+    let (label, reference) = match &owed.reference {
+        work::Reference::Title(title) => ("goal", title),
+        work::Reference::Words(words) => ("the person's last words", words),
+    };
+    let asked = Sentence {
+        agent: &owed.agent,
+        what: "notice",
+        id: owed.notice.0,
+        prompt: crate::prompt::system,
+        instruction: NOTICE_SENTENCE,
+        content: format!(
+            "{label}: {reference}\nkind: {}\ndata: {}",
+            owed.kind, owed.data
+        ),
+        reference,
+    };
+    let Some(sentence) = asked.ask(services).await else {
+        return;
+    };
+    if let Err(error) = services
+        .store
+        .scoped(&owed.agent, async |transaction| {
+            work::notice_say(transaction, owed.notice, &sentence).await
         })
         .await
     {

@@ -1,31 +1,39 @@
 //! Drives one run: prepares its task folder, starts the tool there in its own process group, pushes the task's branch
-//! while the tool runs, and says how it ended. The wall time is the only bound; the tool's output is read only when it
-//! failed, for a usage limit, which the run waits out (crate::limit).
+//! while the tool runs, and says how it ended. The wall time is the only bound. The tool's last line goes with the end,
+//! and the end of a failed run's output is read for a usage limit, which the run waits out (crate::limit). Nothing of a
+//! run with secrets leaves the machine before it was searched for their values (crate::secrets).
 
-use std::convert::Infallible;
 use std::fs::{self, File};
 use std::future;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, PipeReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use rustix::process::{self, Pid, Signal};
 use tokio::process::{Child, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
+use lina_core::redact::Exact;
 use lina_core::run_result::RunResult;
 
 use crate::PAUSE;
 use crate::folder::{Checkout, Folder, SetUp, note};
 use crate::large::{self, Large, LargeError};
 use crate::limit;
-use crate::protocol::{CallError, Cause, Core, Given, Held, Report};
+use crate::notes;
+use crate::protocol::{CallError, Cause, Core, Given, Handed, Held, Leak, Report};
+use crate::secrets::{self, Search};
 use lina_core::runner_tools::{Brief, Mode, Tool};
 
-/// How long a tool has between TERM and KILL.
+/// How long a tool has between TERM and KILL, and what it wrote has to reach log.txt once its group is gone.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// The most of the tool's output the copy into log.txt reads at once: what a pipe holds.
+const PIPE: usize = 64 * 1024;
 
 /// The most of RESULT.md an end report carries.
 const RESULT_MAX: usize = 64 * 1024;
@@ -50,12 +58,19 @@ struct Process {
     group: Option<Pid>,
     /// The length of log.txt when the tool started: what follows is this run's.
     log_from: u64,
+    /// tasks/<task id>/secrets/ of a run with secrets.
+    secrets: Option<PathBuf>,
+    /// The copy of the tool's output into log.txt through the mask, for a run with secrets or one that takes notes.
+    copy: Option<JoinHandle<()>>,
+    /// The tool takes notes, so what it writes is a stream of events (crate::notes).
+    events: bool,
 }
 
 impl Process {
     /// TERM to the tool's group, KILL to whatever is left of it after the grace, then reaps the tool. A tool that
-    /// already exited leaves no grace to what it started.
-    async fn stop(&mut self) {
+    /// already exited leaves no grace to what it started. Then the run's secret files go, and the copy of its output
+    /// has GRACE to finish: a process that left the group may hold the pipe open for ever.
+    async fn stop(&mut self, log: &File) {
         if let Some(group) = self.group {
             let _ = process::kill_process_group(group, Signal::TERM);
         }
@@ -64,6 +79,22 @@ impl Process {
             let _ = process::kill_process_group(group, Signal::KILL);
         }
         let _ = self.child.wait().await;
+        if let Some(secrets) = self.secrets.take() {
+            removed(&secrets, log);
+        }
+        if let Some(copy) = self.copy.take() {
+            let _ = time::timeout(GRACE, copy).await;
+        }
+    }
+}
+
+/// Removes a run's secrets folder, and says so in log.txt when it could not.
+fn removed(secrets: &Path, log: &File) {
+    if let Err(error) = secrets::remove(secrets) {
+        note(
+            log,
+            format_args!("could not remove the run's secrets: {error}"),
+        );
     }
 }
 
@@ -72,11 +103,18 @@ enum Ending {
     Exit(Option<i32>),
     Wall,
     Stop,
+    /// A push found a value of the run's secrets.
+    Leak(Leak),
 }
 
-/// Pushes the task's branch every `every`, and never returns: the wait for the tool drops it, which ends a push that
-/// is under way.
-async fn pushes(checkout: Option<&Checkout>, log: &File, every: Duration) -> Infallible {
+/// Pushes the task's branch every `every`, until a push finds a value of the run's secrets. Until then it does not
+/// return: the wait for the tool drops it, which ends a push that is under way.
+async fn pushes(
+    checkout: Option<&Checkout>,
+    log: &File,
+    every: Duration,
+    secrets: &[Handed],
+) -> Leak {
     match checkout {
         None => future::pending().await,
         Some(checkout) => {
@@ -84,7 +122,9 @@ async fn pushes(checkout: Option<&Checkout>, log: &File, every: Duration) -> Inf
             pushes.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 pushes.tick().await;
-                checkout.push(log).await;
+                if let Some(leak) = checkout.push(log, secrets).await {
+                    return leak;
+                }
             }
         }
     }
@@ -121,14 +161,82 @@ fn away(error: &CallError) -> bool {
     }
 }
 
-/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report.
-/// While the core cannot be reached or answers a server error, a file is tried again after PAUSE, until it is in or the
-/// run is stopped. A file that cannot be read, or that the core refuses, is only logged, as the next try would end the
-/// same: the end report goes on, and the core verifies the run without that file.
-async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
-    let Some(run_result) = RunResult::parse(text) else {
-        return;
+/// The leak of this item's value in what the run names `file`.
+fn leak(handed: &Handed, file: &str) -> Leak {
+    Leak {
+        item: handed.item.clone(),
+        file: file.to_owned(),
+    }
+}
+
+/// Sends the file at `path` as the run's file `name`. While the core cannot be reached or answers a server error, it is
+/// tried again after PAUSE, until it is in or the run is stopped. A file that cannot be read, or that the core refuses,
+/// is only logged, as the next try would end the same.
+async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) {
+    // A file over the pointer limit goes to the large-file store, and waits for the core as any upload does: its
+    // address is the core's to sign.
+    let large = loop {
+        match large::upload(core, held, name, path).await {
+            Err(LargeError::Core(error)) if away(&error) => {
+                note(
+                    &folder.log,
+                    format_args!("could not upload {name}: {error}; trying again"),
+                );
+                time::sleep(PAUSE).await;
+            }
+            large => break large,
+        }
     };
+    match large {
+        Ok(Large::Stored) => return,
+        Ok(Large::ByCore) => {}
+        Err(error) => {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+            return;
+        }
+    }
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+            return;
+        }
+    };
+    while let Err(error) = core.upload(held, name, bytes.clone()).await {
+        if !away(&error) {
+            note(
+                &folder.log,
+                format_args!("could not upload {name}: {error}"),
+            );
+            break;
+        }
+        note(
+            &folder.log,
+            format_args!("could not upload {name}: {error}; trying again"),
+        );
+        time::sleep(PAUSE).await;
+    }
+}
+
+/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
+/// file that is not sent is only logged: the end report goes on, and the core verifies the run without that file. A run
+/// with secrets sends a copy of each file, taken once beside work/ and searched as it is taken, so a process the tool
+/// left running cannot write to what is sent after the search. A copy that holds a value is the leak, and no file goes
+/// after it.
+async fn upload(
+    core: &Core,
+    held: Held,
+    folder: &Folder,
+    text: &str,
+    secrets: &[Handed],
+) -> Option<Leak> {
+    let run_result = RunResult::parse(text)?;
     for name in &run_result.artifacts {
         let Some(path) = inside(&folder.work, name) else {
             note(
@@ -137,66 +245,52 @@ async fn upload(core: &Core, held: Held, folder: &Folder, text: &str) {
             );
             continue;
         };
-        // A file over the pointer limit goes to the large-file store, and waits for the core as any upload does: its
-        // address is the core's to sign.
-        let large = loop {
-            match large::upload(core, held, name, &path).await {
-                Err(LargeError::Core(error)) if away(&error) => {
-                    note(
-                        &folder.log,
-                        format_args!("could not upload {name}: {error}; trying again"),
-                    );
-                    time::sleep(PAUSE).await;
-                }
-                large => break large,
-            }
-        };
-        match large {
-            Ok(Large::Stored) => continue,
-            Ok(Large::ByCore) => {}
-            Err(error) => {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                continue;
-            }
+        if secrets.is_empty() {
+            send(core, held, folder, name, &path).await;
+            continue;
         }
-        let bytes = match tokio::fs::read(&path).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                continue;
-            }
-        };
-        while let Err(error) = core.upload(held, name, bytes.clone()).await {
-            if !away(&error) {
-                note(
-                    &folder.log,
-                    format_args!("could not upload {name}: {error}"),
-                );
-                break;
-            }
-            note(
+        let copy = folder.upload();
+        let found = secrets::snapshot(&path, &copy, secrets).await;
+        if let Ok(None) = found {
+            send(core, held, folder, name, &copy).await;
+        }
+        let _ = fs::remove_file(&copy);
+        match found {
+            Ok(None) => {}
+            Ok(Some(handed)) => return Some(leak(handed, name)),
+            Err(error) => note(
                 &folder.log,
-                format_args!("could not upload {name}: {error}; trying again"),
-            );
-            time::sleep(PAUSE).await;
+                format_args!("could not upload {name}: {error}"),
+            ),
         }
     }
+    None
 }
 
-/// The last LOG_TAIL bytes of what log.txt got from `from` on.
-fn appended(folder: &Folder, from: u64) -> io::Result<String> {
+/// The tool's last non-empty line in `text`, without a NUL the store's text cannot hold.
+fn last_line(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())?
+        .trim()
+        .replace('\0', "");
+    if line.is_empty() { None } else { Some(line) }
+}
+
+/// The last LOG_TAIL bytes of what log.txt got from `from` on; of a stream of events, only the plain lines in them.
+fn appended(folder: &Folder, from: u64, events: bool) -> io::Result<String> {
     let mut log = File::open(folder.log_path())?;
     let start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
     log.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(if events {
+        notes::plain(&text, start > from)
+    } else {
+        text.into_owned()
+    })
 }
 
 /// A set-up that did not finish ends the run with no exit code.
@@ -207,7 +301,50 @@ fn failed(cause: Cause) -> Report {
         result: None,
         head: None,
         limit_until: None,
+        leak: None,
+        line: None,
     }
+}
+
+/// Copies the tool's output into log.txt through the mask, until every process that holds the pipe has closed it.
+fn copy(mut output: PipeReader, mut log: File, mut mask: Exact) {
+    let mut chunk = vec![0; PIPE];
+    loop {
+        let read = match output.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let _ = log.write_all(&mask.push(&chunk[..read]));
+    }
+    let _ = log.write_all(&mask.end());
+}
+
+/// Starts the tool with its output through one pipe, which a thread of its own copies into log.txt through the mask of
+/// the run's secrets, so no value is written there. The secrets' variables and files are set first. With `result`, the
+/// tool writes a stream of events, and the copy signals the first result in it.
+fn spawn_piped(
+    mut command: Command,
+    secrets_dir: &Path,
+    secrets: &[Handed],
+    log: &File,
+    result: Option<oneshot::Sender<()>>,
+) -> io::Result<(Child, JoinHandle<()>)> {
+    secrets::hand(secrets_dir, secrets, &mut command)?;
+    let (output, input) = io::pipe()?;
+    let log = log.try_clone()?;
+    command.stdout(input.try_clone()?).stderr(input);
+    let child = command.spawn()?;
+    // The command holds the pipe's write ends: dropped, they are the tool's alone, and the copy ends with the last
+    // process that holds one.
+    drop(command);
+    let mask = secrets::mask(secrets);
+    let copy = tokio::task::spawn_blocking(move || match result {
+        Some(result) => notes::copy(output, log, mask, result),
+        None => copy(output, log, mask),
+    });
+    Ok((child, copy))
 }
 
 async fn start(
@@ -215,99 +352,184 @@ async fn start(
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
+    led: &OnceLock<Pid>,
+    noted: mpsc::UnboundedReceiver<String>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
     let log_from = folder.log.metadata()?.len();
+    let events = tool.notes.is_some();
     let stdin = match tool.brief {
+        _ if events => Stdio::piped(),
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
         Brief::After(_) => Stdio::null(),
     };
-    let child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
+        .args(tool.notes.unwrap_or_default())
         .current_dir(&folder.work)
         .process_group(0)
-        .stdin(stdin)
-        .stdout(folder.log.try_clone()?)
-        .stderr(folder.log.try_clone()?)
-        .spawn()?;
+        .stdin(stdin);
+    if let Some(gpu) = given.gpu {
+        // The index is nvidia-smi's, which counts by PCI bus; CUDA's own default order may differ.
+        command
+            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    }
+    // Opened before the start, so a failure here leaves no tool running.
+    let writer_log = folder.log.try_clone()?;
+    let (result, resulted) = oneshot::channel();
+    let (mut child, secrets, copy) = if given.secrets.is_empty() && !events {
+        let child = command
+            .stdout(folder.log.try_clone()?)
+            .stderr(folder.log.try_clone()?)
+            .spawn()?;
+        (child, None, None)
+    } else {
+        let dir = folder.secrets();
+        let result = events.then_some(result);
+        match spawn_piped(command, &dir, &given.secrets, &folder.log, result) {
+            Ok((child, copy)) => (child, Some(dir), Some(copy)),
+            Err(error) => {
+                removed(&dir, &folder.log);
+                return Err(error.into());
+            }
+        }
+    };
+    // Only a tool that takes notes has a pipe here. Its writer is a task of its own, which lives as long as the run is
+    // held, so a note that comes late is still logged.
+    if let Some(input) = child.stdin.take() {
+        let brief = prepared.brief;
+        tokio::spawn(notes::hand(input, brief, noted, resulted, writer_log));
+    }
     let group = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
+    // No await since the spawn, so a stop cannot drop the set-up between the two.
+    if let Some(group) = group {
+        let _ = led.set(group);
+    }
     let process = Process {
         child,
         group,
         log_from,
+        secrets,
+        copy,
+        events,
     };
     Ok((process, prepared.checkout))
 }
 
+/// The report of how the tool ended, once its process group is gone, with no result and no head yet. None for a
+/// stop.
+async fn ended(folder: &Folder, mut tool: Process, ending: Ending) -> Option<Report> {
+    let mut report = Report {
+        cause: Cause::Exit,
+        exit_code: None,
+        result: None,
+        head: None,
+        limit_until: None,
+        leak: None,
+        line: None,
+    };
+    match ending {
+        Ending::Exit(exit_code) => {
+            // What the tool left running ends with it, before the last push and the task's next run.
+            tool.stop(&folder.log).await;
+            // Read before the last push writes there: a tool that failed may say it hit its usage limit.
+            let added = appended(folder, tool.log_from, tool.events).ok();
+            report.limit_until = match exit_code {
+                Some(0) => None,
+                _ => added
+                    .as_deref()
+                    .and_then(|text| limit::reset(text, SystemTime::now())),
+            };
+            report.line = added.as_deref().and_then(last_line);
+            report.exit_code = exit_code;
+        }
+        Ending::Wall => {
+            tool.stop(&folder.log).await;
+            // Before the note below, so the line is the tool's and not the runner's.
+            report.line = appended(folder, tool.log_from, tool.events)
+                .ok()
+                .as_deref()
+                .and_then(last_line);
+            note(&folder.log, "the tool reached the wall time; stopping it");
+            report.cause = Cause::Timeout;
+        }
+        Ending::Leak(leak) => {
+            tool.stop(&folder.log).await;
+            report.leak = Some(leak);
+        }
+        Ending::Stop => {
+            tool.stop(&folder.log).await;
+            return None;
+        }
+    }
+    Some(report)
+}
+
 /// Waits for the tool to exit, pushing every `push_every` beside the wait, so a push that stalls holds back neither
-/// the stop nor the wall time. Then pushes once more, for at most PUSH_LIMIT and still open to the stop.
+/// the stop nor the wall time. Then pushes once more, for at most PUSH_LIMIT and still open to the stop. A value of the
+/// run's secrets that a push or RESULT.md holds ends the run with no result, and nothing more is pushed.
 async fn watch(
     folder: &Folder,
     mut tool: Process,
     checkout: Option<Checkout>,
+    secrets: &[Handed],
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     // What origin had before this run: the head it reports is only a commit it pushed itself.
     let before = match &checkout {
-        Some(checkout) => checkout.pushed().await,
+        Some(checkout) => checkout.pushed(),
         None => None,
     };
     let ending = tokio::select! {
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|status| status.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        never = pushes(checkout.as_ref(), &folder.log, limits.push_every) => match never {},
+        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
     };
-    let (cause, exit_code, limit_until) = match ending {
-        Ending::Exit(exit_code) => {
-            // What the tool left running ends with it, before the last push and the task's next run.
-            tool.stop().await;
-            // Read before the last push writes there: a tool that failed may say it hit its usage limit.
-            let limit_until = match exit_code {
-                Some(0) => None,
-                _ => appended(folder, tool.log_from)
-                    .ok()
-                    .and_then(|text| limit::reset(&text, SystemTime::now())),
-            };
-            (Cause::Exit, exit_code, limit_until)
-        }
-        Ending::Wall => {
-            note(&folder.log, "the tool reached the wall time; stopping it");
-            tool.stop().await;
-            (Cause::Timeout, None, None)
-        }
-        Ending::Stop => {
-            tool.stop().await;
-            return None;
-        }
-    };
-    let mut head = None;
+    let mut report = ended(folder, tool, ending).await?;
+    report.line = report.line.map(|line| secrets::masked(secrets, &line));
     if let Some(checkout) = &checkout {
-        tokio::select! {
-            () = checkout.push(&folder.log) => {}
-            () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
-            _ = &mut *stop => return None,
+        if report.leak.is_none() {
+            tokio::select! {
+                leak = checkout.push(&folder.log, secrets) => report.leak = leak,
+                () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
+                _ = &mut *stop => return None,
+            }
         }
         // Read from the clone, so a push that was cut off after origin took it still counts.
-        head = checkout
+        report.head = checkout
             .pushed()
-            .await
             .filter(|pushed| Some(pushed) != before.as_ref());
     }
-    Some(Report {
-        cause,
-        exit_code,
-        result: run_result(folder),
-        head,
-        limit_until,
-    })
+    if report.leak.is_none() {
+        report.result = run_result(folder);
+        report.leak = report.result.as_deref().and_then(|text| {
+            Search::new(secrets)
+                .feed(text.as_bytes())
+                .map(|handed| leak(handed, "RESULT.md"))
+        });
+    }
+    if report.leak.is_some() {
+        report.result = None;
+        report.limit_until = None;
+    }
+    Some(report)
+}
+
+/// What ties a drive to the run the runner holds: `led` gets the tool's process group once the tool starts, and `notes`
+/// brings the notes the core hands out for the run.
+pub struct Ties<'a> {
+    pub led: &'a OnceLock<Pid>,
+    pub notes: mpsc::UnboundedReceiver<String>,
 }
 
 /// Drives the run to its end report. None when the core stopped it: its claim no longer holds the run, so nothing is
@@ -318,6 +540,7 @@ pub async fn drive(
     given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
+    ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     // Off the runtime's threads: it waits for a sweep that is under way.
@@ -342,11 +565,12 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        started = start(&folder, &given, tool, limits.disk) => started,
+        started = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => started,
     };
     match started {
         Ok((tool, checkout)) => {
-            let report = watch(&folder, tool, checkout, limits, wall, stop).await?;
+            let mut report =
+                watch(&folder, tool, checkout, &given.secrets, limits, wall, stop).await?;
             if report.limit_until.is_none()
                 && let Some(text) = &report.result
             {
@@ -354,10 +578,23 @@ pub async fn drive(
                     run: given.run,
                     claim: given.claim,
                 };
-                tokio::select! {
-                    () = upload(core, held, &folder, text) => {}
+                let leak = tokio::select! {
+                    leak = upload(core, held, &folder, text, &given.secrets) => leak,
                     _ = &mut *stop => return None,
+                };
+                if leak.is_some() {
+                    report.result = None;
+                    report.leak = leak;
                 }
+            }
+            if let Some(leak) = &report.leak {
+                note(
+                    &folder.log,
+                    format_args!(
+                        "the value of \"{}\" was in {}; nothing more of the run leaves the machine",
+                        leak.item, leak.file
+                    ),
+                );
             }
             Some(report)
         }

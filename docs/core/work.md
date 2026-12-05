@@ -6,25 +6,28 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | Table | What it holds |
 | --- | --- |
 | `work.machines` | one machine that runs tasks: its name, its keeper, the sha256 of its join code and token, and `removed_at` |
-| `work.goals` | one goal of an agent, with its own conversation: title, direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
+| `work.goals` | one goal of an agent, with its own conversation: title, `purpose` (why the person wants the goal, in their terms; null when the goal was opened before that field, and on a linked goal), `area` (null when the goal's files live in the inbox), direction, state `open`, `stopped` or `done`, and `changed_at`, `wake_tries` and `wakes`. A linked goal also has `task_id`, the handed task it carries; one goal for each task |
 | `work.tasks` | one task of a goal, numbered `n` in the goal: `purpose` (what it is for, in the person's words; null when the task was planned before that field) and done-when (the check a run is verified by), kind `code` (with a repo) or `other`, brief, the `after` list of tasks it waits for, the `secrets` its run needs ([below](#a-tasks-secrets)), state `planned`, `done` or `dropped`. A task with a `doer` is handed to that agent: it never gets a run, and its linked goal's end makes it `done` ([goal.md](goal.md#a-handed-part)) |
-| `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done` |
+| `work.runs` | one attempt at a task and its state: `queued`, `running`, `checking`, `unverified`, `proven`, `accepted`, `rejected` or `cancelled`. The unique index `runs_one_live` allows one run for each task in the first four states. A `proven` run makes its task `done`. `line` is the sentence the task said while that run was running; null when it said none |
 | `work.artifacts` | a file a run produced: name, sha256, size and the forge `repo` and `commit` that hold it once committed ([verify.md](verify.md#files)), and `accepted_at`, when the person accepted it ([desk.md](desk.md#draft-and-final)) |
-| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
-| `work.decisions` | one decision of a goal: one sentence, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
+| `work.todos` | one to-do, what the person does (something they wrote, or a decision, an answer or an approval an agent needs from them), with a keeper agent that reminds them: what, why, a recommendation (empty when the agent gave none), who opened it (`opened_by`, `person` or `agent`), whether it is a judgement, `shown_at` (when it reached the person; null while it is held), state `open` or `done`, the answer and, when the person answered in the chat, the agent's note. The unique index `todos_once` allows one open to-do for each `once_key` |
+| `work.decisions` | one decision of a goal: one sentence, or the `data` of a write the core made, who made it (`person`, `agent` or `default`), the tier 1, 2 or 3 of a choice, the to-do it answers, the person's message it cites and its time. `decision_id` is their order; a row never changes |
 | `work.secret_uses` | one use or change of a secret by an agent: the action, the item's title and id, the field's label, the vault, and the run or the tool call it was for. Titles, labels and ids only; a row never changes ([below](#the-record-of-secret-uses)) |
 | `work.goal_titles` | one title a goal has left, numbered `n` from 1 in the order it was left. A row never changes |
+| `work.area_repos` | one area repository the core still reads after the last goal leaves it (migration `0163_area_repos.sql`). A row is never removed |
 | `work.corrections` | a correction the person gave an agent, about a goal or task |
 | `work.retros` | what worked and what failed, written when a goal is done |
 | `work.routines` | one routine of an agent, a timed prompt: cron, time zone, state `on` or `off` and the next time it is due |
 | `work.fires` | one time a routine fired, and the turn it started |
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
+| `work.run_notes` | one note the goal session left for a running run, handed once to its runner by the next poll that renews the run's claim (migration `0161_run_notes.sql`, [runner.md](runner.md)) |
+| `work.notices` | one line an agent tells the person, never a to-do and never a card (migration `0153_work_notices.sql`, [notices.md](notices.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
 then leaves one state for another with one guarded `UPDATE` (or a guarded `INSERT`); from the wrong state it changes
 no row and returns false or None. For each row it inserts or moves it appends one event to `memory.events` in the
-same transaction: `{source: "work", kind: goal|task|run|todo|machine|routine, id: <the row's uuid>}`; a fire's
+same transaction: `{source: "work", kind: goal|task|run|todo|machine|routine|notice, id: <the row's uuid>}`; a fire's
 event has its routine's id. A change to a goal or to one of its tasks, runs or to-dos also sets the goal's
 `changed_at` and resets `wake_tries` to 0. The store holds only the sha256 of a machine's join code and token.
 
@@ -33,9 +36,12 @@ Two views read the record; `lina_app` can select from each:
 - `work.goal_stand` gives each goal its `reading`, a `detail` list and `since` (the goal's `changed_at`). The agent has
   the move when a run of the goal is `unverified`, or when nothing is pending: no run is `queued`, `running` or
   `checking`, no to-do of the goal is open, no planned handed task has an open linked goal and no task is ready to
-  start. The reading is `done` or `stopped` when the goal is in that state; `stuck` when the agent has the move and the
+  start. The reading is `done` or `stopped` when the goal is in that state; `not_started` when the goal has no task and
+  no wake and the open judgement to-dos are at the ceiling (every open judgement, shown or held; `todos.ceiling`, else
+  5); `stuck` when the agent has the move and the
   goal was woken 3 times or more with no change; `running` when the agent has the move; `waiting` otherwise. The detail
-  of `running` and `stuck` is what the agent has to do (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
+  of `not_started` is `judgement to-dos are at the ceiling`; of `running` and `stuck` is what the agent has to do
+  (`plan`, `verify: <task>` or `decide what is next`); of `waiting`,
   one line for each pending thing (a to-do's line is its `what`); of `stopped`, the reason. `waits` is the same pending
   things as data. Each names a kind (`running`, `queued`, `checks`, `to_start`, `handed`, `todo`) and the task or
   to-do, plus the machine or doer that line was built from, when it has one.
@@ -51,8 +57,8 @@ to-dos gain `options`, the answers they offer, and the check `todos_recommend_is
 outside a non-empty `options`. Two views serve `lina-core serve`'s reads:
 
 - `work.items` gives one row for each goal, task and to-do: its kind, title, state, detail, `since`, line, agent,
-  doer, `on_person` (an open to-do), its goal, task and conversation, `due`, and `waits`. A goal's state is its
-  `work.goal_stand` reading and its `waits` are the stand's. A stuck goal's detail is empty, so the app is not given
+  doer, `on_person` (an open to-do that is shown), its goal, task and conversation, `due`, and `waits`. A goal's state
+  is its `work.goal_stand` reading and its `waits` are the stand's. A stuck goal's detail is empty, so the app is not given
   the core's lines for the agent. Any other goal's detail is the stand's. A planned task is `waiting` while an open
   to-do names it, with one `detail` line for each such to-do (its `what`), `running` once it had a run and
   `not_started` before.
@@ -95,15 +101,14 @@ Who is told of the person's answer, by the kind of to-do:
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
 | a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
-| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper: the same turn, in the keeper's conversation with the person |
+| one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person. Empty text ends the to-do and starts no turn |
 | one the person added | `opened_by` person | nobody |
 
-When the last call of a conversation's last completed turn opened one to-do with no choices, and that turn opened no
-other like it, the person's next message in that conversation ends the to-do as theirs, with their words, and the
-message is marked `native.answers` with the to-do's id (lina#1662). The turn runs with those words. A later message ends
-no to-do on its own: the agent records it with `todo_close` and source `this_turn`, and the stored answer is the
-person's words. When that turn opened two or more such to-dos, or its last call is not such an open, the core takes the
-message as no answer.
+A to-do an agent opened with `todo_open` ends by no message because of where it comes (lina#1790). The person ends
+it in the to-do view or by their answer on its card, or the agent that keeps it ends it with `todo_close` and source
+`this_turn` when the person's message answers it, and the stored answer is then the person's words. Only a question
+that nobody answered within the question limit ends by the person's next message in its conversation
+([questions.md](questions.md#when-nobody-answers)).
 
 An agent's `todo_close` says in `source` where the answer came from (lina#1756): `this_turn`, the person's message of
 this turn answers this to-do; `earlier`, something the person said or chose before; `evidence`, settled with no word of
@@ -125,8 +130,12 @@ A keeper the core no longer serves hears nothing: the answer ends the to-do and 
 
 `todo_open` takes `recommend` only when the agent has real ground for it: it may be left out, and then the item read
 has no `recommend`, while `rest` leaves the to-do open as for any to-do with none. Who opened a to-do is its own mark,
-`opened_by`: `POST /work/items` writes `person`; `todo_open`, a goal's ask and a question that lapsed into a to-do write
-`agent`. The item read carries it beside `answered_by`, and no rule reads the recommendation to tell the two apart.
+`opened_by`: `POST /work/items` writes `person`, and `todo_open` with `own` true writes `person`. A to-do opened with
+`own` true, offered only in a conversation with the person, needs no reason, takes no choices, no recommendation and no judgement, is not a goal's task, a named goal is refused, and it is not counted
+against the ceiling on new judgement to-dos. A goal's conversation refuses a call that sets `own`. The item read gives `opened_by` `person`, so the to-do view draws the
+person's tick and places the row by its due day. `todo_open` otherwise, a goal's ask and a question that lapsed into
+a to-do write `agent`. The item read carries `opened_by` beside `answered_by`, and no rule reads the recommendation
+to tell the two apart.
 
 An agent that keeps an open to-do with the same choices as a new one does not get a second card by chance: `todo_open`
 with options, and neither `same_as` nor `different`, opens nothing and answers with the to-dos it keeps that offer the
@@ -164,20 +173,51 @@ for a to-do of a goal that the person ended, as the person's, `<what> -> <answer
 -> <note>`, or `<what> -> <note> (the person: <words>)` when the person's words are stored too. An agent's close is the
 person's decision, citing their message, only with source `this_turn`, and else the agent's; a to-do the core ends is no
 decision. The `plan` tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives
-origin `default` yet.
+origin `default` yet. When `goal_set` ends a goal, each of its decisions with origin `agent`, tier 3 and a sentence
+becomes one judgement to-do that quotes that sentence (lina#1542). The to-do's `once_key` is `decision:<decision_id>`,
+so a later end opens no second to-do for it. It offers `keep` and `change`, with `keep` recommended. The person's
+answer is a decision of origin `person` that names the to-do. `keep` ends it. `change`, or the person's own words,
+also starts one turn in the agent's conversation. A decision below tier 3 opens none. Origin `default` is still not
+opened (lina#1543).
+
+Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
+holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
+write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the
+person ([secrets.md](../design/secrets.md#writes)). The item read gives `data` beside `sentence` on each decision, and
+`decided` lists the sentences only. The goal session's digest reads a row of data as its JSON.
 
 Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), false for the rows that were there. A
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
 ([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
-cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
-judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
-tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
+cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own is no judgement, except the one
+a goal's end opens for an agent's tier-3 decision. One the person adds is no judgement. The item read shows it as
+`todo.judgement`, and the decision row `todo_close` writes for a judgement has tier 3. The daily ceiling on new
+judgement to-dos never holds an approval back ([goal.md](goal.md#held-judgements)).
+
+Migration `0162_todo_shown_at.sql` adds `work.todos.shown_at` (lina#1540), set to `created_at` for the rows that were
+there, and `work.todos.at_set_time`, false for them. A to-do shown at once has `shown_at` equal to `created_at`. A
+held one has null until it is shown. A pass that shows it at a set time sets `at_set_time`, which is what the day's
+ceiling counts. `work.items` reads a to-do `on_person` only when it is open and shown. A held to-do is still open, so
+it holds its task and its goal waits on it as on any open to-do.
+
+Migration `0165_goal_not_started.sql` replaces `work.goal_stand` and `work.items` (lina#1541). A goal with no task and
+no wake reads `not_started` while the open judgement to-dos are at the ceiling. The item keeps that detail. A goal that
+already has a task or a wake is unchanged.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
 Each title the goal leaves is one row that never changes, and opening a goal writes no row. `goal_rename` is the one
-writer. When the new title differs, it inserts the old title as the next `n`, sets the goal's title, and appends one
-`goal` event. The same title again writes nothing.
+writer. The person renames through `POST /work/items/{id}/title`
+([`work-client.yaml`](../api/work-client.yaml)). When the new title differs, it inserts the old title as the next
+`n`, sets the goal's title, and appends one `goal` event. The same title again writes nothing.
+
+An open goal's `area` names the repository its files live in. Null means the inbox. `goal_area` sets that area or
+changes the one the goal already has, and the core then moves the goal's files from the repository they are in to the
+new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
+([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The names `inbox` and
+`brain` are refused: `inbox` is where a goal with no area keeps its files, and `brain` is the wiki. The name stays in
+`work.area_repos` after the last goal leaves it, and the Desk, removal, backup and the forge move still read that
+repository. An agent may only name an area the person already has, and the refusal names them.
 
 Migration `0099_machine_facts.sql` adds `work.machines.facts` (lina#1597), `{}` for the rows that were there, and drops
 `work.machines.room`. `machine_seen` stores the facts each poll sends ([runner.md](runner.md)) and appends one
@@ -199,11 +239,16 @@ and else `evidence`. Reopening or revising a to-do clears it. The item read carr
 any other to-do.
 
 Migration `0133_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
-nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads. No
-other source is joined yet, so `joined` is `own`. The migration also adds `work.machine_has(facts, needs)`, the one
-match: `os` equal, `memory` at least the need, every permission in `facts.permissions`, and `steady` and `fast_link`
-true where needed. A need left out asks nothing. `run_claim` and `run_take` ([runner.md](runner.md)) and the item
-read's `no_machine` ([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
+nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads.
+`joined` is `own` joined with the `needs:` of the task's skills and of the skills those call: the largest `memory` and
+the largest `gpu_memory`, every permission, `steady` and `fast_link` when any names them, and one `os` (lina#1603). Such
+a task also holds `skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task
+again when that version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without
+`skills` whose task names skills is not joined yet, as is one whose skills the core could not give when it was planned.
+The migration also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every
+permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing.
+`run_claim` and `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
@@ -211,6 +256,20 @@ with no claim or lease, a `not_before` and a cause: the same row waits, and no n
 its usage limit waits for the limit's reset with cause `usage limit`. A run whose secrets the backend could not give,
 because secrets are off or the backend did not answer, waits 5 minutes with cause `secrets: ...`
 ([below](#a-tasks-secrets)).
+
+Migration `0160_batch_gpu.sql` adds `work.runs.gpu` (lina#1604): the index on its machine of the GPU a batch run, one
+whose task's joined needs have `gpu_memory`, was given; null for every other run. `work.machine_has` now matches
+`gpu_memory` against the GPUs the machine offers, busy or not, which is what `no_machine` asks. The migration also adds
+`work.gpu_for(facts, needs, free)`: of the machine's GPUs in `free`, the smallest that fits, or null. `run_claim` and
+`run_take` take the poll's `free_gpus`, give a batch run only with such a GPU, and the claim writes it on the run and
+returns it. A batch run with none keeps its place in the queue. The core does not leave a GPU out of `free` because of
+its own rows ([runner.md](runner.md)). The devices read shows a GPU as `busy` while a `running` run of its machine has
+it ([`board-client.yaml`](../api/board-client.yaml)).
+
+Migration `0147_run_line.sql` adds `work.runs.line` (lina#1700), null for the rows that were there. `line_set` on a task
+writes the new line onto the task's run that is `running`. A later `line_set` does not change a run that is no longer
+`running`. The item read lists a task's runs with the first attempt first. Each run's `line` is the line that run kept.
+A run that kept none has `line` from what its result says stands, or null when the result has no `stands`.
 
 ## A task's secrets
 
@@ -245,8 +304,11 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. It has two callers, and each writes its `use` rows before
-the values are handed over. `terminal` calls it for each entry of a call's `secrets` ([terminal.md](tools/terminal.md)).
-The claim calls it for each entry of the task's `secrets`, with the run. It reads the values with `use` after the
-claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused read writes none. The
-`secrets` tool calls it as it is built.
+event and takes no lock, since no screen reads the table. It has three callers. `terminal` and the claim each write
+their `use` rows before the values are handed over. `terminal` calls it for each entry of a call's `secrets`
+([terminal.md](tools/terminal.md)). The claim calls it for each entry of the task's `secrets`, with the run. It reads
+the values with `use` after the claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused
+read writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
+answered: one row for each field of an `add`, one for the field of a `change`, one for an `archive`, and one for a
+`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id
+the backend returned and the call.

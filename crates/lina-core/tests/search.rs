@@ -123,7 +123,7 @@ async fn found(store: &Store, agent: &AgentId, query: &str) -> Vec<String> {
         .scoped(agent, async |transaction| {
             let rows = transaction
                 .query(
-                    "SELECT ref FROM memory.search(ARRAY[$1]::text[], 50)",
+                    "SELECT ref FROM memory.search(ARRAY[$1]::text[], NULL, NULL, 50)",
                     &[&query],
                 )
                 .await?;
@@ -212,7 +212,7 @@ async fn a_search_for_a_short_term_a_compound_word_or_a_particle_word_is_answere
         let before = index_scans(&owner).await;
         let rows = owner
             .query(
-                "SELECT ref FROM memory.search(ARRAY[$1]::text[], 50)",
+                "SELECT ref FROM memory.search(ARRAY[$1]::text[], NULL, NULL, 50)",
                 &[&query],
             )
             .await
@@ -248,7 +248,7 @@ async fn on_one_connection_a_search_never_returns_another_agents_row_but_returns
                     .get(0);
                 let rows = transaction
                     .query(
-                        "SELECT ref FROM memory.search(ARRAY['복숭아'], 50) ORDER BY ref COLLATE \"C\"",
+                        "SELECT ref FROM memory.search(ARRAY['복숭아'], NULL, NULL, 50) ORDER BY ref COLLATE \"C\"",
                         &[],
                     )
                     .await?;
@@ -268,4 +268,84 @@ async fn on_one_connection_a_search_never_returns_another_agents_row_but_returns
     assert_eq!(backend_a, backend_b);
     assert_eq!(as_a, ["msg:*:peach", "msg:a:peach"]);
     assert_eq!(as_b, ["msg:*:peach", "msg:b:peach"]);
+}
+
+/// A 1024-wide vector as text, zero but for the given values from its first axis on.
+fn vector(head: &[f32]) -> String {
+    let mut values = vec![0.0_f32; 1024];
+    values[..head.len()].copy_from_slice(head);
+    format!("{values:?}")
+}
+
+#[tokio::test]
+async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_returns_the_shared_one()
+ {
+    let database = database_with_agents("search_vector_scope");
+    let owner = owner(&database).await;
+    insert(&owner, "a:peach", "a", "user", "복숭아 a의 것", false).await;
+    insert(&owner, "*:peach", "*", "user", "복숭아 모두의 것", false).await;
+    // a's own message that is shared with every agent: b reads it, so b finds it by meaning too.
+    owner
+        .execute(
+            "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+             VALUES ('a:plum', 'agent', 'a', 'user', 'agents', '자두 모두가 읽는 a의 것', 'x', now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    // One connection, so both scopes below run on the same backend process.
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let query = vector(&[1.0]);
+    for (uid, embedding) in [
+        ("a:peach", &query),
+        ("*:peach", &vector(&[0.6, 0.8])),
+        ("a:plum", &vector(&[0.0, 1.0])),
+    ] {
+        let message: i64 = owner
+            .query_one(
+                "SELECT message_id FROM memory.messages WHERE uid = $1",
+                &[&uid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        store
+            .scoped(&AgentId::new("a"), async |transaction| {
+                transaction
+                    .execute(
+                        "SELECT vec.put('msg', $1, 'm', $2::text::vector, md5(content))
+                         FROM memory.messages WHERE message_id = $1",
+                        &[&message, embedding],
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    // A term no row holds, so every hit comes from the vector leg, in its order.
+    let read = async |agent: &str| {
+        store
+            .scoped(&AgentId::new(agent), async |transaction| {
+                let rows = transaction
+                    .query(
+                        "SELECT ref FROM memory.search(ARRAY['귤'], $1::text::vector, 'm', 50)",
+                        &[&query],
+                    )
+                    .await?;
+                Ok(rows
+                    .iter()
+                    .map(|row| row.get::<_, String>(0))
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(read("b").await, ["msg:*:peach", "msg:a:plum"]);
+    assert_eq!(
+        read("a").await,
+        ["msg:a:peach", "msg:*:peach", "msg:a:plum"]
+    );
 }

@@ -37,6 +37,33 @@ fn text(words: &str) -> Reply {
     Reply::Stream(vec![words.to_owned()], None)
 }
 
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !done().await {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The states of the turns of alpha's conversations other than a goal's.
+async fn app_turns(store: &Store) -> Vec<String> {
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT t.state FROM memory.turns t JOIN memory.conversations c USING (conversation_id)
+                     WHERE c.kind <> 'goal' ORDER BY t.seq",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
     let database = support::database("goal_close_earlier");
@@ -67,6 +94,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
                 "Plan the pottery class",
                 "do it well",
                 None,
+                None,
             )
             .await?;
             work::goal_stop(transaction, goal, "it used its 40 runs").await?;
@@ -81,6 +109,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
                 options: &[],
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             Ok(work::todo_open(transaction, &agent, new).await?.unwrap())
@@ -93,6 +122,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
     let magpie = Magpie::keyed(
         session,
         vec![
+            ("app", text("The class is stopped.")),
             (
                 "app",
                 Reply::Calls(vec![("call_close".into(), "todo_close".into(), close)]),
@@ -102,6 +132,11 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    // A stopped goal is told in the keeper's chat (lina#1758). The message waits until that turn has ended.
+    until("the end was not told", async || {
+        app_turns(&store).await == ["complete"]
+    })
+    .await;
     let client = reqwest::Client::new();
     let talked = client
         .post(format!("{}/alpha/talk", core.agents))
@@ -114,11 +149,10 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
     let frames = talked.text().await.unwrap();
     assert!(frames.contains("event: run.completed"), "{frames}");
 
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while asked(&magpie, "goal").is_empty() {
-        assert!(Instant::now() < deadline, "the goal session was not woken");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    until("the goal session was not woken", async || {
+        !asked(&magpie, "goal").is_empty()
+    })
+    .await;
 
     let api = core.agents.strip_suffix("/agents").unwrap();
     let read = client

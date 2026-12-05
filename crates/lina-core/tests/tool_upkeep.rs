@@ -76,7 +76,8 @@ async fn queued(store: &Store, tool: &str) -> RunId {
         .await
         .unwrap();
     shared(store, async |transaction| {
-        let goal = work::goal_open(transaction, &owner, conversation, tool, "do it", None).await?;
+        let goal =
+            work::goal_open(transaction, &owner, conversation, tool, "do it", None, None).await?;
         let task = NewTask {
             title: tool.to_owned(),
             purpose: tool.to_owned(),
@@ -435,16 +436,14 @@ async fn a_machine_joined_unconfined_runs_such_a_tool_without_its_sandbox_and_sa
 }
 
 /// A tool that, like claude and codex, refuses its own web search and fetch in an unattended run unless its arguments
-/// allow them, and then runs its brief, which comes on standard input, as a shell script. It has no web: its proof
-/// needs none.
+/// allow them, and then runs its brief as the stand-in beside it does. It has no web: its proof needs none.
 const WEB_GATED: &str = "#!/bin/sh
 [ \"$1\" = --version ] && { echo 1; exit 0; }
 case \" $* \" in
   *' --allowedTools WebSearch,WebFetch '*|*' web_search=\"live\" '*) echo 'web: allowed';;
   *) echo 'web: refused';;
 esac
-brief=$(cat)
-exec /bin/sh -ec \"${brief%%Rules of this run:*}\"
+exec \"$(dirname \"$0\")/stand-in\" \"$@\"
 ";
 
 #[tokio::test]
@@ -460,6 +459,7 @@ async fn a_run_reads_the_web_with_its_tools_own_search_and_fetch_unasked() {
     fs::create_dir_all(&bin).unwrap();
     lina_runner::install(&bin, "claude", WEB_GATED);
     lina_runner::install(&bin, "codex", WEB_GATED);
+    lina_runner::install(&bin, "stand-in", lina_runner::STAND_IN);
     let magpie = Magpie::start(Vec::new());
     let core = Core::start_with_args(&database, &magpie, &["--lease", "2"]);
     let folder = scratch.0.join("machine");

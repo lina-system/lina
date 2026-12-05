@@ -10,6 +10,7 @@ mod goal_open;
 mod goal_set;
 mod goal_tell;
 pub mod guard;
+mod notice;
 mod open;
 mod patch;
 mod plan;
@@ -18,8 +19,10 @@ mod probe;
 mod read_file;
 mod report;
 mod routine_set;
+mod run_note;
 mod search;
 mod search_files;
+mod secrets;
 mod skill_view;
 mod skills_list;
 pub(crate) mod terminal;
@@ -152,20 +155,25 @@ impl Tools {
     /// The table a turn offers, by the kind of its conversation. Each tool registers from its own file; a new tool adds
     /// its file and one line here, in name order. A goal session never does the work itself, so it gets no file,
     /// terminal, routine or server tool, and no `skill_view`. It does get `search` and `open`, over the same rows a
-    /// conversation turn of its agent may read, and `skills_list`, the library skills a worker of its role is given,
-    /// by folder name.
+    /// conversation turn of its agent may read, `skills_list`, the library skills a worker of its role is given, by
+    /// folder name, `secrets`, whose writes become the goal's decisions, and `notice`, a line to the person that is no
+    /// to-do; an app conversation has none, since its reply is the agent's word to the person.
     pub async fn offered(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match needs.kind {
             Kind::App => match needs.services.app_tools {
                 // A voice check scores a persona on this machine. It offers the question card, the tools that open a
                 // goal or a to-do and its card, and the tools that search the store and open a hit. No terminal,
-                // file write, or MCP server.
+                // file write, or MCP server. It offers secrets only when the check was given a vault and its token,
+                // since `--secrets <vault>` is the switch that names one for it to write to.
                 AppTools::Cards => {
                     clarify::register(&mut tools);
                     goal_open::register(&mut tools, needs);
                     open::register(&mut tools, needs);
                     search::register(&mut tools, needs);
+                    if needs.services.secrets.is_some() {
+                        secrets::register(&mut tools, needs);
+                    }
                     todo_open::register(&mut tools, needs);
                 }
                 AppTools::All => {
@@ -187,6 +195,7 @@ impl Tools {
                     routine_set::register(&mut tools, needs);
                     search::register(&mut tools, needs);
                     search_files::register(&mut tools, needs);
+                    secrets::register(&mut tools, needs);
                     skill_view::register(&mut tools, needs);
                     skills_list::register(&mut tools, needs);
                     terminal::register(&mut tools, needs);
@@ -200,10 +209,13 @@ impl Tools {
             },
             Kind::Goal => {
                 goal_set::register(&mut tools, needs);
+                notice::register(&mut tools, needs);
                 open::register(&mut tools, needs);
                 plan::register(&mut tools, needs);
                 report::register(&mut tools, needs);
+                run_note::register(&mut tools, needs);
                 search::register(&mut tools, needs);
+                secrets::register(&mut tools, needs);
                 skills_list::register(&mut tools, needs);
                 todo_close::register(&mut tools, needs);
                 todo_open::register(&mut tools, needs);
@@ -547,6 +559,9 @@ mod tests {
     fn bare(home: &Path) -> Services {
         Services {
             app_tools: AppTools::All,
+            embed: crate::model::Magpie::new("http://127.0.0.1:9", "test-key")
+                .unwrap()
+                .embedding(),
             home: home.to_owned(),
             hooks: crate::hooks::Hooks::read(home, true),
             inbox: None,
@@ -653,14 +668,17 @@ mod tests {
             ("goal_open", "goal"),
             ("goal_set", "goal"),
             ("goal_tell", "goal"),
+            ("notice", "other"),
             ("open", "memory"),
             ("patch", "writing_a_file"),
             ("plan", "goal"),
             ("read_file", "reading_a_file"),
             ("report", "report"),
             ("routine_set", "other"),
+            ("run_note", "goal"),
             ("search", "memory"),
             ("search_files", "reading_a_file"),
+            ("secrets", "other"),
             ("skill_view", "reading_a_file"),
             ("skills_list", "other"),
             ("terminal", "running_a_command"),

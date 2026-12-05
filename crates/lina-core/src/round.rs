@@ -23,7 +23,7 @@ use crate::model::{Call, with_images};
 use crate::store::{StoreError, Transaction};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
-use crate::turn::{Reply, Services, Turn, insert_reply, report, send, uid};
+use crate::turn::{Reply, Services, Turn, insert_reply, report, retract, send, uid};
 
 const STAGE: &str =
     "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
@@ -163,8 +163,8 @@ impl Round {
                 (call, parsed.unwrap_or_else(|_| json!({})), answer)
             })
             .collect();
-        let mut seen = HashSet::new();
-        calls.retain(|(call, arguments, _)| seen.insert((call.name.clone(), canonical(arguments))));
+        let removed = dedupe(&mut calls);
+        retract(&self.tools, &removed, frames);
         reply.calls = calls.iter().map(|(call, ..)| call.clone()).collect();
 
         let reply = &*reply;
@@ -230,6 +230,8 @@ impl Round {
                 answer.get_or_insert_with(|| NOT_RUN.to_owned());
             }
         }
+        // A report call answered here never runs, so its card has no failure to clear it.
+        retract(&self.tools, &unrun(&calls), frames);
         let runs: Vec<usize> = (0..calls.len())
             .filter(|index| calls[*index].2.is_none())
             .collect();
@@ -298,6 +300,15 @@ impl Round {
             .filter(|(_, started)| started.load(Ordering::Relaxed))
             .map(|((index, result), _)| (&calls[*index].0, &calls[*index].1, result))
             .collect();
+        // A steer can keep a call from starting after its card was sent, and that path emits no tool frame.
+        let missed: Vec<Call> = runs
+            .iter()
+            .zip(&started)
+            .filter(|(_, started)| !started.load(Ordering::Relaxed))
+            .map(|(index, _)| calls[*index].0.clone())
+            .filter(|call| call.name == "report")
+            .collect();
+        retract(&self.tools, &missed, frames);
         self.ran(&services.hooks, at, &ran).await;
         // The guard hears every call, the ones the core answered too, so a call id the model repeats or arguments
         // that are never JSON still end the turn. A stored text that is not JSON is a shortened result.
@@ -435,6 +446,7 @@ impl Round {
                     target,
                     summary,
                     code,
+                    data,
                 } => {
                     let verdict = questions
                         .approval(
@@ -445,6 +457,7 @@ impl Round {
                                 target,
                                 summary,
                                 code: *code,
+                                data: data.as_ref(),
                             },
                             frames,
                         )
@@ -544,6 +557,14 @@ async fn hooked(hooks: &Hooks, at: &At<'_>, calls: &mut [(Call, Value, Option<St
     .await;
 }
 
+fn unrun(calls: &[(Call, Value, Option<String>)]) -> Vec<Call> {
+    calls
+        .iter()
+        .filter(|(call, _, answer)| call.name == "report" && answer.is_some())
+        .map(|(call, ..)| call.clone())
+        .collect()
+}
+
 /// The staged calls of a stopped turn become unknown, and each of `open` among them gets its row: the outcome_unknown
 /// row tells every later request that the call may have run, and the withdrawn row that its question is withdrawn. A
 /// staged call that only reads gets no row.
@@ -594,6 +615,19 @@ fn take_images(result: &mut Value) -> Vec<String> {
 }
 
 /// Empty arguments are the empty object, which a tool with no required parameter takes.
+fn dedupe(calls: &mut Vec<(Call, Value, Option<String>)>) -> Vec<Call> {
+    let mut seen = HashSet::new();
+    let mut removed = Vec::new();
+    calls.retain(|(call, arguments, _)| {
+        let keep = seen.insert((call.name.clone(), canonical(arguments)));
+        if !keep {
+            removed.push(call.clone());
+        }
+        keep
+    });
+    removed
+}
+
 fn parse(arguments: &str) -> Result<Value, serde_json::Error> {
     if arguments.trim().is_empty() {
         return Ok(json!({}));

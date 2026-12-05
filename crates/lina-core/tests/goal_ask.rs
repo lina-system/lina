@@ -67,6 +67,7 @@ struct Got {
     wake_tries: i32,
     cards: i64,
     card: String,
+    on_person: bool,
 }
 
 fn cases() -> [Case; 6] {
@@ -240,9 +241,16 @@ async fn open_goal(store: &Store, title: &str, tasks: Vec<NewTask>) -> (GoalId, 
         .unwrap();
     store
         .shared(async |transaction| {
-            let goal =
-                work::goal_open(transaction, &agent, conversation, title, "do it well", None)
-                    .await?;
+            let goal = work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                title,
+                "do it well",
+                None,
+                None,
+            )
+            .await?;
             let tasks = if tasks.is_empty() {
                 Vec::new()
             } else {
@@ -378,7 +386,15 @@ async fn got(store: &Store, goal: GoalId) -> Option<Got> {
                     &[&todo.to_string()],
                 )
                 .await?;
+            let on_person = transaction
+                .query_one(
+                    "SELECT on_person FROM work.items WHERE item_id = $1",
+                    &[&todo],
+                )
+                .await?
+                .get(0);
             Ok(Some(Got {
+                on_person,
                 what: row.get(1),
                 why: row.get(2),
                 recommend: row.get(3),
@@ -452,6 +468,8 @@ fn gap(case: &Case, goal: GoalId, got: &Got, requests: &[Request]) -> Option<Str
         || got.goal_state != case.goal_state
         || got.state_why != case.state_why
         || got.cards != 1
+        // The core's own to-do is never held.
+        || !got.on_person
         || !got.card.is_empty()
         || case.wake_tries.is_some_and(|tries| got.wake_tries != tries)
     {

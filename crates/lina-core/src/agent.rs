@@ -1,40 +1,55 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use tokio_postgres::Client;
 
 use crate::Error;
 
-/// The reasoning efforts each model takes, as the gateway's model list names them. A model the list does not name,
-/// or names with no levels, is not here: its effort is taken as given.
+/// The gateway's `GET /models`, when it could be read, and the reasoning efforts each listed model names.
+/// `listed` is `None` when the list could not be read, so nothing is refused for being unlisted and every effort is
+/// taken. A model the list names with no levels takes any effort.
 #[derive(Default)]
-pub struct Levels(HashMap<String, Vec<String>>);
+pub struct Levels {
+    listed: Option<HashSet<String>>,
+    efforts: HashMap<String, Vec<String>>,
+}
 
 impl Levels {
-    /// The `reasoning_levels` of each entry of `GET /models`.
+    /// The ids and `reasoning_levels` of each entry of a list that was read.
     pub fn read(listing: &Value) -> Self {
-        let models = listing["data"].as_array().into_iter().flatten();
-        Self(
-            models
-                .filter_map(|model| {
-                    let id = model["id"].as_str()?;
-                    let levels: Vec<String> = model["reasoning_levels"]
-                        .as_array()?
-                        .iter()
-                        .filter_map(|level| level.as_str().map(str::to_owned))
-                        .collect();
-                    (!levels.is_empty()).then(|| (id.to_owned(), levels))
-                })
-                .collect(),
-        )
+        let mut listed = HashSet::new();
+        let mut efforts = HashMap::new();
+        for model in listing["data"].as_array().into_iter().flatten() {
+            let Some(id) = model["id"].as_str() else {
+                continue;
+            };
+            listed.insert(id.to_owned());
+            let levels: Vec<String> = model["reasoning_levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|level| level.as_str().map(str::to_owned))
+                .collect();
+            if !levels.is_empty() {
+                efforts.insert(id.to_owned(), levels);
+            }
+        }
+        Self {
+            listed: Some(listed),
+            efforts,
+        }
     }
 
     /// The levels `model` takes when `effort` is not one of them.
     fn refusing(&self, model: &str, effort: &str) -> Option<&[String]> {
-        self.0
+        self.efforts
             .get(model)
             .filter(|levels| !levels.iter().any(|level| level == effort))
             .map(Vec::as_slice)
+    }
+
+    fn unlisted(&self, model: &str) -> bool {
+        self.listed.as_ref().is_some_and(|ids| !ids.contains(model))
     }
 }
 
@@ -74,7 +89,7 @@ impl<'a> Settings<'a> {
         Ok(settings)
     }
 
-    /// Whether the gateway's levels bear on this write.
+    /// Whether the gateway's model list bears on this write.
     pub fn sets_model_or_effort(&self) -> bool {
         self.model.is_some() || self.reasoning_effort.is_some()
     }
@@ -137,22 +152,25 @@ pub async fn set(
             )
             .await?;
         let (model, effort): (Option<&str>, &str) = (row.get(0), row.get(1));
-        if let Some(model) = model
-            && let Some(taken) = levels.refusing(model, effort)
-        {
-            return Err(Error::Effort {
-                model: model.to_owned(),
-                effort: effort.to_owned(),
-                levels: taken.join(", "),
-            });
+        if let Some(model) = model {
+            if levels.unlisted(model) {
+                return Err(Error::Unlisted(model.to_owned()));
+            }
+            if let Some(taken) = levels.refusing(model, effort) {
+                return Err(Error::Effort {
+                    model: model.to_owned(),
+                    effort: effort.to_owned(),
+                    levels: taken.join(", "),
+                });
+            }
         }
     }
     transaction.commit().await?;
     Ok(())
 }
 
-/// `lina-core agent list`: each agent that is not deleted, with its model and effort, and the levels its model takes
-/// when it does not take the stored effort.
+/// `lina-core agent list`: each agent that is not deleted, with its model and effort. A fourth field marks a model the
+/// gateway does not list, or the levels its model takes when it does not take the stored effort.
 pub async fn list(client: &Client, levels: &Levels) -> Result<(), Error> {
     let rows = client
         .query(
@@ -164,10 +182,15 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), Error> {
     for row in rows {
         let (agent, model, effort): (&str, Option<&str>, &str) =
             (row.get(0), row.get(1), row.get(2));
-        let refused = model.and_then(|model| levels.refusing(model, effort));
-        let mark = refused.map_or(String::new(), |taken| {
-            format!("\tnot taken by its model, which takes {}", taken.join(", "))
-        });
+        let mark = if model.is_some_and(|model| levels.unlisted(model)) {
+            "\tnot listed by the gateway".to_owned()
+        } else {
+            model
+                .and_then(|model| levels.refusing(model, effort))
+                .map_or(String::new(), |taken| {
+                    format!("\tnot taken by its model, which takes {}", taken.join(", "))
+                })
+        };
         println!("{agent}\t{}\t{effort}{mark}", model.unwrap_or("-"));
     }
     Ok(())

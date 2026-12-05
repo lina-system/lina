@@ -1,10 +1,10 @@
 # The voice check
 
-`lina-core voice check [--transcripts] <set folder> <output folder> [--all-tools on|off]` scores one agent's answers
-against its persona (lina#1464). The score has two parts: fixed checks that the set names, and a blind comparison by a
-second model, the comparing model, that answers the set's rubric and chooses between the new answer and a stored
-accepted one. It writes scores only, never an answer or a text of the set, unless the run is given `--transcripts`
-([Reading the answers](#reading-the-answers)).
+`lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]` scores
+one agent's answers against its persona (lina#1464). The score has two parts: fixed checks that the set names, and a
+blind comparison by a second model, the comparing model, that answers the set's rubric and chooses between the new
+answer and a stored accepted one. It writes scores only, never an answer or a text of the set, unless the run is given
+`--transcripts` ([Reading the answers](#reading-the-answers)).
 
 Run it on every change to the base text, the prompt's assembly, compression or the summary refiner, an agent's model,
 or a persona. The real sets live outside the repository. The repository holds one invented set,
@@ -18,11 +18,17 @@ The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPI
 `lina-core agent set` does: only the owner writes `memory.agents`. It offers `clarify`, which opens the question
 card, `goal_open` and `todo_open`, which open a goal or a to-do and its card, and `search` and `open`, which search
 the store and open a hit. It offers no terminal, no file write (`write_file`, `patch`) and no MCP server, and it does
-not write the default web servers into a home.
+not write the default web servers into a home. With `--secrets` and its token it also offers `secrets` (below).
 `--all-tools on` offers every tool an app turn of `serve` offers, including the terminal, the file writes and the MCP
 servers of `LINA_HOME`. `--all-tools off` is the default. A tool call may run 60 seconds, `serve`'s default.
 It does not run the refine loop ([refine.md](refine.md)), so no refiner's model call falls between the turns; a
 compression runs the summary refiner itself.
+
+`--secrets <vault>` and `LINA_SECRETS_TOKEN` are read as `serve` reads them ([secrets.md](../design/secrets.md)):
+with both, the check offers the `secrets` tool, and it reaches that vault. A situation whose agent writes to the vault
+writes to the vault the flag names, so name a scratch vault, never the install's. The flag without the token prints the
+line `serve` prints. Without both the check offers no `secrets` tool, unless `--all-tools on` offers it, and then
+every secrets operation answers that secrets are off.
 
 The check takes the core lock ([lock.md](lock.md)), so it is the core of its store while it runs. Run it on a scratch
 store migrated with `lina-core migrate`, or on a store whose core is stopped. It adds rows and deletes none: one agent
@@ -41,7 +47,7 @@ repository's root, and comes before anything is read, connected or written. The 
 
 `lina-core voice check --transcripts <set folder> <output folder>` also writes `<output folder>/<agent id>.turns.json`,
 so the owner can read what an agent said where no card opened. The switch is off by default: without it the output
-folder holds the scores file and nothing else. It goes before the two folders, and nothing else about the run changes.
+folder holds the scores file and nothing else, and nothing else about the run changes.
 
 The file is a JSON array with one entry for each turn, in the order the turns ran:
 

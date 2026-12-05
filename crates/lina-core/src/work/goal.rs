@@ -6,8 +6,8 @@ use super::{GoalId, Kind, RunId, TaskId, artifact, event, lock, run, touch};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
-    "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area)
-    VALUES ($1, $2, $3, $4, $5, $6)";
+    "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)";
 
 /// Part of the opening, so the goal's open event covers it.
 const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
@@ -62,7 +62,7 @@ const HAND_BACK: &str = "UPDATE work.tasks t SET state = 'done', state_at = now(
     RETURNING t.task_id, t.goal_id";
 
 const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
-    WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
+    WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 
@@ -83,6 +83,7 @@ pub async fn goal_open(
     title: &str,
     direction: &str,
     area: Option<&str>,
+    purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
     lock(transaction).await?;
     let goal = GoalId(Uuid::new_v4());
@@ -96,9 +97,13 @@ pub async fn goal_open(
                 &title,
                 &direction,
                 &area,
+                &purpose,
             ],
         )
         .await?;
+    if let Some(area) = area {
+        remember(transaction, area).await?;
+    }
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(goal)
 }
@@ -166,8 +171,9 @@ pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<
     Ok(true)
 }
 
-/// Gives an open goal with no area this area; false when the goal is not open or has one. The core then moves the
-/// goal's files from the inbox repository to the area's (crate::forge::drive).
+/// Gives an open goal this area, or changes the area it already has. False when the goal is not open or already has
+/// this area, and then nothing is written. The core then moves the goal's files from the repository they are in (the
+/// inbox, or the previous area) to the new area's (crate::forge::drive).
 pub async fn goal_area(
     transaction: &Transaction<'_>,
     goal: GoalId,
@@ -177,8 +183,23 @@ pub async fn goal_area(
     if transaction.execute(AREA, &[&goal.0, &area]).await? == 0 {
         return Ok(false);
     }
+    remember(transaction, area).await?;
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+/// Keeps `area` in the repository inventory. `inbox` and `brain` are not areas.
+async fn remember(transaction: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
+    if area == crate::forge::INBOX || area == crate::forge::BRAIN {
+        return Ok(());
+    }
+    transaction
+        .execute(
+            "INSERT INTO work.area_repos (area) VALUES ($1) ON CONFLICT DO NOTHING",
+            &[&area],
+        )
+        .await?;
+    Ok(())
 }
 
 /// Ends an open goal with its retro and, when given, its line; refused while a task is planned or a run has no
@@ -217,6 +238,68 @@ async fn end(
         touch(transaction, GoalId(row.get(1))).await?;
     }
     Ok(true)
+}
+
+/// What giving a goal an area did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AreaSet {
+    Changed,
+    /// The goal already had this area, so nothing was written.
+    Unchanged,
+    /// No goal has the id.
+    Unknown,
+    /// The goal is not open, and the area would change.
+    NotOpen,
+}
+
+const CURRENT_AREA: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
+
+/// The person gives the goal this area. [`goal_area`] writes it. The same area writes nothing. A goal that is not
+/// open keeps the area it has.
+pub async fn goal_area_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    area: &str,
+) -> Result<AreaSet, StoreError> {
+    if goal_area(transaction, goal, area).await? {
+        return Ok(AreaSet::Changed);
+    }
+    let Some(row) = transaction.query_opt(CURRENT_AREA, &[&goal.0]).await? else {
+        return Ok(AreaSet::Unknown);
+    };
+    let current: Option<String> = row.get(0);
+    if current.as_deref() == Some(area) {
+        return Ok(AreaSet::Unchanged);
+    }
+    // The update matches only an open goal whose area differs, so a known goal that remains is not open.
+    Ok(AreaSet::NotOpen)
+}
+
+/// What the person's renaming a goal did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Renamed {
+    Changed,
+    /// The goal already had this title, so nothing was written.
+    Unchanged,
+    /// No goal has the id.
+    Unknown,
+}
+
+/// The person gives the goal this title. [`goal_rename`] writes it.
+pub async fn goal_rename_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    title: &str,
+) -> Result<Renamed, StoreError> {
+    if goal_rename(transaction, goal, title).await? {
+        return Ok(Renamed::Changed);
+    }
+    let known = transaction.query_opt(KNOWN, &[&goal.0]).await?.is_some();
+    Ok(if known {
+        Renamed::Unchanged
+    } else {
+        Renamed::Unknown
+    })
 }
 
 /// What the person's marking a goal done did.

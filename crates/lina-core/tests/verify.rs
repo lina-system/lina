@@ -77,8 +77,16 @@ async fn queued_with(store: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunI
         .await
         .unwrap();
     shared(store, async |transaction| {
-        let goal: GoalId =
-            work::goal_open(transaction, &owner, conversation, "ship", "do it", None).await?;
+        let goal: GoalId = work::goal_open(
+            transaction,
+            &owner,
+            conversation,
+            "ship",
+            "do it",
+            None,
+            None,
+        )
+        .await?;
         let new = NewTask {
             title: "Ship it".to_owned(),
             purpose: "Ship it".to_owned(),
@@ -123,6 +131,7 @@ async fn claim(store: &Store, machine: MachineId) -> Claimed {
             transaction,
             machine,
             &["claude".to_owned()],
+            &[],
             Duration::from_secs(600),
         )
         .await
@@ -411,6 +420,7 @@ async fn a_plain_subagent_run_is_started_by_the_core_saves_its_file_and_is_verif
             transaction,
             machine,
             &["subagent".to_owned()],
+            &[],
             Duration::from_secs(600),
         )
         .await

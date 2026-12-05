@@ -11,10 +11,17 @@ mod no_machine;
 use lina_mock_magpie as magpie;
 #[path = "contract/magpie.rs"]
 mod magpie_reads;
+#[path = "contract/notices.rs"]
+mod notices;
+#[path = "contract/secrets.rs"]
+mod secrets;
 mod server;
 // The crate root looks for a module beside it, so this one names its file.
+#[path = "contract/seed.rs"]
+mod seed;
 #[path = "contract/store.rs"]
 mod store;
+pub(crate) use seed::goal;
 mod support;
 
 use std::collections::BTreeSet;
@@ -354,33 +361,6 @@ async fn store(database: &Database) -> Store {
     Store::connect(&database.app_dsn(), 1).await.unwrap()
 }
 
-/// An open goal of `agent` in a new conversation of kind goal, which no core function makes yet, and that
-/// conversation.
-async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uuid) {
-    let agent = AgentId::new(agent);
-    let conversation: Uuid = store
-        .scoped(&agent, async |transaction| {
-            Ok(transaction
-                .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-                     VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.')
-                     RETURNING conversation_id",
-                    &[&agent.as_str()],
-                )
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    let goal = store
-        .shared(async |transaction| {
-            work::goal_open(transaction, &agent, conversation, title, "do it", None).await
-        })
-        .await
-        .unwrap();
-    (goal, conversation)
-}
-
 fn task(title: &str, doer: Option<&str>) -> NewTask {
     NewTask {
         title: title.to_owned(),
@@ -432,6 +412,7 @@ async fn ask(
         options: &options,
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     store
@@ -449,6 +430,7 @@ async fn stand(store: &Store, goal: GoalId) -> Value {
         .unwrap()
         .unwrap();
     let state = match stand.reading {
+        Reading::NotStarted => "not_started",
         Reading::Running => "running",
         Reading::Waiting => "waiting",
         Reading::Stopped => "stopped",
@@ -574,6 +556,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         &[json!({"worker": {"default_runner": "claude"}})],
     )
     .await;
+    let notice = store
+        .shared(async |transaction| {
+            let told = work::Notice::Word("The train leaves at nine.");
+            work::notice_add(transaction, &AgentId::new("alpha"), told, Some(goal.0)).await
+        })
+        .await
+        .unwrap();
     store
         .shared(async |transaction| {
             let keeper = AgentId::new("alpha");
@@ -628,7 +617,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 Duration::from_secs(60),
             )
             .await?;
-            work::run_claim(transaction, machine, &["codex".to_owned()], Duration::ZERO).await?;
+            work::run_claim(
+                transaction,
+                machine,
+                &["codex".to_owned()],
+                &[],
+                Duration::ZERO,
+            )
+            .await?;
             Ok(run)
         })
         .await
@@ -860,6 +856,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         },
         Row {
             file: "work",
+            operation: "POST /work/items/{id}/title",
+            succeeds: Call::with(
+                format!("/work/items/{}/title", packed.0),
+                json!({"title": "Bags are packed"}),
+            ),
+            fails: Some(Call::with(
+                format!("/work/items/{NO_ITEM}/title"),
+                json!({"title": "A title"}),
+            )),
+        },
+        Row {
+            file: "work",
             operation: "POST /work/items/{id}/reopen",
             succeeds: Call::to(format!("/work/items/{}/reopen", reopen.0)),
             fails: Some(Call::to(format!("/work/items/{NO_ITEM}/reopen"))),
@@ -870,6 +878,24 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             succeeds: Call::to(format!("/runs/{}/cancel", silent.0)),
             // The run is queued.
             fails: Some(Call::to(format!("/runs/{}/cancel", run.0))),
+        },
+        Row {
+            file: "work",
+            operation: "GET /notices",
+            succeeds: Call::to("/notices"),
+            fails: Some(Call::to(format!("/notices?before={NO_ITEM}"))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /notices/{id}/read",
+            succeeds: Call::to(format!("/notices/{}/read", notice.0)),
+            fails: Some(Call::to(format!("/notices/{NO_ITEM}/read"))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /notices/read",
+            succeeds: Call::with("/notices/read", json!({"through": notice.0})),
+            fails: Some(Call::with("/notices/read", json!({"through": NO_ITEM}))),
         },
         Row {
             file: "work",
@@ -1111,6 +1137,19 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             ),
             fails: Some(Call::with("/desk/restore", json!({}))),
         },
+        // After the desk lookup, which needs this goal to name no area. The goal is still open.
+        Row {
+            file: "work",
+            operation: "POST /work/items/{id}/area",
+            succeeds: Call::with(
+                format!("/work/items/{}/area", goal.0),
+                json!({"area": "album"}),
+            ),
+            fails: Some(Call::with(
+                format!("/work/items/{NO_ITEM}/area"),
+                json!({"area": "album"}),
+            )),
+        },
     ];
 
     let named: Vec<(String, String)> = rows
@@ -1322,7 +1361,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
                 work::machine_invite(transaction, "box", &AgentId::new("alpha"), "box", lease)
                     .await?;
             let tools = vec!["codex".to_owned()];
-            let claimed = work::run_claim(transaction, machine, &tools, lease)
+            let claimed = work::run_claim(transaction, machine, &tools, &[], lease)
                 .await?
                 .unwrap();
             assert_eq!(claimed.run, queued);
@@ -1627,6 +1666,7 @@ async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let asked = store
@@ -1954,7 +1994,7 @@ async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_it
     let sizes = ask(&store, "alpha", Some(goal), "Which size?", "", &[], "Large").await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&database, &magpie);
-    let decision = |sentence: &str| json!({"sentence": sentence, "origin": "person", "tier": null});
+    let decision = |sentence: &str| json!({"sentence": sentence, "data": null, "origin": "person", "tier": null});
 
     let first = answer(&core, day.0, json!({"text": "Tuesday"})).await;
     assert_eq!(first.status, 200, "{}", first.body);
@@ -2176,6 +2216,7 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
         options: &[],
         due: None,
         judgement: true,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     let deposit = store
@@ -2206,7 +2247,7 @@ async fn rest_never_ends_a_judgement_and_the_person_s_answer_to_one_is_a_tier_3_
     assert_eq!(own.status, 200, "{}", own.body);
     assert_eq!(
         item(&core, goal.0).await["goal"]["decisions"][2],
-        json!({"sentence": "Pay the deposit? -> Hold it.", "origin": "person", "tier": 3})
+        json!({"sentence": "Pay the deposit? -> Hold it.", "data": null, "origin": "person", "tier": 3})
     );
 }
 

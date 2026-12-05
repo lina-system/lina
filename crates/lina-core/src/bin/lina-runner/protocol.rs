@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use lina_core::artifacts;
 use lina_core::work::{Facts, Failure};
 use reqwest::{StatusCode, Url};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 /// Bounds a call, so a core that stops answering is a failed call and not a stuck loop.
@@ -38,6 +40,7 @@ pub struct Failing {
 struct Poll<'a> {
     facts: &'a Facts,
     room: u32,
+    free_gpus: &'a [u32],
     tools: &'a [&'a str],
     failing: &'a [Failing],
     claims: &'a [Held],
@@ -49,6 +52,16 @@ pub struct Answer {
     pub stop: Vec<Uuid>,
     /// In seconds.
     pub lease: f64,
+    /// The notes left for runs this poll renewed, in the order they were left. An older core sends none.
+    #[serde(default)]
+    pub notes: Vec<Noted>,
+}
+
+/// A note for a run that is running.
+#[derive(Deserialize)]
+pub struct Noted {
+    pub run: Uuid,
+    pub words: String,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +79,40 @@ pub struct Given {
     /// The files of the tasks the run's task comes after.
     #[serde(default)]
     pub after: Vec<lina_core::run_after::AfterFile>,
+    /// The vault items the run needs, each with its value. An older core sends none.
+    #[serde(default)]
+    pub secrets: Vec<Handed>,
+    /// The GPU a batch run holds, by its index on this machine. An older core sends none.
+    #[serde(default)]
+    pub gpu: Option<u32>,
+}
+
+/// One vault item of the run. It has no Debug, Clone or Serialize, so its value goes nowhere the runner does not put
+/// it.
+#[derive(Deserialize)]
+pub struct Handed {
+    /// The item's title, which the brief and a leak name.
+    pub item: String,
+    /// The variable the tool reads.
+    pub env: String,
+    /// The variable holds the path of a file that holds the value.
+    pub file: bool,
+    #[serde(deserialize_with = "decode")]
+    pub value: Vec<u8>,
+}
+
+fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    STANDARD.decode(text).map_err(serde::de::Error::custom)
+}
+
+/// A value of the run's secrets that the runner found in what it was about to send.
+#[derive(Serialize)]
+pub struct Leak {
+    /// The item's title.
+    pub item: String,
+    /// What held the value.
+    pub file: String,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -88,6 +135,12 @@ pub struct Report {
     /// When the tool's usage limit resets, in epoch seconds, for a tool that stopped on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_until: Option<i64>,
+    /// The value the runner found, after which nothing more of the run left the machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leak: Option<Leak>,
+    /// The tool's last non-empty line. The core keeps it on a run whose result it cannot read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -161,6 +214,7 @@ impl Core {
         &self,
         facts: &Facts,
         room: u32,
+        free_gpus: &[u32],
         tools: &[&str],
         failing: &[Failing],
         claims: &[Held],
@@ -173,6 +227,7 @@ impl Core {
             .json(&Poll {
                 facts,
                 room,
+                free_gpus,
                 tools,
                 failing,
                 claims,

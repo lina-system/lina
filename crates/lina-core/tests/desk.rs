@@ -157,6 +157,7 @@ async fn goal_in(database: &Database, area: &str) -> (Store, GoalId) {
                 "write",
                 "do it",
                 Some(area),
+                None,
             )
             .await
         })
@@ -334,6 +335,54 @@ async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_th
     );
 }
 
+#[tokio::test]
+async fn an_area_the_last_goal_left_stays_readable_on_the_desk() {
+    let database = support::database("desk_left_area");
+    let root = folder("left-area");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["album", "shelf", "inbox"]);
+    seed(
+        &forge,
+        "album",
+        &[("lyrics/draft.md", b"the draft")],
+        SOMEONE,
+        "Write the lyrics",
+    );
+    seed(
+        &forge,
+        "shelf",
+        &[("note.md", b"a note")],
+        SOMEONE,
+        "A note",
+    );
+    seed(
+        &forge,
+        "inbox",
+        &[("hello.md", b"hello")],
+        SOMEONE,
+        "Say hello",
+    );
+    let (store, goal) = goal_in(&database, "album").await;
+    let moved = store
+        .shared(async |transaction| work::goal_area(transaction, goal, "shelf").await)
+        .await
+        .unwrap();
+    assert!(moved);
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    let names: Vec<&str> = tree["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|area| area["area"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["album", "shelf"]);
+    let (bytes, _) = ok_bytes(get(&core, "/desk/file?repo=album&path=lyrics/draft.md").await).await;
+    assert_eq!(bytes, b"the draft");
+}
+
 fn inbox_entry<'a>(tree: &'a Value, path: &str) -> &'a Value {
     tree["inbox"]["entries"]
         .as_array()
@@ -369,7 +418,16 @@ async fn the_tree_names_a_goals_inbox_folder_by_the_goals_current_title() {
     let title = "Ship the record";
     let goal = store
         .shared(async |transaction| {
-            work::goal_open(transaction, &owner, conversation, title, "do it", None).await
+            work::goal_open(
+                transaction,
+                &owner,
+                conversation,
+                title,
+                "do it",
+                None,
+                None,
+            )
+            .await
         })
         .await
         .unwrap();

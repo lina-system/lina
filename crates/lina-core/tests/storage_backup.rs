@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use lina_core::store::{AgentId, Store};
-use lina_core::work;
+use lina_core::work::{self, GoalId};
 use support::Database;
 use uuid::Uuid;
 
@@ -82,6 +82,7 @@ async fn goal_in(database: &Database, area: &str) {
                 "write",
                 "do it",
                 Some(area),
+                None,
             )
             .await
         })
@@ -159,6 +160,50 @@ async fn a_backup_holds_the_dump_and_the_bundles_and_removes_what_is_past_its_ti
     assert!(listed.status.success());
     assert!(String::from_utf8_lossy(&listed.stdout).contains("TABLE DATA work goals"));
     for (bundle, commit) in [("album.bundle", album), ("inbox.bundle", inbox)] {
+        let heads = git(&day, &["bundle", "list-heads", bundle]);
+        assert!(heads.contains(&format!("{commit} refs/heads/main")));
+    }
+}
+
+#[tokio::test]
+async fn a_backup_keeps_a_repository_after_the_last_goal_leaves_it() {
+    let database = support::database("storage_backup_left");
+    goal_in(&database, "album").await;
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let changed = store
+        .shared(async |transaction| {
+            let id: Uuid = transaction
+                .query_one("SELECT goal_id FROM work.goals", &[])
+                .await?
+                .get(0);
+            work::goal_area(transaction, GoalId(id), "shelf").await
+        })
+        .await
+        .unwrap();
+    assert!(changed);
+    let forge = folder("storage_backup_left_forge");
+    let album = repository(&forge, "album");
+    let shelf = repository(&forge, "shelf");
+    repository(&forge, "inbox");
+    let backups = folder("storage_backup_left_folder");
+
+    let output = backup(&database, &backups, &forge, &["--keep", "60"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let day = backups.join(today().to_string());
+    assert_eq!(
+        names(&day),
+        [
+            "album.bundle".to_owned(),
+            "db.dump".to_owned(),
+            "inbox.bundle".to_owned(),
+            "shelf.bundle".to_owned(),
+        ]
+    );
+    for (bundle, commit) in [("album.bundle", album), ("shelf.bundle", shelf)] {
         let heads = git(&day, &["bundle", "list-heads", bundle]);
         assert!(heads.contains(&format!("{commit} refs/heads/main")));
     }

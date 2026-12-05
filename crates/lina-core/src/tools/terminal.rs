@@ -132,13 +132,18 @@ pub(super) fn start(needs: &Needs) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-pub fn register(tools: &mut Tools, needs: &Needs) {
-    let start = start(needs);
-    let scratch = needs
+/// The conversation's scratch folder, the one folder its commands may write to, which they get as $TMPDIR.
+pub(super) fn scratch(needs: &Needs) -> PathBuf {
+    needs
         .services
         .home
         .join("scratch")
-        .join(needs.conversation.to_string());
+        .join(needs.conversation.to_string())
+}
+
+pub fn register(tools: &mut Tools, needs: &Needs) {
+    let start = start(needs);
+    let scratch = scratch(needs);
     tools.register(
         "terminal",
         entry(
@@ -205,6 +210,7 @@ fn entry(
                     target: command.to_owned(),
                     summary: hit.why.to_owned(),
                     code: Some(hit.code),
+                    data: None,
                 }),
                 Verdict::Runs
                     if !sandbox::available() && danger::leaves_scratch(command, &asked) =>
@@ -213,6 +219,7 @@ fn entry(
                         target: command.to_owned(),
                         summary: HAND_OFF.to_owned(),
                         code: None,
+                        data: None,
                     })
                 }
                 Verdict::Runs | Verdict::Refused(_) => None,

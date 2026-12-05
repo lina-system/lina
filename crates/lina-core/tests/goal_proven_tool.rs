@@ -18,7 +18,8 @@ use uuid::Uuid;
 const REFUSED: &str = "no joined machine offers the tool codex as proven; the proven tools: claude. Name one of them, \
     or leave tool out";
 
-/// The goal session's requests offer `plan`; no other session is asked here.
+/// The goal session's requests offer `plan`. The one other request here is for the sentence of the failing tool's
+/// notice, which offers no tools.
 fn session(request: &Request) -> &'static str {
     let tools = request.body["tools"].as_array();
     if tools.is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan")) {
@@ -129,6 +130,7 @@ async fn goal(store: &Store) -> GoalId {
                 "Find chair vendors",
                 "do it well",
                 None,
+                None,
             )
             .await
         })
@@ -176,12 +178,18 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
         ],
     );
     let _core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    let asked = || -> Vec<Request> {
+        let requests = magpie.requests().into_iter();
+        requests
+            .filter(|request| session(request) == "goal")
+            .collect()
+    };
     until("the goal session did not end its turn", async || {
-        magpie.requests().len() == 4
+        asked().len() == 4
     })
     .await;
 
-    let last = &magpie.requests()[3];
+    let last = &asked()[3];
     let results: Vec<Value> = last.body["messages"]
         .as_array()
         .unwrap()
