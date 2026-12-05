@@ -1230,3 +1230,39 @@ async fn the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_
         "the listing took {listing:?}, the tree {bare_tree:?}"
     );
 }
+
+/// A name may start with a newline, as git's own separator between a commit and its paths does; each such file of one
+/// commit is still listed with that commit's change.
+#[tokio::test]
+async fn files_whose_names_start_with_a_newline_are_listed_with_their_change() {
+    let root = folder("listing-newline");
+    let forge_folder = root.join("forge");
+    fs::create_dir_all(&forge_folder).unwrap();
+    let forge = repositories(&forge_folder, &["album"]);
+    let bare = forge_folder.join("album.git");
+    let work = root.join("work");
+    git(&root, &["clone", "--quiet", bare.to_str().unwrap(), "work"]);
+    for name in ["\na.md", "\nb.md", "c.md"] {
+        fs::write(work.join(name), b"x").unwrap();
+    }
+    git(&work, &["add", "--all"]);
+    git(
+        &work,
+        &[
+            "-c",
+            "user.name=Someone",
+            "-c",
+            "user.email=someone@example.com",
+            "commit",
+            "--quiet",
+            "--message",
+            "one",
+        ],
+    );
+    git(&work, &["push", "--quiet", "origin", "HEAD"]);
+
+    let listed = forge.listing("album").await.unwrap();
+    let mut names: Vec<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["\na.md", "\nb.md", "c.md"]);
+}
