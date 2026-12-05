@@ -20,6 +20,11 @@ and returns its kind `page` and title; its text is the page's compiled truth, th
 first, each as `[line:<id>] <date> <grade> <text>`. Both are paged as a message is. Another agent's private line or
 page answers that it is not readable.
 
+A message or a line graded `external` ([search.md](search.md#external-hits)) has no `text` key. Its page of text is
+under `external`, inside the quoted block, labelled with its ref, date and origin; the other keys stay, and `next`
+counts characters of the raw text, so the pages still join. A page lists an external line as
+`[line:<id>] <date> external` without its text; its own ref opens it inside the block.
+
 A `goal:<uuid>` ref opens a goal and returns its kind `goal`, the date it last changed in UTC (`YYYY-MM-DDTHH:MM:SSZ`),
 and grade `agent`. A `todo:<uuid>` ref opens a to-do and returns its kind `todo`, the date of its state, and its grade
 (`owner` when the person opened it, otherwise `agent`). A `decision:<integer>` ref opens a decision and returns its

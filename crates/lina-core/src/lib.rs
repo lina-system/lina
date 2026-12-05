@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod model;
 pub mod point;
 mod prompt;
+mod quoted;
 pub mod redact;
 mod references;
 mod refine;
