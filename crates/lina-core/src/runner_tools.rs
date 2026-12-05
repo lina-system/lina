@@ -266,8 +266,7 @@ pub const TOOLS: &[Tool] = &[
             fast_link: false,
         },
         proof: Some(Proof {
-            brief:
-                "Transcribe the sample this install ships, and write the text to transcript.txt.",
+            brief: "Transcribe the sample this install ships, and write the text to transcript.txt.",
             file: "transcript.txt",
         }),
         notes: None,

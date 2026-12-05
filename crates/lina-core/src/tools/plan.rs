@@ -123,7 +123,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                                 "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                                 "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from skills_list. A subagent task names none. A name that is not in that index is refused, and no run is made"},
-                                "tool": {"type": "string", "description": "The coding tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
+                                "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
                                 "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
                                 "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                                 "needs": {
@@ -132,6 +132,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                     "properties": {
                                         "os": {"type": "string", "enum": ["linux", "macos"]},
                                         "memory": {"type": "integer", "description": "The least memory of the machine, in MiB"},
+                                        "gpu_memory": {"type": "integer", "description": "The least memory of the one GPU the run holds, in MiB"},
                                         "permissions": {"type": "array", "items": {"type": "string", "enum": ["screen_recording", "accessibility"]}},
                                         "steady": {"type": "boolean", "description": "true for a run of hours: a machine that does not go away or restart without warning"},
                                         "fast_link": {"type": "boolean", "description": "true for work that moves large files"}

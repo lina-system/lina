@@ -14,8 +14,8 @@ Where dev stands ([runner.md](../core/runner.md), [`runner.yaml`](../api/runner.
   task's needs its facts meet, a batch GPU run only with a free GPU that fits (build 7). An ordinary run takes one slot,
   a batch GPU run holds `gpu_slots`.
 - `plan` takes `needs` on a task. `os`, `memory`, `permissions`, `steady` and `fast_link` (build 5) and `gpu_memory`
-  (build 7) are matched in `run_claim`, `run_take` and `no_machine`. The `plan` tool's schema does not offer
-  `gpu_memory`; a skill's `needs:` may name it. `joined` is `own` joined with the `needs:` of the task's skills, and a
+  (build 7) are matched in `run_claim`, `run_take` and `no_machine`. The `plan` tool's schema offers
+  `gpu_memory`, and a skill's `needs:` may name it. `joined` is `own` joined with the `needs:` of the task's skills, and a
   poll joins a queued run's task again when the skills folder changed (build 6). A tool row may carry needs and its own
   proof, the row's needs are joined into the task's, and such a tool takes only the runs that name it (build 8).
   `transcribe` is the shipped row with needs (build 9): `gpu_memory` 8000, `steady` and its own proof. The
