@@ -16,14 +16,17 @@ read. Row security does not reach a file, so a page with a file is always shared
 A line and its source rows take their page's owner. A line's grade is that of the least trusted of its sources and
 never above `agent`: a conclusion is an agent's inference, even from the owner's own words. A line goes when any of
 its sources goes: deleting a message deletes its source rows by the foreign key, and a trigger deletes their lines.
+A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
-`lina_app` reads pages, lines and source rows and writes none of them. Three functions with the store owner's rights
-are the only writers, each holding its rule:
+`lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
+`brain.line_channel_sources`. Four functions with the store owner's rights are the only writers, each holding its
+rule:
 
 | Function | What it does |
 | --- | --- |
 | `brain.person_page(person, private)` | the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
 | `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`), and skips, returning NULL, a text the page already holds after `memory.fold` |
+| `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
 
 ## The index
@@ -127,14 +130,20 @@ wiki) and `compiled_at` (when the page's text was last written), with one page f
 imported by Python keeps its id; a new page takes one from the sequence `brain.page_ids`. A page has a file (`path`)
 only when it is shared. `person` is the rows-only page (`brain.person_page`). Migration `0136_page_marked_person.sql`
 adds `marked_person`, the file's mark, which is not unique, and clears the index mark so the next pass fills it.
+Migration `0172_channel_roster.sql` adds `roster_person`, the `roster.people` row of the page's person. A store
+trigger fills it on each insert and update from `marked_person`, or `person` when there is no mark. `owner` names the
+owner row, `roster:<n>` names row n, and any other mark names none. A line carries the row through its page.
+Deleting a page leaves the roster as it was, and deleting a roster row sets `roster_person` to NULL
+([channels.md](channels.md#the-roster-id-on-a-page)).
 
 | Table | What it holds |
 | --- | --- |
 | `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by` and `made_at` |
 | `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id` and the owner |
+| `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0172) |
 
-The three tables carry the agent policy and a policy that shows every agent the shared rows. The migration moves the
-rows of `brain.timeline` into lines: one for each text of a page, the first entry's date and grade, as a line of its
-file, and a source row for each entry whose `source_ref` names a stored message. `brain.timeline` stays, since
-Python still writes it. The migration also adds the gram indexes `lines_grams` and `pages_grams` and replaces
+`brain.pages`, `brain.lines` and `brain.line_sources` carry the agent policy and a policy that shows every agent the
+shared rows. The migration moves the rows of `brain.timeline` into lines: one for each text of a page, the first
+entry's date and grade, as a line of its file, and a source row for each entry whose `source_ref` names a stored
+message. `brain.timeline` stays, since Python still writes it. The migration also adds the gram indexes `lines_grams` and `pages_grams` and replaces
 `memory.search` ([`search`](tools/search.md)).

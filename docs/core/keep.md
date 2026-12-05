@@ -5,6 +5,8 @@
 not write a shared row. It runs by hand for now. It prints one line: how many lines it read and how many rows it
 stored.
 
+`lina-core keep channels <export file>` takes a channel export into tables of its own ([channels.md](channels.md)).
+
 ## What it reads
 
 The spool is the append-only file the collectors write (`hermes_cli/sources/spool.py`). Each line is one JSON event.
