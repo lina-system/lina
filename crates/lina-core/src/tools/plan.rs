@@ -93,7 +93,7 @@ struct Removal {
 }
 
 /// A decision the session records; one with no tier does not deserialise, so plan refuses it. The agent's tier-3
-/// choice carries what it rests on in `why`; a lower tier keeps none. The person's cites their message, `message` or,
+/// choice carries what it rests on and what changes if it is wrong in `why`; a lower tier keeps none. The person's cites their message, `message` or,
 /// left out, their latest of this turn.
 #[derive(Deserialize)]
 struct Decided {
@@ -204,7 +204,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "properties": {
                                 "said": {"type": "string", "description": "The decision in one sentence"},
                                 "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: worth noting and easy to undo, and the core tells the person `said` as a notice; 3: the person's ground (money, people outside, what cannot be undone, what a thing is)"},
-                                "why": {"type": "string", "description": "What your tier-3 decision rests on, in one sentence; the person reads it when the goal ends. Required for your tier 3, none otherwise"},
+                                "why": {"type": "string", "description": "What your tier-3 decision rests on and what changes if it is wrong, in one or two sentences; the person reads it when the goal ends. Required for your tier 3, none otherwise"},
                                 "by": {"type": "string", "enum": ["agent", "person"], "description": "agent, the default: your choice. person: the person said it"},
                                 "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
                             },
@@ -674,7 +674,7 @@ fn refused(arguments: &Arguments) -> Option<&'static str> {
                 .is_none_or(|why| why.trim().is_empty())
     }) {
         return Some(
-            "a tier-3 decided entry needs why: one sentence on what the decision rests on",
+            "a tier-3 decided entry needs why: what the decision rests on and what changes if it is wrong, in one or two sentences",
         );
     }
     arguments

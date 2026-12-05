@@ -193,7 +193,8 @@ A `decided` entry of `plan` is the agent's unless it says `by: person` (lina#185
 agent in the goal's conversation, pointed at the goal, or marked as the one that opened it
 ([goal.md](goal.md#a-turn-stands-alone)); with `message` left out, the person's latest message of the turn. With no
 such message `plan` refuses the call in words, and nothing of it is written. The person's entry keeps no `why` and
-opens no to-do at the goal's end. An agent's tier-2 entry is also its notice: `plan` writes the entry's sentence as a
+opens no to-do at the goal's end. An agent's tier-3 `why` says what the decision rests on and what changes if it is
+wrong, in one or two sentences, in the one field; the goal's end gives it to the to-do as its reason, as before. An agent's tier-2 entry is also its notice: `plan` writes the entry's sentence as a
 notice of kind `word` about the goal in the same transaction ([notices.md](notices.md)), so the session calls nothing
 more for it. No migration: the columns are those of 0091.
 
