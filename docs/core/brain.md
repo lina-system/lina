@@ -20,7 +20,7 @@ its sources goes: deleting a message deletes its source rows by the foreign key,
 A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
 `lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
-`brain.line_channel_sources`. Eight functions with the store owner's rights are the only writers, each holding its rule:
+`brain.line_channel_sources`. Nine functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
@@ -28,6 +28,7 @@ A line drawn from a channel message goes the same way through its row of `brain.
 | `brain.person_page(person, private)` | `brain.page_for('person', person, ARRAY['person:' || person], private, true)`: the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
 | `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay |
 | `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
+| `brain.write_line(page, who, at, text, sources, channel_source)` | the body of the two above: `brain.add_line` calls it with no channel source, `brain.add_channel_line` with no message sources. `lina_app` cannot call it. It writes the `added` or `repeated` event ([the history](#the-history-of-a-line)) |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
 | `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
 | `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
@@ -78,6 +79,28 @@ A trigger on `brain.pages` keeps every other writer from making a second page. I
 page with codes, when another page of the same type and owner shares one of its codes, and a rows-only insert when
 `brain.page_for` would match another page for its title and codes. The error names the existing page. A file page with
 no codes is the person's own: the index and the Python import never meet the trigger.
+
+## The history of a line
+
+`brain.line_events` (0181) holds one row for each thing that happens to a line, or to the compiled truth of a page:
+`kind`, the `sources` (ids of `memory.messages`) and `channel_source` (an id of `channel.messages`) that caused it,
+`at`, and a summary, `before` and `after`, of at most 300 characters each (the first 300 of the text, never a body of
+an earlier version). A row names its `line_id`, or, for compiled truth, its `page_slug`, and goes with that line or
+page. The message ids carry no foreign key: an id holds no text, and a line goes when any source goes, so deleting a
+message leaves no summary of what was drawn from it. The kinds are `added`, `repeated`, `confirmed`, `replaced`,
+`ended`, `contested`, `refused` and `forgotten`; `reason`, a code, is set for `refused` and `ended` and for no other.
+
+Each writer writes its row in the same transaction as its change:
+
+| Writer | Event |
+| --- | --- |
+| `brain.add_line`, `brain.add_channel_line` | `added` for a new line; `repeated` on the line that already holds the text (`after` is the call's text) |
+| `brain.confirm_repeated`, `brain.confirm_line` | `confirmed`, with the confirming message as source, when `confirmed_by` is set |
+| `brain.set_compiled` | `replaced` on the page, with `before` the text it replaced and `after` the new one; the same text writes nothing |
+
+The other kinds are allowed by the table and written by later changes. The index writes no event: a file's lines
+and compiled truth have their history in the brain repository. Only the store owner writes the table: `lina_app`
+has no grant on it and cannot read it.
 
 ## The index
 
@@ -187,7 +210,7 @@ owner row, `roster:<n>` names row n or the row person n was joined into, and any
 Deleting a page leaves the roster as it was, and deleting a roster row sets `roster_person` to NULL
 ([channels.md](channels.md#the-roster-id-on-a-page)).
 
-Migration `0182_page_finder.sql` adds `brain.pages.codes` with a GIN index, the alias origin `name`, `brain.name_key`,
+Migration `0191_page_finder.sql` adds `brain.pages.codes` with a GIN index, the alias origin `name`, `brain.name_key`,
 `brain.page_for` and the trigger, and makes `brain.person_page` call `brain.page_for`.
 
 | Table | What it holds |

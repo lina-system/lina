@@ -1,4 +1,4 @@
-//! The page finder (migration 0182): one function finds the page for a name, by identifying code, folded title and
+//! The page finder (migration 0191): one function finds the page for a name, by identifying code, folded title and
 //! alias, and a trigger refuses a second page for the same thing.
 
 use tokio_postgres::Client;
