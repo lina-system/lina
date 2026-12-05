@@ -559,6 +559,9 @@ mod tests {
     fn bare(home: &Path) -> Services {
         Services {
             app_tools: AppTools::All,
+            embed: crate::model::Magpie::new("http://127.0.0.1:9", "test-key")
+                .unwrap()
+                .embedding(),
             home: home.to_owned(),
             hooks: crate::hooks::Hooks::read(home, true),
             inbox: None,

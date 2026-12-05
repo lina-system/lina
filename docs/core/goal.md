@@ -158,10 +158,12 @@ least in MiB, `permissions` (`screen_recording`, `accessibility`), `steady` and 
 ([work.md](work.md)). Left out, any machine does. `plan` refuses a need or a value it does not know, naming the task.
 It also refuses needs on a subagent task, which the core runs, and on a handed part.
 
-A skill may say the same keys as `needs:` in its frontmatter. `plan` joins a task's own needs with those of its skills
-and of the skills they call. It refuses the plan on a need or a value it does not know in a skill, and on two different
-`os` values, as `the needs of '<title>': ...`, which names the skill. When the core cannot give the skills, the task is
-planned unjoined, and the poll joins it before the match ([runner.md](runner.md)).
+A skill may say the same keys as `needs:` in its frontmatter, and `gpu_memory`, the least memory in MiB of the one GPU
+the run holds, which makes its tasks batch GPU runs ([runner.md](runner.md)); `plan` does not offer that key. `plan`
+joins a task's own needs with those of its skills and of the skills they call. It refuses the plan on a need or a value
+it does not know in a skill, and on two different `os` values, as `the needs of '<title>': ...`, which names the skill.
+When the core cannot give the skills, the task is planned unjoined, and the poll joins it before the match
+([runner.md](runner.md)).
 
 ## A handed part
 
@@ -260,9 +262,15 @@ runs has ended, and to reject now a run that waits for a verdict.
 
 `goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
 planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
-retro, `worked` and `failed`, and sets the goal's line to that sentence. It writes no message and no card: the goal's
-item reads `done` with the agent's sentence, the note of the agent's app conversation carries the line at its next
-step, and the driver has the agent tell the person ([Telling the end](#telling-the-end)).
+retro, `worked` and `failed`, and sets the goal's line to that sentence. It then opens one judgement to-do for each
+decision of that goal with origin `agent`, tier 3 and a sentence, quoting that sentence. A decision below tier 3
+opens none. The to-do's `once_key` is `decision:<decision_id>`, so a second `goal_set` or a restart opens no second
+to-do for the same decision. It offers `keep` and `change`, with `keep` first and recommended. `keep` ends it.
+`change`, or the person's own words, starts one turn in the agent's conversation that carries the answer. The goal is
+already done, so the driver wakes nobody for that answer. Each new to-do gets one card in the agent's app
+conversation, and the call writes no other message. The goal's item reads `done` with the agent's sentence, the note
+of the agent's app conversation carries the line at its next step, and the driver has the agent tell the person
+([Telling the end](#telling-the-end)).
 
 ## Telling the end
 

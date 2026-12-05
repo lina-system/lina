@@ -67,7 +67,7 @@ async fn running(store: &Store, tool: &str) -> RunId {
         let machine = work::machine_join(transaction, "box", "synthetic-token-box")
             .await?
             .unwrap();
-        let claimed = work::run_claim(transaction, machine, &[tool.to_owned()], LEASE)
+        let claimed = work::run_claim(transaction, machine, &[tool.to_owned()], &[], LEASE)
             .await?
             .unwrap();
         assert_eq!(claimed.run, run);

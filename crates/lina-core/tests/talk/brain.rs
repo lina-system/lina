@@ -16,7 +16,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::{owner, post, results};
+use super::{NO_EMBEDDINGS, owner, post, results};
 
 /// Rules the extract call's system prompt carries from Honcho's minimal deriver.
 const RULES: [&str; 3] = [
@@ -367,7 +367,7 @@ async fn a_conclusion_lands_by_what_it_is_about_cites_its_batch_when_it_cites_no
     let [(_, found), (_, opened)] = &results[..] else {
         panic!("{results:?}");
     };
-    assert_eq!(*found, json!({"hits": []}));
+    assert_eq!(*found, json!({"hits": [], "vector_leg": NO_EMBEDDINGS}));
     assert!(
         opened["error"].as_str().unwrap().contains("not readable"),
         "{opened}"

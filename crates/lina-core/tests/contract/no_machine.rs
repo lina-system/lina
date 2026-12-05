@@ -142,7 +142,7 @@ async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
     let claim = async |machine| {
         store
             .shared(async |transaction| {
-                work::run_claim(transaction, machine, &tools, Duration::from_secs(600)).await
+                work::run_claim(transaction, machine, &tools, &[], Duration::from_secs(600)).await
             })
             .await
             .unwrap()
@@ -157,4 +157,95 @@ async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
     let read = item(&core, first.0).await;
     assert_eq!(read["task"]["runs"][0]["no_machine"], json!(false));
     assert_eq!(claim(mac).await.map(|claimed| claimed.task), Some(first));
+}
+
+#[tokio::test]
+async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_smallest() {
+    let database = support::database("contract_batch_gpu");
+    agents(&database);
+    let store = store(&database).await;
+    let (goal, _) = goal(&store, "alpha", "Transcribe it").await;
+    let gpu = |memory| NewTask {
+        needs: work::TaskNeeds::own(work::Needs {
+            gpu_memory: Some(memory),
+            ..Default::default()
+        }),
+        ..task("Transcribe", None)
+    };
+    let [batch, plain, huge] = plan(
+        &store,
+        goal,
+        &[gpu(16_000), task("Write it", None), gpu(64_000)],
+    )
+    .await
+    .try_into()
+    .unwrap();
+    // One transaction each, so the runs queue in this order.
+    for queued in [batch, plain, huge] {
+        store
+            .shared(async |transaction| {
+                let new = NewRun {
+                    brief: "go",
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                };
+                work::run_queue(transaction, queued, new).await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    let tools = vec!["codex".to_owned()];
+    let machine = store
+        .shared(async |transaction| {
+            let lease = Duration::from_secs(600);
+            let machine =
+                work::machine_invite(transaction, "box", &AgentId::new("alpha"), "code-1", lease)
+                    .await?;
+            work::machine_join(transaction, "code-1", "token-1")
+                .await?
+                .unwrap();
+            let facts = work::Facts {
+                os: work::Os::Linux,
+                arch: "x86_64".to_owned(),
+                cpus: 32,
+                memory: 128_000,
+                gpus: [(0, 48_000), (1, 24_000), (2, 8_000)]
+                    .map(|(index, memory)| work::Gpu { index, memory })
+                    .to_vec(),
+                permissions: work::Permissions::default(),
+                unconfined: Vec::new(),
+                user_setup: Vec::new(),
+                slots: 4,
+                gpu_slots: 2,
+                steady: true,
+                fast_link: true,
+            };
+            work::machine_seen(transaction, machine, &tools, &facts).await?;
+            Ok(machine)
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let claim = async |free: &[u32]| {
+        store
+            .shared(async |transaction| {
+                work::run_claim(transaction, machine, &tools, free, Duration::from_secs(600)).await
+            })
+            .await
+            .unwrap()
+            .map(|claimed| (claimed.task, claimed.gpu))
+    };
+
+    // Only a GPU too small is free: the batch run keeps its place and the ordinary run behind it goes.
+    let read = item(&core, batch.0).await;
+    assert_eq!(read["task"]["runs"][0]["no_machine"], json!(false));
+    assert_eq!(claim(&[2]).await, Some((plain, None)));
+    assert_eq!(claim(&[2]).await, None);
+    assert_eq!(claim(&[0, 1]).await, Some((batch, Some(1))));
+    // No machine offers a GPU that large, busy or not.
+    let read = item(&core, huge.0).await;
+    assert_eq!(read["task"]["runs"][0]["no_machine"], json!(true));
+    assert_eq!(claim(&[0, 1, 2]).await, None);
 }

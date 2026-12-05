@@ -50,6 +50,10 @@ struct Joined {
 struct Poll {
     /// The runner's free slots; with none it takes no run.
     room: u32,
+    /// The offered GPUs no run, proof or leftover process of the runner is on. An older runner sends none, so it gets
+    /// no batch run.
+    #[serde(default)]
+    free_gpus: Vec<u32>,
     /// The tools that passed their proof run.
     tools: Vec<String>,
     claims: Vec<Held>,
@@ -102,6 +106,8 @@ struct Given {
     after_rows: Vec<AfterRow>,
     /// The vault items the task names, each with its value; empty for a task that names none.
     secrets: Vec<Handed>,
+    /// The GPU a batch run holds, by its index on the machine; None for any other run.
+    gpu: Option<u32>,
 }
 
 /// One vault item of a run, as the runner sets it on the tool's process.
@@ -231,6 +237,7 @@ async fn give(
         secrets: Vec::new(),
         after: Vec::new(),
         after_rows,
+        gpu: claimed.gpu,
     };
     Ok(Some((given, entries)))
 }
@@ -657,23 +664,32 @@ async fn poll(
             let mut claimed = None;
             let mut folder = None;
             if poll.room > 0 && !poll.tools.is_empty() {
-                let (tools, lease) = (&poll.tools, app.lease);
+                let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
                 claimed = match rejoin(transaction, &app.services.home).await? {
-                    Read::Needless => work::run_claim(transaction, machine, tools, lease).await?,
+                    Read::Needless => {
+                        work::run_claim(transaction, machine, tools, free, lease).await?
+                    }
                     Read::Folder(read) => {
                         folder = Some(read);
-                        work::run_claim(transaction, machine, tools, lease).await?
+                        work::run_claim(transaction, machine, tools, free, lease).await?
                     }
                     Read::Unread => {
-                        work::run_claim_without_skills(transaction, machine, tools, lease).await?
+                        work::run_claim_without_skills(transaction, machine, tools, free, lease)
+                            .await?
                     }
                 };
                 // The leases ran on while the core was down, so no run is taken before every runner had a whole lease
                 // to poll again.
                 if claimed.is_none() && app.started.elapsed() >= app.lease {
-                    claimed =
-                        work::run_take(transaction, machine, &poll.tools, app.hold, app.lease)
-                            .await?;
+                    claimed = work::run_take(
+                        transaction,
+                        machine,
+                        &poll.tools,
+                        &poll.free_gpus,
+                        app.hold,
+                        app.lease,
+                    )
+                    .await?;
                 }
             }
             let run = match claimed {
