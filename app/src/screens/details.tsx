@@ -350,7 +350,8 @@ const titleKey = (id: string) => `title:${id}`;
 
 /**
  * A goal's head title, changed in place (lina-app#412): Enter sends, Escape leaves it, and leaving the field sends a
- * changed title. A refusal keeps the field open with what was typed; the core's line stands under the head.
+ * changed title. An empty field sends nothing and stays open. A refusal keeps the field open with what was typed; the
+ * app's line for the core's code stands under the head (lina-app#505).
  */
 function GoalTitle({ detail, shown }: { detail: ItemDetail; shown: string }) {
   const actions = useActions();
@@ -373,7 +374,7 @@ function GoalTitle({ detail, shown }: { detail: ItemDetail; shown: string }) {
     setText(null);
   };
   const send = async (fromEnter: boolean) => {
-    if (!field.current || actions.busy(key)) return;
+    if (!field.current || actions.busy(key) || !field.current.text.trim()) return;
     setHoldFocus(fromEnter);
     if (await actions.rename(detail.id, field.current.text)) close();
   };

@@ -141,6 +141,8 @@ export const W = {
   why: "왜",
   follows: "이어서",
   decided: "결정",
+  /** A decision a default made, before its line in 결정 (lina-app#505). */
+  byDefault: "기본값",
   ownerWords: "내 말",
   todos: "할 일",
   cards: "작업",
@@ -291,6 +293,9 @@ export const W = {
   reopen: (title: string) => `${title} 다시 열기`,
   renameGoal: (title: string) => `${title} 이름 바꾸기`,
   goalTitle: "목표 이름",
+  /** A refused rename by the core's `error.code` (lina-app#505); a code not here reads as renameFailed. */
+  renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표" } as Readonly<Record<string, string>>,
+  renameFailed: "이름을 바꾸지 못함 · 다시 시도",
   progress: (done: number, total: number) => `${done}/${total}`,
   todoProgress: (done: number, total: number) => `할 일 ${done}/${total}`,
   record: "기록",

@@ -845,6 +845,11 @@ button:disabled {
   list-style: disc;
 }
 
+.decision-row > .mark {
+  margin-right: 6px;
+  vertical-align: -4px;
+}
+
 .fold summary {
   cursor: pointer;
   list-style: none;

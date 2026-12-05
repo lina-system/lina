@@ -486,8 +486,8 @@ function work(kind: string, id: string): Omit<ChangeEvent, "at"> {
   return { source: "work", kind, id };
 }
 
-function fail(status: number, detail: string): WriteResult<never> {
-  return { ok: false, status, detail };
+function fail(status: number, detail: string, code?: string): WriteResult<never> {
+  return { ok: false, status, detail, code };
 }
 
 /**
@@ -785,9 +785,9 @@ export class SyntheticSource implements Source {
 
   async rename(id: string, body: NewTitle): Promise<WriteResult<Item>> {
     const row = this.scene.rows.find((each) => each.id === id);
-    if (!row || row.kind !== "goal") return fail(404, "no goal has this id");
+    if (!row || row.kind !== "goal") return fail(404, "no goal has this id", "unknown_item");
     const title = body.title.trim();
-    if (!title) return fail(400, "the title is empty");
+    if (!title) return fail(400, "the title is empty", "empty_title");
     if (title !== row.title) {
       row.title = title;
       this.changed(work("goal", row.id));
