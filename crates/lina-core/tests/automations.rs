@@ -208,6 +208,7 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     assert_eq!(fire_count(&store, yearly).await, 1);
 
     // A resume is one event and due after now, so the slots of the pause do not fire; resuming again writes nothing.
+    let cursor = store.last_event().await.unwrap();
     let before = now();
     let (status, resumed) = act(&core, "resume", "alpha", yearly.0).await;
     assert_eq!(status, StatusCode::OK, "{resumed}");
