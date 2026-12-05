@@ -920,7 +920,7 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
         }
     };
     move_inbox(store, forge, folders).await;
-    // The inbox pass owns the inbox. This pass moves a goal whose rows still name an earlier area.
+    // The inbox pass owns the inbox. This pass moves a goal whose rows, or whose folder, still name an earlier area.
     move_from_previous_area(store, forge).await;
 }
 
@@ -986,6 +986,69 @@ async fn move_from_previous_area(store: &Store, forge: &impl Forge) {
             Ok(_) => {}
             Err(error) => {
                 eprintln!("lina-core: goal {goal}: the move from {source} to {area}: {error}")
+            }
+        }
+    }
+    // A folder the Desk saved has no artifact row, so the query above cannot see it. The inventory still names the
+    // repository, and its tree does.
+    move_folders_still_there(store, forge).await;
+}
+
+const PLACED: &str = "SELECT goal_id, area FROM work.goals WHERE area IS NOT NULL";
+
+/// Moves each goal folder that an area repository still holds and whose goal now names another area.
+async fn move_folders_still_there(store: &Store, forge: &impl Forge) {
+    let repos = match store
+        .shared(async |transaction| crate::work::area_repos(transaction).await)
+        .await
+    {
+        Ok(repos) => repos,
+        Err(error) => return turn::report(&error),
+    };
+    let goals = match store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(PLACED, &[])
+                .await?
+                .iter()
+                .map(|row| (row.get::<_, Uuid>(0), row.get::<_, String>(1)))
+                .collect::<HashMap<_, _>>())
+        })
+        .await
+    {
+        Ok(goals) => goals,
+        Err(error) => return turn::report(&error),
+    };
+    for repo in repos {
+        let entries = match forge.tree(&repo).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                eprintln!("lina-core: reading {repo}: {error}");
+                continue;
+            }
+        };
+        for entry in entries {
+            if !matches!(entry.kind, EntryKind::Folder) {
+                continue;
+            }
+            let Ok(goal) = Uuid::parse_str(&entry.path) else {
+                continue;
+            };
+            let Some(area) = goals.get(&goal) else {
+                continue;
+            };
+            if area == &repo {
+                continue;
+            }
+            match move_files(store, forge, goal, &repo, area).await {
+                Ok(left) if !left.is_empty() => eprintln!(
+                    "lina-core: goal {goal}: left in {repo}, as {area} holds other bytes there: {}",
+                    left.join(", ")
+                ),
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("lina-core: goal {goal}: the move from {repo} to {area}: {error}")
+                }
             }
         }
     }

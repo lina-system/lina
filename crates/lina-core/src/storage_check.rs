@@ -22,8 +22,6 @@ use crate::{DEFAULT_LARGE_FILES_REGION, Error, home, required};
 /// A pointer is under this, so only smaller blobs of a history are read.
 const POINTER_BELOW: usize = 200;
 
-const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
-
 const NEWEST: &str =
     "SELECT greatest((SELECT max(at) FROM memory.events), (SELECT max(state_at) FROM work.runs))";
 
@@ -90,7 +88,7 @@ async fn read_db(dsn: &str) -> Result<Db, Error> {
     let (client, connection) = config.connect(NoTls).await.map_err(|_| Error::Connect)?;
     tokio::spawn(connection);
     let newest = client.query_one(NEWEST, &[]).await?.get(0);
-    let areas = client.query(AREAS, &[]).await?;
+    let areas = client.query(lina_core::work::AREA_REPOS, &[]).await?;
     let rows = client.query(ROWS, &[]).await?;
     Ok(Db {
         newest,

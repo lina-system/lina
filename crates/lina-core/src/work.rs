@@ -30,8 +30,8 @@ use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use artifact::{
-    AfterRow, Artifact, Commit, Touch, areas, artifact, artifact_accept, artifact_add,
-    artifact_claim_holds, artifact_lookup, artifacts_after,
+    AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
+    artifact_add, artifact_claim_holds, artifact_lookup, artifacts_after,
 };
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;

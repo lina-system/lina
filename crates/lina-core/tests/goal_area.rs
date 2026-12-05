@@ -158,6 +158,13 @@ async fn areas(store: &Store) -> Vec<String> {
         .unwrap()
 }
 
+async fn area_repos(store: &Store) -> Vec<String> {
+    store
+        .shared(async |transaction| work::area_repos(transaction).await)
+        .await
+        .unwrap()
+}
+
 async fn standing(store: &Store, title: &str) -> (Uuid, Option<String>, String) {
     store
         .shared(async |transaction| {
@@ -303,6 +310,10 @@ async fn an_open_goal_can_change_its_area_and_one_that_is_not_open_cannot() {
         .unwrap();
     assert!(moved);
     assert_eq!(standing(&store, TITLE).await.1.as_deref(), Some("shelf"));
+    assert_eq!(
+        area_repos(&store).await,
+        vec!["album".to_owned(), "shelf".to_owned()]
+    );
     assert_eq!(work_events(&store, goal.0).await, opened + 2);
 
     let stopped = store

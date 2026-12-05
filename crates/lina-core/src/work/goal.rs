@@ -101,6 +101,9 @@ pub async fn goal_open(
             ],
         )
         .await?;
+    if let Some(area) = area {
+        remember(transaction, area).await?;
+    }
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(goal)
 }
@@ -180,8 +183,23 @@ pub async fn goal_area(
     if transaction.execute(AREA, &[&goal.0, &area]).await? == 0 {
         return Ok(false);
     }
+    remember(transaction, area).await?;
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+/// Keeps `area` in the repository inventory. `inbox` and `brain` are not areas.
+async fn remember(transaction: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
+    if area == crate::forge::INBOX || area == crate::forge::BRAIN {
+        return Ok(());
+    }
+    transaction
+        .execute(
+            "INSERT INTO work.area_repos (area) VALUES ($1) ON CONFLICT DO NOTHING",
+            &[&area],
+        )
+        .await?;
+    Ok(())
 }
 
 /// Ends an open goal with its retro and, when given, its line; refused while a task is planned or a run has no
