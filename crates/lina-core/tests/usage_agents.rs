@@ -182,7 +182,7 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
     assert_eq!(body["version"], 1);
     assert!(body["at"].is_number(), "{body}");
     assert_eq!(body["zone"], ZONE);
-    assert_eq!(body["refinersIncluded"], false);
+    assert_eq!(body["refinersIncluded"], true);
     assert_eq!(
         body["agents"],
         json!([
@@ -205,4 +205,139 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
 
     let again = get(&core, Some(&etag)).await;
     assert_eq!(again.status(), 304);
+}
+
+async fn call(
+    owner: &Client,
+    agent: Option<&str>,
+    purpose: &str,
+    turn: Option<uuid::Uuid>,
+    usage: Option<Value>,
+    at: f64,
+) {
+    owner
+        .execute(
+            "INSERT INTO memory.model_calls (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, failed)
+             VALUES ($1, $2, $3, 'test-model', $4::jsonb, to_timestamp($5::float8), 10, $4::jsonb IS NULL)",
+            &[&agent, &purpose, &turn, &usage, &at],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_calls_are_summed_by_agent_and_purpose_and_a_turn_with_calls_is_not_counted_twice() {
+    let database = support::database("usage_agents_calls");
+    for agent in ["alpha", "beta"] {
+        database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+        .execute(
+            "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES (gen_random_uuid(), 'alpha', 'app', ''), (gen_random_uuid(), 'beta', 'goal', '')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let now: f64 = owner
+        .query_one("SELECT extract(epoch FROM now())::float8", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let when = now - 1.0;
+    // A turn that has call rows: its stored usage is the last call's, and must not count again.
+    turn(
+        &owner,
+        "alpha",
+        "app",
+        "complete",
+        Some(json!({"total_tokens": 300})),
+        when,
+    )
+    .await;
+    let counted: uuid::Uuid = owner
+        .query_one(
+            "SELECT turn_id FROM memory.turns WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    for tokens in [100, 200, 300] {
+        call(
+            &owner,
+            Some("alpha"),
+            "turn",
+            Some(counted),
+            Some(json!({"total_tokens": tokens})),
+            when,
+        )
+        .await;
+    }
+    call(
+        &owner,
+        Some("alpha"),
+        "summary",
+        None,
+        Some(json!({"prompt_tokens": 40, "completion_tokens": 2})),
+        when,
+    )
+    .await;
+    // A failed call has no usage and spends nothing; one of a turn that never completed counts.
+    call(&owner, Some("alpha"), "turn", None, None, when).await;
+    call(
+        &owner,
+        Some("beta"),
+        "goal_turn",
+        None,
+        Some(json!({"total_tokens": 5000})),
+        when,
+    )
+    .await;
+    call(
+        &owner,
+        None,
+        "comparison",
+        None,
+        Some(json!({"total_tokens": 7})),
+        when,
+    )
+    .await;
+    // A turn from before the table counts as its conversation's kind.
+    turn(
+        &owner,
+        "beta",
+        "goal",
+        "complete",
+        Some(json!({"total_tokens": 11})),
+        when,
+    )
+    .await;
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    let body: Value = get(&core, None).await.json().await.unwrap();
+
+    let sums = |tokens: i64| json!({"today": tokens, "week": tokens, "month": tokens});
+    let agent = |name: &str, tokens: i64| json!({"agent": name, "today": tokens, "week": tokens, "month": tokens});
+    assert_eq!(
+        body["agents"],
+        json!([agent("alpha", 642), agent("beta", 5011)])
+    );
+    assert_eq!(body["noAgent"], sums(7));
+    assert_eq!(body["total"], sums(642 + 5011 + 7));
+    assert_eq!(
+        body["purposes"],
+        json!([
+            {"purpose": "comparison", "today": 7, "week": 7, "month": 7},
+            {"purpose": "goal_turn", "today": 5011, "week": 5011, "month": 5011},
+            {"purpose": "summary", "today": 42, "week": 42, "month": 42},
+            {"purpose": "turn", "today": 600, "week": 600, "month": 600},
+        ])
+    );
 }

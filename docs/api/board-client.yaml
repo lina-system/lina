@@ -506,14 +506,18 @@ paths:
   /usage/agents:
     get:
       operationId: getAgentUsage
-      summary: The tokens each agent spent today, this week and this month (lina#1902).
+      summary: The tokens each agent spent today, this week and this month, and what the calls were for (lina#1902, lina#1930).
       description: >
-        Tokens of the complete turns recorded in `memory.turns.usage`, counted by the time each turn ended.
-        A turn counts its `total_tokens` when that is a number, and otherwise its input plus its output. Today,
-        this week (from Monday) and this month are those of the person's time zone, up to now. The week and the month
-        are not nested, so a turn of last month that is in this week counts in the week only. Every served agent is
-        listed, with zeros when it spent nothing, and `total` is their sum. A refiner's calls are included only when
-        their usage was stored; `refinersIncluded` says whether it was.
+        Tokens of every chat request the core sent to the gateway, one row of `memory.model_calls` each, counted by
+        the time the request started. A call counts the `total_tokens` of its usage when that is a number, and
+        otherwise its input plus its output. A call that failed before the gateway sent usage counts nothing. A
+        complete turn from before that table, which has no call row, counts the usage stored in `memory.turns.usage`
+        by the time it ended, as a `turn` or a `goal_turn` by its conversation. Today, this week (from Monday) and
+        this month are those of the person's time zone, up to now. The week and the month are not nested, so a call
+        of last month that is in this week counts in the week only. Every served agent is listed, with zeros when it
+        spent nothing. `purposes` gives the same sums by what the calls were for, every purpose that spent
+        something, and `noAgent` those of the calls that belong to no agent. `total` is the sum of the agents and
+        `noAgent`.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -2480,7 +2484,7 @@ components:
     AgentUsageView:
       type: object
       additionalProperties: false
-      required: [version, at, zone, refinersIncluded, agents, total]
+      required: [version, at, zone, refinersIncluded, agents, purposes, noAgent, total]
       properties:
         version:
           type: integer
@@ -2491,11 +2495,20 @@ components:
           description: The person's time zone, whose days, weeks and months the sums use.
         refinersIncluded:
           type: boolean
-          description: Whether a refiner's calls are in the sums. They are when their usage was stored.
+          description: Whether a refiner's calls are in the sums. They are, because every call is a row of `memory.model_calls`.
         agents:
           type: array
           items:
             $ref: "#/components/schemas/AgentUsage"
+        purposes:
+          type: array
+          description: The sums of every agent and of no agent by what the calls were for, by name, for each purpose that spent tokens.
+          items:
+            $ref: "#/components/schemas/PurposeUsage"
+        noAgent:
+          description: The calls that belong to no agent, as the voice check's comparing model does.
+          allOf:
+            - $ref: "#/components/schemas/UsageSums"
         total:
           $ref: "#/components/schemas/UsageSums"
     AgentUsage:
@@ -2507,6 +2520,15 @@ components:
             agent:
               type: string
               description: The agent's id.
+    PurposeUsage:
+      allOf:
+        - $ref: "#/components/schemas/UsageSums"
+        - type: object
+          required: [purpose]
+          properties:
+            purpose:
+              type: string
+              enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison]
     UsageSums:
       type: object
       required: [today, week, month]
