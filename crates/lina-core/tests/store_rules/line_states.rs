@@ -267,6 +267,73 @@ async fn only_the_persons_own_message_replaces_or_ends_an_owner_line_or_a_file_l
     assert_eq!(state(&owner, berth).await.0, "ended");
 }
 
+/// A card shows a marked file's lines beside the shared page's, so the person corrects one in the same words.
+#[tokio::test]
+async fn the_persons_message_replaces_a_line_of_their_marked_file_from_the_shared_page_only() {
+    let database = support::database("line_states_marked_file");
+    let owner = connect(&database.owner_dsn()).await;
+    let person = said(&owner, "alpha:person").await;
+    let alpha = agent(&database, "alpha").await;
+    let shared = page(&alpha).await;
+    let own: String = alpha
+        .query_one("SELECT brain.person_page('owner', true)", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let harbour: i64 = owner
+        .query_one(
+            "WITH root AS (INSERT INTO brain.roots (path, mapping) VALUES ('wiki', '{}') RETURNING root_id),
+             file AS (
+                INSERT INTO brain.pages (slug, page_id, root_id, path, type, title, compiled_truth, content_sha256,
+                                         marked_person)
+                SELECT 'people/keeper', 7, root_id, 'people/keeper.md', 'person', 'Keeper', '', 'x', 'owner' FROM root
+                RETURNING slug)
+             INSERT INTO brain.lines (page_slug, at, grade, in_file, text)
+             SELECT slug, current_date, 'owner', true, 'the boat lies in the north harbour' FROM file
+             RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    assert_eq!(
+        remember(
+            &alpha,
+            &own,
+            "the boat lies in the south harbour",
+            person,
+            Some(harbour),
+            None
+        )
+        .await,
+        outcome("missing", harbour)
+    );
+    let (kind, south) = remember(
+        &alpha,
+        &shared,
+        "the boat lies in the south harbour",
+        person,
+        Some(harbour),
+        None,
+    )
+    .await;
+    assert_eq!(kind, "added");
+    assert_eq!(
+        state(&owner, harbour).await,
+        shown("replaced", Some(south), None)
+    );
+    let on: String = owner
+        .query_one(
+            "SELECT page_slug FROM brain.lines WHERE line_id = $1",
+            &[&south],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(on, shared);
+}
+
 #[tokio::test]
 async fn an_ended_line_keeps_its_time_and_reason_and_cannot_be_ended_again() {
     let database = support::database("line_states_end");
@@ -512,6 +579,56 @@ async fn a_search_finds_the_new_line_and_not_the_replaced_or_ended_one_on_either
             .collect();
         assert_eq!(refs, [format!("line:{new}")], "{terms}");
     }
+}
+
+/// A closed line keeps its vector. Fifty of them nearer to the query than a current line must not use up the vector
+/// leg's fifty places.
+#[tokio::test]
+async fn fifty_ended_lines_nearer_in_meaning_do_not_hide_a_current_line() {
+    let database = support::database("line_states_search_nearest");
+    let owner = connect(&database.owner_dsn()).await;
+    let person = said(&owner, "alpha:person").await;
+    let alpha = agent(&database, "alpha").await;
+    let page = page(&alpha).await;
+    owner
+        .execute(
+            "INSERT INTO brain.lines (page_slug, at, grade, text, state, ended_at, end_reason)
+             SELECT $1, current_date, 'agent', 'the canoe was at mooring ' || n, 'ended', now(), 'moved'
+             FROM generate_series(1, 50) AS n",
+            &[&page],
+        )
+        .await
+        .unwrap();
+    let (_, live) = remember(
+        &alpha,
+        &page,
+        "the canoe is on the trailer",
+        person,
+        None,
+        None,
+    )
+    .await;
+    let further = "('[1,1' || repeat(',0', 1022) || ']')::vector";
+    alpha
+        .batch_execute(&format!(
+            "SELECT vec.put('line', l.line_id, 'm',
+                        CASE WHEN l.line_id = {live} THEN {further} ELSE {VECTOR} END, md5(l.text))
+             FROM brain.lines AS l"
+        ))
+        .await
+        .unwrap();
+
+    let refs: Vec<String> = alpha
+        .query(
+            &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {VECTOR}, 'm', 50)"),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(refs, [format!("line:{live}")]);
 }
 
 #[tokio::test]

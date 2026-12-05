@@ -100,7 +100,8 @@ END;
 -- One line on *page* (shared or the caller's), or about *who* when no page claims it yet, drawn from message
 -- *sources*, which must be messages the caller may read, or from channel message *channel_source*. It is trusted no
 -- more than its least trusted source and never above agent; a channel message is external, so its line is too.
--- *replaces* and *keeps*, when given, name a line of the same place the caller reads, else the outcome is missing.
+-- *replaces* and *keeps*, when given, name a line of the same place the caller reads, else the outcome is missing;
+-- *replaces* may also name a line of a file marked as a person's when *page* is that person's shared page.
 -- In order:
 -- - a *replaces* line that is not shown: closed, with its successor when it has one;
 -- - a protected *replaces* line (graded owner, or of a file) that the person did not say to change: refused, written
@@ -136,8 +137,14 @@ BEGIN
         FROM brain.lines AS l
         WHERE l.line_id = write_line.replaces AND l.agent_id IN ('*', public.lina_current_agent())
             AND (l.page_slug = write_line.page
-                 OR (write_line.page IS NULL AND l.page_slug IS NULL AND l.who = write_line.who))
-        FOR UPDATE;
+                 OR (write_line.page IS NULL AND l.page_slug IS NULL AND l.who = write_line.who)
+                 -- A card shows the lines of a person's marked files beside those of the person's shared page, and
+                 -- a file takes no line from here: the line that corrects one goes on the shared page.
+                 OR EXISTS (SELECT 1 FROM brain.pages AS file, brain.pages AS shared
+                            WHERE file.slug = l.page_slug AND file.path IS NOT NULL
+                                AND shared.slug = write_line.page AND shared.agent_id = '*'
+                                AND shared.person = file.marked_person))
+        FOR UPDATE OF l;
         IF NOT FOUND THEN
             RETURN QUERY SELECT 'missing', write_line.replaces;
             RETURN;
@@ -445,6 +452,9 @@ BEGIN ATOMIC
         FROM vec.embeddings AS e
         WHERE search.query_vector IS NOT NULL AND e.model = search.model
             AND e.kind IN ('msg', 'sum', 'line', 'page') AND e.agent_id IN ('*', public.lina_current_agent())
+            -- Before the limit: a replaced or ended line keeps its vector, and must not take a current line's place.
+            AND (e.kind <> 'line' OR EXISTS (SELECT 1 FROM brain.lines AS l
+                                             WHERE l.line_id = e.item_id AND l.state IN ('current', 'contested')))
         ORDER BY e.embedding <=> search.query_vector
         LIMIT 50
     ), meant AS (
@@ -460,7 +470,7 @@ BEGIN ATOMIC
         UNION ALL
         SELECT 'line:' || l.line_id, 'line', l.at::timestamp AT TIME ZONE 'UTC', l.grade, l.text, near.distance
         FROM near JOIN brain.lines AS l ON near.kind = 'line' AND l.line_id = near.item_id
-        WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')
+        WHERE l.agent_id IN ('*', public.lina_current_agent())
         UNION ALL
         SELECT 'page:' || p.slug, 'page', p.compiled_at, 'agent', p.title || ' ' || p.compiled_truth, near.distance
         FROM near JOIN brain.pages AS p ON near.kind = 'page' AND p.page_id = near.item_id

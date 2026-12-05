@@ -69,7 +69,9 @@ the calling agent (`speaker` and `grade` `owner`), not forgotten. Any other atte
 
 `brain.write_line` checks the page and the sources first and refuses a page or a source the caller may not read.
 `replaces` and `keeps`, when given, must each name a line the caller reads in the same place as the call (the same
-page, or no page and the same `who`). It returns one outcome:
+page, or no page and the same `who`). `replaces` may also name a line of a file marked as a person's when the call's
+page is that person's shared page: a card shows those lines together, and a file takes no line from here. It returns
+one outcome:
 
 | Outcome | When | What is written |
 | --- | --- | --- |

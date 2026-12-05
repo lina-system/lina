@@ -9,7 +9,7 @@ no question to the person, no notice, no message.
 | --- | --- |
 | `text` | One sentence, at most 300 characters, in the person's language. |
 | `about` | `person` (default), the page every agent shares about the person, or `us`, the agent's own page about the person. Another value is refused: pages about agents do not exist yet. |
-| `replaces` | Optional. The `line:<id>` ref of a line on that page that the new text supersedes. |
+| `replaces` | Optional. The `line:<id>` ref of a line on that page that the new text supersedes. With `about: person` it may also be a line of a file marked as the person's own: the new line goes on the shared page. |
 | `keeps` | Optional. The `line:<id>` ref of a similar line that stays beside the new one. |
 
 The core chooses the line's page and its source, and the model cannot: the page is the one `about` names, and the source
