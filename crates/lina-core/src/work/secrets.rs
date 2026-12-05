@@ -94,7 +94,7 @@ pub enum SecretsError {
 
 impl SecretsError {
     /// The title of the one item a failed read names, none for an error of the whole read.
-    pub fn names_item(&self) -> Option<&str> {
+    pub(crate) fn names_item(&self) -> Option<&str> {
         match self {
             SecretsError::Missing(title)
             | SecretsError::TooShort(title)

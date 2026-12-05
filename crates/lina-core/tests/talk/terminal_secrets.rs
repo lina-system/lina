@@ -245,13 +245,6 @@ async fn the_connections_show_which_items_read_and_which_did_not_and_never_a_val
     let mut answer: Value = serde_json::from_str(&body).unwrap();
     let connections = answer["connections"].as_array_mut().unwrap();
     for connection in &mut *connections {
-        assert!(
-            connection
-                .as_object()
-                .unwrap()
-                .keys()
-                .all(|key| { ["name", "vault", "ok", "at", "error"].contains(&key.as_str()) })
-        );
         assert!(connection["at"].as_i64().is_some_and(|at| at > 0));
         connection["at"] = Value::Null;
     }

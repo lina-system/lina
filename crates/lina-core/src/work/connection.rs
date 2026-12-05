@@ -11,8 +11,8 @@ const PUT: &str = "INSERT INTO work.connections (vault, title, read_at, error)
     WHERE work.connections.read_at <= excluded.read_at";
 
 /// Records one read the backend was asked for, of the items `titles`. A read that worked marks every title as
-/// worked. A failure that names one item marks only that one with the error, since the backend read no other; any
-/// other failure marks every title, since none was read.
+/// worked. A failure that names one item marks only that one with the error, since the read says nothing of the
+/// others; any other failure marks every title.
 pub async fn connection_read(
     transaction: &Transaction<'_>,
     vault: &str,
