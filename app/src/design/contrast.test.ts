@@ -140,24 +140,16 @@ function hueGap(a: Rgba, b: Rgba): number {
 }
 
 // lina-app#213: a count is a white number on red at 11-13 px; on the red the state words use it measured
-// 3.41:1 in dark. Every white word on a red fill (a current row's stopped count, a settings remove) needs
-// 4.5:1, light and dark, and the fill stays the alert red: the state red's own hue, within 5 degrees.
-const whiteOnRed = [...readFileSync("src/app.css", "utf8").matchAll(/\{([^{}]*)\}/g)]
-  .map((rule) => rule[1])
-  .filter((body) => /(^|\s)color:\s*#ffffff;/.test(body))
-  .map((body) => body.match(/background:\s*var\(--(red[\w-]*)\)/)?.[1])
-  .filter((name): name is string => Boolean(name));
-
+// 3.41:1 in dark. The fill white words sit on (--red-fill: a current row's stopped count, a settings remove) needs
+// 4.5:1, light and dark, and stays the alert red: the state red's own hue, within 5 degrees. What the browser draws
+// is read in tests/accent-fill-contrast.spec.ts.
 test.each([
   ["light", light],
   ["dark", dark],
-])("every white word on a red fill reaches 4.5:1, and the fill reads as the red (%s)", (_scheme, block) => {
-  expect(whiteOnRed.length).toBeGreaterThanOrEqual(2);
-  for (const name of whiteOnRed) {
-    const fill = parse(schemeToken(block, name));
-    expect(contrast(MARK_LETTER, fill), `--${name}`).toBeGreaterThanOrEqual(4.5);
-    expect(hueGap(fill, parse(schemeToken(block, "red"))), `--${name} hue`).toBeLessThanOrEqual(5);
-  }
+])("white words on the red fill reach 4.5:1, and the fill reads as the red (%s)", (_scheme, block) => {
+  const fill = parse(schemeToken(block, "red-fill"));
+  expect(contrast(MARK_LETTER, fill)).toBeGreaterThanOrEqual(4.5);
+  expect(hueGap(fill, parse(schemeToken(block, "red")))).toBeLessThanOrEqual(5);
 });
 
 test.each([
@@ -197,13 +189,7 @@ test("the current sidebar row and the sidebar's red counts reach 4.5:1 in dark, 
 test.each([
   ["light", light],
   ["dark", dark],
-])("the owner's bubble and the selected chips fill with --accent-fill, 4.5:1 under white words (%s)", (_scheme, block) => {
-  const app = readFileSync("src/app.css", "utf8");
-  for (const selector of ['.is-mine .talk-bubble', '.filter .choice[aria-pressed="true"]']) {
-    const start = app.indexOf(`\n${selector} {`);
-    expect(start, selector).toBeGreaterThan(-1);
-    expect(app.slice(start, app.indexOf("}", start)), selector).toContain("background: var(--accent-fill);");
-  }
+])("--accent-fill, which the owner's bubble and the selected chips fill with, reaches 4.5:1 under white words (%s)", (_scheme, block) => {
   const fill = parse(schemeToken(block, "accent-fill"));
   expect(contrast(MARK_LETTER, fill)).toBeGreaterThanOrEqual(4.5);
   expect(hueGap(fill, parse(schemeToken(block, "accent"))), "--accent-fill hue").toBeLessThanOrEqual(5);
