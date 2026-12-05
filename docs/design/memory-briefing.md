@@ -96,9 +96,9 @@ The person rule is this, in the store:
 - A function that runs with its owner's rights reads past row security, so it holds the rule itself. Four serve an agent's read or write: `memory.search` (`services/store/migrations/0157_vector_leg.sql:134-279`), `brain.add_line` and `brain.person_page` (`services/store/migrations/0077_brain_lines.sql:82-135`), and `vec.put` (`services/store/migrations/0157_vector_leg.sql:46-82`). Each repeats the agent rule by hand today on the rows of memory, and each repeats the person rule beside it. Two write for every agent from a connection that names none. `brain.index` writes the file pages, with the holder `owner` (`services/store/migrations/0136_page_marked_person.sql:13`). `memory.recover_turns` gives a row the holder of its conversation (`services/store/migrations/0064_core_recover_outcome.sql:11-27`).
 - The column goes on every table of memory that holds or points at what a person said: `memory.conversations`, `memory.turns`, `memory.messages`, `memory.message_parts`, `memory.summaries`, `brain.pages`, `brain.lines`, `brain.line_sources` and `vec.embeddings`. Its default is `owner`, so every row of today is the owner's.
 - Two new tables hold the groups: `roster.groups` and `roster.members`. Only the owner's connection writes them.
-- A transaction that names no person reads as the owner's, for now. The Python tree and `crates/lina-store-reader` connect as `lina_app` and name only the agent (`hermes_state_store.py:14`, `crates/lina-store-reader/src/main.rs:58-62`), and they keep working. That default goes, so that an unnamed person reads nothing, in the change that lets a second person talk. It is one line of one function and no migration.
+- A transaction that names no person reads as the owner's, for now. The Python tree and `crates/lina-store-reader` connect as `lina_app` and name only the agent (`hermes_state_store.py:14`, `crates/lina-store-reader/src/main.rs:58-62`), and they keep working. The default is one clause of `public.lina_current_holders()`. A transaction switches it off for itself by setting `lina.person_default` to `off`, which can only narrow what it reads, and the test does so. That default goes, so that an unnamed person reads nothing, in the change that lets a second person talk. It is one line of one function and no change of a table, and a line the test already holds.
 
-Measured on the store's own image (PostgreSQL 15.20), with the policies of today copied onto one table and the new rule added: an agent in a conversation with the owner read the owner's rows for every agent and its own, and nothing else. In a conversation with a second person, it read that person's rows and the rows of that person's one group. It read 0 rows of the owner and 0 rows of a group that person was not in. A direct read and a read through a function with its owner's rights gave the same rows. With no person named, it read 0 rows, which is the rule once the default above is gone. Adding the column to a table that held rows rewrote nothing.
+Measured on the store's own image (PostgreSQL 15.20), with the policies of today copied onto one table and the new rule added: an agent in a conversation with the owner read the owner's rows for every agent and its own, and nothing else. In a conversation with a second person, it read that person's rows and the rows of that person's one group. It read 0 rows of the owner and 0 rows of a group that person was not in. A direct read and a read through a function with its owner's rights gave the same rows. With no person named, it read the owner's rows. With no person named and the default switched off, it read 0 rows, which is the rule once the default above is gone. The switch held for its one transaction, and a named person read the same rows with it. Adding the column to a table that held rows rewrote nothing.
 
 **Writes stay inside the person.** `lina_app` writes no page, no line and no source row (`services/store/migrations/0014_brain.sql:137-138`, `0077_brain_lines.sql:63`). The functions that write them for an agent set `holder` to the conversation's person and take no argument for it. They refuse a source whose `holder` is another one. So a refiner or a tool cannot express a write into another person's memory or into a group.
 
@@ -112,11 +112,12 @@ Measured on the store's own image (PostgreSQL 15.20), with the policies of today
 
 ### The test
 
-The build issue "a memory row names whose memory it is" carries the test `a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are_not_in`. It has the shape of the test that proves the agent rule (`crates/lina-core/tests/brain.rs:75-144`): one connection, so both scopes run on one backend, and one struct of everything seen.
+The build issue #1887, "a memory row names whose memory it is", carries the test `a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are_not_in`. It has the shape of the test that proves the agent rule (`crates/lina-core/tests/brain.rs:75-144`): one connection, so both scopes run on one backend, and one struct of everything seen.
 
 - Seeded with the owner's connection: a second person and a group the owner is not in, and for each a page, a line with its source message, a summary and a vector.
 - On the talk path with the mock model, in the owner's conversation: a scripted `search` for a term those rows hold returns none of them. `open` on each of their references says it is not readable. A new conversation's cards hold none of their text. A direct read of each table returns 0 of their rows.
 - In the store, with the second person named: 0 rows of the owner's memory and 0 rows of a group that person is not in, through `memory.search` and through a direct read. The rows of the group that person is in are read.
+- In the store, with the default for an unnamed person switched off: a transaction that names an agent and no person reads 0 rows, through `memory.search` and through a direct read. So the line that later closes the default is a line this test already holds.
 
 ### A line moves into a group
 
@@ -320,9 +321,9 @@ The first three caps are built (`crates/lina-core/src/briefing.rs:9-13`). No cap
 
 The two cards start at 8,000 characters together, as lina#1737 asked. That is generous on purpose: harness 1's defaults hold 6,075 characters, set with no measurement found, while a working install of it carried about 18,000 and was protected by it. A card cut too short loses the newest correction.
 
-The caps come down only where the voice check is worse with the larger size. A card under its cap is not padded, so a lower cap buys nothing until a page is that long. The measurement runs 4,000, 8,000 and 16,000 characters for the two cards together, split 3:1 between them.
+The caps come down only where the voice check is worse with the larger size. The measurement runs 4,000, 8,000 and 16,000 characters for the two cards together, split 3:1 between them.
 
-A card under its cap is not padded, so the cost below is the most the two cards cost.
+A card under its cap is not padded. So a lower cap buys nothing until a page is that long, and the cost below is the most the two cards cost.
 
 ### When it is rendered
 
@@ -401,7 +402,7 @@ The person does not manage memory by command, and expects an agent to remember b
 | `agent:<agent>@<agent>`, the self page | The `self` refiner of #1465, for manner lines. Tastes and whereabouts are in this cell as rows of their own. | The agent's own episodes (#1465). |
 | Any page shared in a group | Nothing by itself. `brain.share_line` moves a line in. | A deliberate act (see "A line moves into a group"). |
 
-**One subject rule for every refiner and for the write tool.** Keep a lasting fact about a participant, or about two participants together. The participant is the person, this agent, or another agent of the list. The two together are the person and this agent, or this agent and another agent. Not kept: what holds only for the moment, talk about building, setting up or testing the product that says nothing lasting about a participant, and what the reader's own prompt already tells it. This is the rule of #1871 with the agents as subjects beside the person. A refiner's answer names the subject in `about`, and the store function lands the line in the cell:
+**One subject rule for every refiner and for the write tool.** Keep a lasting fact about a participant, or about two participants together. The participant is the person, this agent, or another agent of the list. The two together are the person and this agent, or this agent and another agent. Not kept: what holds only for the moment, and talk about building, setting up or testing the product that says nothing lasting about a participant. This is the rule of #1871 with the agents as subjects beside the person. A refiner's answer names the subject in `about`, and the store function lands the line in the cell:
 
 | `about` | Meaning | Cell |
 | --- | --- | --- |
@@ -552,7 +553,7 @@ So #1465 is right to keep tastes and whereabouts in rows of their own, and right
 
 **The self card** is how all three reach a turn: what the person says of the agent, then the manner lines, then the adopted tastes and whereabouts in at most 1,200 characters. A worker gets no persona and no self card.
 
-**What changes in #1465's text.** The issue is changed in these four places when this design has been read. Nothing else of it changes.
+**What changes in #1465's text.** The issue is changed in these four places when this design has merged. Nothing else of it changes.
 
 | In #1465 | Now | Changed to |
 | --- | --- | --- |
@@ -567,7 +568,7 @@ The place changes because of the one measurement there is: lines after the text 
 
 The base text gets no row for each kind of memory. Its section "What you know" has one principle, which #1862 writes: what the prompt holds, the agent knows, and says as someone who knows would, without naming a card, a page or a record. What the prompt does not hold is looked up before the agent answers. A source or a doubt is said only when it matters to the person.
 
-For agents as subjects, that principle needs one thing: its subject. #1862 says "what the prompt holds about the person". It should say what the prompt holds, about the person, about the agent itself and about the other agents. Then no new part needs a sentence of its own:
+For agents as subjects, that principle needs one thing: its subject. #1862 names it: what the prompt holds, about the person, about the agent itself or about the other agents. Then no new part needs a sentence of its own:
 
 - An agent says what its self card holds as what it knows of itself, not as a record it reads out.
 - An agent asked who does what answers from the list of the other agents.
@@ -601,25 +602,25 @@ Each wording waits for the voice check like every base-text change.
 | Real check: who does what | In a new conversation, an agent asked which agent takes a named kind of work answers from the list, with no tool call. | That the list is enough to know the other agents. |
 | Real check: the person's word about an agent | Something said in passing to agent `a` about agent `b`, with no word about remembering, is known the next day to agent `c` in a new conversation, and to `b` itself. | That the person's word about an agent lands where every agent looks. |
 
-The real checks run with a real model through the gateway's `claude/` model ids. The voice check needs switches to run without the briefing and with it after the persona; it has neither today. The cache check is the T7 test that #1410 already asks for. The four new rows are added to #1752 when this design has been read.
+The real checks run with a real model through the gateway's `claude/` model ids. The voice check needs switches to run without the briefing and with it after the persona; it has neither today. The cache check is the T7 test that #1410 already asks for. The four new rows are added to #1752 when this design has merged.
 
 ## Built now, and only kept possible
 
-**Built now: the model for the one person and the agents.** Five things, each a build issue of the table below:
+**Built now: the model for the one person and the agents.** Five things, built by the six new issues of the table below:
 
-1. Every agent's prompt names the other agents and what each is for.
-2. A page can be about an agent. What the person says of an agent is kept there, by the person refiner and by `remember`.
-3. The self card, and the card about another agent when that agent takes part.
-4. The `peer` refiner, for what an agent learns from a part it handed.
-5. The person rule of the store: the `holder` column, its policy, the two group tables and the test. It changes the tables now, so that none needs a second migration for its holder when another person arrives. It lets no second person in.
+1. Every agent's prompt names the other agents and what each is for (#1882).
+2. A page can be about an agent. What the person says of an agent is kept there, by the person refiner (#1883) and by `remember` (#1884).
+3. The self card, and the card about another agent when that agent takes part (#1885). Until #1465 the self card holds only what the person said of the agent to another agent.
+4. The `peer` refiner, for what an agent learns from a part it handed (#1886).
+5. The person rule of the store: the `holder` column, its policy, the two group tables and the test (#1887). It changes the tables now, so that none needs a second migration for its holder when another person arrives. It lets no second person in.
 
-**Only kept possible: a second person.** None of this is built, and nothing below is switched on by the five issues above:
+**Only kept possible: a second person.** None of this is built, and nothing below is switched on by those issues:
 
 - a way for another person to sign in, which is out of scope;
 - a conversation whose person is not the owner;
 - the own messages of a person who is not the owner;
 - a group made in the product, and a line moved into one;
-- an unnamed person reading nothing. Until then a transaction that names no person reads as the owner's.
+- an unnamed person reading nothing. Until then a transaction that names no person reads as the owner's. The test already reads 0 rows with that default switched off.
 
 Every place that holds the one person as a constant today, and what happens to it:
 
@@ -658,7 +659,7 @@ Each build issue proves that the memory side and the conversation work together 
 
 **Built since #1737:** #1751, #1410, #1411, #1734, #1735, #1736, #1750 and #1765, each with the end-to-end test that note gave it.
 
-**Open from #1737, and still to build:**
+**Open before this design, and still to build:**
 
 | Issue | Size | What it builds | Its end-to-end test |
 | --- | --- | --- | --- |
@@ -666,19 +667,20 @@ Each build issue proves that the memory side and the conversation work together 
 | #1752 | M | The measurement. Blocked by #1738. It gains the four rows this design adds. | The cached-start test of #1410 is reused. This issue adds the real-model runs and their report, which set the caps and the order. |
 | #1766 | S | The person refiner is shown the lines that already cite messages of its batch and told to state none of them again. | The person mentions a fact, and the scripted model calls `remember`. The refiner then runs on that turn: its recorded extraction request holds the remembered line under the instruction, the scripted extraction returns nothing for it, and the page holds one line. |
 | #1767 | S | `consolidate` writes no compiled truth for the person's page while a file is marked, and is not shown replaced lines. Needs #1412 and #1738. | With a marked file seeded and a line replaced, the nightly batch runs with the mock model. The person's page gets no compiled truth, and no `consolidate` request holds the replaced line. The next new conversation's person card holds the file's text and the new line. |
+| #1465 | L | The content of an agent's memory of itself: tastes and whereabouts as rows of their own, and the manner lines of the `self` refiner on the self page. Until it lands, the self card holds only what the person said of the agent to another agent, so of the four kinds of memory #1873 asks for, this one stays thin. Comes after #1885. It needs `brain.page_of` for the self page (#1883) and the self card that carries its rows to a turn (#1885), beside #1410 and #1320 as it says. Its text changes in the four places of "The self view, the persona and #1465" when this design has merged. | Its own, as its `Done when` gives them: the gate with invented episodes, and adopted tastes that reach a new conversation in the self card and reach no worker. |
 
-**New, in this order.** The first is the smallest one that closes a gap the person can see: today an agent asked who else there is cannot say. The full drafts are in [memory-briefing-issues.md](memory-briefing-issues.md).
+**New, in this order.** The first is the smallest one that closes a gap the person can see: today an agent asked who else there is cannot say. Each is filed, and the issue holds its whole `Done when`.
 
 | Order | Issue | Size | What it builds | Its end-to-end test | Seen with a real model in |
 | --- | --- | --- | --- | --- | --- |
-| 1 | An agent's prompt names the other agents and what each is for | S | The list of the other agents in the stored text, after who the agent is. | Agents `a` and `b` have a model, a name and a domain, and `c` has no model. A new conversation of `a` is opened. The first request's system message holds one line with `b`'s name, id and domain, after who `a` is and before the persona. It holds no line for `a` and none for `c`. A scripted `plan` then hands a part to `b` by that id. | Real check: who does what. |
-| 2 | What the person says about an agent is kept on that agent's page | M | `brain.page_of` in place of `brain.person_page`, the page type `agent`, and the store's refusal of a line on `agent:<agent>` that does not rest on the person's own message. The person refiner is shown the list of the other agents, and its `about` takes one. Comes after #1871, which changes the same prompt. | The person says something lasting about agent `b` in passing to agent `a`, and the scripted extraction answers with `about: b`. The line is on `agent:b`. A scripted `search` in agent `c`'s conversation finds it and names its page. A scripted conclusion that names no agent the core serves lands on `a`'s own page about the person. A line on `agent:b` whose source is an assistant message is refused by the store. | Real check: the person's word about an agent. |
-| 3 | `remember` takes another agent as what a line is about | S | The third value of `about`, and the two clauses of the row "when to write" that name an agent. Needs #1738 and issue 2. | The person says in passing that agent `b` is away until Friday, and the scripted model calls `remember` with `about: b`. A scripted `search` in `c`'s conversation finds the line on `agent:b`. A call whose `about` names the calling agent, or an agent the core does not serve, is refused with the ids the core serves. | Real check: the person's word about an agent. |
-| 4 | The self card, and the card about another agent when that agent takes part | M | One renderer for a card about an agent. The self card in the briefing. The card in the result of `plan`. The card in the goal session of the agent that takes a part, whose digest names the agent that handed it. Needs issue 2. | A line is seeded on `agent:b`, one on `agent:b@a` and one on `agent:a`. A new conversation of `b` holds the first line in its self card, before who `b` is, and not the second. A new conversation of `c` holds no self card. A scripted `plan` in `a`'s goal hands a part to `b`: the tool's result holds the first two lines, and the stored part of `a`'s system message is the same bytes before and after. The first request of `b`'s goal session holds the third line and names `a` as the agent that handed the part. | Voice with the new parts. A card about another agent. |
-| 5 | What an agent learns from a part it handed is kept on its own page about the other agent | M | The `peer` refiner. Needs issue 4. | Agent `a` hands a part to `b`, and `b`'s goal stops with a reason. After `a`'s goal session is told the end, the refine loop runs with the mock model and a scripted conclusion. One line is on `agent:b@a`, and its source is the row that told `a` the end. `a`'s next hand to `b` holds the line in the card. A scripted `search` in `b`'s conversation and in `c`'s does not find it. A second pass makes no model call. | A card about another agent. |
-| 6 | A memory row names whose memory it is, and no person reads another's | M | The `holder` column on the tables named in "Who reads each cell", `lina.person`, the restrictive policy, the person rule in each function that reads past row security, `roster.groups` and `roster.members`, and the owner-only work arms of `search` and `open`. A transaction that names no person reads as the owner's, so the Python tree reads what it reads today. | The test `a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are_not_in` of "The test": 0 rows through `search`, `open`, a card and a direct read. | Real check: next day, and real check: another agent, give the same answers before and after the migration. No real model can show a second person, since none can talk. |
+| 1 | #1882, an agent's prompt names the other agents and what each is for | S | The list of the other agents in the stored text, after who the agent is. | Agents `a` and `b` have a model, a name and a domain, and `c` has no model. A new conversation of `a` is opened. The first request's system message holds one line with `b`'s name, id and domain, after who `a` is and before the persona. It holds no line for `a` and none for `c`. A scripted `plan` then hands a part to `b` by that id. | Real check: who does what. |
+| 2 | #1883, what the person says about an agent is kept on that agent's page | M | `brain.page_of` in place of `brain.person_page`, the page type `agent`, and the store's refusal of a line on `agent:<agent>` that does not rest on the person's own message. The person refiner is shown the list of the other agents, and its `about` takes one. Comes after #1871, which changes the same prompt. | The person says something lasting about agent `b` in passing to agent `a`, and the scripted extraction answers with `about: b`. The line is on `agent:b`. A scripted `search` in agent `c`'s conversation finds it and names its page. A scripted conclusion that names no agent the core serves lands on `a`'s own page about the person. A line on `agent:b` whose source is an assistant message is refused by the store. | Real check: the person's word about an agent. |
+| 3 | #1884, `remember` takes another agent as what a line is about | S | The third value of `about`, and the two clauses of the row "when to write" that name an agent. Needs #1738 and #1883. | The person says in passing that agent `b` is away until Friday, and the scripted model calls `remember` with `about: b`. A scripted `search` in `c`'s conversation finds the line on `agent:b`. A call whose `about` names the calling agent, or an agent the core does not serve, is refused with the ids the core serves. | Real check: the person's word about an agent. |
+| 4 | #1885, the self card, and the card about another agent when that agent takes part | M | One renderer for a card about an agent. The self card in the briefing. The card in the result of `plan`. The card in the goal session of the agent that takes a part, whose digest names the agent that handed it. Needs #1883. | A line is seeded on `agent:b`, one on `agent:b@a` and one on `agent:a`. A new conversation of `b` holds the first line in its self card, before who `b` is, and not the second. A new conversation of `c` holds no self card. A scripted `plan` in `a`'s goal hands a part to `b`: the tool's result holds the first two lines, and the stored part of `a`'s system message is the same bytes before and after. The first request of `b`'s goal session holds the third line and names `a` as the agent that handed the part. | Voice with the new parts. A card about another agent. |
+| 5 | #1886, what an agent learns from a part it handed is kept on its own page about the other agent | M | The `peer` refiner. Needs #1885. | Agent `a` hands a part to `b`, and `b`'s goal stops with a reason. After `a`'s goal session is told the end, the refine loop runs with the mock model and a scripted conclusion. One line is on `agent:b@a`, and its source is the row that told `a` the end. `a`'s next hand to `b` holds the line in the card. A scripted `search` in `b`'s conversation and in `c`'s does not find it. A second pass makes no model call. | A card about another agent. |
+| 6 | #1887, a memory row names whose memory it is, and no person reads another's | M | The `holder` column on the tables named in "Who reads each cell", `lina.person`, the restrictive policy, the person rule in each function that reads past row security, `roster.groups` and `roster.members`, and the owner-only work arms of `search` and `open`. A transaction that names no person reads as the owner's, so the Python tree reads what it reads today. Comes after #1883: both change the key of `brain.pages` and the function that makes a page. | The test `a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are_not_in` of "The test": 0 rows through `search`, `open`, a card and a direct read. With the default for an unnamed person switched off, a transaction that names no person reads 0 rows. | Real check: next day, and real check: another agent, give the same answers before and after the migration. No real model can show a second person, since none can talk. |
 
-Three open issues change their text when this design has been read: #1465 (the four places of "The self view, the persona and #1465"), #1752 (the four rows of "How it is measured") and #1862 (the subject of its one principle, in "The base text").
+Two open issues change their text when this design has merged: #1465 (the four places of "The self view, the persona and #1465") and #1752 (the four rows of "How it is measured"). #1862 already names the subject of its one principle (see "The base text").
 
 ## Not built
 
