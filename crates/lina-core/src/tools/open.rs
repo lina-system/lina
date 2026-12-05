@@ -1,9 +1,10 @@
 //! open: the text behind a search hit's reference, in pages of at most [`PAGE_CHARS`] characters. A position counts
 //! characters of the text, and a message never changes, so the pages join to the whole text. A summary's text is
 //! rendered by the store from what is under it, and a brain page's from its compiled truth and its lines, so a page is
-//! one `substr` of it too. A goal, a to-do and a decision are the text search indexes, and every agent may open every
-//! one of them. The agent's rights read a message, a summary or a brain row, so another agent's private row is not
-//! readable, and a line lists only the sources the agent may open.
+//! one `substr` of it too. Opening a person's shared page names the caller's own page about the same person when it
+//! exists, and opening the caller's own page names the shared one. A goal, a to-do and a decision are the text search
+//! indexes, and every agent may open every one of them. The agent's rights read a message, a summary or a brain row,
+//! so another agent's private row is not readable, and a line lists only the sources the agent may open.
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -49,7 +50,12 @@ const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
     FROM brain.lines AS l WHERE l.line_id = $1";
 
 /// A page's text is its compiled truth, then each of its lines behind its ref, date and grade, oldest first.
-const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
+/// `other` is the caller's own page about the same person, or the shared one, when that page exists.
+const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
+        p.agent_id = '*' AS is_shared,
+        (SELECT 'page:' || other.slug FROM brain.pages AS other
+         WHERE p.person IS NOT NULL AND other.person = p.person
+             AND other.agent_id = CASE WHEN p.agent_id = '*' THEN public.lina_current_agent() ELSE '*' END) AS other
     FROM brain.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
             (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade || ' ' || l.text, E'\\n'
                                ORDER BY l.at, l.line_id)
@@ -135,7 +141,8 @@ fn entry(agent: AgentId, store: Store) -> Entry {
              behind its own ref. A goal, to-do or decision ref is a row of the work record, and every agent may open \
              every one of them. Its text is the text search indexes. A decision's grade says who made it: \
              owner the person, agent the agent's assumption, default the default. When 'next' is a number, call \
-             again with at=next for the rest."
+             again with at=next for the rest. A person's shared page and your own page about the same person are \
+             two pages, and opening one names the other when it exists."
         ),
         parameters: json!({
             "type": "object",
@@ -249,17 +256,30 @@ async fn open(store: &Store, agent: &AgentId, args: &Value) -> Value {
             "next": next,
             "sources": row.get::<_, Vec<String>>(5),
         }),
-        Target::Page(_) => json!({
-            "ref": reference,
-            "kind": "page",
-            "title": row.get::<_, String>(0),
-            "text": text,
-            "next": next,
-        }),
+        Target::Page(_) => page_open(reference, &row, &text, next),
         Target::Goal(_) => work_page(reference, "goal", &row, &text, next),
         Target::Todo(_) => work_page(reference, "todo", &row, &text, next),
         Target::Decision(_) => work_page(reference, "decision", &row, &text, next),
     }
+}
+
+fn page_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {
+    let mut page = json!({
+        "ref": reference,
+        "kind": "page",
+        "title": row.get::<_, String>(0),
+        "text": text,
+        "next": next,
+    });
+    if let Some(other) = row.get::<_, Option<String>>("other") {
+        let key = if row.get::<_, bool>("is_shared") {
+            "own"
+        } else {
+            "shared"
+        };
+        page[key] = json!(other);
+    }
+    page
 }
 
 fn work_page(
