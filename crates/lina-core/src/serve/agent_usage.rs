@@ -20,7 +20,8 @@ const SUMS: &str = "WITH edge AS (
             date_trunc('month', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS month
     ), counted AS (
         SELECT ended_at, greatest(0, CASE
-            WHEN jsonb_typeof(usage -> 'total') = 'number' THEN (usage ->> 'total')::numeric::bigint
+            WHEN jsonb_typeof(usage -> 'total_tokens') = 'number'
+                THEN (usage ->> 'total_tokens')::numeric::bigint
             ELSE coalesce((CASE
                     WHEN jsonb_typeof(usage -> 'prompt_tokens') = 'number' THEN usage ->> 'prompt_tokens'
                     WHEN jsonb_typeof(usage -> 'input_tokens') = 'number' THEN usage ->> 'input_tokens'

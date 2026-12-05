@@ -447,7 +447,8 @@ paths:
       operationId: getAgentUsage
       summary: The tokens each agent spent today, this week and this month (lina#1902).
       description: >
-        Tokens of the complete turns recorded in `memory.turns.usage`, counted by the time each turn ended. Today,
+        Tokens of the complete turns recorded in `memory.turns.usage`, counted by the time each turn ended.
+        A turn counts its `total_tokens` when that is a number, and otherwise its input plus its output. Today,
         this week (from Monday) and this month are those of the person's time zone, up to now. The week and the month
         are not nested, so a turn of last month that is in this week counts in the week only. Every served agent is
         listed, with zeros when it spent nothing, and `total` is their sum. A refiner's calls are included only when

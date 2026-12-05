@@ -108,17 +108,18 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
             "alpha",
             kind,
             "complete",
-            Some(json!({"total": tokens})),
+            Some(json!({"total_tokens": tokens})),
             when,
         )
         .await;
     }
     for (kind, usage) in [
-        ("goal", json!({"total": 32})),
+        ("goal", json!({"total_tokens": 32})),
         (
             "app",
-            json!({"total": 64, "prompt_tokens": 9999, "completion_tokens": 9999}),
+            json!({"total_tokens": 64, "prompt_tokens": 9999, "completion_tokens": 9999}),
         ),
+        ("goal", json!({"total_tokens": 7})),
         (
             "goal",
             json!({"prompt_tokens": 100, "completion_tokens": 50}),
@@ -128,7 +129,7 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
             json!({"input_tokens": 7, "output_tokens": 3, "cache_read_tokens": 999,
                    "cache_creation_tokens": 999, "reasoning_tokens": 999}),
         ),
-        ("app", json!({"total": -5000})),
+        ("app", json!({"total_tokens": -5000})),
     ] {
         turn(&owner, "alpha", kind, "complete", Some(usage), during).await;
     }
@@ -138,7 +139,7 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
         "alpha",
         "app",
         "failed",
-        Some(json!({"total": 77777})),
+        Some(json!({"total_tokens": 77777})),
         during,
     )
     .await;
@@ -156,7 +157,7 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
         "beta",
         "app",
         "complete",
-        Some(json!({"total": 1000})),
+        Some(json!({"total_tokens": 1000})),
         during,
     )
     .await;
@@ -167,7 +168,7 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
             .filter(|(when, _)| *when >= start)
             .map(|(_, tokens)| tokens)
             .sum();
-        spent + 32 + 64 + 150 + 10
+        spent + 32 + 64 + 7 + 150 + 10
     };
     let (today_sum, week_sum, month_sum) = (sum(day), sum(week), sum(month));
 
