@@ -72,6 +72,7 @@ async fn open(store: &Store, agent: &AgentId, what: &str) -> lina_core::work::To
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Person,
                 },
             )

@@ -230,6 +230,7 @@ async fn open_agent(store: &Store, what: &str) -> Uuid {
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Agent,
                 },
             )

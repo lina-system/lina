@@ -26,6 +26,8 @@ enum Shape {
     Word(&'static [&'static str]),
     /// True, false or an integer.
     Last,
+    /// A time of day, `HH:MM`.
+    Clock,
     /// A list of this shape, of at most this many items when there is a bound.
     List(&'static Shape, Option<usize>),
     /// An object whose keys are names someone chose (a device, a runner, an alias, a mode, an agent), each value of
@@ -139,11 +141,21 @@ const DEVICES: Object = Object {
     fields: &[("workers", Shape::Names(&Shape::Fields(&DEVICE), Some(128)))],
 };
 
+const TODOS: Object = Object {
+    closed: true,
+    required: &[],
+    fields: &[
+        ("ceiling", Shape::Whole(Some(1))),
+        ("times", Shape::List(&Shape::Clock, Some(24))),
+    ],
+};
+
 const SETTINGS: Object = Object {
     closed: true,
     required: &[],
     fields: &[
         ("devices", Shape::Fields(&DEVICES)),
+        ("todos", Shape::Fields(&TODOS)),
         ("worker", Shape::Fields(&WORKER)),
     ],
 };
@@ -153,6 +165,7 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     let mut faults = Vec::new();
     walk(&Shape::Fields(&SETTINGS), settings, "", &mut faults);
     runners_named(settings, &mut faults);
+    times_named(settings, &mut faults);
     faults
 }
 
@@ -171,6 +184,7 @@ impl Shape {
             Shape::Http => value.as_str().is_some_and(http_url),
             Shape::Word(words) => value.as_str().is_some_and(|text| words.contains(&text)),
             Shape::Last => value.is_boolean() || value.is_i64() || value.is_u64(),
+            Shape::Clock => value.as_str().is_some_and(clock),
             Shape::List(..) | Shape::Names(..) | Shape::Fields(_) => false,
         }
     }
@@ -185,6 +199,7 @@ impl Shape {
             Shape::Http => "must be an http:// or https:// URL with a host".to_owned(),
             Shape::Word(words) => format!("must be one of {}", words.join(", ")),
             Shape::Last => "must be true, false or a whole number".to_owned(),
+            Shape::Clock => "must be a time HH:MM".to_owned(),
             Shape::List(..) => "must be a list".to_owned(),
             Shape::Names(..) | Shape::Fields(_) => "must be an object".to_owned(),
         }
@@ -299,6 +314,23 @@ fn runners_named(settings: &Value, faults: &mut Vec<(String, String)>) {
             ));
         }
     }
+}
+
+/// `todos.times`, when given, names a time: with none a held to-do would never be shown.
+fn times_named(settings: &Value, faults: &mut Vec<(String, String)>) {
+    let times = settings.pointer("/todos/times").and_then(Value::as_array);
+    if times.is_some_and(Vec::is_empty) {
+        faults.push(("todos.times".to_owned(), "at least one time".to_owned()));
+    }
+}
+
+/// `^([01][0-9]|2[0-3]):[0-5][0-9]$`, the schema's pattern.
+fn clock(text: &str) -> bool {
+    matches!(
+        text.as_bytes(),
+        [b'0' | b'1', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9']
+            | [b'2', b'0'..=b'3', b':', b'0'..=b'5', b'0'..=b'9']
+    )
 }
 
 fn child(path: &str, key: &str) -> String {

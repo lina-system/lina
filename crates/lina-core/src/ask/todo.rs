@@ -167,6 +167,7 @@ impl Todo {
             options: &self.options,
             due: None,
             judgement: self.judgement,
+            held: false,
             opened_by: OpenedBy::Agent,
         };
         let Key::Question { conversation, .. } = &self.key else {

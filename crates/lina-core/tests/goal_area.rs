@@ -700,6 +700,7 @@ async fn the_person_names_an_area_and_a_repeat_or_a_refusal_writes_nothing() {
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Person,
                 },
             )

@@ -167,6 +167,7 @@ async fn open_todo(store: &Store, agent: &AgentId, goal: GoalId, what: &str) {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Agent,
     };
     store

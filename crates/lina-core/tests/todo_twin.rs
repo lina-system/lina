@@ -223,6 +223,7 @@ async fn goal(store: &Store, held: &str) -> (GoalId, Uuid, TaskId) {
                 options: if held == WHAT { &options } else { &[] },
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             work::todo_open(transaction, &agent, new).await?;
@@ -581,6 +582,7 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
                 options: &options,
                 due: None,
                 judgement: false,
+                held: false,
                 opened_by: OpenedBy::Agent,
             };
             let first = work::todo_open(transaction, &agent, new(goals[0], WHAT))
@@ -703,6 +705,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
                     options: &[],
                     due: None,
                     judgement: false,
+                    held: false,
                     opened_by: OpenedBy::Agent,
                 };
                 work::todo_open(transaction, &agent, new).await?;

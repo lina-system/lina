@@ -27,6 +27,7 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
         options: &[],
         due: None,
         judgement: false,
+        held: false,
         opened_by: OpenedBy::Person,
     };
     store
