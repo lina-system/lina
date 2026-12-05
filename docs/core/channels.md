@@ -3,19 +3,25 @@
 LINA keeps the person's own messages from their channels in schema `channel`, apart from the conversation tables of
 `memory`. Schema `roster` holds the people the person confirmed. A roster row holds a confirmed name, the linked
 accounts and when each link was confirmed. It holds no opinion about a person. Both schemas come from
-`services/store/migrations/0168_channel_roster.sql` and hold private data. `lina_app` has no grant on either.
+`services/store/migrations/0168_channel_roster.sql` and hold private data.
+
+`lina_app` has no grant on a table of either schema. It has USAGE on schema `channel` and EXECUTE on two functions
+with the store owner's rights, `channel.extract_next(text)` and `brain.add_channel_line(text, text, date, text,
+bigint)`. These are the extract refiner's only way into the channel tables ([below](#the-extract-refiner)).
 
 ## The tables
 
 - `channel.accounts`. A row is one account seen on a channel, the person's own included. `key` is the account's id
   on that channel and `name` the name it has there. `phone` and `mail` are kept as evidence for a later proposal. They
-  link nothing. An account is unique by `channel` and `key`.
+  link nothing. An account is unique by `channel` and `key`. `read_since` is set on the person's own accounts only
+  ([below](#own-accounts-and-live-messages)).
 - `channel.rooms`. A row is one room, read through one of the person's own accounts. `account_id` is that own
-  account. It is the one place that says which accounts are the person's own, and there is no flag for it. A room is
-  unique by `account_id` and `key`.
+  account. `left_out` is true for a room the person marked as not to be read. A room is unique by `account_id` and
+  `key`.
 - `channel.messages`. A row is one message in a room, with its sender account, `ts` and `text`. `attachments` is an
   array of `{name, kind}` and nothing else of an attachment. A message is unique by `room_id` and `key`, so it is
-  stored once by its channel, account, room and own id.
+  stored once by its channel, account, room and own id. `live` says whether the message arrived after LINA began to
+  read the room's own account.
 - `roster.people`. A row is one person. The person using LINA is the one row with `owner` true. That row's `name` is
   NULL, because their name stays in `work.person`. Every other row has the name the person confirmed.
 - `roster.links`. A row is one account the person confirmed as a person, with `confirmed_at`. The person's own
@@ -64,9 +70,65 @@ Every string of a line but `ts` is masked before it is stored, with the mask `li
 ## A second read and a changed message
 
 A message that is stored and unchanged writes nothing, so a second read of the same export prints `wrote 0 rows`. A
-message whose sender, time, text or attachments changed updates its own row and keeps its `message_id`. An account's
-name, phone and mail, and a room's name, take each value a line gives. A value the line leaves out keeps the stored
-one.
+message whose sender, time, text or attachments changed updates its own row and keeps its `message_id` and its
+`live`. An account's name, phone and mail, and a room's name, take each value a line gives. A value the line leaves
+out keeps the stored one.
+
+## Own accounts and live messages
+
+An account is the person's own when its `read_since` is set. The first intake that writes the account as a line's
+`account` sets `read_since` to that run's time, and no later run changes it. An account first seen as a sender gets
+its `read_since` when a later line names it as `account`.
+
+`live` is decided when the message is inserted, and never changed. A message is live when its `ts` is after the
+`read_since` of its room's own account. The messages of the first export through an account were sent before that
+run, so its backlog is stored with `live` false. A message sent after that run and taken in by a later one is live.
+
+## A room left out
+
+`lina-core keep channels leave-out <channel> <account> <room>` marks one room as not to be read. `<account>` is the
+person's own account the room is read through, and the three values are the keys as the export writes them. The
+command masks them as intake does, sets the room's `left_out`, and deletes every message of the room, in one
+transaction. A line drawn from a deleted message goes with it ([brain.md](brain.md#private-and-shared-pages)). The
+room row stays, and so does every account, an account seen only in that room included. The command runs on the
+owner's connection and prints `lina-core: left out room <room>, forgot <n> messages`. With no stored room for the
+three values it fails with `no stored room <room> is read through the account <account> of channel <channel>`.
+
+At every later intake a line of a left-out room is read and counted, and stores nothing. It writes no message, no
+sender account and no room name.
+
+## The extract refiner
+
+The extract refiner ([refine.md](refine.md#the-extract-refiner)) reads a channel message only when it is live and its
+room holds a message sent by the room's own account, a room the person writes in. The backlog is never live, so it
+costs no model call. The refiner asks the kept messages of `lina-core keep` first and a channel message when none of
+those is due.
+
+`channel.extract_next(zone)` returns the oldest such message above the mark row `('extract', 'channel', <message
+id>)`. The message's reference is `chan:<message_id>`, and its origin is `<channel>:<sender> in <room>`, each by its
+name when one is stored and its key otherwise. A valid item becomes one line by `brain.add_channel_line`, graded
+`external`, with the message as its one row of `brain.line_channel_sources`. Then the mark moves to the message.
+
+The one mark gives two limits:
+
+- A live message in a room the person has not written in yet is passed over. Once the mark moves past it, it is not
+  read, even after the person writes in that room.
+- A changed message keeps its `message_id`, so the mark is already past it, and it is not asked again.
+
+## The roster id on a page
+
+`brain.pages.roster_person` is the roster row of a page's person. A trigger of the store fills it on each insert and
+update of a page, so no writer of a page passes it. The mark is the file's front matter mark, `marked_person`, or for
+a rows-only page its `person`. Two marks name a row:
+
+- `owner` names the owner row.
+- `roster:<n>` names row n, when that row exists.
+
+Any other mark leaves `roster_person` NULL. A page marked `roster:<n>` before row n exists keeps NULL until the page
+row is written again. A conclusion about the person is a line on the page, and it carries the row through its page.
+
+Nothing in `roster` points at the brain. Deleting a page deletes its lines and leaves `roster.people` and
+`roster.links` as they were. Deleting a roster row clears `roster_person` on its pages.
 
 ## What intake leaves alone
 
@@ -77,8 +139,9 @@ call. The spool path of `lina-core keep <spool file>` does not write these table
 ## The fixture
 
 `crates/lina-core/tests/fixtures/channels/two-channels.jsonl` is an invented export of two channels, `talk` and `sms`.
-The core test `crates/lina-core/tests/channels.rs` takes it in twice and once more with one message changed. These are
-the people in it:
+The core test `crates/lina-core/tests/channels.rs` takes it in twice and once more with one message changed, marks a
+page for a roster row, and leaves out the room `r-notice`. `crates/lina-core/tests/talk/channels.rs` takes it in,
+then later messages, and checks which of them reach extract. These are the people in it:
 
 - Rin Avel is the person, with the own accounts `t-rin` on `talk` and `+15550100` on `sms`.
 - Mira writes on both channels with the same phone and two names, `Mira Solen` and `Mira S.`.
@@ -91,10 +154,10 @@ One message, `h3`, carries the attachment `trail-map.pdf`.
 
 ## Not built yet
 
-The issue builds the rest in this order (lina#1468):
+These come in later issues, in this order:
 
-1. Proposals, the linking to-do, and the answers same person, different people and split.
-2. The channel branch of `search`, by channel and by person.
-3. LINA Helper's reading of the messenger, then of the Mac's messages.
-4. The chat server, mail and the work chat into the same tables.
-5. A one-time import, by hand, of what the earlier collector kept in `memory.messages`.
+1. Proposals, the linking to-do, and the answers same person, different people and split (lina#1845).
+2. The channel branch of `search`, by channel and by person (lina#1846).
+3. LINA Helper's reading of the messenger, then of the Mac's messages (lina#1847).
+4. The chat server, mail and the work chat into the same tables (lina#1848).
+5. A one-time import, by hand, of what the earlier collector kept in `memory.messages` (lina#1468).
