@@ -8,6 +8,7 @@ use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::turn;
+use crate::work;
 
 /// Every result is a goal id or one short refusal.
 const BUDGET: usize = 1_000;
@@ -27,14 +28,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 session of its own that plans it into tasks, hands them out and checks the results, and its card in \
                 this conversation shows where it stands. Do not open a goal for a question you can answer now, nor \
                 while a choice the person said is theirs is unanswered: ask it first. Do not open a second goal for work an open goal already holds: point the person's words at it with \
-                goal_tell. Purpose is why the person wants it, in their terms, kept apart from the direction you write for its session."
+                goal_tell. Purpose is why the person wants it, in their terms, kept apart from the direction you write for its session. \
+                area is an area a goal already has. Omit it and the goal stays in the inbox."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
                     "purpose": {"type": "string", "description": "Why the person wants the goal, in their terms, apart from the direction"},
-                    "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"}
+                    "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"},
+                    "area": {"type": "string", "description": "An area a goal already has. Omit it and the goal stays in the inbox."}
                 },
                 "required": ["title", "purpose", "direction"]
             }),
@@ -60,11 +63,22 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     if title.is_empty() {
                         return json!({"error": "goal_open needs a title"});
                     }
+                    let area = args["area"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|area| !area.is_empty())
+                        .map(str::to_owned);
                     let opened = store
                         .scoped(&agent, async |transaction| {
                             let Some(row) = turn::agent(transaction, &agent).await? else {
-                                return Ok(None);
+                                return Ok(Err(goal::UNSERVED.to_owned()));
                             };
+                            if let Some(area) = area.as_deref() {
+                                let known = work::areas(transaction).await?;
+                                if !known.iter().any(|one| one == area) {
+                                    return Ok(Err(format!("no goal has the area '{area}'")));
+                                }
+                            }
                             let id = goal::open(
                                 transaction,
                                 &agent,
@@ -73,15 +87,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 direction,
                                 None,
                                 Some(purpose),
+                                area.as_deref(),
                             )
                             .await?;
                             let card = point::card(transaction, conversation, id.0).await?;
-                            Ok(Some((id, card)))
+                            Ok(Ok((id, card)))
                         })
                         .await;
                     let (id, card) = match opened {
-                        Ok(Some(opened)) => opened,
-                        Ok(None) => return json!({"error": goal::UNSERVED}),
+                        Ok(Ok(opened)) => opened,
+                        Ok(Err(error)) => return json!({"error": error}),
                         Err(error) => return json!({"error": turn::stored(error)}),
                     };
                     if let Some(card) = card {

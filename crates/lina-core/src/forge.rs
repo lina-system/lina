@@ -1,9 +1,10 @@
 //! The forge, where a run's files are kept (lina#1472) and the Desk's repositories live (lina#1422). A proven run's
 //! files are staged in the core's data folder (crate::artifacts) until [`drive`] commits them under the goal's folder
 //! of the area's repository; the forge copy is then the original, the row keeps the repository and the commit, and the
-//! staged copy goes. When a goal with no area gets one (lina#1408), [`drive`] moves its files from the inbox repository
-//! to the area's. Every write to the forge is [`Forge::commit`]. Callers hand it repositories, paths and commits already
-//! checked. The forge also keeps the wiki's page files, in the [`BRAIN`] repository that the brain's index reads
+//! staged copy goes. When a goal's area is set or changed (lina#1408, lina#1548), [`drive`] moves its files from the
+//! repository they are in, the inbox or the previous area, to the area's. Every write to the forge is
+//! [`Forge::commit`]. Callers hand it repositories, paths and commits already checked. The forge also keeps the
+//! wiki's page files, in the [`BRAIN`] repository that the brain's index reads
 //! (lina#1032).
 
 use std::collections::{HashMap, HashSet};
@@ -818,7 +819,17 @@ const COMMITTED: &str =
 /// The goals among `$1` that have an area: those whose folder in the inbox repository moves to their area's.
 const MOVING: &str = "SELECT goal_id, area FROM work.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
 
-/// The goal's rows in the inbox `$2` with these names and hashes now name `$4` of `$3`.
+/// A goal whose area is set and whose rows still name a repository other than the inbox and other than that area.
+/// The inbox pass owns the inbox, so this pass does not move it again.
+const EARLIER: &str = "SELECT DISTINCT g.goal_id, g.area, a.repo
+    FROM work.artifacts a
+    JOIN work.runs r USING (run_id)
+    JOIN work.tasks t USING (task_id)
+    JOIN work.goals g ON g.goal_id = t.goal_id
+    WHERE g.area IS NOT NULL AND a.repo <> $1 AND a.repo <> g.area
+    ORDER BY 1, 3";
+
+/// The goal's rows in `$2` with these names and hashes now name `$4` of `$3`.
 const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
     FROM work.runs r JOIN work.tasks t USING (task_id)
     WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
@@ -903,8 +914,18 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
             .filter(|entry| matches!(entry.kind, EntryKind::Folder))
             .filter_map(|entry| Uuid::parse_str(&entry.path).ok())
             .collect(),
-        Err(error) => return eprintln!("lina-core: reading the inbox: {error}"),
+        Err(error) => {
+            eprintln!("lina-core: reading the inbox: {error}");
+            Vec::new()
+        }
     };
+    move_inbox(store, forge, folders).await;
+    // The inbox pass owns the inbox. This pass moves a goal whose rows still name an earlier area.
+    move_from_previous_area(store, forge).await;
+}
+
+/// Moves each goal folder the inbox holds into that goal's area. An empty list writes nothing.
+async fn move_inbox(store: &Store, forge: &impl Forge, folders: Vec<Uuid>) {
     if folders.is_empty() {
         return;
     }
@@ -923,7 +944,7 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
         Err(error) => return turn::report(&error),
     };
     for (goal, area) in &goals {
-        match move_files(store, forge, *goal, area).await {
+        match move_files(store, forge, *goal, INBOX, area).await {
             Ok(left) if !left.is_empty() => eprintln!(
                 "lina-core: goal {goal}: left in the inbox, as {area} holds other bytes there: {}",
                 left.join(", ")
@@ -934,15 +955,51 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
     }
 }
 
-/// Moves the files of the goal's inbox folder to the area's repository by their bytes, never by time or order, and
-/// returns the paths it leaves in the inbox. Under the forge's lock:
+/// Moves each goal whose rows still name a repository other than the inbox and other than its area.
+async fn move_from_previous_area(store: &Store, forge: &impl Forge) {
+    let moves = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query(EARLIER, &[&INBOX])
+                .await?
+                .iter()
+                .map(|row| {
+                    (
+                        row.get::<_, Uuid>(0),
+                        row.get::<_, String>(1),
+                        row.get::<_, String>(2),
+                    )
+                })
+                .collect::<Vec<_>>())
+        })
+        .await;
+    let moves = match moves {
+        Ok(moves) => moves,
+        Err(error) => return turn::report(&error),
+    };
+    for (goal, area, source) in &moves {
+        match move_files(store, forge, *goal, source, area).await {
+            Ok(left) if !left.is_empty() => eprintln!(
+                "lina-core: goal {goal}: left in {source}, as {area} holds other bytes there: {}",
+                left.join(", ")
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("lina-core: goal {goal}: the move from {source} to {area}: {error}")
+            }
+        }
+    }
+}
+
+/// Moves the files of the goal's folder in `from` to the area's repository by their bytes, never by time or order,
+/// and returns the paths it leaves in `from`. Under the forge's lock:
 ///
-/// 1. It reads the files of the goal's folder at the inbox's head.
-/// 2. One commit in the area's repository adds each file where the area has no file at its path, and names the inbox
-///    commit it came from. Where the area holds other bytes, the area's file stays, and so does the inbox's.
+/// 1. It reads the files of the goal's folder at `from`'s head.
+/// 2. One commit in the area's repository adds each file where the area has no file at its path, and names the
+///    source commit it came from. Where the area holds other bytes, the area's file stays, and so does the source's.
 /// 3. The goal's rows whose name and bytes now stand in the area name the area's commit.
-/// 4. One commit takes out of the inbox each file whose bytes at the inbox's head, read again in that commit's own
-///    clone, equal the bytes now in the area, and names the area's commit. Any other file stays.
+/// 4. One commit takes out of `from` each file whose bytes at `from`'s head, read again in that commit's own clone,
+///    equal the bytes now in the area, and names the area's commit. Any other file stays.
 ///
 /// Steps 2 and 4 decide in the clone that pushes, so a save that lands between steps, from the Desk or from outside
 /// the core, is neither overwritten nor removed. Each step is safe to run again.
@@ -950,13 +1007,14 @@ async fn move_files(
     store: &Store,
     forge: &impl Forge,
     goal: Uuid,
+    from: &str,
     area: &str,
 ) -> Result<Vec<String>, CommitError> {
     let writes = forge.lock().await;
     let folder = goal.to_string();
     let prefix = format!("{folder}/");
     let paths: Vec<String> = forge
-        .tree(INBOX)
+        .tree(from)
         .await?
         .into_iter()
         .filter(|entry| matches!(entry.kind, EntryKind::File) && entry.path.starts_with(&prefix))
@@ -965,14 +1023,14 @@ async fn move_files(
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let source = forge.history(INBOX, &folder).await?.swap_remove(0).commit;
+    let source = forge.history(from, &folder).await?.swap_remove(0).commit;
     let mut files = Vec::new();
     for path in paths {
-        let bytes = forge.read(INBOX, Some(&source), &path).await?;
+        let bytes = forge.read(from, Some(&source), &path).await?;
         files.push((path, bytes));
     }
     let core = Author::core();
-    let message = format!("Move {folder} from {INBOX} {source}");
+    let message = format!("Move {folder} from {from} {source}");
     let moved = forge
         .commit_held(&writes, area, Change::Add(&files), &core, &message)
         .await?;
@@ -996,14 +1054,14 @@ async fn move_files(
     store
         .shared(async |transaction| {
             transaction
-                .execute(MOVED, &[&goal, &INBOX, &area, &moved, &names, &hashes])
+                .execute(MOVED, &[&goal, &from, &area, &moved, &names, &hashes])
                 .await?;
             Ok(())
         })
         .await?;
     let message = format!("Move {folder} to {area} {moved}");
     forge
-        .commit_held(&writes, INBOX, Change::Remove(&same), &core, &message)
+        .commit_held(&writes, from, Change::Remove(&same), &core, &message)
         .await?;
     Ok(left)
 }

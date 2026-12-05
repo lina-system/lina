@@ -252,7 +252,12 @@ pub struct Goal {
 
 /// Opens a goal of `agent` with its conversation; the driver admits its first wake. Caller's transaction is scoped to
 /// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries. `purpose` is
-/// why the person wants it, in their terms, or none.
+/// why the person wants it, in their terms, or none. `area` is the goal's area, or none when its files live in the
+/// inbox.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the goal's agent row, and the title, direction, task, purpose and area it opens with"
+)]
 pub async fn open(
     transaction: &Transaction<'_>,
     agent: &AgentId,
@@ -261,6 +266,7 @@ pub async fn open(
     direction: &str,
     task: Option<TaskId>,
     purpose: Option<&str>,
+    area: Option<&str>,
 ) -> Result<GoalId, StoreError> {
     let system = system(transaction, agent, row).await?;
     let conversation = Uuid::new_v4();
@@ -273,7 +279,7 @@ pub async fn open(
         conversation,
         title,
         direction,
-        None,
+        area,
         purpose,
     )
     .await?;

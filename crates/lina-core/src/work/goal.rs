@@ -62,7 +62,7 @@ const HAND_BACK: &str = "UPDATE work.tasks t SET state = 'done', state_at = now(
     RETURNING t.task_id, t.goal_id";
 
 const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
-    WHERE goal_id = $1 AND state = 'open' AND area IS NULL";
+    WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
 
 const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 
@@ -168,8 +168,9 @@ pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<
     Ok(true)
 }
 
-/// Gives an open goal with no area this area; false when the goal is not open or has one. The core then moves the
-/// goal's files from the inbox repository to the area's (crate::forge::drive).
+/// Gives an open goal this area, or changes the area it already has. False when the goal is not open or already has
+/// this area, and then nothing is written. The core then moves the goal's files from the repository they are in (the
+/// inbox, or the previous area) to the new area's (crate::forge::drive).
 pub async fn goal_area(
     transaction: &Transaction<'_>,
     goal: GoalId,
@@ -219,6 +220,41 @@ async fn end(
         touch(transaction, GoalId(row.get(1))).await?;
     }
     Ok(true)
+}
+
+/// What giving a goal an area did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AreaSet {
+    Changed,
+    /// The goal already had this area, so nothing was written.
+    Unchanged,
+    /// No goal has the id.
+    Unknown,
+    /// The goal is not open, and the area would change.
+    NotOpen,
+}
+
+const CURRENT_AREA: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
+
+/// The person gives the goal this area. [`goal_area`] writes it. The same area writes nothing. A goal that is not
+/// open keeps the area it has.
+pub async fn goal_area_by_person(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    area: &str,
+) -> Result<AreaSet, StoreError> {
+    if goal_area(transaction, goal, area).await? {
+        return Ok(AreaSet::Changed);
+    }
+    let Some(row) = transaction.query_opt(CURRENT_AREA, &[&goal.0]).await? else {
+        return Ok(AreaSet::Unknown);
+    };
+    let current: Option<String> = row.get(0);
+    if current.as_deref() == Some(area) {
+        return Ok(AreaSet::Unchanged);
+    }
+    // The update matches only an open goal whose area differs, so a known goal that remains is not open.
+    Ok(AreaSet::NotOpen)
 }
 
 /// What the person's renaming a goal did.
