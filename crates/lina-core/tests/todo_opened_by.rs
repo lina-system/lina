@@ -46,7 +46,7 @@ async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
     // memory.search reads opened_by, so the function goes first. 0122 does not put it back.
     owner
         .batch_execute(
-            "DROP FUNCTION memory.search(text[], integer);
+            "DROP FUNCTION memory.search(text[], vector, text, integer);
              ALTER TABLE work.todos DROP COLUMN opened_by",
         )
         .await

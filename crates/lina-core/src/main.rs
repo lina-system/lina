@@ -136,7 +136,12 @@ fn magpie() -> Result<Magpie, Error> {
     let key = required("MAGPIE_API_KEY")?;
     let base_url =
         env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
-    Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))
+    let magpie =
+        Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))?;
+    Ok(match env::var("LINA_EMBEDDING_MODEL") {
+        Ok(model) => magpie.with_embedding_model(model),
+        Err(_) => magpie,
+    })
 }
 
 /// The gateway's model list, when it can be read. Unread, `agent set` refuses nothing about the model or its effort.

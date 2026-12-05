@@ -1,7 +1,8 @@
 //! A question whose wait ran out becomes the person's to-do: a to-do of the work record with no goal and no task, kept
 //! by the agent whose turn asked. Its once_key, `question:<conversation>:<approval|clarify>:<content version>`, ties
 //! a later answer back to the conversation and the call that asked, so the same call left unanswered twice in one
-//! conversation is one open to-do, with one card in that conversation.
+//! conversation is one open to-do, with one card in that conversation. A goal's end uses the same parse for a
+//! decision it opens after the fact: `decision:<decision_id>`.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -18,6 +19,10 @@ use crate::work::{self, NewTodo, OpenedBy};
 pub const APPROVE: &str = "approve";
 /// The option that refuses an approval's to-do.
 pub const REJECT: &str = "reject";
+/// The option that leaves a decision a goal's end opened as it stands. It ends the to-do and starts no turn.
+pub const KEEP: &str = "keep";
+/// The option that asks the agent to change a decision a goal's end opened.
+pub const CHANGE: &str = "change";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,12 +31,16 @@ pub enum Kind {
     Clarify,
 }
 
-/// What a to-do's once_key names.
+/// What a to-do's once_key names: the question that became it, or the decision a goal's end opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Key {
-    pub kind: Kind,
-    pub conversation: Uuid,
-    pub content_version: String,
+pub enum Key {
+    Question {
+        kind: Kind,
+        conversation: Uuid,
+        content_version: String,
+    },
+    /// `decision_id` of a tier-3 decision the goal's agent made.
+    Decision { id: i64 },
 }
 
 /// A question whose wait ran out, as the person's to-do shows it.
@@ -67,8 +76,11 @@ impl Kind {
 }
 
 impl Key {
-    /// The key of a to-do a question became; None for any other once_key.
+    /// The key of a to-do a question became, or of a decision a goal's end opened. None for any other once_key.
     pub fn parse(once_key: &str) -> Option<Self> {
+        if let Some(suffix) = once_key.strip_prefix("decision:") {
+            return decision_id(suffix).map(|id| Self::Decision { id });
+        }
         let rest = once_key.strip_prefix("question:")?;
         let (conversation, rest) = rest.split_once(':')?;
         let (kind, content_version) = rest.split_once(':')?;
@@ -77,7 +89,7 @@ impl Key {
             "clarify" => Kind::Clarify,
             _ => return None,
         };
-        Some(Self {
+        Some(Self::Question {
             kind,
             conversation: conversation.parse().ok()?,
             content_version: content_version.to_owned(),
@@ -85,13 +97,30 @@ impl Key {
     }
 
     fn once_key(&self) -> String {
-        format!(
-            "{}{}:{}",
-            prefix(self.conversation),
-            self.kind.as_str(),
-            self.content_version
-        )
+        match self {
+            Self::Question {
+                kind,
+                conversation,
+                content_version,
+            } => format!(
+                "{}{}:{content_version}",
+                prefix(*conversation),
+                kind.as_str()
+            ),
+            Self::Decision { id } => format!("decision:{id}"),
+        }
     }
+}
+
+/// The canonical decimal of a decision id: digits only, no sign and no leading zero.
+fn decision_id(suffix: &str) -> Option<i64> {
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if suffix.len() > 1 && suffix.starts_with('0') {
+        return None;
+    }
+    suffix.parse().ok()
 }
 
 impl Todo {
@@ -111,7 +140,7 @@ impl Todo {
             options,
             recommend: recommend.unwrap_or_default(),
             judgement,
-            key: Key {
+            key: Key::Question {
                 kind,
                 conversation,
                 content_version: content_version(name, arguments),
@@ -140,8 +169,11 @@ impl Todo {
             judgement: self.judgement,
             opened_by: OpenedBy::Agent,
         };
+        let Key::Question { conversation, .. } = &self.key else {
+            return Ok(());
+        };
         if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
-            point::card(transaction, self.key.conversation, todo.0).await?;
+            point::card(transaction, *conversation, todo.0).await?;
         }
         Ok(())
     }

@@ -30,6 +30,12 @@ const SAY: &str = "UPDATE work.notices SET sentence = $2 WHERE notice_id = $1 AN
 const READ: &str =
     "UPDATE work.notices SET read_at = now() WHERE notice_id = $1 AND read_at IS NULL";
 
+/// `at` is when the notice was written. A notice with the same `at` was not written after, so it is included. The
+/// target is aliased so the subquery is not that table.
+const READ_THROUGH: &str = "UPDATE work.notices AS notice SET read_at = now()
+    WHERE notice.read_at IS NULL
+      AND notice.at <= (SELECT cursor.at FROM work.notices AS cursor WHERE cursor.notice_id = $1)";
+
 const KNOWN: &str = "SELECT FROM work.notices WHERE notice_id = $1";
 
 /// What a notice tells: the agent's own sentence, or the data of a core event, whose sentence comes later.
@@ -147,6 +153,26 @@ pub async fn notice_read(
 ) -> Result<NoticeRead, StoreError> {
     lock(transaction).await?;
     if transaction.execute(READ, &[&notice.0]).await? == 0 {
+        let known = transaction.query_opt(KNOWN, &[&notice.0]).await?.is_some();
+        return Ok(if known {
+            NoticeRead::Already
+        } else {
+            NoticeRead::Unknown
+        });
+    }
+    event(transaction, Kind::Notice, notice.0).await?;
+    Ok(NoticeRead::Marked)
+}
+
+/// The person marks read every unread notice written at or before this one. A second call, or one that finds none
+/// unread, changes nothing and appends no event. One call appends one event, whose id is this notice, however many
+/// rows it marks.
+pub async fn notices_read_through(
+    transaction: &Transaction<'_>,
+    notice: NoticeId,
+) -> Result<NoticeRead, StoreError> {
+    lock(transaction).await?;
+    if transaction.execute(READ_THROUGH, &[&notice.0]).await? == 0 {
         let known = transaction.query_opt(KNOWN, &[&notice.0]).await?.is_some();
         return Ok(if known {
             NoticeRead::Already

@@ -51,6 +51,9 @@ pub struct Needs {
     /// The least memory of the machine, in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u64>,
+    /// The least memory of the one GPU the run holds, in MiB. A task with it is a batch GPU run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_memory: Option<u64>,
     /// Grants that must all hold on the machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<Grant>,
@@ -67,7 +70,7 @@ impl Needs {
         *self == Needs::default()
     }
 
-    /// Both at once, the stricter of each: the larger `memory`, every permission, `steady` and `fast_link` when either
+    /// Both at once, the stricter of each: the larger `memory` and `gpu_memory`, every permission, `steady` and `fast_link` when either
     /// names them. Two different `os` values are no join, and the error holds both, this one's first.
     pub fn with(&self, other: &Needs) -> Result<Needs, (Os, Os)> {
         let os = match (self.os, other.os) {
@@ -83,6 +86,7 @@ impl Needs {
         Ok(Needs {
             os,
             memory: self.memory.max(other.memory),
+            gpu_memory: self.gpu_memory.max(other.gpu_memory),
             permissions,
             steady: self.steady || other.steady,
             fast_link: self.fast_link || other.fast_link,

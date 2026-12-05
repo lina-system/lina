@@ -168,7 +168,12 @@ for a to-do of a goal that the person ended, as the person's, `<what> -> <answer
 -> <note>`, or `<what> -> <note> (the person: <words>)` when the person's words are stored too. An agent's close is the
 person's decision, citing their message, only with source `this_turn`, and else the agent's; a to-do the core ends is no
 decision. The `plan` tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives
-origin `default` yet.
+origin `default` yet. When `goal_set` ends a goal, each of its decisions with origin `agent`, tier 3 and a sentence
+becomes one judgement to-do that quotes that sentence (lina#1542). The to-do's `once_key` is `decision:<decision_id>`,
+so a later end opens no second to-do for it. It offers `keep` and `change`, with `keep` recommended. The person's
+answer is a decision of origin `person` that names the to-do. `keep` ends it. `change`, or the person's own words,
+also starts one turn in the agent's conversation. A decision below tier 3 opens none. Origin `default` is still not
+opened (lina#1543).
 
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
@@ -180,8 +185,8 @@ Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), fal
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
 ([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
-cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own and one the person adds are no
-judgements. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
+cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own is no judgement, except the one a goal's end opens for an agent's tier-3
+decision. One the person adds is no judgement. The item read shows it as `todo.judgement`, and the decision row `todo_close` writes for a judgement has
 tier 3. The daily ceiling on to-dos, when it is built, does not hold an approval back.
 
 Migration `0095_goal_titles.sql` adds `work.goal_titles` (lina#1558). A goal's current title stays `work.goals.title`.
@@ -211,15 +216,15 @@ any other to-do.
 
 Migration `0133_task_needs.sql` adds `work.tasks.needs` (lina#1602), `{}` for the rows that were there, which needs
 nothing. A task planned with it holds `own`, the planning agent's needs, and `joined`, the needs the match reads.
-`joined` is `own` joined with the `needs:` of the task's skills and of the skills those call: the largest `memory`,
-every permission, `steady` and `fast_link` when any names them, and one `os` (lina#1603). Such a task also holds
-`skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task again when that
-version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without `skills` whose
-task names skills is not joined yet, as is one whose skills the core could not give when it was planned. The migration
-also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every permission in
-`facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing. `run_claim` and
-`run_take` ([runner.md](runner.md)) and the item read's `no_machine` ([`work-client.yaml`](../api/work-client.yaml))
-call it with `needs->'joined'`.
+`joined` is `own` joined with the `needs:` of the task's skills and of the skills those call: the largest `memory` and
+the largest `gpu_memory`, every permission, `steady` and `fast_link` when any names them, and one `os` (lina#1603). Such
+a task also holds `skills`, the version of the core's skills folder the join read, and a poll joins a queued run's task
+again when that version changed ([runner.md](runner.md)). A task that names no skills keeps no version. A row without
+`skills` whose task names skills is not joined yet, as is one whose skills the core could not give when it was planned.
+The migration also adds `work.machine_has(facts, needs)`, the one match: `os` equal, `memory` at least the need, every
+permission in `facts.permissions`, and `steady` and `fast_link` true where needed. A need left out asks nothing.
+`run_claim` and `run_take` ([runner.md](runner.md)) and the item read's `no_machine`
+([`work-client.yaml`](../api/work-client.yaml)) call it with `needs->'joined'`.
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
@@ -227,6 +232,15 @@ with no claim or lease, a `not_before` and a cause: the same row waits, and no n
 its usage limit waits for the limit's reset with cause `usage limit`. A run whose secrets the backend could not give,
 because secrets are off or the backend did not answer, waits 5 minutes with cause `secrets: ...`
 ([below](#a-tasks-secrets)).
+
+Migration `0160_batch_gpu.sql` adds `work.runs.gpu` (lina#1604): the index on its machine of the GPU a batch run, one
+whose task's joined needs have `gpu_memory`, was given; null for every other run. `work.machine_has` now matches
+`gpu_memory` against the GPUs the machine offers, busy or not, which is what `no_machine` asks. The migration also adds
+`work.gpu_for(facts, needs, free)`: of the machine's GPUs in `free`, the smallest that fits, or null. `run_claim` and
+`run_take` take the poll's `free_gpus`, give a batch run only with such a GPU, and the claim writes it on the run and
+returns it. A batch run with none keeps its place in the queue. The core does not leave a GPU out of `free` because of
+its own rows ([runner.md](runner.md)). The devices read shows a GPU as `busy` while a `running` run of its machine has
+it ([`board-client.yaml`](../api/board-client.yaml)).
 
 Migration `0147_run_line.sql` adds `work.runs.line` (lina#1700), null for the rows that were there. `line_set` on a task
 writes the new line onto the task's run that is `running`. A later `line_set` does not change a run that is no longer

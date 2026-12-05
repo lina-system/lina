@@ -47,9 +47,12 @@ claim leaves only a file no row names. The app reads a file's bytes with `GET /a
 
 On a core with a large-file store (`lina-core serve --large-files`, [README.md](README.md#lina-core-serve)), a file over
 8 MiB never passes through the core (lina#1588). The runner asks
-`POST /api/lina/runner/runs/{run}/large-artifacts/{name}` under its claim with the file's sha256 and size. When the
-store does not hold that object, the core answers `202` with a signed PUT of the store and the headers it must carry,
-one of them the sha256 as `x-amz-checksum-sha256`, so the store refuses other bytes. The runner sends the bytes there
+`POST /api/lina/runner/runs/{run}/large-artifacts/{name}` under its claim with the file's sha256 and size. The path
+refuses a size of 8 MiB or less with `422 small_file`, refuses a size over 5 GiB (the most one PUT carries) with
+`413 too_large`, and answers `502 large_files_error` when the store cannot be reached. When the
+store does not hold that object, the core answers `202` with a signed PUT of the store valid for one hour and the
+headers it must carry, including `Content-Type` for the file's extension and the sha256 as `x-amz-checksum-sha256`,
+so the store refuses other bytes. The runner sends the bytes there
 and asks again. When a HEAD of the store answers that sha256 and size, the core writes the run's row with `large` set
 (migration `0100_work_artifact_large.sql`) and answers `204`. The core never reads the bytes and keeps nothing between
 the two requests. The row's `sha256` and `bytes` are the object's, the check counts the file as uploaded, and nothing
@@ -86,7 +89,8 @@ setting of the forge. A pass that finds the files on the branch with the same by
 not written, makes no new commit and records the branch's head. The read path reads a file from the forge at its
 row's repository and commit once it has them (`502 forge_error` when the forge cannot be read), and from the staged
 copy before. A large file's read answers `200` with `Content-Type: application/vnd.lina.large-file+json` and
-`{sha256, size, url, expires_at}`, a GET of the store signed from the row's sha256 for one hour, before and after the
+`{sha256, size, url, expires_at}`, a GET of the store signed from the row's sha256 for `--large-files-app` (or
+`--large-files` when unset) for one hour, without calling the store, before and after the
 commit and without the forge; on a core with no store it answers `503 large_files_off`. Without `--forge` the files stay
 staged. A task of code is unchanged: its result is a branch and a pull
 request.
@@ -100,7 +104,8 @@ run was rejected or cancelled. It fails closed: on a day the forge or any reposi
 full, or the forge has no repository of a bucket that holds objects, nothing is removed from that bucket, and no staged
 file is removed unless every repository was read. It says so in one line on standard error,
 `lina-core: the removal pass removed nothing from <bucket>: <why>` (`staging` for the staged files), and tries again
-the next day. Without `--forge` it leaves the buckets and staging alone.
+the next day. Without `--forge` it leaves the buckets and staging alone. The same daily pass removes each entry of
+`LINA_HOME/tool-results/` and `LINA_HOME/scratch/` 30 days after its last write, with or without `--forge`.
 
 `work::goal_area` gives an open goal with no area an area (lina#1408). From then on, each pass that finds the goal's
 folder in the `inbox` repository moves its files to the area's repository. The move decides by the files' bytes,

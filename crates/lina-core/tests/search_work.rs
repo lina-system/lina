@@ -38,7 +38,7 @@ async fn hits(store: &Store, agent: &str, query: &str) -> Vec<Hit> {
         .scoped(&AgentId::new(agent), async |transaction| {
             let rows = transaction
                 .query(
-                    "SELECT ref, kind, grade, text FROM memory.search(ARRAY[$1]::text[], 50)",
+                    "SELECT ref, kind, grade, text FROM memory.search(ARRAY[$1]::text[], NULL, NULL, 50)",
                     &[&query],
                 )
                 .await?;
