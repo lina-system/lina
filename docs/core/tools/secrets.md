@@ -62,8 +62,8 @@ vault asks nothing.
 | `share`, after a yes | `{"action": "share", "title": "<title>", "link": "<link>"}` |
 
 A write's result is its data and nothing else: the core writes no sentence for the person. The agent says in its reply
-which item it was and what was done to it, in its own words, as the base text tells it
-([`talking-to-the-person.md`](../../../library/base/talking-to-the-person.md), report-20).
+which item it was and what was done to it, in its own words, as the base text tells it to tell the person afterwards
+what it did ([`how-lina-works.md`](../../../library/base/how-lina-works.md), section 2).
 
 The agent gives a share's link to the person, who sends it.
 
