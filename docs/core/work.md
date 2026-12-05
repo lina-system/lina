@@ -181,6 +181,13 @@ answer is a decision of origin `person` that names the to-do. `keep` ends it. `c
 also starts one turn in the agent's conversation. A decision below tier 3 opens none. Origin `default` is still not
 opened (lina#1543).
 
+Migration `0170_decision_why.sql` adds `work.decisions.why` (lina#1836), what an agent's tier-3 decision rests on.
+`plan` takes it as `why` on a tier-3 `decided` entry and refuses a tier-3 entry without it; it keeps none for tiers 1
+and 2, and the rows before it hold none. A goal's end gives it to the decision's to-do as the to-do's `why`, so the
+item read's `todo.reason` carries it. That item read gives `todo.decision`, the id of the decision the to-do quotes,
+for a to-do whose `once_key` is `decision:<decision_id>` and for no other to-do. The `once_key` itself is not given
+out.
+
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
 write in a goal's conversation holds its data, as the agent's with tier 2, so the core writes no sentence for the
