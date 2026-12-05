@@ -17,6 +17,7 @@ mod protocol;
 mod seal;
 mod secrets;
 mod skills;
+mod slots;
 mod upkeep;
 
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use lina_core::runner_tools;
@@ -40,6 +41,7 @@ use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
 use protocol::{CallError, Core, Failing, Given, Held, Report};
+use slots::Batch;
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
@@ -134,6 +136,8 @@ struct Holding {
     stop: oneshot::Sender<()>,
     /// The tool the core named, which an update leaves alone while the run holds it.
     tool: Option<String>,
+    /// The GPU of a batch run.
+    gpu: Option<u32>,
     /// The notes for the run, on their way to its tool.
     notes: mpsc::UnboundedSender<String>,
 }
@@ -151,6 +155,8 @@ struct Runner {
     unconfined: bool,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
+    /// The batch drives whose GPU may still be in use, held or not.
+    batches: Vec<Batch>,
     /// The folder was over the disk limit at the last measure.
     full: bool,
     /// The last drive of each task. The task's next run starts when it is over, so a tool that is still being stopped
@@ -253,14 +259,16 @@ impl Runner {
             .map(|kept| kept.tool.name.to_owned())
             .collect();
         self.facts.gpus = gpus::read(self.offered.as_deref(), self.facts.memory).await;
-        let mut room = self
-            .facts
-            .slots
-            .saturating_sub(u32::try_from(self.held.len()).unwrap_or(u32::MAX));
+        let mut room = slots::room(&self.facts, self.held.values().map(|holding| holding.gpu));
         // With no room the poll still renews the leases of what is held.
         if room > 0 && !self.fits().await {
             room = 0;
         }
+        let free_gpus = slots::free_gpus(
+            &self.facts.gpus,
+            self.held.values().filter_map(|holding| holding.gpu),
+            &mut self.batches,
+        );
         let (names, failing) = self.standing();
         let claims: Vec<Held> = self
             .held
@@ -272,7 +280,7 @@ impl Runner {
             .collect();
         let answer = match self
             .core
-            .poll(&self.facts, room, &names, &failing, &claims)
+            .poll(&self.facts, room, &free_gpus, &names, &failing, &claims)
             .await
         {
             Ok(answer) => answer,
@@ -318,6 +326,7 @@ impl Runner {
                 claim: given.claim,
                 stop,
                 tool: given.tool.clone(),
+                gpu: given.gpu,
                 notes,
             },
         );
@@ -325,17 +334,30 @@ impl Runner {
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, drive| !drive.is_finished());
+        let (gpu, group) = (given.gpu, Arc::new(OnceLock::new()));
+        let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            let ties = drive::Ties {
+                led: &led,
+                notes: noted,
+            };
             if let Some(before) = before {
                 let _ = before.await;
             }
             if let Some(report) =
-                drive::drive(&core, &folder, given, tool, limits, noted, &mut stopped).await
+                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await
             {
                 // A task of its own: the task's next run waits for this drive, not for the report.
                 tokio::spawn(deliver(core, held, report, stopped, reported));
             }
         });
+        if let Some(gpu) = gpu {
+            self.batches.push(Batch {
+                gpu,
+                drive: drive.abort_handle(),
+                group,
+            });
+        }
         self.drives.insert(task, drive);
         eprintln!("lina-runner: took run {run} of task {task}");
     }
@@ -579,6 +601,7 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         unconfined: state.unconfined,
         tools,
         held: HashMap::new(),
+        batches: Vec::new(),
         full: false,
         drives: HashMap::new(),
         reported,

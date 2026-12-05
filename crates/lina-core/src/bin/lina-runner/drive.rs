@@ -8,6 +8,7 @@ use std::future;
 use std::io::{self, PipeReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use rustix::process::{self, Pid, Signal};
@@ -351,6 +352,7 @@ async fn start(
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
+    led: &OnceLock<Pid>,
     noted: mpsc::UnboundedReceiver<String>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
@@ -370,6 +372,12 @@ async fn start(
         .current_dir(&folder.work)
         .process_group(0)
         .stdin(stdin);
+    if let Some(gpu) = given.gpu {
+        // The index is nvidia-smi's, which counts by PCI bus; CUDA's own default order may differ.
+        command
+            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    }
     // Opened before the start, so a failure here leaves no tool running.
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
@@ -400,6 +408,10 @@ async fn start(
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
+    // No await since the spawn, so a stop cannot drop the set-up between the two.
+    if let Some(group) = group {
+        let _ = led.set(group);
+    }
     let process = Process {
         child,
         group,
@@ -513,6 +525,13 @@ async fn watch(
     Some(report)
 }
 
+/// What ties a drive to the run the runner holds: `led` gets the tool's process group once the tool starts, and `notes`
+/// brings the notes the core hands out for the run.
+pub struct Ties<'a> {
+    pub led: &'a OnceLock<Pid>,
+    pub notes: mpsc::UnboundedReceiver<String>,
+}
+
 /// Drives the run to its end report. None when the core stopped it: its claim no longer holds the run, so nothing is
 /// reported. The stop and the wall time also end a set-up that is under way, such as a clone that stalls.
 pub async fn drive(
@@ -521,7 +540,7 @@ pub async fn drive(
     given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
-    noted: mpsc::UnboundedReceiver<String>,
+    ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     // Off the runtime's threads: it waits for a sweep that is under way.
@@ -546,7 +565,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        started = start(&folder, &given, tool, limits.disk, noted) => started,
+        started = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => started,
     };
     match started {
         Ok((tool, checkout)) => {

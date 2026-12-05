@@ -22,9 +22,9 @@ paths:
     get:
       operationId: getDevices
       summary: >
-        The work machines the record holds (lina#234, build 5; facts lina#1601): for each machine not removed, who
-        keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory, steady and
-        fastLink from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine`
+        The work machines the record holds (lina#234, build 5; facts lina#1601; GPUs lina#1604): for each machine not
+        removed, who keeps it, whether it joined, when it last reported, its capacity, and os, arch, cpus, memory,
+        steady, fastLink and its GPUs, each busy or not, from its last poll, and each tool as passing or failing. The read goes to the record each time, so a `work` change event of kind `machine`
         is followed by a read of the new state.
       parameters:
         - $ref: "#/components/parameters/IfNoneMatch"
@@ -1123,7 +1123,7 @@ components:
     RecordMachine:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup]
+      required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
       properties:
         name:
           type: string
@@ -1230,6 +1230,27 @@ components:
             From its last poll; empty when none do, and before the first poll.
           items:
             type: string
+        gpus:
+          type: array
+          description: >
+            The GPUs the machine offers to batch runs, from its last poll, by index; empty when it offers none, and
+            before the first poll.
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, memory, busy]
+            properties:
+              index:
+                type: integer
+                minimum: 0
+                description: The GPU's index on the machine.
+              memory:
+                type: integer
+                minimum: 0
+                description: The GPU's memory, in MiB.
+              busy:
+                type: boolean
+                description: True while a batch run on this machine holds the GPU.
     DeviceAsk:
       type: object
       additionalProperties: false

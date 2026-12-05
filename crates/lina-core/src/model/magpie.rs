@@ -5,15 +5,20 @@ use std::time::{Duration, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
 
-use super::{Completion, Message, Model, ModelError, Out, Request, stream};
+use super::{Completion, Embed, MAX_TEXT, Message, Model, ModelError, Out, Request, WIDTH, stream};
 use crate::failure::Cause;
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// A search waits on its query's vector inside a tool call, so a call that hangs must fail well within the tool limit.
+const EMBED_TIMEOUT: Duration = Duration::from_secs(30);
+/// Magpie's catalog name. The name keys every stored vector.
+const EMBEDDING_MODEL: &str = "hub/nous/qwen/qwen3-embedding-8b";
 
 /// The one model client: magpie's OpenAI-compatible chat completions, streamed.
 pub struct Magpie {
@@ -21,6 +26,7 @@ pub struct Magpie {
     endpoint: Url,
     key: String,
     authorization: HeaderValue,
+    embedding_model: String,
     /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
     /// images, so a model's later requests carry the summary of each message with images straight away.
     refused: Mutex<HashSet<String>>,
@@ -59,8 +65,34 @@ impl Magpie {
             endpoint: endpoint(base_url)?,
             key: api_key.to_owned(),
             authorization,
+            embedding_model: EMBEDDING_MODEL.to_owned(),
             refused: Mutex::default(),
         })
+    }
+
+    /// The same client with `model` embedding in place of the default.
+    pub fn with_embedding_model(mut self, model: String) -> Self {
+        self.embedding_model = model;
+        self
+    }
+
+    /// The embeddings client beside this one: the same connection pool, base URL and key.
+    pub fn embedding(&self) -> Embedding {
+        Embedding {
+            http: self.http.clone(),
+            endpoint: self.below("/embeddings"),
+            key: self.key.clone(),
+            authorization: self.authorization.clone(),
+            model: self.embedding_model.clone(),
+        }
+    }
+
+    /// The URL of `path` below the base URL.
+    fn below(&self, path: &str) -> Url {
+        let mut url = self.endpoint.clone();
+        let base = url.path().trim_end_matches("/chat/completions").to_owned();
+        url.set_path(&format!("{base}{path}"));
+        url
     }
 
     /// Sends the request with the image parts of its owner's messages and tool results, unless its model refused them
@@ -179,9 +211,7 @@ impl Magpie {
         let (path, query) = route
             .split_once('?')
             .map_or((route, None), |(path, query)| (path, Some(query)));
-        let mut url = self.endpoint.clone();
-        let base = url.path().trim_end_matches("/chat/completions").to_owned();
-        url.set_path(&format!("{base}{path}"));
+        let mut url = self.below(path);
         url.set_query(query);
         let fail = |what: &str| ModelError::Final {
             cause: Cause::Unreachable,
@@ -215,6 +245,108 @@ impl Model for Magpie {
         );
         stream::read(response, &text, &self.key, &label).await
     }
+}
+
+/// Magpie's embeddings. A failed call is not repeated here: the refine loop asks again at its next wake, and a search
+/// answers from its words.
+#[derive(Clone)]
+pub struct Embedding {
+    http: Client,
+    endpoint: Url,
+    key: String,
+    authorization: HeaderValue,
+    model: String,
+}
+
+#[derive(Deserialize)]
+struct Embedded {
+    data: Vec<Vector>,
+}
+
+#[derive(Deserialize)]
+struct Vector {
+    index: usize,
+    embedding: Vec<f32>,
+}
+
+impl Embed for Embedding {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+        let fail = |message| ModelError::Final {
+            cause: Cause::Unreachable,
+            message,
+        };
+        let input: Vec<&str> = texts
+            .iter()
+            .map(|text| {
+                text.char_indices()
+                    .nth(MAX_TEXT)
+                    .map_or(text.as_str(), |(at, _)| &text[..at])
+            })
+            .collect();
+        let mut response = self
+            .http
+            .post(self.endpoint.clone())
+            .header(AUTHORIZATION, self.authorization.clone())
+            .timeout(EMBED_TIMEOUT)
+            .json(&json!({
+                "model": self.model,
+                "input": input,
+                "encoding_format": "float",
+                "dimensions": WIDTH,
+            }))
+            .send()
+            .await
+            .map_err(|error| fail(transport(&error, &self.key)))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = tokio::time::timeout(Duration::from_secs(1), error_body(&mut response))
+                .await
+                .ok()
+                .flatten();
+            return Err(fail(failure(
+                &format!("magpie returned HTTP {}", status.as_u16()),
+                error_message(body.as_ref().unwrap_or(&Value::Null)),
+                &self.key,
+            )));
+        }
+        let mut answer: Embedded = response
+            .json()
+            .await
+            .map_err(|error| fail(transport(&error, &self.key)))?;
+        answer.data.sort_by_key(|vector| vector.index);
+        if answer.data.len() != texts.len() {
+            return Err(fail(format!(
+                "magpie answered {} vectors for {} texts",
+                answer.data.len(),
+                texts.len()
+            )));
+        }
+        answer
+            .data
+            .into_iter()
+            .map(|vector| {
+                matryoshka(vector.embedding)
+                    .ok_or_else(|| fail(format!("magpie answered a vector narrower than {WIDTH}")))
+            })
+            .collect()
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+/// The first WIDTH values, L2-normalised again; None for a narrower vector, which is never padded.
+fn matryoshka(mut vector: Vec<f32>) -> Option<Vec<f32>> {
+    if vector.len() < WIDTH {
+        return None;
+    }
+    vector.truncate(WIDTH);
+    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    // A zero vector stays zero rather than turning into NaN.
+    let norm = norm.max(f32::MIN_POSITIVE);
+    vector.iter_mut().for_each(|value| *value /= norm);
+    Some(vector)
 }
 
 /// A user or tool message's content is its parts when the request sends images, else its text.
