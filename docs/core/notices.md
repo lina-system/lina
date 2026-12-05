@@ -31,21 +31,23 @@ work record has none ([work.md](work.md)). `lina_app` can read, add and change r
 | --- | --- | --- | --- |
 | `word` | the [`notice`](tools/notice.md) tool, in a goal's session | null; the agent's line is the sentence | the session's goal |
 | `secret_write` | a write of the [`secrets`](tools/secrets.md) tool in a goal's session, in the transaction of its decision | the write's data, as the goal's decision holds it: `{action, title, vault}` with `fields` for `add` and `change`, or `restorable` for `archive` | the session's goal |
-| `tool_failing` | a runner's poll that names tools which were not failing before on that machine ([runner.md](runner.md)), as a notice of the machine's keeper | `{machine, tools}`: the machine's name and each tool that began to fail, `{tool, kind, exit_code}`, by tool name, with no `tail` | null |
+| `tool_failing` | a runner's poll that names a tool which was working on that machine and is failing now ([runner.md](runner.md)), one notice for the poll, of the machine's keeper | `{machine, tools}`: the machine's name and each tool that stopped, `{tool, kind, exit_code, since}`, by tool name, with no `tail`. `since` is the epoch second it began to fail | null |
 
-A secrets write in a conversation writes no notice: the agent's reply tells the person. A tool that stays failing
-writes none, and a poll whose tools only stopped failing writes none.
+A secrets write in a conversation writes no notice: the agent's reply tells the person. A tool that was never
+proven on that machine writes none. A tool that stays failing writes none, and a poll whose tools only stopped
+failing writes none.
 
 ## The agent's sentence
 
-A core event's notice holds its data at once and has no sentence. The core writes no sentence of its own for the
-person: the agent writes it, in one request after the row has committed. The request is not a turn. It runs on the
+A core event's notice holds its data at once and has no sentence. One request after the row has committed asks for
+it. The request is not a turn. It runs on the
 goal driver's loop ([goal.md](goal.md#the-driver)). After each pass, `notices_owed` claims the owed notices of each
 agent in that agent's own transaction, the only one that sees its turns and messages, and sets their sentence to
 `''`. A notice about a goal whose conversation has a turn queued or running stays owed until that turn ends, so the
 session's own requests come first. Each claimed notice is asked for once, on its own task, off the pass.
 
-The request is in the agent's voice: a conversation's system prompt for the agent, with no briefing, then
+A `secret_write` notice is asked in the agent's voice: a conversation's system prompt for the agent, with no
+briefing, then
 `Write one sentence for the person about what the data says happened, in the language of the goal's title, or of the
 person's last words when there is no goal. Reply with that sentence alone.` Its one message is the reference, then
 the kind and the data:
@@ -63,10 +65,14 @@ check as a reply's ([voice.md](voice.md)) says it is in the reference's language
 language. `notice_say` writes a kept sentence over the `''`. A failed request, an agent the core does not serve, or
 any other reply leaves `''`, and nothing asks again, also after a restart.
 
+A `tool_failing` notice is asked with the core's own prompt, not the agent's system prompt. The message is the
+reference, the machine, each tool with the UTC day of its `since`, and `sign in again` when that tool's `kind` is
+`no_token`. It carries no exit code, no tail, and no other kind. The same check keeps the reply.
+
 So a notice's `sentence` is in one of three states: null, owed and not yet asked; `''`, asked once and nothing kept,
 or the one request still running; and the sentence. With `lina-core serve --goal-driver off` nothing claims a notice,
-so no sentence is asked for and every core event's notice stays owed. The read shows null and `''` alike, as `""`:
-the app then shows the notice from its `kind` and `data`.
+so no sentence is asked for and every core event's notice stays owed. What the read returns for null and `''` is
+below.
 
 ## The read
 
@@ -79,6 +85,28 @@ session token and do not pass the owner-device gate.
   than that one, in the same order. Two notices written at the same time stay in id order, so a page neither skips nor
   repeats one. Without `before` the read is the newest 100. An id that is not a uuid, or that no notice has, is
   `404 unknown_notice`.
+
+A `word` or a `secret_write` whose sentence is null or `''` reads with `sentence` `""`. A `tool_failing` notice
+whose sentence is null or `''` reads with the sentence the core builds from its data, in the language of the same
+reference. The read loads that reference in the agent's own transaction, which is what can see the person's words.
+An empty reference is English. The tools are named in order, joined by `, `. The day is the earliest
+`since`, as UTC `YYYY-MM-DD`, and it is left out when no tool has `since`. A sign-in is named only for a tool whose
+`kind` is `no_token`, for every such tool, or by name when only some of them are.
+
+| Language | No day, no sign-in | Day, no sign-in | Day, sign in to all |
+| --- | --- | --- | --- |
+| English | `{tools} on {machine} stopped working.` | `{tools} on {machine} stopped working on {day}.` | `{tools} on {machine} stopped working on {day}, so sign in again.` |
+| Korean | `{machine}에서 {tools} 작동이 멈췄습니다.` | `{machine}에서 {day}부터 {tools} 작동이 멈췄습니다.` | `{machine}에서 {day}부터 {tools} 작동이 멈췄으니 다시 로그인하세요.` |
+| Spanish | `{tools} en {machine} dejó de funcionar.` | `{tools} en {machine} dejó de funcionar el {day}.` | `{tools} en {machine} dejó de funcionar el {day}, así que inicia sesión de nuevo.` |
+| Russian | `{tools} на {machine} перестал работать.` | `С {day} {tools} на {machine} перестал работать.` | `С {day} {tools} на {machine} перестал работать, войдите снова.` |
+| Japanese | `{machine}の{tools}は動いていません。` | `{machine}の{tools}は{day}から動いていません。` | `{machine}の{tools}は{day}から動いていないので、もう一度サインインしてください。` |
+
+Two or more tools use `dejaron` and `перестали`. A sign-in for only some tools names them: English
+`so sign in to {those} again`, Korean `{those}에 다시 로그인하세요`, Spanish `inicia sesión en {those} de nuevo`,
+Russian `войдите в {those} снова`, Japanese `{those}にもう一度サインインしてください`. A notice that names no tool
+reads `A tool stopped working.`, `도구 작동이 멈췄습니다.`, `Una herramienta dejó de funcionar.`,
+`Инструмент перестал работать.`, or `ツールが動いていません。`
+
 - `POST /api/lina/notices/{id}/read` marks the notice read (`notice_read`) and answers it. A notice read already is
   answered the same and nothing is written. An id that is not a uuid, or that no notice has, is
   `404 unknown_notice`.
