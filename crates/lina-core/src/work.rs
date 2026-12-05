@@ -9,6 +9,7 @@ mod decision;
 mod goal;
 mod line;
 mod machine;
+mod note;
 mod notice;
 mod plan;
 mod push;
@@ -44,6 +45,7 @@ pub use machine::{
     machine_ask_end, machine_by_token, machine_invite, machine_join, machine_remove, machine_seen,
     machine_tools,
 };
+pub use note::{Noted, run_note, run_notes_hand};
 pub use notice::{
     Notice, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say, notices_owed,
     notices_read_through,

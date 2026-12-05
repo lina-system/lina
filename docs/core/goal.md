@@ -216,7 +216,7 @@ Which tools a turn is offered depends on its conversation's kind, decided when t
 | Kind | Tools |
 | --- | --- |
 | `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close`, `todo_open` and `work_list` |
-| `goal` | `goal_set`, `notice`, `open`, `plan`, `report`, `search`, `secrets`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
+| `goal` | `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the
@@ -233,6 +233,7 @@ goal, never by id.
 | `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
 | `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), and returns the tasks it added; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
+| `run_note` | `task`, `words` | leaves a note for the task's running run, which its tool takes at its next step while the run goes on ([runner.md](runner.md)); a run whose tool cannot take a message while it runs is refused, and the session drops the task and adds it again; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
 | `goal_set` | `title`, `state` (`stopped`, `open` or `done`), `why`, `line`, `worked`, `failed` | renames the goal and keeps the earlier title, or stops, resumes or ends it |
 | `todo_open` | `what`, `why`, `recommend` (optional: only with real ground for it), `options`, `due`, `material`, `judgement`, `same_as`, `different`, and `task` in a goal turn | opens a to-do for the person, kept by this agent, and its card in the agent's app conversation |
@@ -261,9 +262,15 @@ runs has ended, and to reject now a run that waits for a verdict.
 
 `goal_set` with `done` takes `line`, one sentence for the person on what now stands. It is refused while a task is
 planned or a run has no verdict, and the refusal names each. When it is taken, one transaction ends the goal with its
-retro, `worked` and `failed`, and sets the goal's line to that sentence. It writes no message and no card: the goal's
-item reads `done` with the agent's sentence, the note of the agent's app conversation carries the line at its next
-step, and the driver has the agent tell the person ([Telling the end](#telling-the-end)).
+retro, `worked` and `failed`, and sets the goal's line to that sentence. It then opens one judgement to-do for each
+decision of that goal with origin `agent`, tier 3 and a sentence, quoting that sentence. A decision below tier 3
+opens none. The to-do's `once_key` is `decision:<decision_id>`, so a second `goal_set` or a restart opens no second
+to-do for the same decision. It offers `keep` and `change`, with `keep` first and recommended. `keep` ends it.
+`change`, or the person's own words, starts one turn in the agent's conversation that carries the answer. The goal is
+already done, so the driver wakes nobody for that answer. Each new to-do gets one card in the agent's app
+conversation, and the call writes no other message. The goal's item reads `done` with the agent's sentence, the note
+of the agent's app conversation carries the line at its next step, and the driver has the agent tell the person
+([Telling the end](#telling-the-end)).
 
 ## Telling the end
 

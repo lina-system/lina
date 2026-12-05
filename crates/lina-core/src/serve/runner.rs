@@ -75,8 +75,16 @@ struct Answer {
     run: Option<Given>,
     /// The run of each sent claim that no longer holds it.
     stop: Vec<Uuid>,
+    /// The notes left for the runs whose claims this poll renewed, each handed once.
+    notes: Vec<Note>,
     /// The lease in seconds, which paces the runner's polls.
     lease: f64,
+}
+
+#[derive(Serialize)]
+struct Note {
+    run: Uuid,
+    words: String,
 }
 
 #[derive(Serialize)]
@@ -628,7 +636,7 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> Result<Json<Answer>, Refusal> {
     let token = bearer(&headers)?;
-    let (stop, run) = app
+    let (stop, notes, run) = app
         .services
         .store
         .shared(async |transaction| {
@@ -637,15 +645,22 @@ async fn poll(
             };
             work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
             work::machine_tools(transaction, machine, &poll.failing).await?;
-            let mut stop = Vec::new();
+            let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 let renewed =
                     work::run_renew(transaction, RunId(held.run), Claim(held.claim), app.lease)
                         .await?;
-                if !renewed {
+                if renewed {
+                    kept.push(held.run);
+                } else {
                     stop.push(held.run);
                 }
             }
+            let notes: Vec<Note> = work::run_notes_hand(transaction, &kept)
+                .await?
+                .into_iter()
+                .map(|(run, words)| Note { run, words })
+                .collect();
             let mut claimed = None;
             let mut folder = None;
             if poll.room > 0 && !poll.tools.is_empty() {
@@ -683,7 +698,7 @@ async fn poll(
                 }
                 None => None,
             };
-            Ok(Some((stop, run)))
+            Ok(Some((stop, notes, run)))
         })
         .await
         .map_err(Refusal::store)?
@@ -701,6 +716,7 @@ async fn poll(
     Ok(Json(Answer {
         run,
         stop,
+        notes,
         lease: app.lease.as_secs_f64(),
     }))
 }

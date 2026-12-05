@@ -11,6 +11,7 @@ mod folder;
 mod gpus;
 mod large;
 mod limit;
+mod notes;
 mod permissions;
 mod protocol;
 mod seal;
@@ -137,6 +138,8 @@ struct Holding {
     tool: Option<String>,
     /// The GPU of a batch run.
     gpu: Option<u32>,
+    /// The notes for the run, on their way to its tool.
+    notes: mpsc::UnboundedSender<String>,
 }
 
 struct Runner {
@@ -292,6 +295,12 @@ impl Runner {
                 let _ = holding.stop.send(());
             }
         }
+        for noted in answer.notes {
+            // A note for a run no longer held is dropped, and so is one for a tool that takes none.
+            if let Some(holding) = self.held.get(&noted.run) {
+                let _ = holding.notes.send(noted.words);
+            }
+        }
         if let Some(given) = answer.run {
             self.start(given);
         }
@@ -310,6 +319,7 @@ impl Runner {
             claim: given.claim,
         };
         let (stop, mut stopped) = oneshot::channel();
+        let (notes, noted) = mpsc::unbounded_channel();
         self.held.insert(
             run,
             Holding {
@@ -317,6 +327,7 @@ impl Runner {
                 stop,
                 tool: given.tool.clone(),
                 gpu: given.gpu,
+                notes,
             },
         );
         let (folder, limits) = (self.folder.clone(), self.limits);
@@ -326,11 +337,15 @@ impl Runner {
         let (gpu, group) = (given.gpu, Arc::new(OnceLock::new()));
         let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            let ties = drive::Ties {
+                led: &led,
+                notes: noted,
+            };
             if let Some(before) = before {
                 let _ = before.await;
             }
             if let Some(report) =
-                drive::drive(&core, &folder, given, tool, limits, &led, &mut stopped).await
+                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await
             {
                 // A task of its own: the task's next run waits for this drive, not for the report.
                 tokio::spawn(deliver(core, held, report, stopped, reported));

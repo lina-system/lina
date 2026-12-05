@@ -27,11 +27,11 @@ use uuid::Uuid;
 /// Short, so the runner polls about every 0.7 seconds.
 const LEASE: &str = "2";
 
-/// The stand-in `claude`: a run, in a task's work/, saves its prompt beside it; the runner's proof, in a folder of its
-/// own, runs as shell.
+/// The stand-in `claude`: a run, in a task's work/, saves the first line of its input, which holds its prompt, beside
+/// it; the runner's proof, in a folder of its own, runs as shell.
 const SAVES_PROMPT: &str = "#!/bin/sh
 case $PWD in
-    */work) exec cat > ../prompt.txt ;;
+    */work) exec head -n 1 > ../prompt.txt ;;
     *) exec /bin/sh -e ;;
 esac
 ";

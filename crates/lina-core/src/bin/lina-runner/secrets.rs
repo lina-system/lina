@@ -102,22 +102,33 @@ pub fn brief_note(secrets: &[Handed]) -> String {
 }
 
 /// The mask of the run's log: each whole value, and each line of LINE_MIN characters or more of a value of several
-/// lines, which a tool may print on its own, as `[secret <ENV>]`.
+/// lines, which a tool may print on its own, as `[secret <ENV>]`. Each is masked also as a JSON string holds it, as a
+/// tool that writes a stream of events prints it.
 pub fn mask(secrets: &[Handed]) -> Exact {
     let mut values = Vec::new();
     for handed in secrets {
         let label = format!("[secret {}]", handed.env).into_bytes();
-        values.push((handed.value.clone(), label.clone()));
+        let mut printed = vec![handed.value.as_slice()];
         let lines: Vec<&[u8]> = handed.value.split(|&byte| byte == b'\n').collect();
         if lines.len() > 1 {
-            for line in lines {
-                if String::from_utf8_lossy(line).chars().count() >= LINE_MIN {
-                    values.push((line.to_vec(), label.clone()));
-                }
+            let long = |line: &&[u8]| String::from_utf8_lossy(line).chars().count() >= LINE_MIN;
+            printed.extend(lines.into_iter().filter(long));
+        }
+        for text in printed {
+            if let Some(escaped) = escaped(text) {
+                values.push((escaped, label.clone()));
             }
+            values.push((text.to_vec(), label.clone()));
         }
     }
     Exact::labelled(values)
+}
+
+/// `value` as a JSON string holds it, where that differs. A value that is no text is in no JSON string.
+fn escaped(value: &[u8]) -> Option<Vec<u8>> {
+    let quoted = serde_json::to_string(std::str::from_utf8(value).ok()?).ok()?;
+    let inner = &quoted.as_bytes()[1..quoted.len() - 1];
+    (inner != value).then(|| inner.to_vec())
 }
 
 /// `line` as the log's mask leaves it: the tool's last line, which goes to the core. It is read from log.txt, where the
