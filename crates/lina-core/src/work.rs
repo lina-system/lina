@@ -65,8 +65,8 @@ pub use read::{
     machines, person, stand, todo_keeper, todo_told, todos_raised,
 };
 pub use routine::{
-    Due, Fire, Job, JobDue, RoutineChange, job_fire, jobs_due, routine_fire, routine_set,
-    routines_due,
+    Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,
+    job_fire, jobs_due, routine_fire, routine_move, routine_run, routine_set, routines_due,
 };
 pub use run::{
     Check, Claimed, End, Lapsed, NewRun, StartedBy, Verdict, WithSkills, run_cancel_silent,

@@ -84,6 +84,9 @@ INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_
 - `POST /api/lina/runs/{run}/cancel` of [`docs/api/work-client.yaml`](../api/work-client.yaml) ([runner.md](runner.md))
 - `GET /api/lina/notices`, `POST /api/lina/notices/{id}/read` and `POST /api/lina/notices/read` of
   [`docs/api/work-client.yaml`](../api/work-client.yaml) ([notices.md](notices.md))
+- `GET /api/lina/agents/{agent}/automations`, `POST /api/lina/agents/{agent}/automations/{id}/pause`, `.../resume` and
+  `.../run`, and `DELETE /api/lina/agents/{agent}/automations/{id}` of
+  [`docs/api/work-client.yaml`](../api/work-client.yaml) ([routines.md](routines.md#automations))
 - `GET /api/lina/desk/tree`, `GET` and `PUT /api/lina/desk/file`, `POST /api/lina/desk/large-file`,
   `GET /api/lina/desk/history`, `GET /api/lina/desk/diff`, `POST /api/lina/desk/restore`,
   `GET /api/lina/desk/lookup` and `GET /api/lina/desk/search` of [`docs/api/desk-client.yaml`](../api/desk-client.yaml) ([desk.md](desk.md))

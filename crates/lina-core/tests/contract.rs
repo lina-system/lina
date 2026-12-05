@@ -30,13 +30,14 @@ use std::path::Path;
 use std::process;
 use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt as _;
+use lina_core::routine;
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, End, EndedBy, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, StartedBy,
-    TaskId, TaskKind, TodoId,
+    self, Check, End, EndedBy, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RoutineChange,
+    StartedBy, TaskId, TaskKind, TodoId,
 };
 use magpie::{Magpie, Reply};
 use reqwest::header::HeaderMap;
@@ -588,6 +589,22 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         })
         .await
         .unwrap();
+    // A routine of alpha for the automations rows; yearly, so no slot comes due while the test runs.
+    let yearly = routine::set(
+        &store,
+        &AgentId::new("alpha"),
+        "yearly",
+        RoutineChange {
+            cron: Some("0 0 1 1 *"),
+            zone: Some("UTC"),
+            prompt: Some("Write down what changed."),
+            on: None,
+        },
+        SystemTime::now().into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     // A device to pair at `/pair`, whose code the row types as a person might.
     let pairing = store
         .shared(async |transaction| {
@@ -709,6 +726,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         magpie_reads::models(),
         magpie_reads::quotas(),
         stream(),
+        stream(),
+        // The run now row queues a turn of alpha's routine, which reads one of the last streams.
         stream(),
     ]);
     let child = server::command(&database, &magpie)
@@ -1197,6 +1216,43 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 format!("/work/items/{NO_ITEM}/area"),
                 json!({"area": "album"}),
             )),
+        },
+        // The routine's rows, the delete last: after it the routine is no automation of alpha.
+        Row {
+            file: "work",
+            operation: "GET /agents/{agent}/automations",
+            succeeds: Call::to("/agents/alpha/automations"),
+            fails: Some(Call::to("/agents/nobody/automations")),
+        },
+        Row {
+            file: "work",
+            operation: "POST /agents/{agent}/automations/{id}/pause",
+            succeeds: Call::to(format!("/agents/alpha/automations/{}/pause", yearly.0)),
+            // The routine is alpha's, not beta's.
+            fails: Some(Call::to(format!(
+                "/agents/beta/automations/{}/pause",
+                yearly.0
+            ))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /agents/{agent}/automations/{id}/resume",
+            succeeds: Call::to(format!("/agents/alpha/automations/{}/resume", yearly.0)),
+            fails: Some(Call::to(format!(
+                "/agents/alpha/automations/{NO_ITEM}/resume"
+            ))),
+        },
+        Row {
+            file: "work",
+            operation: "POST /agents/{agent}/automations/{id}/run",
+            succeeds: Call::to(format!("/agents/alpha/automations/{}/run", yearly.0)),
+            fails: Some(Call::to(format!("/agents/alpha/automations/{NO_ITEM}/run"))),
+        },
+        Row {
+            file: "work",
+            operation: "DELETE /agents/{agent}/automations/{id}",
+            succeeds: Call::to(format!("/agents/alpha/automations/{}", yearly.0)),
+            fails: Some(Call::to(format!("/agents/alpha/automations/{}", yearly.0))),
         },
     ];
 

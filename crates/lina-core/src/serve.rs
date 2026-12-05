@@ -4,6 +4,7 @@
 
 mod agents;
 mod artifacts;
+mod automations;
 mod brain;
 mod cors;
 mod desk;
@@ -225,6 +226,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let api = Router::new()
         .merge(agents::routes())
         .merge(artifacts::routes())
+        .merge(automations::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
         .merge(events::routes())

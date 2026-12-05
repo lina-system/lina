@@ -16,6 +16,26 @@ agent's zone, a blank line and the prompt, with speaker `gateway`; the turn then
 a talk turn does. A fire whose turn a restart cut off is not run again: the turn ends `interrupted`, and the routine
 stays `on` and fires at its next slot.
 
+## Automations
+
+The app lists an agent's automations and acts on them. Today an automation is a routine; a monitor joins the list
+with lina#1905. All five routes need the token, and the four writes also pass the owner-device gate. An unknown agent
+is answered `unknown_agent`, and an id that is not a live routine of that agent (a bad uuid, another agent's, a core
+job, a removed one) is answered `unknown_automation`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /agents/{agent}/automations` | The agent's routines by name: `id`, `kind` (`routine`), `name`, `when` (`0 9 * * * Asia/Seoul`), `state` (`on` or `off`), `next_run` (epoch seconds, null while off) and the last ten `fires` (`slot`, `missed`, `turn`, `at`), newest first. |
+| `POST .../{id}/pause` | `on` to `off`. The tick skips the routine. A routine that is already off is answered as it is, with nothing written. |
+| `POST .../{id}/resume` | `off` to `on`, due at the first slot after now, so no slot of the pause fires. A routine that is already on is answered as it is. |
+| `POST .../{id}/run` | One fire for the slot of now and one queued turn with the prompt, in the routine's conversation, as the tick does. It works on or off and leaves `next_run` alone. |
+| `DELETE .../{id}` | Answers 204. |
+
+Each call answers the routine's line, except the delete. Removing a routine sets its state to `removed`: its fires
+reference it, so the row stays and keeps them, and every read and the tick skip it. The name is then free, and
+`routine set` with it makes a new routine with a new id and no fires. Core jobs have no keeper and are never listed.
+Every change that writes is one `work` event of kind `routine`, as a fire is.
+
 ## Core jobs
 
 A routine may run a job of the core instead of a turn. Its column `job` names the job, `keep` or `nightly`, one
