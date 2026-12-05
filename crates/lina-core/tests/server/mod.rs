@@ -213,6 +213,21 @@ impl Core {
     pub fn stderr(&self) -> Vec<String> {
         self.stderr.lock().unwrap().clone()
     }
+
+    /// Returns once a line of stderr contains `line`. The core writes some lines after the row a test
+    /// already saw, so one read of the log races them.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged(&self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.stderr().iter().any(|entry| entry.contains(line)) {
+            assert!(
+                Instant::now() < deadline,
+                "stderr never held {line:?}: {:?}",
+                self.stderr()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 impl Drop for Core {
