@@ -927,3 +927,31 @@ async fn a_batch_too_long_for_the_model_is_passed_and_the_next_turn_is_read() {
     );
     core.logged("the person refiner passed over 1").await;
 }
+
+#[test]
+fn every_message_of_the_invented_batch_has_its_words_its_reply_and_its_lines() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/refine/person.json");
+    let batch: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let messages = batch["messages"].as_array().unwrap();
+    assert!(!messages.is_empty());
+    for message in messages {
+        assert!(
+            message["person"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{message}"
+        );
+        assert!(
+            message["agent"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{message}"
+        );
+        for line in message["lines"].as_array().unwrap() {
+            assert!(
+                matches!(line["about"].as_str(), Some("person" | "us")),
+                "{message}"
+            );
+        }
+    }
+}
