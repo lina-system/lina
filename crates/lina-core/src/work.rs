@@ -37,9 +37,9 @@ pub use artifact::{
 pub use decision::{Content, Decision, Origin, decision_add};
 pub(crate) use goal::goal_link;
 pub use goal::{
-    AreaSet, Marked, Renamed, goal_area, goal_area_by_person, goal_done, goal_done_by_person,
-    goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_titles_now,
-    goal_wake,
+    AreaSet, GoalFolder, Marked, Renamed, goal_area, goal_area_by_person, goal_done,
+    goal_done_by_person, goal_folders, goal_open, goal_rename, goal_rename_by_person, goal_resume,
+    goal_stop, goal_wake,
 };
 pub use line::line_set;
 pub use machine::{

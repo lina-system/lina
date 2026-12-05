@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use lina_core::large_files::{Pointer, Sha256};
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind};
 use magpie::Magpie;
@@ -70,6 +71,18 @@ fn seed(
     author: (&str, &str),
     message: &str,
 ) -> String {
+    seed_at(forge, repo, files, author, message, None)
+}
+
+/// [`seed`], the commit made at `at` in epoch seconds when given.
+fn seed_at(
+    forge: &Path,
+    repo: &str,
+    files: &[(&str, &[u8])],
+    author: (&str, &str),
+    message: &str,
+    at: Option<i64>,
+) -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let bare = forge.join(format!("{repo}.git"));
     let branch = String::from_utf8(git(&bare, &["symbolic-ref", "--short", "HEAD"])).unwrap();
@@ -93,7 +106,8 @@ fn seed(
     }
     git(&scratch, &["add", "--all"]);
     let (name, email) = author;
-    let output = Command::new("git")
+    let mut commit = Command::new("git");
+    commit
         .current_dir(&scratch)
         .args(["commit", "--quiet", "--message", message])
         .envs([
@@ -101,9 +115,14 @@ fn seed(
             ("GIT_AUTHOR_EMAIL", email),
             ("GIT_COMMITTER_NAME", name),
             ("GIT_COMMITTER_EMAIL", email),
-        ])
-        .output()
-        .unwrap();
+        ]);
+    if let Some(at) = at {
+        let date = format!("@{at} +0000");
+        commit
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date);
+    }
+    let output = commit.output().unwrap();
     assert!(output.status.success(), "git commit: {output:?}");
     let refspec = format!("HEAD:refs/heads/{}", branch.trim());
     git(&scratch, &["push", "--quiet", "origin", &refspec]);
@@ -288,33 +307,58 @@ async fn ok_json(response: reqwest::Response) -> Value {
 }
 
 #[tokio::test]
-async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_the_inbox() {
+async fn the_tree_holds_every_folder_and_file_with_its_size_last_change_and_author() {
     let database = support::database("desk_tree");
     let root = folder("tree");
     let forge = root.join("forge");
     let url = repositories(&forge, &["album", "inbox"]);
-    seed(
+    let video = Pointer {
+        sha256: Sha256([7; 32]),
+        size: 5_000_000,
+    }
+    .bytes();
+    seed_at(
         &forge,
         "album",
         &[
             ("lyrics/draft.md", b"the draft"),
             ("lyrics/takes/one.md", b"take one"),
+            ("video.mp4", &video),
         ],
         SOMEONE,
         "Write the lyrics",
+        Some(1_700_000_000),
     );
-    seed(
+    seed_at(
+        &forge,
+        "album",
+        &[("lyrics/takes/one.md", b"take one, again")],
+        CORE,
+        "Take it again",
+        Some(1_700_000_100),
+    );
+    seed_at(
         &forge,
         "inbox",
         &[("hello.md", b"hello")],
         SOMEONE,
         "Say hello",
+        Some(1_700_000_200),
     );
-    let _ = goal_in(&database, "album").await;
+    let (_, goal) = goal_in(&database, "album").await;
     let magpie = Magpie::start(Vec::new());
     let core = launch(&database, &magpie, &root, &url);
 
     let tree = ok_json(get(&core, "/desk/tree").await).await;
+    let id = goal.0.to_string();
+    let started = tree["areas"][0]["repos"][0]["entries"][0]["goal"]["started_at"].clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let opened = started.as_i64().unwrap();
+    assert!((now - 600..=now).contains(&opened), "{opened}");
+    let someone = json!({"kind": "person", "name": "Someone"});
     assert_eq!(
         tree,
         json!({
@@ -323,15 +367,51 @@ async fn the_tree_holds_every_folder_and_file_of_each_areas_repository_and_of_th
                 "repos": [{
                     "repo": "album",
                     "entries": [
-                        {"path": "lyrics", "kind": "folder"},
-                        {"path": "lyrics/draft.md", "kind": "file"},
-                        {"path": "lyrics/takes", "kind": "folder"},
-                        {"path": "lyrics/takes/one.md", "kind": "file"},
+                        {
+                            "path": id,
+                            "kind": "folder",
+                            "changed_at": started,
+                            "goal": {"id": id, "title": "write", "started_at": started, "state": "open"},
+                        },
+                        {"path": "lyrics", "kind": "folder", "changed_at": 1_700_000_100},
+                        {
+                            "path": "lyrics/draft.md",
+                            "kind": "file",
+                            "size": 9,
+                            "changed_at": 1_700_000_000,
+                            "changed_by": someone,
+                        },
+                        {"path": "lyrics/takes", "kind": "folder", "changed_at": 1_700_000_100},
+                        {
+                            "path": "lyrics/takes/one.md",
+                            "kind": "file",
+                            "size": 15,
+                            "changed_at": 1_700_000_100,
+                            "changed_by": {"kind": "agent", "name": "LINA"},
+                        },
+                        {
+                            "path": "video.mp4",
+                            "kind": "file",
+                            "size": 5_000_000,
+                            "changed_at": 1_700_000_000,
+                            "changed_by": someone,
+                        },
                     ],
                 }],
             }],
-            "inbox": {"repo": "inbox", "entries": [{"path": "hello.md", "kind": "file"}]},
+            "inbox": {"repo": "inbox", "entries": [{
+                "path": "hello.md",
+                "kind": "file",
+                "size": 5,
+                "changed_at": 1_700_000_200,
+                "changed_by": someone,
+            }]},
         })
+    );
+    // The goal's folder is the store's alone: nothing was committed for it.
+    assert_eq!(
+        log(&forge, "album", "%s"),
+        ["Take it again", "Write the lyrics"]
     );
 }
 
@@ -393,7 +473,7 @@ fn inbox_entry<'a>(tree: &'a Value, path: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn the_tree_names_a_goals_inbox_folder_by_the_goals_current_title() {
+async fn a_started_goal_has_its_folder_at_its_id_named_by_its_current_title_and_state() {
     let database = support::database("desk_tree_goal");
     let root = folder("tree-goal");
     let forge = root.join("forge");
@@ -432,27 +512,49 @@ async fn the_tree_names_a_goals_inbox_folder_by_the_goals_current_title() {
         .await
         .unwrap();
     let id = goal.0.to_string();
+    seed(
+        &forge,
+        "inbox",
+        &[("hello.md", b"hello")],
+        SOMEONE,
+        "Say hello",
+    );
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    // Started, with no file yet: the folder is there, changed at the goal's start, and nothing was committed for it.
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    let entry = inbox_entry(&tree, &id);
+    let started = entry["goal"]["started_at"].clone();
+    assert!(started.is_i64(), "{entry}");
+    assert_eq!(
+        entry,
+        &json!({
+            "path": id,
+            "kind": "folder",
+            "changed_at": started,
+            "goal": {"id": id, "title": title, "started_at": started, "state": "open"},
+        })
+    );
+    assert_eq!(log(&forge, "inbox", "%s"), ["Say hello"]);
+
     // A run's file lands at `{goal}/{name}` (forge::path). The folder is the goal's id.
     let notes = format!("{id}/notes.md");
     let data = format!("{id}/out/data.csv");
     seed(
         &forge,
         "inbox",
-        &[
-            (notes.as_str(), b"the notes"),
-            (data.as_str(), b"a,b\n"),
-            ("hello.md", b"hello"),
-        ],
+        &[(notes.as_str(), b"the notes"), (data.as_str(), b"a,b\n")],
         SOMEONE,
         "Write the notes",
     );
-    let magpie = Magpie::start(Vec::new());
-    let core = launch(&database, &magpie, &root, &url);
-
+    let written: i64 = log(&forge, "inbox", "%at")[0].parse().unwrap();
     let tree = ok_json(get(&core, "/desk/tree").await).await;
+    assert_eq!(inbox_entry(&tree, &id)["changed_at"], written);
+    let folders = tree["inbox"]["entries"].as_array().unwrap();
     assert_eq!(
-        inbox_entry(&tree, &id),
-        &json!({"path": id, "kind": "folder", "goal": {"id": id, "title": title}})
+        folders.iter().filter(|entry| entry["path"] == id).count(),
+        1
     );
     for path in [notes, format!("{id}/out"), data, "hello.md".to_owned()] {
         assert!(inbox_entry(&tree, &path).get("goal").is_none(), "{path}");
@@ -468,8 +570,43 @@ async fn the_tree_names_a_goals_inbox_folder_by_the_goals_current_title() {
     let tree = ok_json(get(&core, "/desk/tree").await).await;
     assert_eq!(
         &inbox_entry(&tree, &id)["goal"],
-        &json!({"id": id, "title": renamed})
+        &json!({"id": id, "title": renamed, "started_at": started, "state": "open"})
     );
+
+    let marked = store
+        .shared(async |transaction| work::goal_done_by_person(transaction, goal).await)
+        .await
+        .unwrap();
+    assert_eq!(marked, work::Marked::Done);
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    assert_eq!(inbox_entry(&tree, &id)["goal"]["state"], "done");
+}
+
+#[tokio::test]
+async fn a_goal_in_an_area_whose_repository_is_not_created_yet_has_its_folder_there() {
+    let database = support::database("desk_tree_absent_area");
+    let root = folder("tree-absent-area");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["inbox"]);
+    let (store, goal) = goal_in(&database, "old").await;
+    let moved = store
+        .shared(async |transaction| work::goal_area(transaction, goal, "album").await)
+        .await
+        .unwrap();
+    assert!(moved);
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    // Neither area has a repository: the one the goal left is not listed, the one it is in holds its folder.
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    let id = goal.0.to_string();
+    let areas = tree["areas"].as_array().unwrap();
+    assert_eq!(areas.len(), 1, "{tree}");
+    assert_eq!(areas[0]["area"], "album");
+    let entries = &areas[0]["repos"][0]["entries"];
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{tree}");
+    assert_eq!(entries[0]["path"], id);
+    assert_eq!(entries[0]["goal"]["id"], id);
 }
 
 #[tokio::test]
@@ -755,10 +892,14 @@ async fn the_brain_repository_is_listed_read_and_saved_and_the_index_takes_the_s
     let core = launch(&database, &magpie, &root, &url);
 
     let tree = ok_json(get(&core, "/desk/tree").await).await;
-    assert_eq!(
-        tree["brain"],
-        json!({"repo": "brain", "entries": [{"path": page, "kind": "file"}]})
-    );
+    assert_eq!(tree["brain"]["repo"], "brain");
+    let pages: Vec<(&Value, &Value)> = tree["brain"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (&entry["path"], &entry["kind"]))
+        .collect();
+    assert_eq!(pages, [(&json!(page), &json!("file"))]);
     assert_eq!(tree["inbox"]["repo"], "inbox");
     assert_eq!(tree["areas"][0]["area"], "album");
     assert_eq!(
