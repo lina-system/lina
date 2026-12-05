@@ -4,8 +4,9 @@
 //! before each given as context only, and a second call keeps the ones the messages support; nothing is rewritten. A
 //! fact about the person lands on the shared page, one about the person and this agent on the agent's private page.
 //! The store grades each line, skips a text the page holds, and gives the line its messages as sources. A
-//! conclusion the redactor would mask holds a secret and is dropped. The mark is the last turn of the batch. The
-//! refiner never writes a page file.
+//! conclusion the redactor would mask holds a secret and is dropped. A batch the model refuses as too long is read
+//! from the first part of the person's text, or recorded and passed when that part is still too long, so the turns
+//! after it are read. The mark is the last turn of the batch. The refiner never writes a page file.
 
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
@@ -14,7 +15,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::model::Model;
+use crate::model::{Model, ModelError};
 use crate::redact;
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -161,6 +162,33 @@ struct Said {
     context: String,
 }
 
+/// What one batch gave.
+pub enum Outcome {
+    /// The lines the messages support.
+    Drew(Vec<Conclusion>),
+    /// Those lines, read from the first part of a batch the model would not take whole.
+    Cut(Vec<Conclusion>),
+    /// No line. The mark moves and the batch is recorded as too long.
+    Passed,
+}
+
+/// The model refused the batch as longer than its context.
+const TOO_LONG: &str = "too long for the model";
+
+/// One model call.
+enum Call {
+    Text(String),
+    TooLong,
+    Stop,
+}
+
+/// One draw of the batch.
+enum Draw {
+    Lines(Vec<Conclusion>),
+    TooLong,
+    Stop,
+}
+
 /// A conclusion the messages support, with the messages it rests on.
 pub struct Conclusion {
     text: String,
@@ -193,7 +221,7 @@ struct Verified {
 impl Refiner for Person {
     const NAME: &'static str = "person";
     type Batch = Batch;
-    type Output = Vec<Conclusion>;
+    type Output = Outcome;
 
     /// An agent the core does not serve has none.
     async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
@@ -241,28 +269,46 @@ impl Refiner for Person {
         Ok(None)
     }
 
-    /// A failed call leaves the batch for the next wake; an answer it cannot read gives no conclusion. A line whose
-    /// letters are not of the person's script is not kept, and that batch is drawn once more.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Vec<Conclusion>> {
-        let mut conclusions = drawn(model, batch).await?;
-        if conclusions.iter().any(|line| !in_script(batch, line)) {
-            conclusions = drawn(model, batch).await?;
+    fn passed(&self, output: &Outcome) -> u32 {
+        u32::from(matches!(output, Outcome::Passed))
+    }
+
+    /// A failed call that is not this batch's fault leaves it for the next wake. One the model refuses as too long is
+    /// read from the first part of the person's text, or passed when that part is still too long, so the turns after
+    /// it are read. An answer that cannot be read gives no conclusion and the mark moves.
+    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Outcome> {
+        match drawn(model, batch).await {
+            Draw::Stop => None,
+            Draw::Lines(lines) => Some(Outcome::Drew(kept(model, batch, lines).await?)),
+            Draw::TooLong => match shortened(batch) {
+                Some(shorter) => match drawn(model, &shorter).await {
+                    Draw::Lines(lines) => Some(Outcome::Cut(kept(model, &shorter, lines).await?)),
+                    Draw::TooLong => Some(Outcome::Passed),
+                    Draw::Stop => None,
+                },
+                None => Some(Outcome::Passed),
+            },
         }
-        Some(
-            conclusions
-                .into_iter()
-                .filter(|line| in_script(batch, line))
-                .collect(),
-        )
     }
 
     async fn store(
         &self,
         transaction: &Transaction<'_>,
         batch: Batch,
-        conclusions: Vec<Conclusion>,
+        outcome: Outcome,
     ) -> Result<(), StoreError> {
-        for conclusion in conclusions {
+        let (lines, reason) = match outcome {
+            Outcome::Drew(lines) => (lines, None),
+            Outcome::Cut(lines) => (
+                lines,
+                Some(format!(
+                    "read from the first {} characters",
+                    crate::model::MAX_TEXT
+                )),
+            ),
+            Outcome::Passed => (Vec::new(), Some(TOO_LONG.to_owned())),
+        };
+        for conclusion in lines {
             transaction
                 .execute(
                     LINE,
@@ -281,8 +327,80 @@ impl Refiner for Person {
                 &[&batch.conversation.to_string(), &batch.to_turn.to_string()],
             )
             .await?;
+        if let Some(reason) = &reason {
+            refine::note(
+                transaction,
+                Self::NAME,
+                &format!("{}:{}", batch.conversation, batch.to_turn),
+                reason,
+            )
+            .await?;
+        }
         Ok(())
     }
+}
+
+/// The lines of a second draw when the first used the wrong script. A failed second draw leaves the batch.
+async fn kept(
+    model: &impl Model,
+    batch: &Batch,
+    mut lines: Vec<Conclusion>,
+) -> Option<Vec<Conclusion>> {
+    if lines.iter().any(|line| !in_script(batch, line)) {
+        lines = match drawn(model, batch).await {
+            Draw::Lines(lines) => lines,
+            Draw::TooLong | Draw::Stop => return None,
+        };
+    }
+    Some(
+        lines
+            .into_iter()
+            .filter(|line| in_script(batch, line))
+            .collect(),
+    )
+}
+
+/// The batch cut to the first [`crate::model::MAX_TEXT`] characters of the person's text, or None when it already
+/// fits, so a refusal as too long is the row's own and is not asked again at the same size.
+fn shortened(batch: &Batch) -> Option<Batch> {
+    let mut room = crate::model::MAX_TEXT;
+    let mut said = Vec::new();
+    for message in &batch.said {
+        if room == 0 {
+            break;
+        }
+        let text = if message.text.chars().count() > room {
+            message.text.chars().take(room).collect()
+        } else {
+            message.text.clone()
+        };
+        let taken = text.chars().count();
+        room -= taken;
+        said.push(Said {
+            id: message.id,
+            date: message.date.clone(),
+            text,
+            context: message.context.clone(),
+        });
+        if taken < message.text.chars().count() {
+            break;
+        }
+    }
+    let same = said.len() == batch.said.len()
+        && said
+            .iter()
+            .zip(&batch.said)
+            .all(|(cut, message)| cut.text == message.text);
+    if same {
+        return None;
+    }
+    Some(Batch {
+        conversation: batch.conversation,
+        to_turn: batch.to_turn,
+        said,
+        model: batch.model.clone(),
+        effort: batch.effort.clone(),
+    })
 }
 
 /// How long the loop should sleep before the soonest short conversation is quiet, or none when nothing is waiting.
@@ -360,10 +478,10 @@ fn delay(seconds: f64) -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO)
 }
 
-/// One call of the refiner; a failed one is reported and gives None.
-async fn ask(model: &impl Model, batch: &Batch, system: &str, input: &str) -> Option<String> {
+/// One call of the refiner. A refusal as too long is the batch's own; any other failure is reported and stops the pass.
+async fn ask(model: &impl Model, batch: &Batch, system: &str, input: &str) -> Call {
     let conversation = batch.conversation.to_string();
-    refine::ask(
+    match refine::ask(
         model,
         &batch.model,
         &batch.effort,
@@ -372,13 +490,17 @@ async fn ask(model: &impl Model, batch: &Batch, system: &str, input: &str) -> Op
         input,
     )
     .await
-    .map_err(|error| {
-        eprintln!(
-            "lina-core: the person refiner leaves conversation {conversation} for a later pass: {}",
-            error.into_message()
-        );
-    })
-    .ok()
+    {
+        Ok(text) => Call::Text(text),
+        Err(ModelError::TooLong { .. }) => Call::TooLong,
+        Err(error) => {
+            eprintln!(
+                "lina-core: the person refiner leaves conversation {conversation} for a later pass: {}",
+                error.into_message()
+            );
+            Call::Stop
+        }
+    }
 }
 
 /// Said again at the end of the extract input. A long reply from the agent is otherwise the last text, and the
@@ -387,26 +509,34 @@ const LANGUAGE: &str = "Write every conclusion text in the language of the <pers
 of <agent> or of the instructions.";
 
 /// One draw: extract, then verify. The caller's script check decides whether to draw again.
-async fn drawn(model: &impl Model, batch: &Batch) -> Option<Vec<Conclusion>> {
+async fn drawn(model: &impl Model, batch: &Batch) -> Draw {
     let messages = format!("{}\n\n{LANGUAGE}", shown(&batch.said));
-    let answer = ask(model, batch, EXTRACT, &messages).await?;
+    let answer = match ask(model, batch, EXTRACT, &messages).await {
+        Call::Text(text) => text,
+        Call::TooLong => return Draw::TooLong,
+        Call::Stop => return Draw::Stop,
+    };
     let drawn: Vec<Drawn> = parsed::<Extracted>(&answer)
         .map_or_else(Vec::new, |extracted| extracted.conclusions)
         .into_iter()
         .filter(|drawn| !drawn.text.trim().is_empty() && !secret(&drawn.text))
         .collect();
     if drawn.is_empty() {
-        return Some(Vec::new());
+        return Draw::Lines(Vec::new());
     }
     let mut listed = format!("{messages}\n\nConclusions:");
     for (n, drawn) in drawn.iter().enumerate() {
         let _ = write!(listed, "\n{}. {}", n + 1, drawn.text.trim());
     }
-    let answer = ask(model, batch, VERIFY, &listed).await?;
-    let Some(Verified { supported }) = parsed(&answer) else {
-        return Some(Vec::new());
+    let answer = match ask(model, batch, VERIFY, &listed).await {
+        Call::Text(text) => text,
+        Call::TooLong => return Draw::TooLong,
+        Call::Stop => return Draw::Stop,
     };
-    Some(
+    let Some(Verified { supported }) = parsed(&answer) else {
+        return Draw::Lines(Vec::new());
+    };
+    Draw::Lines(
         drawn
             .into_iter()
             .zip(1..)
@@ -432,7 +562,7 @@ fn shown(said: &[Said]) -> String {
 }
 
 /// Whether the redactor of file content would mask part of `text`: a token, a key, a credential in a URL or header,
-/// or a secret-named assignment. A line on the person's page reaches every agent's prompt.
+/// or a secret-named field. A line on the person's page reaches every agent's prompt.
 fn secret(text: &str) -> bool {
     redact::file_content(text, true) != text
 }

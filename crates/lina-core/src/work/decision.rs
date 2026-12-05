@@ -1,13 +1,13 @@
-//! A decision of a goal: one sentence or the data of a write the core made, who made it and, for a choice, its tier. A
-//! row never changes.
+//! A decision of a goal: one sentence or the data of a write the core made, who made it, for a choice its tier, and for
+//! an agent's tier-3 choice what it rests on. A row never changes.
 
 use super::{GoalId, Kind, TodoId, event, lock, touch};
 use crate::store::{StoreError, Transaction};
 
 /// The row's agent is the goal's.
 const ADD: &str =
-    "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7 FROM work.goals WHERE goal_id = $1";
+    "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM work.goals WHERE goal_id = $1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -41,6 +41,8 @@ pub struct Decision<'a> {
     pub todo: Option<TodoId>,
     /// The person's message it comes from.
     pub message: Option<i64>,
+    /// What an agent's tier-3 choice rests on, in one sentence.
+    pub why: Option<&'a str>,
 }
 
 /// Records one decision of the goal, which marks the goal changed.
@@ -65,6 +67,7 @@ pub async fn decision_add(
                 &decision.tier,
                 &decision.todo.map(|todo| todo.0),
                 &decision.message,
+                &decision.why,
             ],
         )
         .await?;

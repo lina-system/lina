@@ -22,6 +22,7 @@ machines. The tables have no `agent_id` and no row-level security, because every
 | `work.machine_asks` | one restart or sign-in the owner asked of a machine, open until the machine's runner ends it with one word (migration `0049_app_writes.sql`); its event has the machine's id ([devices.md](devices.md)) |
 | `work.run_notes` | one note the goal session left for a running run, handed once to its runner by the next poll that renews the run's claim (migration `0161_run_notes.sql`, [runner.md](runner.md)) |
 | `work.notices` | one line an agent tells the person, never a to-do and never a card (migration `0153_work_notices.sql`, [notices.md](notices.md)) |
+| `work.pairings` | one device paired with its own app token, pending, paired or removed; the store holds only the sha256 of its code and token (migration `0169_pairings.sql`); its event has the pairing's id ([pairing.md](pairing.md)) |
 
 Rows change only through the functions of `crates/lina-core/src/work.rs`. Each takes the caller's transaction, so a
 caller can make several changes and write a message in one commit. Each change first takes the events advisory lock,
@@ -179,6 +180,13 @@ so a later end opens no second to-do for it. It offers `keep` and `change`, with
 answer is a decision of origin `person` that names the to-do. `keep` ends it. `change`, or the person's own words,
 also starts one turn in the agent's conversation. A decision below tier 3 opens none. Origin `default` is still not
 opened (lina#1543).
+
+Migration `0170_decision_why.sql` adds `work.decisions.why` (lina#1836), what an agent's tier-3 decision rests on.
+`plan` takes it as `why` on a tier-3 `decided` entry and refuses a tier-3 entry without it; it keeps none for tiers 1
+and 2, and the rows before it hold none. A goal's end gives it to the decision's to-do as the to-do's `why`, so the
+item read's `todo.reason` carries it. That item read gives `todo.decision`, the id of the decision the to-do quotes,
+for a to-do whose `once_key` is `decision:<decision_id>` and for no other to-do. The `once_key` itself is not given
+out.
 
 Migration `0143_work_decision_data.sql` adds `work.decisions.data` (lina#1669) and lets `sentence` be null: a row
 holds exactly one of the two. The model's rows and the person's hold a sentence, as before. The `secrets` tool's
