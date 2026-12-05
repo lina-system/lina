@@ -526,8 +526,8 @@ connections (lina#1903). A row is one item of one vault: `vault`, `title`, `read
 the read, null when it worked. The next real read of the item replaces the row. A real read is one the backend was
 asked for, so secrets off writes none. A read that worked marks each of its titles as worked. A failure that names one
 item (`Missing`, `NoField`, `TooShort`, `Doubled`) marks that item only, since the read says nothing of the others.
-Any other failure marks every title of the read. `GET /connections` serves the rows
-([`settings-client.yaml`](../api/settings-client.yaml)): the title, the vault, whether the last read worked, when, and
+Any other failure marks every title of the read. `GET /connections` serves the rows of the vault the core started
+with, and none with secrets off ([`settings-client.yaml`](../api/settings-client.yaml)): the title, the vault, whether the last read worked, when, and
 the error. It holds no value and nothing taken from one: no hash, length or prefix.
 
 ## Failure

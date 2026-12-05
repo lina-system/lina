@@ -330,8 +330,8 @@ takes the vault, the titles of one real read and its outcome. A success marks ev
 names one item marks that item only, and any other failure marks every title. A read that arrives out of order does not
 replace a newer row. `terminal` writes it in the transaction of its `use` rows, or alone when the read failed, and the
 claim writes it under its transaction before it checks the claim, since the vault was read even if the claim was lost.
-Secrets off asked no backend and writes nothing. `GET /connections` serves the rows, ordered by vault and title, with
-no value and nothing taken from one.
+Secrets off asked no backend and writes nothing. `GET /connections` serves the rows of the vault the core started
+with, ordered by title, with no value and nothing taken from one; with secrets off it serves none.
 
 ## The record of secret uses
 

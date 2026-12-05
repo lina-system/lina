@@ -205,9 +205,9 @@ paths:
       operationId: getConnections
       summary: The vault items the core reads, and what the last real read of each found.
       description: >
-        One entry for each item of the install's secrets vault that the core has read, ordered by vault and title. No
-        value, and nothing taken from one (hash, length, prefix), is in the answer. A core with secrets off has read
-        nothing and answers an empty list.
+        One entry for each item of the vault the core started with that the core has read, ordered by title. No
+        value, and nothing taken from one (hash, length, prefix), is in the answer. A core with secrets off answers an
+        empty list, and a core started with another vault does not list what an earlier start read.
       responses:
         "200":
           description: The connections.

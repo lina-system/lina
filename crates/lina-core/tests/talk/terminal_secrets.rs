@@ -230,6 +230,15 @@ async fn the_connections_show_which_items_read_and_which_did_not_and_never_a_val
 
     post(&core, "alpha", "Use the service.").await;
     post(&core, "alpha", "Use the absent one.").await;
+    // A read of another vault, by an earlier start of the core: this core does not use it.
+    owner(&database)
+        .await
+        .execute(
+            "INSERT INTO work.connections (vault, title) VALUES ('earlier', 'Service')",
+            &[],
+        )
+        .await
+        .unwrap();
 
     let body = client()
         .get(format!("{api}/connections"))
