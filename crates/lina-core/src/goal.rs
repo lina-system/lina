@@ -198,11 +198,13 @@ const OTHERS: &str = concat!(
 );
 
 /// What the person answered of agent `$1`'s to-dos that are not goal `$2`'s since the latest turn of conversation `$3`
-/// other than turn `$4`; none when there is no such turn.
+/// other than turn `$4`; none when there is no such turn. A tick of a to-do with no goal is left out: empty text is
+/// not an answer a goal session is told.
 const ANSWERED: &str = concat!(
     todos!(
         answered_line!(),
         "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS DISTINCT FROM $2
+        AND NOT (w.goal_id IS NULL AND coalesce(w.answer, '') = '')
         AND w.state_at > (SELECT created_at FROM memory.turns
                           WHERE conversation_id = $3::uuid AND turn_id <> $4 ORDER BY seq DESC LIMIT 1)"
     ),
