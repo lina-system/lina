@@ -107,23 +107,24 @@ file is removed unless every repository was read. It says so in one line on stan
 the next day. Without `--forge` it leaves the buckets and staging alone. The same daily pass removes each entry of
 `LINA_HOME/tool-results/` and `LINA_HOME/scratch/` 30 days after its last write, with or without `--forge`.
 
-`work::goal_area` gives an open goal with no area an area (lina#1408). From then on, each pass that finds the goal's
-folder in the `inbox` repository moves its files to the area's repository. The move decides by the files' bytes,
-never by time or order. It holds the forge's lock, the one every Desk save and restore takes, and:
+`work::goal_area` gives an open goal an area, or changes the area it already has (lina#1408, lina#1548). A change of
+area moves the goal's files from the repository the rows still name, the inbox or the previous area, to the new area's
+by the same rules. The move decides by the files' bytes, never by time or order. It holds the forge's lock, the one
+every Desk save and restore takes, and:
 
-1. Reads the files of the goal's folder at the inbox's head, files the owner edited or added on the Desk included.
+1. Reads the files of the goal's folder at that repository's head, files the owner edited or added on the Desk included.
 2. Commits each one to `<goal id>/<path>` in the area's repository where the area has no file at that path, in one
-   commit whose message names the inbox commit they came from. Where the area holds other bytes, the area's file
-   stays and so does the inbox's; the pass reports the paths it left.
+   commit whose message names the source commit they came from. Where the area holds other bytes, the area's file
+   stays and so does the source's; the pass reports the paths it left.
 3. Points the goal's rows whose name and bytes now stand in the area at the area's commit. A pointer is matched to
-   its rows by the sha256 it names, so a large file's row follows its pointer. Any other row keeps its inbox commit,
+   its rows by the sha256 it names, so a large file's row follows its pointer. Any other row keeps its source commit,
    which still holds its bytes.
-4. Takes out of the inbox, in one commit that names the area's commit, each file whose bytes at the inbox's head
-   equal the bytes now in the area. Every earlier version stays readable at its earlier commit.
+4. Takes out of the source repository, in one commit that names the area's commit, each file whose bytes at the
+   source's head equal the bytes now in the area. Every earlier version stays readable at its earlier commit.
 
 Steps 2 and 4 decide in the clone that pushes, and the push is not forced, so a save that lands between steps, through
-the Desk or from outside the core, is neither overwritten nor removed: it stands in the inbox, and the next pass moves
-it by the same rules. A move that stops between steps leaves each row naming a commit that holds its file, and the next
+the Desk or from outside the core, is neither overwritten nor removed: it stands in the source repository, and the
+next pass moves it by the same rules. A move that stops between steps leaves each row naming a commit that holds its file, and the next
 pass finishes it with no second commit. A push the forge refuses, such as one with a token that cannot write to the
 area's repository, is reported and leaves the files and rows where they were. No history is carried across
 repositories.
