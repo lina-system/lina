@@ -63,6 +63,19 @@ pub(crate) fn guard(tool: &str, entry: Entry) -> Entry {
     }
 }
 
+/// The addresses a call of the tool its server lists as `tool` asks for, joined by a space: its `urls`, or its `url`.
+/// None for a tool that is no fetch tool, and for a call that names no address.
+pub(crate) fn fetched(tool: &str, arguments: &Value) -> Option<String> {
+    if !FETCH_TOOLS.contains(&tool) {
+        return None;
+    }
+    let urls: Vec<&str> = match &arguments["urls"] {
+        Value::Array(urls) => urls.iter().filter_map(Value::as_str).collect(),
+        _ => arguments["url"].as_str().into_iter().collect(),
+    };
+    (!urls.is_empty()).then(|| urls.join(" "))
+}
+
 /// Whether any string of the value, keys included, holds a credential.
 fn leaks(value: &Value) -> bool {
     let secret =

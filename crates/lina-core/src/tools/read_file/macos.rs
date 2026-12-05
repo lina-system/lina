@@ -88,7 +88,7 @@ mod tests {
             let path = dir.join(i.to_string());
             fs::write(&path, TEXT).unwrap();
             let mut grant = file_policy::authorize(path.to_str().unwrap(), None, &dir).unwrap();
-            let page = read_page(&grant, 1, 1).unwrap();
+            let (page, _) = read_page(&grant, 1, 1).unwrap();
             assert!(page["content"].as_str().unwrap().contains("granted text"));
 
             swap(&mut grant);

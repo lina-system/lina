@@ -24,6 +24,8 @@ mod repeated;
 mod reports;
 #[path = "store_rules/shared_rows.rs"]
 mod shared_rows;
+#[path = "store_rules/sources.rs"]
+mod sources;
 mod support;
 #[path = "store_rules/vectors.rs"]
 mod vectors;
