@@ -210,6 +210,10 @@ impl Splitter {
             }
             return;
         }
+        // An indented line under a list is part of its item, whatever block it holds.
+        if self.block == Block::List && line.starts_with([' ', '\t']) {
+            return;
+        }
         self.block = if text
             .trim_start_matches('#')
             .chars()
@@ -393,6 +397,20 @@ mod tests {
     fn a_paragraph_that_ends_the_reply_after_a_list_is_its_own_message() {
         assert_eq!(split(true, "- apples\n\n2026"), ["- apples", "2026"]);
         assert_eq!(split(true, "- apples\n\n2026\n"), ["- apples", "2026"]);
+    }
+
+    #[test]
+    fn a_heading_or_a_table_inside_a_list_item_keeps_the_list_whole() {
+        let heading = "- first\n\n  ## Details\n\n  More detail.\n\n- second";
+        assert_eq!(
+            split(true, &format!("{heading}\n\nAfter.")),
+            [heading, "After."]
+        );
+        let table = "- first\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\n- second";
+        assert_eq!(
+            split(true, &format!("{table}\n\nAfter.")),
+            [table, "After."]
+        );
     }
 
     #[test]
