@@ -1,4 +1,4 @@
-//! Sources and spans (migrations 0192 and 9999): an original an agent read is kept whole, a span of it reads back only while
+//! Sources and spans (migrations 0192 and 0195): an original an agent read is kept whole, a span of it reads back only while
 //! both digests hold, a line cites a span, and forgetting a source takes its spans and the lines that cite them.
 
 use sha2::{Digest, Sha256};

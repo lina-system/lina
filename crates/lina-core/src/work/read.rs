@@ -192,7 +192,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
     FROM work.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
 
-const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort
+const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color
     FROM work.agents ORDER BY id";
 
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM work.person";
@@ -267,6 +267,8 @@ pub struct Agent {
     pub model: Option<String>,
     /// The reasoning effort this agent runs on. Null when no model is set.
     pub reasoning_effort: Option<String>,
+    /// `#rrggbb`. Null when none is set.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -458,6 +460,7 @@ pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreEr
             last_message_at: row.get(3),
             model: row.get(4),
             reasoning_effort: row.get(5),
+            color: row.get(6),
         })
         .collect())
 }

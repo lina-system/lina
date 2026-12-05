@@ -4,7 +4,7 @@ A source is an original an agent read outside the conversation: a web page, a fi
 it whole, used in the answer or not, so a later answer can cite it, a figure can be checked against it, and a changed
 extraction rule can run again over it. A line of the brain can cite an exact passage of a source, a span, and the
 store checks that passage by digest each time it is read. Migration `0192_sources.sql` adds the sources and
-`9999_spans.sql` the spans and their functions.
+`0195_spans.sql` the spans and their functions.
 
 ## What a turn keeps
 

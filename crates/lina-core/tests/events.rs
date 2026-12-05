@@ -294,18 +294,20 @@ async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
     );
     let core = Core::start(&database, &magpie);
 
-    // Each round ends one turn, so the highest seq before round n is n.
-    for (ended, since) in ["abc", "99", PYTHON_CURSOR].into_iter().enumerate() {
+    // `agent set` appended one agents event, and each round ends one turn, so the highest seq before round n is
+    // n + 1.
+    for (round, since) in ["abc", "99", PYTHON_CURSOR].into_iter().enumerate() {
+        let before = round + 1;
         let mut socket = connect(&core, Some(since)).await;
         assert_eq!(
             next(&mut socket).await,
-            json!({"cursor": ended.to_string(), "resync": true}),
+            json!({"cursor": before.to_string(), "resync": true}),
             "since={since}"
         );
         post(&core, "Finish this.").await;
         let batch = next_change(&mut socket).await;
         assert_talk_change(&batch);
-        assert_eq!(batch["cursor"], json!((ended + 1).to_string()));
+        assert_eq!(batch["cursor"], json!((before + 1).to_string()));
     }
 }
 
