@@ -62,6 +62,6 @@ test("the secret delete and share cards lay out their data and no value", async 
 test("a goal's decision rows read its secret writes by the app's labels", async ({ page }, info) => {
   await serveCore(page);
   await page.goto("/app/#/items/G1");
-  await expect(page.getByTestId("item-decided").getByTestId("decision-row")).toHaveText(["비밀 정보 추가 · Staging DB · username, password · Team Ops", "비밀 정보 보관 · Old DB · Team Ops · 복원 가능"]);
+  await expect(page.getByTestId("item-decided").getByTestId("decision-row").locator(".decision-text")).toHaveText(["비밀 정보 추가 · Staging DB · username, password · Team Ops", "비밀 정보 보관 · Old DB · Team Ops · 복원 가능"]);
   await page.screenshot({ path: `captures/secret-write-${info.project.name}.png`, animations: "disabled" });
 });
