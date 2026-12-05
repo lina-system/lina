@@ -40,6 +40,12 @@ eight messages the conversation's history shows; and what the person said about 
 ends with `Why you are woken: <why>`. So everything the session must keep goes into the record through its tools, and
 a request only appends to the one before it within the turn.
 
+The digest names the person's messages a decision of theirs can cite (lina#1858). `goal_open` marks the person's latest
+message of its turn with `native.opened`, the goal's id, so the direction line reads `Direction, the person's from
+message <id>: <direction>`; a goal opened with no message of the person, and a handed part, read `Direction:
+<direction>`. Each of the person's words under `The person said about this goal:`, in the digest and in the note,
+reads `message <id>: <words>`.
+
 When a planned task names a tool that fails its proof on a machine the goal's agent keeps, the digest lists it under
 `Failing tools this plan needs:`, one line
 `- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. A tool the plan does not name is left
@@ -57,8 +63,8 @@ words reach the goal's session through the digest or the note that renders them,
 the same transaction to the id of the goal turn that carries them, so no later turn reads them again while that turn
 is queued, running or complete. When that turn failed or was interrupted (the person stopped it, or a restart of the
 core cut it off), the session may never have read them, so the next digest or note carries them again and names its
-own turn. When the person's words are a decision they already made, the session records it with `plan` as decided and
-opens no to-do for it.
+own turn. When the person's words are a decision they already made, the session records it with `plan` as decided by
+the person, citing their message, and opens no to-do for it.
 
 The driver wakes the session (rule 2) for words never told, and for words whose turn failed at most `tries` times in a
 row: once the goal conversation's last `tries` turns all failed or were interrupted, it wakes no more for them. Words
@@ -272,7 +278,7 @@ goal, never by id.
 | `secrets` | `action` (`list`, `add`, `change` or `archive`), `title`, `fields`, `field` | the same tool a conversation turn has; a write's data is also a decision of the goal, the agent's with tier 2 ([work.md](work.md)), and a notice ([notices.md](notices.md)) |
 | `notice` | `line` | tells the person one sentence they need not act on, as a notice about the goal; writes no to-do, card or message ([tools/notice.md](tools/notice.md)) |
 | `skills_list` | nothing | the library skills a worker of this agent's role is given, each as its folder name and one line ([tools/skills_list.md](tools/skills_list.md)) |
-| `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3, `why` on tier 3), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision ([work.md](work.md)), a tier-3 one with `why`, one sentence on what it rests on, and returns the tasks it added; a tier-3 entry without `why` is refused and nothing of that call is written; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
+| `plan` | `add` tasks (`title`, `purpose`, `done_when`, `kind`, `repo`, `base`, `brief`, `skills`, `tool`, `agent`, `after`, `needs`, `secrets`), `drop` (`task`, `why`), `decided` (`said`, `tier` 1, 2 or 3, `why` on the agent's tier 3, `by` `agent` or `person`, `message`), `line` | changes the plan and the goal's line, records each `decided` entry as the agent's decision or, with `by` `person`, the person's, citing their message ([work.md](work.md)), an agent's tier-3 one with `why`, one sentence on what it rests on, an agent's tier-2 one also as its notice, and returns the tasks it added; an agent's tier-3 entry without `why` and a person's entry with no message of theirs to cite are refused and nothing of that call is written; a skill name that is not in the index, any skill or need on a subagent task, any need on a handed part, an unknown need or value, and `secrets` the vault does not answer for or that a subagent task or a handed part names ([work.md](work.md#a-tasks-secrets)) are refused and no task of that call is added; writes no message but the card of a linked goal it opens ([A handed part](#a-handed-part)) |
 | `verify` | `task`, `verdict` (`accept`, `reject` or `retry`), `note`, `brief`, `line` | gives the verdict on the task's run that waits for one: an accept makes the task done, a reject leaves it planned; a retry queues a new run within `attempts` and `live`; writes no message |
 | `run_note` | `task`, `words` | leaves a note for the task's running run, which its tool takes at its next step while the run goes on ([runner.md](runner.md)); a run whose tool cannot take a message while it runs is refused, and the session drops the task and adds it again; writes no message |
 | `report` | `title`, `summary`, `body`, `line` | writes the session's own report, which belongs to the goal ([tools/report.md](tools/report.md)) |
