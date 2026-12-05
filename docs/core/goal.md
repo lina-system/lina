@@ -45,6 +45,10 @@ When a planned task names a tool that fails its proof on a machine the goal's ag
 `- <tool> on <machine>: <kind>, exit <code or none>, since <YYYY-MM-DDTHH:MMZ>`. A tool the plan does not name is left
 out, and so is a tool of a done or dropped task.
 
+Under each proven or accepted run the digest names the files it handed in, one line each, `open file:<run>/<name>`.
+The session reads one with [`open`](tools/open.md), and so does the agent that keeps the goal from its app
+conversation.
+
 A message the person writes in the goal's conversation (`POST /api/lina/work/items/{item_id}/talk` on the goal or one
 of its items) opens a turn there: the digest first, woken because the person wrote, then the person's message, which
 points at the item. The history of that conversation (`GET` on the same path) never shows a digest or a note row.
@@ -108,8 +112,8 @@ Russian, kana is Japanese, and Latin is English unless the words are Spanish. A 
 in Latin, such as `API 개선 완료`, passes. A Spanish sentence does not pass for an English title. The reply is kept
 only when it is one line and one sentence. A failed request, an empty reply, a reply of another shape, or a reply
 in another language leaves the line empty, and the next pass does not ask again. An error
-in one goal's transaction is reported and the pass goes on with the next goal. After each pass the same loop asks, the
-same way, for the sentence of each notice a core event wrote ([notices.md](notices.md#the-agents-sentence)).
+in one goal's transaction is reported and the pass goes on with the next goal. After each pass the same loop asks
+for the sentence of each notice a core event wrote ([notices.md](notices.md#the-agents-sentence)).
 `serve --goal-driver off` is for tests: a core started with it drives no goal and asks for no notice's sentence.
 
 | Rule | When | Action |
@@ -335,7 +339,7 @@ is for the model alone, and the history hides it as it hides a digest. Its mater
 
 - `<title> (goal <id>) ended: done`, or `<title> (goal <id>) ended: stopped - <state_why>`.
 - `Line:` and the goal's line, when it has one.
-- `Files:`, the files of the goal's runs, each as `<name> (run <run_id>)`.
+- `Files:`, the files of the goal's proven and accepted runs, each as `<name>: open file:<run_id>/<name>`.
 - `Reports:`, the goal's reports in their newest version, each as `<title> (report <id>): <summary>` with its body
   under it.
 - `Finish report:`, what the agent said in the last complete turn of the goal's conversation.
