@@ -4,6 +4,8 @@
 //! a line that fails a check stores nothing of the run. The checks, the digest and the row shape carry from
 //! hermes_cli/external_messages.py and hermes_state_store.py, so a store the Python reader fed gets nothing twice.
 
+pub mod channels;
+
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 

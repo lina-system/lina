@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::artifacts::Unread;
 use super::large_files::{FileBody, pointer_as_file, stored};
 use super::{App, Refusal};
 use crate::artifacts::{self, KeepError};
@@ -454,30 +453,20 @@ async fn read_after(app: &App, rows: Vec<AfterRow>) -> Result<Vec<AfterFile>, Fa
     Ok(files)
 }
 
-/// The bytes of one file. The forge pass may commit it and drop its staged copy after the claim read its row, so a
-/// staged copy that is gone sends the read to the commit the row names now.
+/// The bytes of one file, as the claim read its row ([`artifacts::read_settled`]).
 async fn read_one(app: &App, row: &AfterRow) -> Result<Vec<u8>, Failed> {
-    let unread = match super::artifacts::read(app, row.run, &row.name, &row.artifact).await {
-        Ok(bytes) => return Ok(bytes),
-        Err(unread) => unread,
-    };
-    if !matches!(unread, Unread::Missing) || row.artifact.commit.is_some() {
-        return Err(Failed::Unread(unread.to_string()));
-    }
-    let now = app
-        .services
-        .store
-        .shared(async |transaction| work::artifact(transaction, row.run, &row.name).await)
-        .await
-        .map_err(Failed::Store)?;
-    match now {
-        Some(artifact) if artifact.commit.is_some() => {
-            super::artifacts::read(app, row.run, &row.name, &artifact)
-                .await
-                .map_err(|unread| Failed::Unread(unread.to_string()))
-        }
-        _ => Err(Failed::Unread(unread.to_string())),
-    }
+    let services = &app.services;
+    artifacts::read_settled(
+        &services.store,
+        &services.home,
+        services.forge.as_deref(),
+        row.run,
+        &row.name,
+        &row.artifact,
+    )
+    .await
+    .map_err(Failed::Store)?
+    .map_err(|unread| Failed::Unread(unread.to_string()))
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -643,8 +632,9 @@ async fn poll(
             let Some(machine) = work::machine_by_token(transaction, token).await? else {
                 return Ok(None);
             };
-            work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
+            // machine_tools reads tools as the set that was working, before this poll replaces it.
             work::machine_tools(transaction, machine, &poll.failing).await?;
+            work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 let renewed =

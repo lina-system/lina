@@ -89,13 +89,20 @@ macro_rules! item_select {
                     FROM work.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
-                          'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by, 'judgement', w.judgement)
+                          'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
+                          'judgement', w.judgement, 'endable',
+                          (w.opened_by = 'person'
+                           OR (cardinality(w.options) = 0 AND NOT w.judgement
+                               AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
+                               AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
                                   ELSE '{}'::jsonb END)::json
-                      FROM work.todos w WHERE w.todo_id = i.item_id)
+                      FROM work.todos w
+                      LEFT JOIN work.goals g ON g.goal_id = w.goal_id
+                      WHERE w.todo_id = i.item_id)
             END)
         FROM work.items i"
         )
@@ -205,6 +212,14 @@ const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
 pub struct Item(serde_json::Value);
 
 impl Item {
+    /// Whether the person can end this to-do with nothing said. False on a goal or a task.
+    fn endable(&self) -> bool {
+        self.0
+            .pointer("/todo/endable")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
     fn read(mut row: serde_json::Value) -> Self {
         let runs = row
             .pointer_mut("/task/runs")
@@ -387,6 +402,16 @@ pub async fn items(
         }
     };
     Ok(rows.iter().map(|row| Item::read(row.get(0))).collect())
+}
+
+/// Whether the person can end this to-do with nothing said, the same `todo.endable` the item read gives.
+pub(super) async fn todo_endable(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<bool, StoreError> {
+    Ok(item(transaction, todo.0, Duration::ZERO)
+        .await?
+        .is_some_and(|item| item.endable()))
 }
 
 /// The item, or None when no goal, task or to-do has that id.

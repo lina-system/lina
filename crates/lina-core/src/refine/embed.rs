@@ -3,6 +3,7 @@
 //! the vector takes its row's owner through `vec.put`. What is due is the rows without a vector, so it keeps no mark.
 //! A row the embedding model refuses as too long is recorded and left out until its text changes.
 
+use crate::failure::Cause;
 use crate::model::{self, Embed as _, Embedding, MAX_TEXT, Model, ModelError};
 use crate::refine::Refiner;
 use crate::store::{StoreError, Transaction};
@@ -93,7 +94,8 @@ impl Refiner for Vectors<'_> {
     }
 
     /// One call for the whole batch. A refusal as too long is asked one row at a time, and a row that is still too
-    /// long is passed over so the rows after it are embedded. Any other failure leaves the batch for a later pass.
+    /// long is passed over so the rows after it are embedded. A model the gateway refuses as unknown is reported
+    /// once and not asked again. Any other failure leaves the batch for a later pass.
     async fn refine(&self, _: &impl Model, batch: &Vec<Row>) -> Option<Stored> {
         let texts: Vec<String> = batch.iter().map(|row| row.text.clone()).collect();
         match self.0.embed(&texts).await {
@@ -108,6 +110,10 @@ impl Refiner for Vectors<'_> {
                 skipped: batch.clone(),
             }),
             Err(ModelError::TooLong { .. }) => self.isolate(batch).await,
+            Err(error) if unknown_model(&error) => {
+                report_unknown(self.0, error);
+                None
+            }
             Err(error) => {
                 leave(texts.len(), error);
                 None
@@ -169,6 +175,10 @@ impl Vectors<'_> {
                     vectors.push(vector);
                 }
                 Err(ModelError::TooLong { .. }) => skipped.push(row.clone()),
+                Err(error) if unknown_model(&error) => {
+                    report_unknown(self.0, error);
+                    return None;
+                }
                 Err(error) => {
                     leave(batch.len(), error);
                     return None;
@@ -181,6 +191,27 @@ impl Vectors<'_> {
             skipped,
         })
     }
+}
+
+/// The gateway refused the embedding model as unknown. The same name will be refused on the next pass.
+fn unknown_model(error: &ModelError) -> bool {
+    matches!(
+        error,
+        ModelError::Final {
+            cause: Cause::Refused,
+            ..
+        }
+    )
+}
+
+/// One report, then the refiner stops asking until the process starts again.
+fn report_unknown(embedding: &Embedding, error: ModelError) {
+    embedding.stop();
+    eprintln!(
+        "lina-core: the gateway does not know the embedding model {}: {}. Set LINA_EMBEDDING_MODEL to a name it lists. The name keys every stored vector",
+        embedding.model(),
+        error.into_message()
+    );
 }
 
 /// A failed call is reported and the rows stay due.

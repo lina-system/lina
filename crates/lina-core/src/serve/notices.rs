@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{App, Refusal, query};
+use crate::store::{AgentId, Store, StoreError};
 use crate::work::{self, NoticeId, NoticeRead};
 
 /// How many notices the read holds.
 const NEWEST: i64 = 100;
 
-/// A notice's fields, from one row of `work.notices`. A sentence not yet come, or never come, reads as "".
+/// A notice's fields, from one row of `work.notices`. A sentence not yet come, or never come, reads as "". A tool
+/// notice with that empty sentence is filled afterwards, in the agent's own transaction.
 macro_rules! notice {
     () => {
         "jsonb_build_object('id', notice_id, 'agent', agent, 'kind', kind, 'sentence', coalesce(sentence, ''),
@@ -60,6 +62,31 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/notices/{id}/read", post(read))
 }
 
+/// A tool notice with no kept sentence reads as the sentence the core builds, in the language of the reference only
+/// the agent's transaction can see. Every other notice is unchanged.
+async fn with_sentence(store: &Store, mut notice: Value) -> Result<Value, StoreError> {
+    if notice.get("kind").and_then(Value::as_str) != Some("tool_failing")
+        || notice.get("sentence").and_then(Value::as_str) != Some("")
+    {
+        return Ok(notice);
+    }
+    let agent = AgentId::new(notice.get("agent").and_then(Value::as_str).unwrap_or(""));
+    let item = notice
+        .get("item_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let id = agent.clone();
+    let reference = store
+        .scoped(&agent, async |transaction| {
+            work::notice_reference(transaction, item, &id).await
+        })
+        .await?;
+    let built =
+        crate::tool_notice::sentence(notice.get("data").unwrap_or(&Value::Null), &reference);
+    notice["sentence"] = json!(built);
+    Ok(notice)
+}
+
 fn unknown_notice() -> Refusal {
     Refusal::new(
         StatusCode::NOT_FOUND,
@@ -93,7 +120,15 @@ async fn list(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refu
         .await
         .map_err(Refusal::store)?;
     let (notices, unread) = read.ok_or_else(unknown_notice)?;
-    Ok(Json(json!({"notices": notices, "unread": unread})))
+    let mut spoken = Vec::with_capacity(notices.len());
+    for notice in notices {
+        spoken.push(
+            with_sentence(&app.services.store, notice)
+                .await
+                .map_err(Refusal::store)?,
+        );
+    }
+    Ok(Json(json!({"notices": spoken, "unread": unread})))
 }
 
 /// `{"through": "<notice id>"}`. A body that is not that is the same refusal as an id no notice has.
@@ -137,9 +172,16 @@ async fn read(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Jso
             if work::notice_read(transaction, NoticeId(id)).await? == NoticeRead::Unknown {
                 return Ok(None);
             }
-            Ok(Some(transaction.query_one(ONE, &[&id]).await?.get(0)))
+            let row = transaction.query_one(ONE, &[&id]).await?;
+            Ok(Some(row.get(0)))
         })
         .await
         .map_err(Refusal::store)?;
-    notice.map(Json).ok_or_else(unknown_notice)
+    let Some(notice) = notice else {
+        return Err(unknown_notice());
+    };
+    let notice = with_sentence(&app.services.store, notice)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(Json(notice))
 }

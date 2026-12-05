@@ -8,6 +8,9 @@
 //! page whose title is `who`, or a line about `who` with no page. The mark is one shared row, so whichever agent's
 //! pass reaches a message first does the work once with its own model. The loop runs at core start and after each
 //! turn; `lina-core keep` is another process and does not wake it, so a kept message waits for the next of those.
+//! A channel message (`lina-core keep channels`, lina#1468) takes the same path with its own mark: only a live one, in
+//! a room the person writes in, so a channel's backlog costs no model call. Its line is graded external with the
+//! message as its channel source.
 
 use chrono::{Datelike as _, NaiveDate};
 use serde_json::{Map, Value};
@@ -47,18 +50,33 @@ const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''
     ORDER BY m.message_id
     LIMIT 1";
 
+/// The oldest live channel message past its own mark, in the shape of [`NEXT`].
+const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin
+    FROM channel.extract_next($1) AS n";
+
 /// The line on the one shared person page whose title is `$1` once folded, or about `$1` when no page or several
-/// have it. The Rust index keeps no alias table, so the title is the name.
-const LINE: &str = "WITH page AS (
+/// have it, made by the function `$add` from the message `$4` given as `$source`. The Rust index keeps no alias table,
+/// so the title is the name.
+macro_rules! line {
+    ($add:literal, $source:literal) => {
+        concat!(
+            "WITH page AS (
         SELECT CASE WHEN count(*) = 1 THEN min(p.slug) END AS slug
         FROM brain.pages AS p
         WHERE p.agent_id = '*' AND p.type = 'person' AND memory.fold(p.title) = memory.fold($1)
     )
-    SELECT brain.add_line(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ARRAY[$4::bigint])
-    FROM page";
+    SELECT ",
+            $add,
+            "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ",
+            $source,
+            ")
+    FROM page"
+        )
+    };
+}
 
 const MARK: &str =
-    "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('extract', '*', $1)
+    "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('extract', $2, $1)
     ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
 
 const RULES: &str = "You read one message from an outside source (a messenger, mail or a document) for a personal \
@@ -72,10 +90,49 @@ source of item 1, exactly>\"}";
 
 pub struct Extract;
 
-/// One kept message and the agent's model to read it with.
+/// Where a message comes from. Each source has its own next message, line and mark row; the model call and the
+/// validator are one.
+#[derive(Clone, Copy)]
+enum Source {
+    /// A kept message of `lina-core keep`, in memory.messages.
+    Kept,
+    /// A channel message of `lina-core keep channels`, in channel.messages.
+    Channel,
+}
+
+impl Source {
+    /// The kept messages are asked first.
+    const ALL: [Self; 2] = [Self::Kept, Self::Channel];
+
+    /// The statement of its next message: id, reference, text, date and origin, or no row.
+    fn next(self) -> &'static str {
+        match self {
+            Self::Kept => NEXT,
+            Self::Channel => CHANNEL_NEXT,
+        }
+    }
+
+    fn line(self) -> &'static str {
+        match self {
+            Self::Kept => line!("brain.add_line", "ARRAY[$4::bigint]"),
+            Self::Channel => line!("brain.add_channel_line", "$4::bigint"),
+        }
+    }
+
+    /// The subject of its mark row.
+    fn subject(self) -> &'static str {
+        match self {
+            Self::Kept => "*",
+            Self::Channel => "channel",
+        }
+    }
+}
+
+/// One message and the agent's model to read it with.
 pub struct Batch {
+    source: Source,
     id: i64,
-    /// `msg:<uid>`, the source the answer must name.
+    /// `msg:<uid>` or `chan:<message_id>`, the source the answer must name.
     reference: String,
     text: String,
     /// YYYY-MM-DD in the agent's time zone.
@@ -125,18 +182,21 @@ impl Refiner for Extract {
             return Ok(None);
         };
         let timezone: String = agent.get("timezone");
-        let Some(row) = transaction.query_opt(NEXT, &[&timezone]).await? else {
-            return Ok(None);
-        };
-        Ok(Some(Batch {
-            id: row.get(0),
-            reference: row.get(1),
-            text: row.get(2),
-            date: row.get(3),
-            origin: row.get(4),
-            model: agent.get("model"),
-            effort: agent.get("reasoning_effort"),
-        }))
+        for source in Source::ALL {
+            if let Some(row) = transaction.query_opt(source.next(), &[&timezone]).await? {
+                return Ok(Some(Batch {
+                    source,
+                    id: row.get(0),
+                    reference: row.get(1),
+                    text: row.get(2),
+                    date: row.get(3),
+                    origin: row.get(4),
+                    model: agent.get("model"),
+                    effort: agent.get("reasoning_effort"),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn passed(&self, output: &Outcome) -> u32 {
@@ -178,7 +238,7 @@ impl Refiner for Extract {
         if let Some(item) = item {
             transaction
                 .execute(
-                    LINE,
+                    batch.source.line(),
                     &[&item.who, &item.when.to_string(), &item.what, &batch.id],
                 )
                 .await?;
@@ -186,7 +246,9 @@ impl Refiner for Extract {
         if let Some(reason) = &reason {
             refine::note(transaction, Self::NAME, &batch.reference, reason).await?;
         }
-        transaction.execute(MARK, &[&batch.id.to_string()]).await?;
+        transaction
+            .execute(MARK, &[&batch.id.to_string(), &batch.source.subject()])
+            .await?;
         Ok(())
     }
 }
