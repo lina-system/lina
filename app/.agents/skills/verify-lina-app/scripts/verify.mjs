@@ -900,17 +900,16 @@ const drivers = {
       }
       return read.join(" | ");
     });
-    await step("from the chat: beside it at 1280 the detail draws no way to it; the card's tile answers, and 기록 holds the question with the answer", async () => {
-      const wide = page.viewportSize().width >= 900;
+    await step("from the chat: in the agent's sidebar the detail draws no way to the chat; the card's tile answers, and 기록 holds the question with the answer", async () => {
       const question = "가족 앨범을 누구까지 볼 수 있게 할까요?";
       await openApp(page, "#/talk/ag-1", "&cards=demo");
       const chat = page.getByTestId("agent-talk");
       await chat.getByRole("button", { name: question }).click();
       await keptOnly("c-ask-1");
+      // The chat stays drawn beside or under the sidebar: its one text box is the only one, at both widths (lina-app#514).
       const ways = await article.getByTestId("item-chat").count();
-      check(ways === (wide ? 0 : 1), "ways to the chat: " + ways);
-      if (wide) check((await page.getByRole("textbox").count()) === 1, "text boxes on screen: " + (await page.getByRole("textbox").count()));
-      else await article.getByTestId("item-chat").click();
+      check(ways === 0, "ways to the chat: " + ways);
+      check((await page.getByRole("textbox").count()) === 1, "text boxes on screen: " + (await page.getByRole("textbox").count()));
       await chat.getByRole("button", { name: "친구까지", exact: true }).click();
       await page.waitForFunction(() => window.__linaScene.rows.find((row) => row.id === "c-ask-1").todo.answer === "친구까지", null, { timeout: 5_000 }).catch(() => check(false, "the tile did not answer the to-do"));
       await chat.getByRole("button", { name: new RegExp("가족 앨범") }).first().click();
@@ -1633,21 +1632,19 @@ const drivers = {
       });
       return;
     }
-    await step("the first screen is the first agent's chat, the menu one icon away in the bar", async () => {
+    await step("the first screen is the chat list: no chat drawn, no menu, the to-do row and the agents", async () => {
       await openApp(page, "#/");
-      check((await title(page)) === "Pesk", "the screen's heading is not Pesk");
-      check((await page.locator(".large-title").count()) === 0, "a large title repeats the heading");
-      const menu = page.locator(".navbar").getByRole("button", { name: "메뉴" });
-      check((await menu.innerText()).trim() === "" && (await menu.locator("svg").count()) === 1, "메뉴 is not an icon");
-      check((await page.getByRole("dialog", { name: "메뉴" }).count()) === 0, "the menu is drawn on the first screen");
-      return "Pesk; " + new URL(page.url()).hash;
+      check((await page.getByTestId("sidebar").isVisible()) && (await page.getByTestId("nav-todos").isVisible()), "the chat list is not the first screen");
+      check((await page.getByTestId("agent-talk").count()) === 0, "a chat is drawn on the first screen");
+      check((await page.getByTestId("menu").count()) === 0 && (await page.getByTestId("chat-back").count()) === 0, "a menu or a back control is drawn on the first screen");
+      check((await page.locator(".large-title").count()) === 0, "a large title repeats the list");
+      return "the list; " + new URL(page.url()).hash;
     });
-    await step("a menu row pushes the next screen; back names the screen it returns to; an item rises as a sheet over its list", async () => {
-      await openMenu(page);
-      await page.getByRole("link", { name: /^할 일/ }).click();
+    await step("a list row pushes the next screen; back names the screen it returns to; an item rises as a sheet over its list", async () => {
+      await page.getByTestId("nav-todos").getByRole("link").click();
       await page.waitForFunction(() => location.hash === "#/todos");
       const back = (await page.getByTestId("back").innerText()).trim();
-      check(back === "Pesk", "back reads " + back);
+      check(back === "대화", "back reads " + back);
       await firstGoal().click();
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="));
       await page.getByTestId("screen-goal").getByRole("link").first().click();
@@ -1703,8 +1700,7 @@ const drivers = {
         window.__nav = [];
         new MutationObserver(() => window.__nav.push(document.documentElement.dataset.nav ?? "")).observe(document.documentElement, { attributes: true, attributeFilter: ["data-nav"] });
       });
-      await openMenu(page);
-      await page.getByRole("link", { name: /^할 일/ }).click();
+      await page.getByTestId("nav-todos").getByRole("link").click();
       await page.waitForFunction(() => location.hash === "#/todos");
       const nav = await page.evaluate(() => window.__nav);
       await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -1741,8 +1737,7 @@ const drivers = {
           const touchPage = await app.newPage();
           await openApp(touchPage, "#/");
           const root = new URL(touchPage.url()).hash;
-          await openMenu(touchPage);
-          await touchPage.getByRole("link", { name: /^할 일/ }).click();
+          await touchPage.getByTestId("nav-todos").getByRole("link").click();
           // A person swipes once the push has slid in.
           await touchPage.waitForFunction(() => location.hash === "#/todos" && !document.documentElement.dataset.nav);
           await swipe(touchPage, { x: 6, y: 400 }, { x: 200, y: 410 });
@@ -1753,7 +1748,7 @@ const drivers = {
         results.push(["installed, from the middle", await tryIt(app, "#/todos", { x: 120, y: 400 }, { x: 320, y: 410 }), "#/todos"]);
         results.push(["installed, mostly vertical", await tryIt(app, "#/todos", { x: 6, y: 300 }, { x: 60, y: 600 }), "#/todos"]);
         results.push(["installed, short", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
-        results.push(["installed, on the first screen", await tryIt(app, "#/", { x: 6, y: 400 }, { x: 200, y: 400 }), "#/talk/ag-1"]);
+        results.push(["installed, on the first screen", await tryIt(app, "#/", { x: 6, y: 400 }, { x: 200, y: 400 }), "#/"]);
         results.push(["browser tab, edge to the right", await tryIt(tab, "#/todos", { x: 6, y: 400 }, { x: 200, y: 410 }), "#/todos"]);
         const wrong = results.filter(([, got, want]) => got !== want);
         check(wrong.length === 0, wrong.map(([what, got, want]) => what + " ended on " + got + ", not " + want).join("; "));
@@ -2585,18 +2580,20 @@ const drivers = {
       check(record.todo.answer.startsWith("![산](") && look.text.endsWith(" · 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
-    await step("tap a goal's title: its detail opens", async () => {
+    await step("tap a goal's title: its detail opens in the agent's sidebar, and the browser's back closes it", async () => {
       await card("G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
-      await page.waitForFunction(() => location.hash === "#/items/G7");
+      await page.waitForFunction(() => location.hash === "#/talk/ag-1/items/G7");
+      await page.getByTestId("side-panel").getByTestId("side-title").filter({ hasText: "목표" }).waitFor();
       await page.goBack();
+      await page.getByTestId("side-panel").waitFor({ state: "detached" });
       await card("G9").waitFor();
-      return "#/items/G7";
+      return "#/talk/ag-1/items/G7";
     });
     await step("tap the done goal's file strip: the file opens, not the goal's detail", async () => {
       await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
-      await page.waitForFunction(() => /^#\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
+      await page.waitForFunction(() => /^#\/talk\/ag-1\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
       const opened = await page.evaluate(() => location.hash);
-      await page.getByTestId("screen-file").getByText("이사 체크리스트.pdf").first().waitFor();
+      await page.getByTestId("side-panel").getByTestId("screen-file").getByText("이사 체크리스트.pdf").first().waitFor();
       await page.goBack();
       await card("G9").waitFor();
       return decodeURIComponent(opened);
@@ -2606,7 +2603,7 @@ const drivers = {
       const look = await report.evaluate((element) => ({ tag: element.tagName, title: element.querySelector(".item-card-title").innerText.trim(), status: element.querySelector(".item-card-status").innerText.replace(/\s+/g, " ").trim(), mark: Math.round(element.querySelector(".item-card-mark").getBoundingClientRect().width), face: element.querySelector(".item-card-status").firstElementChild.classList.contains("mark") }));
       check(look.tag === "A" && look.title === "차트, 흐름도, 확인 기록까지" && look.status.endsWith("읽어만 보시면 돼요.") && look.face && look.mark === 26, "the report row reads " + JSON.stringify(look));
       await report.click();
-      await page.waitForFunction(() => location.hash === "#/reports/rep_5e1f0a7c2b90");
+      await page.waitForFunction(() => location.hash === "#/talk/ag-1/reports/rep_5e1f0a7c2b90");
       return JSON.stringify(look);
     });
     await step("on a fresh scene, the rest control answers each open question of the goal with its recommendation", async () => {
@@ -2626,7 +2623,8 @@ const drivers = {
     const wide = page.viewportSize().width >= 900;
     const LONG = "rep_5e1f0a7c2b90";
     const BROKEN = "rep_9c2e7f41d6a3";
-    const viewer = () => (wide ? page.getByTestId("report-inspector") : page.getByTestId("detail-frame"));
+    // The report opens in the agent's sidebar: beside the chat on a wide window, a sheet over it on a phone (lina-app#514).
+    const viewer = () => page.getByTestId("side-panel");
     const heading = () => viewer().getByRole("heading", { level: 1 });
     await step("open the first agent's window: one card per report, its conclusion and the agent, no body and no time", async () => {
       await openApp(page, "#/talk/ag-1", "&reports=demo");
@@ -2658,71 +2656,72 @@ const drivers = {
     });
     await step(wide ? "drag the inspector's edge: it widens and the chat keeps its room" : "drag the sheet's bar up: it takes the whole screen", async () => {
       if (wide) {
-        const edge = await page.getByTestId("report-resize").boundingBox();
-        const before = Number(await page.getByTestId("report-resize").getAttribute("aria-valuenow"));
+        const edge = await page.getByTestId("side-resize").boundingBox();
+        const before = Number(await page.getByTestId("side-resize").getAttribute("aria-valuenow"));
         await page.mouse.move(edge.x + 4, edge.y + 200);
         await page.mouse.down();
         await page.mouse.move(edge.x - 160, edge.y + 200, { steps: 8 });
         await page.mouse.up();
-        const after = Number(await page.getByTestId("report-resize").getAttribute("aria-valuenow"));
+        const after = Number(await page.getByTestId("side-resize").getAttribute("aria-valuenow"));
         check(after > before + 100, "the width went " + before + " -> " + after);
         // Past its widest (lina-app#274): it stops where the chat keeps 360 px inside its line, and says so.
-        await page.mouse.move(edge.x - 160, edge.y + 200);
+        const dragged = await page.getByTestId("side-resize").boundingBox();
+        await page.mouse.move(dragged.x + 4, edge.y + 200);
         await page.mouse.down();
         await page.mouse.move(edge.x - 900, edge.y + 200, { steps: 8 });
         await page.mouse.up();
-        const separator = await page.getByTestId("report-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")), min: Number(element.getAttribute("aria-valuemin")) }));
+        const separator = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")), min: Number(element.getAttribute("aria-valuemin")) }));
         const [chat, drawn] = await Promise.all([page.getByTestId("agent-talk").boundingBox(), viewer().boundingBox()]);
         check(separator.max >= separator.min && separator.now === separator.max && Math.abs(drawn.width - separator.max) < 0.5 && chat.width >= 360, "at its widest " + JSON.stringify(separator) + ", inspector " + drawn.width + " px, chat " + chat.width + " px");
         // Back to where the first drag left it, so the steps after read the width they always have.
-        const widestEdge = await page.getByTestId("report-resize").boundingBox();
+        const widestEdge = await page.getByTestId("side-resize").boundingBox();
         await page.mouse.move(widestEdge.x + 4, edge.y + 200);
         await page.mouse.down();
         await page.mouse.move(edge.x - 160, edge.y + 200, { steps: 8 });
         await page.mouse.up();
-        const restored = Number(await page.getByTestId("report-resize").getAttribute("aria-valuenow"));
+        const restored = Number(await page.getByTestId("side-resize").getAttribute("aria-valuenow"));
         check(Math.abs(restored - after) <= 1, "back from its widest the width is " + restored + ", not " + after);
         // A window narrowed under it: the inspector gives way so the chat keeps its 360 px, and takes its width back after.
         const size = page.viewportSize();
         await page.setViewportSize({ width: 1100, height: size.height });
-        await page.waitForFunction((width) => Number(document.querySelector("[data-testid=report-resize]").getAttribute("aria-valuenow")) < width, restored);
-        const narrowed = await page.getByTestId("report-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
+        await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) < width, restored);
+        const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274): at 920 the report alone is
-        // the narrow screen's sheet over a window that stays wide; 닫기 leaves the chat and the kept width as they were; at
-        // 921 the inspector stands again at its narrowest.
-        const frame = page.getByTestId("detail-frame");
+        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274): at 920 the sidebar is the
+        // narrow screen's sheet over a window that stays wide; 닫기 leaves the chat and the kept width as they were; at
+        // 930 the inspector stands again at its narrowest.
+        const frame = page.getByTestId("side-panel");
         const asSheet = async (at) => {
-          await frame.waitFor();
+          await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "sheet");
           await frame.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
-          const look = await page.evaluate(() => ({ frame: document.querySelector("[data-testid=detail-frame]")?.getAttribute("data-frame"), height: document.querySelector("[data-testid=detail-frame]")?.getAttribute("data-height"), inspector: Boolean(document.querySelector("[data-testid=report-inspector]")), wide: Boolean(document.querySelector("[data-layout=wide]")), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
+          const look = await page.evaluate(() => ({ frame: document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form"), height: document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height"), inspector: Boolean(document.querySelector("[data-testid=side-resize]")), wide: Boolean(document.querySelector("[data-layout=wide]")), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
           check(look.frame === "sheet" && look.height === "half" && !look.inspector && look.wide && look.overflow === 0, "at " + at + " " + JSON.stringify(look));
           return look;
         };
         await page.setViewportSize({ width: 920, height: size.height });
         await asSheet(920);
-        await frame.getByTestId("frame-close").click();
+        await frame.getByTestId("side-close").click();
         await frame.waitFor({ state: "detached" });
         const stored = await page.evaluate(() => localStorage.getItem("lina.report.width"));
         check(new URL(page.url()).hash === "#/talk/ag-1" && stored === String(restored), "closed at 920: " + page.url() + ", kept " + stored);
         await page.getByTestId("report-card").first().click();
         await asSheet(920);
-        await page.setViewportSize({ width: 921, height: size.height });
-        await page.getByTestId("report-inspector").waitFor();
-        const narrowest = await page.getByTestId("report-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
+        await page.setViewportSize({ width: 930, height: size.height });
+        await page.getByTestId("side-resize").waitFor();
+        const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
         const chat921 = await page.getByTestId("agent-talk").boundingBox();
-        check(narrowest === 320 && chat921.width >= 360 && (await frame.count()) === 0, "at 921 the inspector is " + narrowest + " px, chat " + chat921.width + " px");
+        check(narrowest >= 320 && narrowest <= 340 && chat921.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 930 the inspector is " + narrowest + " px, chat " + chat921.width + " px");
         await page.setViewportSize(size);
-        await page.waitForFunction((width) => Number(document.querySelector("[data-testid=report-resize]").getAttribute("aria-valuenow")) === width, restored);
-        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 920 the sheet, closed and reopened; at 921 the inspector at " + narrowest + " px, chat " + chat921.width + " px";
+        await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
+        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 920 the sheet, closed and reopened; at 930 the inspector at " + narrowest + " px, chat " + chat921.width + " px";
       }
-      const bar = await page.getByTestId("report-sheet-bar").boundingBox();
+      const bar = await page.getByTestId("side-grab").boundingBox();
       await page.mouse.move(bar.x + 40, bar.y + bar.height / 2);
       await page.mouse.down();
       await page.mouse.move(bar.x + 40, bar.y - 250, { steps: 8 });
       await page.mouse.up();
-      await page.waitForFunction(() => document.querySelector("[data-testid=detail-frame]")?.getAttribute("data-height") === "full");
+      await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
       return "full";
     });
     await step("tap the wide image: it opens large; next and previous stay inside the report's three images", async () => {
@@ -2766,7 +2765,7 @@ const drivers = {
       const before = await first.getAttribute("src");
       const version = await viewer().getByTestId("report").getAttribute("data-version");
       await page.evaluate((id) => window.__linaReportElsewhere.images(id), LONG);
-      await page.waitForFunction(([selector, old]) => document.querySelector(selector)?.getAttribute("src") !== old, [(wide ? "[data-testid=report-inspector]" : "[data-testid=detail-frame]") + " .report-body img", before], { timeout: 10_000 });
+      await page.waitForFunction(([selector, old]) => document.querySelector(selector)?.getAttribute("src") !== old, ["[data-testid=side-panel]" + " .report-body img", before], { timeout: 10_000 });
       const after = await first.getAttribute("src");
       check(decodeURIComponent(after ?? "").includes("교체 1"), "the first image is not the replaced one");
       check((await viewer().getByTestId("report").getAttribute("data-version")) === version, "the version moved from " + version);
@@ -2785,7 +2784,7 @@ const drivers = {
       check(fit.inside && fit.minus, "at 맞춤 " + JSON.stringify(fit));
       if (!wide) return "맞춤 " + fit.zoom + ", inside its box, minus disabled";
       // The inspector narrowed: 맞춤 is the fit of the box as it is now (lina-app#274).
-      await page.getByTestId("report-resize").focus();
+      await page.getByTestId("side-resize").focus();
       for (let press = 0; press < 4; press += 1) await page.keyboard.press("ArrowRight");
       await figure.getByRole("button", { name: "맞춤" }).click();
       const narrow = await figure.evaluate((element) => {

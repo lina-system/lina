@@ -11,7 +11,7 @@ Every item of the work record (a goal, the person's to-do, a question) shows as 
 ## Intended behavior
 
 - A history message with a reference to an item (`ref {kind: "item", id}`, empty content) is one card of its own between the bubble groups, never inside a bubble. A reference to a report (`ref {kind: "report"}`) is the report's row, with the message's content (the agent's line on what the person must do) on its status line.
-- Row: the card fills the chat column up to 460 px, with a 1 px border and 14 px corners. Inside, 13 px by 14 px of padding, the mark, 12 px, then a 17 px semibold title with one 14 px status line under it that starts with the agent's face at 18 px. A tap on the title opens the item's detail at `#/items/<id>`. No chevron.
+- Row: the card fills the chat column up to 460 px, with a 1 px border and 14 px corners. Inside, 13 px by 14 px of padding, the mark, 12 px, then a 17 px semibold title with one 14 px status line under it that starts with the agent's face at 18 px. A tap on the title opens the item's detail in the agent's sidebar, at `#/talk/<agent>/items/<id>` (sidebar.md). No chevron.
 - Marks: the person's to-do with no options has a 26 px round checkbox with a 2 px solid border, the only mark that is a control. A question (a to-do with options) has a dashed circle of the checkbox's size, which is not a control and takes no focus. A goal has a 28 px ring, 4 px thick, in the agent's colour. A done goal or to-do and an answered question have the green check of the checkbox's size; a done card's title is struck through.
 - Ring: its filled part is the goal's `tasks_verified` out of `tasks_planned`; empty while the two are null (before a plan) and for a goal that has not started. A stuck goal keeps its ring where it stands and its status line reads `문제 생김 · <how it is being handled>`; no badge. No number stands beside the ring.
 - Checkbox: a tap shows the tick at once (the title struck). 2.5 s later the answer `{text: ""}` goes to `POST /work/items/<id>/answer` and the to-do is done; nothing reopens it. A second tap within the 2.5 s takes the tick back and nothing is sent. A refusal takes the tick back and shows the core's one-line error on the card.
@@ -20,7 +20,7 @@ Every item of the work record (a goal, the person's to-do, a question) shows as 
 - The card has no answer field. A line typed in the chat is posted on the talk path as always; the core takes it as the open question's answer, and the turn ends with no reply bubble and no error: the question's card folds.
 - An answered question folds in place to one line at 15 px with the green check: the agent's answered line, else `<question> · <answer>` (a picture answer by its label).
 - A question its agent ended on the person's earlier word or on evidence (`answer_source` `earlier` or `evidence`) folds to `<question> · <the agent's line>` with the agent's face in place of the check (lina-app#477); one ended with the person's words of that turn folds with the check and their words.
-- A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file (`#/runs/<run>/<name>`), never the card's detail.
+- A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file in the agent's sidebar (`#/talk/<agent>/runs/<run>/<name>`), never the card's detail.
 - The person's to-do's status line reads its due day (`오늘`, `12월 5일`) and the keeper agent. No card shows an elapsed time, a worker or a count on its face; the reason behind a question is not on its face.
 
 ## Sub-features
@@ -52,7 +52,7 @@ Preconditions:
 - **Tile.** Tap `친구까지`: the record's answer is `친구까지` and the card folds in place to `가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지` at 15 px with the check; `c-ask-2` loses `나머지는 추천대로`.
 - **Typed answer.** Type `화요일 오전이 좋아요` in `메시지` and press Enter: `c-ask-3` is answered with that text and folds; no `write-error`, no `답을 받지 못함`.
 - **Picture tile.** Tap `산`: the answer is the `![산](…)` option and the card folds to `… · 산`.
-- **Taps.** A tap on `G7`'s title opens `#/items/G7`; the strip `이사 체크리스트.pdf` opens the file `#/runs/<run>/이사 체크리스트.pdf`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/reports/rep_5e1f0a7c2b90`.
+- **Taps.** A tap on `G7`'s title opens `#/talk/ag-1/items/G7` in the sidebar, and the browser's back closes it; the strip `이사 체크리스트.pdf` opens the file `#/talk/ag-1/runs/<run>/이사 체크리스트.pdf`; the report row (an `a`, a 26 px document mark, the title `차트, 흐름도, 확인 기록까지`, the face and `읽어만 보시면 돼요.`) opens `#/talk/ag-1/reports/rep_5e1f0a7c2b90`.
 - **Rest.** On a fresh load tap `나머지는 추천대로` under `c-ask-1`: `c-ask-1` is answered `가족만`, `c-ask-2` the `![바다](…)` option, both fold; `c-ask-3` (no goal) stays open.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/item-card/item-card-1280.{png,aria.yml,json}` and `item-card-390.{png,aria.yml,json}`.
 
