@@ -18,7 +18,7 @@ character of the secret.
 - A secret-named field in every text:
   - JSON, `"password": "…"` and `'api_key': '…'`
   - a quoted value, `password="…"` or `token='…'`
-  - a form body of two or more pairs, `a=1&password=…`, also after a newline or a `12|` gutter. An escaped `&` stays inside a shell assignment
+  - a form of two or more pairs joined by `&`, `a=1&password=…`, also after a newline or a `12|` gutter. An empty value still counts. An escaped `&` or quote stays inside one shell assignment
   - one value after a colon, `password: …`. A trailing space or a carriage return stays
 
 The field's last part is the secret word. Parts split on `_`, `-`, `.` and a camelCase boundary, so
