@@ -406,8 +406,9 @@ export class HttpSource implements Source {
       json = null;
     }
     if (response.ok && json !== null) return { ok: true, data: json as T };
-    const message = typeof json === "object" && json !== null ? (json as { error?: { message?: unknown } }).error?.message : undefined;
-    const detail = typeof message === "string" ? message : null;
-    return { ok: false, status: response.ok ? 0 : response.status, detail };
+    const error = typeof json === "object" && json !== null ? (json as { error?: { message?: unknown; code?: unknown } }).error : undefined;
+    const detail = typeof error?.message === "string" ? error.message : null;
+    const code = typeof error?.code === "string" ? error.code : null;
+    return { ok: false, status: response.ok ? 0 : response.status, detail, code };
   }
 }

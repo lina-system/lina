@@ -77,7 +77,7 @@ test("a goal's decision row reads a secret write by the app's labels, beside the
   window.history.replaceState(null, "", "/app/#/items/G1");
   const view = render(<App store={new Store(source)} />);
   const box = await waitFor(() => view.getByTestId("item-decided"));
-  expect(within(box).getAllByTestId("decision-row").map((row) => row.textContent)).toEqual([
+  expect(within(box).getAllByTestId("decision-row").map((row) => row.querySelector(".decision-text")?.textContent)).toEqual([
     "스테이징 키를 새로 만든다",
     "비밀 정보 추가 · Staging DB · username, password · Team Ops",
     "비밀 정보 변경 · Staging DB · password · Team Ops",

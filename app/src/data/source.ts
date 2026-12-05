@@ -7,7 +7,8 @@ export type ReadResult<T> =
   | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean };
 
 /** A write's answer: the core's result, or its status with the core's `error.message` as `detail` (status 0: no answer). */
-export type WriteResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly status: number; readonly detail: string | null };
+/** A refusal's `detail` is the core's `error.message`, its `code` the `error.code`, when the body carries them. */
+export type WriteResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly status: number; readonly detail: string | null; readonly code?: string | null };
 
 /**
  * A talk turn's answer: its streamed events, or the status it was refused with, the `error.code` and `error.message`

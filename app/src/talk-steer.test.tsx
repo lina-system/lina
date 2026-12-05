@@ -287,7 +287,7 @@ test("a steer during a tool call draws the answer below the steering message", a
   const view = await open("#/talk/ag-1", source);
   const box = within(view.getByTestId("agent-talk"));
   const { field, send } = fieldOf(box);
-  type(field, "도구 돌려 주세요");
+  type(field, "툴 돌려 주세요");
   fireEvent.click(send);
   await flush();
   type(field, "방향 바꿔 주세요");
@@ -295,7 +295,7 @@ test("a steer during a tool call draws the answer below the steering message", a
   await flush();
   toolFinished.open();
   await flush();
-  const expected = ["어디까지 왔어요?", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "도구 돌려 주세요", "방향 바꿔 주세요", "바꿨어요."];
+  const expected = ["어디까지 왔어요?", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "툴 돌려 주세요", "방향 바꿔 주세요", "바꿨어요."];
   const thread = () => view.getByTestId("agent-talk");
   expect(bubbleText(thread())).toEqual(expected);
   type(field, "그다음");

@@ -12,7 +12,7 @@ export interface StoryLine {
 /** An opened item's detail: why it is, what it follows, what the person is to check, then what happened, oldest first. */
 export interface Story {
   readonly why: string | null;
-  readonly decided: readonly string[];
+  readonly decided: readonly { readonly text: string; readonly origin: Decision["origin"] }[];
   readonly follows: { readonly id: string; readonly title: string } | null;
   readonly check: TodoItem | null;
   readonly history: readonly StoryLine[];
@@ -58,6 +58,6 @@ export function story(item: Item, items: readonly Item[]): Story {
   if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
   history.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
 
-  const decided = item.kind === "goal" ? item.goal.decisions.map(decisionLine).filter(Boolean) : [];
+  const decided = item.kind === "goal" ? item.goal.decisions.map((each) => ({ text: decisionLine(each), origin: each.origin })).filter((each) => each.text) : [];
   return { why: whyOf(item), decided, follows: followed(item, items), check, history };
 }

@@ -35,18 +35,6 @@ test("a goal's title typed over in its head and sent with Enter is the head's ne
   expect(within(screen).queryByRole("alert")).toBeNull();
 });
 
-test("an empty title is refused in the core's words and the goal keeps its title", async () => {
-  const { goal, old, screen, heading, field, enter } = await editing();
-  enter("");
-  await waitFor(() => expect(within(screen).getByRole("alert").textContent).toBe("the title is empty"));
-  expect(field.value).toBe("");
-  expect(goal().title).toBe(old);
-  await waitFor(() => expect(field.disabled).toBe(false));
-  fireEvent.keyDown(field, { key: "Escape" });
-  await waitFor(() => expect(heading().textContent).toBe(old));
-  expect(within(screen).queryByRole("alert")).toBeNull();
-});
-
 test("a rename posts the title to the goal's title route", async () => {
   const calls: unknown[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
@@ -55,4 +43,37 @@ test("a rename posts the title to the goal's title route", async () => {
   }) as typeof fetch;
   await new HttpSource({ fetch: fetchImpl, token: () => "token-a" }).rename("G 1", { title: "배포 안내문 정리" });
   expect(calls).toEqual([["POST", "/api/lina/work/items/G%201/title", { title: "배포 안내문 정리" }]]);
+});
+
+test("an empty title sends nothing and the field stays open", async () => {
+  const { source, old, screen, field, enter } = await editing();
+  const sent: string[] = [];
+  const rename = source.rename.bind(source);
+  source.rename = (id, body) => (sent.push(body.title), rename(id, body));
+  enter("  ");
+  expect(sent).toEqual([]);
+  expect(within(screen).getByRole("textbox", { name: W.goalTitle })).toBe(field);
+  expect(within(screen).queryByRole("alert")).toBeNull();
+  fireEvent.keyDown(field, { key: "Escape" });
+  await waitFor(() => expect(within(screen).getByRole("heading", { level: 1 }).textContent).toBe(old));
+});
+
+test.each([
+  ["empty_title", W.renameRefused.empty_title],
+  ["unknown_item", W.renameRefused.unknown_item],
+  ["title_locked", W.renameFailed],
+])("a rename the core refuses with %s shows the app's line, never the core's message", async (code, line) => {
+  const { source, goal, old, screen, field, enter } = await editing();
+  source.rename = async () => ({ ok: false, status: 400, detail: "core message text", code });
+  enter("배포 안내문 정리");
+  await waitFor(() => expect(within(screen).getByRole("alert").textContent).toBe(line));
+  expect(screen.textContent).not.toContain("core message text");
+  expect(field.value).toBe("배포 안내문 정리");
+  expect(goal().title).toBe(old);
+});
+
+test("a refusal's code is read off the core's error body", async () => {
+  const fetchImpl = (async () => new Response(JSON.stringify({ error: { code: "empty_title", message: "the title is empty" } }), { status: 400 })) as unknown as typeof fetch;
+  const result = await new HttpSource({ fetch: fetchImpl, token: () => "token-a" }).rename("G1", { title: "" });
+  expect(result).toEqual({ ok: false, status: 400, detail: "the title is empty", code: "empty_title" });
 });

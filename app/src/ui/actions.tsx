@@ -191,7 +191,7 @@ export class Actions {
     this.notify();
   }
 
-  /** A goal's new title: a refusal is the core's own text under `title:<id>`. Resolves whether it was written. */
+  /** A goal's new title: a refusal is the app's line for the core's code under `title:<id>`. Resolves whether it was written. */
   async rename(id: string, title: string): Promise<boolean> {
     const key = `title:${id}`;
     if (this.busyKeys.has(key)) return false;
@@ -200,7 +200,7 @@ export class Actions {
     this.notify();
     const result = await this.store.write((source) => source.rename(id, { title }));
     this.busyKeys.delete(key);
-    if (!result.ok) this.errors.set(key, { line: result.detail ?? W.writeFailed });
+    if (!result.ok) this.errors.set(key, { line: (result.code && W.renameRefused[result.code]) || W.renameFailed });
     this.notify();
     return result.ok;
   }

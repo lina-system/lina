@@ -120,9 +120,9 @@ test("an answer posts one of option, text or rest to the item's answer route wit
 
 test("a refused write answers the core's status and its error message; no answer reads status 0", async () => {
   const refused = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "not_waiting", message: "no open decision" } }), { status: 409 })).fetchImpl });
-  expect(await refused.answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision" });
+  expect(await refused.answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision", code: "not_waiting" });
   const broken = new HttpSource({ fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl });
-  expect(await broken.answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null });
+  expect(await broken.answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null, code: null });
   const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
   expect(await offline.answer("T4", { text: "네" })).toEqual({ ok: false, status: 0, detail: null });
 });
@@ -138,7 +138,7 @@ test("an item posts its agent, text and due date to the items route and answers 
     ["POST", "/api/lina/work/items", { agent: "ag-1", text: "전화하기", due: null }, "token-a"],
   ]);
   const refused = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "bad_request", message: "text is required" } }), { status: 400 })).fetchImpl });
-  expect(await refused.addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required" });
+  expect(await refused.addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required", code: "bad_request" });
 });
 
 test("the synthetic copy adds an item to the list with a work event, and refuses empty text, a bad date and an unknown agent", async () => {
@@ -323,9 +323,9 @@ test("the settings, their history by limit and the OCX model list are read on th
 
 test("a refused settings write answers the core's status and detail: stale 412, invalid 422", async () => {
   const stale = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl });
-  expect(await stale.patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again" });
+  expect(await stale.patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again", code: "stale" });
   const invalid = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'omo' is off" } }), { status: 422 })).fetchImpl });
-  expect(await invalid.rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'omo' is off" });
+  expect(await invalid.rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'omo' is off", code: "invalid" });
 });
 
 test("the synthetic core takes a settings write only against the revision the page read, and refuses an invalid one", async () => {

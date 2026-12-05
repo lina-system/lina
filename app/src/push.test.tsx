@@ -221,7 +221,7 @@ describe("the bell's notices", () => {
     const source = new SyntheticSource();
     const { view } = await openBell(source, browser().host);
     const lines = () => within(view.getByTestId("notices")).queryAllByTestId("notice-line").map((line) => line.textContent);
-    await waitFor(() => expect(lines()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 도구가 실패하기 시작했어요."]));
+    await waitFor(() => expect(lines()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 툴이 실패하기 시작했어요."]));
     const at = Math.floor(Date.now() / 1000);
     act(() => source.noticeArrives(word("6f1d2c3a-0000-4000-8000-000000000009", "회의록 요약을 목표에 붙였어요.", at)));
     await waitFor(() => expect(lines()[0]).toBe("회의록 요약을 목표에 붙였어요."));

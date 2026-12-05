@@ -5,7 +5,7 @@ import { story } from "../model/story";
 import { href } from "../router";
 import { clockAt } from "../time";
 import { openDetail } from "../ui/card";
-import { agentName, Box, useApp } from "../ui/parts";
+import { AgentMark, agentName, Box, useApp } from "../ui/parts";
 import { SEP, W } from "../words";
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
@@ -80,8 +80,9 @@ export function StoryBoxes({ id }: { id: string }) {
         <Box title={W.decided} testid="item-decided">
           <ul class="box-text box-list">
             {decided.map((line, index) => (
-              <li key={index} data-testid="decision-row">
-                {line}
+              <li key={index} class="decision-row" data-testid="decision-row" data-origin={line.origin}>
+                {line.origin === "agent" ? <AgentMark id={item.agent} /> : null}
+                <span class="decision-text">{line.origin === "default" ? [W.byDefault, line.text].join(SEP) : line.text}</span>
               </li>
             ))}
           </ul>
