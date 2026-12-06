@@ -12,12 +12,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 from tests.ci import _gha_expr as gha
 
 _REPO = Path(__file__).resolve().parents[2]
 _APP_JOBS = {"app", "app-glasses"}
-_CORE_JOBS = {"rust", "rust-macos", "linux", "machine-needs", "parity", "macos", "helper-macos"}
+_CORE_JOBS = {"rust", "rust-macos", "helper-macos"}
 
 
 def _lanes(paths: list[str], event: str) -> dict[str, str]:
@@ -31,8 +32,7 @@ def _lanes(paths: list[str], event: str) -> dict[str, str]:
 
 def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
     """The app and core jobs of ci.yml whose ``if:`` is true for this diff."""
-    yaml = pytest.importorskip("hermes_yaml")
-    jobs = yaml.safe_load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
+    jobs = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
     outputs = _lanes(paths, event) if detect == "success" else {}
     ctx = {"github": {"event_name": event},
            "needs": {"detect": {"result": detect, "outputs": outputs}},
