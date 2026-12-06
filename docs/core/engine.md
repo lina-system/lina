@@ -199,8 +199,8 @@ or a check on the folder's size.
 ## CI lane
 
 `.github/workflows/engine.yml` ("Engine") runs on a pull request or a push to `dev` that changes a path under `engine/`
-or the workflow itself, and by hand. `scripts/ci/classify_changes.py` keeps `engine/` out of every lane of `ci.yml`, so
-a change only under `engine/` starts no other lane, and a change outside it does not start this one. Its jobs run on
+or the workflow itself, and by hand. `scripts/ci/classify_changes.py` keeps `engine/` out of every lane of `ci.yml` but `contract`, so
+a change only under `engine/` starts no other job there, and a change outside it does not start this one. Its jobs run on
 GitHub's runners: the project's own runners have no bun and no build tools for the add-on.
 
 - **Engine add-on and binary** (Linux x64 on `ubuntu-24.04`, macOS arm64 on `macos-15`): builds the native add-on,
@@ -209,6 +209,16 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 - **Engine checks**: the provider sign-in check (below) and the type-check, `bun run check:ts`.
 - **Engine tests**: `bun test lina/test` and the engine's own suites, `bun run ci:test:ts`, on Linux x64 with the add-on
   from the first job.
+
+`.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
+and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
+lina` and drives one turn with a host tool, and a stop, against the scripted model of `lina-mock-magpie`. The tests are
+ignored in the ordinary Rust lane, which builds no engine; the job runs them with `--ignored` and `LINA_ENGINE` set to
+the binary. It runs on a change under `engine/`, to the `wire` module, to the test or to `lina-mock-magpie`, to
+`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.github/`, and when the diff is empty (the `contract` lane), on
+pull requests and merge-queue entries, and always on GitHub's `ubuntu-24.04`. It is meant to be a required check on the
+main branches: it lives in `ci.yml` because that workflow also runs on `merge_group`, where a skipped job passes.
+
 
 ## Models come only through the gateway
 
