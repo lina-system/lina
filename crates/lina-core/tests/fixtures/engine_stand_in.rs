@@ -50,7 +50,7 @@ fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
             "stoppable" => {
                 send(r#"{"type":"piece","text":"working"}"#);
                 while next_frame(lines).is_some_and(|frame| frame["type"] != "stop") {}
-                send(r#"{"type":"settled","outcome":"stopped"}"#);
+                send(r#"{"type":"settled","says":1,"outcome":"stopped"}"#);
             }
             "ignore-stop" => {
                 let mut child = Command::new("sleep")
@@ -66,7 +66,7 @@ fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
                 child.wait().unwrap();
             }
             "limited" => send(
-                r#"{"type":"settled","outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}"#,
+                r#"{"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}"#,
             ),
             "garbage" => send("this is not json"),
             "invented" => send(r#"{"type":"pause"}"#),
@@ -94,5 +94,5 @@ fn normal(text: &str, lines: &mut impl Iterator<Item = String>) {
     send(
         r#"{"type":"usage","model":"example-large","input":12,"output":3,"cache_read":0,"cache_write":0}"#,
     );
-    send(r#"{"type":"settled","outcome":"completed"}"#);
+    send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
 }

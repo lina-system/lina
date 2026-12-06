@@ -105,9 +105,10 @@ fn the_doc_examples_are_the_frames() {
             .to_owned();
         let frame = decode(line.as_bytes()).unwrap_or_else(|broken| panic!("{line}: {broken}"));
         assert_eq!(kind_of(&frame), kind);
-        if let FromEngine::Settled(outcome) = frame {
+        if let FromEngine::Settled(settled) = frame {
+            assert_eq!(settled.says, 1);
             assert_eq!(
-                outcome,
+                settled.outcome,
                 Outcome::RateLimited {
                     message: "429 slow down".to_owned(),
                     retry_after: Some(Duration::from_secs(120)),

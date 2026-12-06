@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::mem;
 
 use super::frame::{
-    Broken, Call, FromEngine, Open, Outcome, Read, ToEngine, Usage, VERSION, Verdict, When,
+    Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict, When,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -82,9 +82,11 @@ enum Phase {
         said: Vec<(String, When)>,
     },
     Idle,
-    Turn,
+    /// The engine has this many `say` frames that no `settled` has counted. The count, not the last `settled`, says
+    /// whether a turn runs: a `say` and a `settled` can pass each other in the pipes.
+    Turn(u32),
     /// `stop` was sent and `settled` has not come.
-    Stopping,
+    Stopping(u32),
     Ended,
 }
 
@@ -135,14 +137,23 @@ impl Session {
                 self.asks.insert(call.id.clone());
                 vec![Act::Emit(Event::Ask(call))]
             }
-            FromEngine::Settled(outcome) => {
+            FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
                 self.asks.clear();
-                let stopping = mem::replace(&mut self.phase, Phase::Idle);
                 let mut acts = Vec::new();
-                if matches!(stopping, Phase::Stopping) {
-                    acts.push(Act::Disarm);
-                }
+                let left = match self.phase {
+                    Phase::Turn(said) => said.saturating_sub(says),
+                    Phase::Stopping(said) => {
+                        acts.push(Act::Disarm);
+                        said.saturating_sub(says)
+                    }
+                    _ => 0,
+                };
+                self.phase = if left == 0 {
+                    Phase::Idle
+                } else {
+                    Phase::Turn(left)
+                };
                 acts.push(Act::Emit(Event::Settled(outcome)));
                 acts
             }
@@ -152,8 +163,8 @@ impl Session {
     fn hello(&mut self, version: u32) -> Vec<Act> {
         match mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Starting { open, said } if version == VERSION => {
-                if !said.is_empty() {
-                    self.phase = Phase::Turn;
+                if let Ok(count @ 1..) = u32::try_from(said.len()) {
+                    self.phase = Phase::Turn(count);
                 }
                 let mut acts = vec![
                     Act::Disarm,
@@ -191,10 +202,12 @@ impl Session {
                 said.push((text, when));
                 Vec::new()
             }
-            Phase::Idle | Phase::Turn | Phase::Stopping => {
-                if matches!(self.phase, Phase::Idle) {
-                    self.phase = Phase::Turn;
-                }
+            Phase::Idle => {
+                self.phase = Phase::Turn(1);
+                vec![Act::Send(ToEngine::Say { text, when })]
+            }
+            Phase::Turn(said) | Phase::Stopping(said) => {
+                *said += 1;
                 vec![Act::Send(ToEngine::Say { text, when })]
             }
         }
@@ -207,11 +220,11 @@ impl Session {
                 said.clear();
                 Vec::new()
             }
-            Phase::Turn => {
-                self.phase = Phase::Stopping;
+            Phase::Turn(said) => {
+                self.phase = Phase::Stopping(*said);
                 vec![Act::Send(ToEngine::Stop), Act::Arm(Timer::Stop)]
             }
-            Phase::Idle | Phase::Stopping | Phase::Ended => Vec::new(),
+            Phase::Idle | Phase::Stopping(_) | Phase::Ended => Vec::new(),
         }
     }
 
@@ -235,7 +248,7 @@ impl Session {
             Phase::Ended => Vec::new(),
             Phase::Starting { .. } => self.end(End::NoHello),
             Phase::Idle => self.end(End::Closed),
-            Phase::Turn | Phase::Stopping => self.end(End::Exited),
+            Phase::Turn(_) | Phase::Stopping(_) => self.end(End::Exited),
         }
     }
 
@@ -251,7 +264,7 @@ impl Session {
     pub fn expired(&mut self, timer: Timer) -> Vec<Act> {
         match (&self.phase, timer) {
             (Phase::Starting { .. }, Timer::Start) => self.end(End::NoHello),
-            (Phase::Stopping, Timer::Stop) => self.end(End::Unsettled),
+            (Phase::Stopping(_), Timer::Stop) => self.end(End::Unsettled),
             _ => Vec::new(),
         }
     }
@@ -293,6 +306,25 @@ mod tests {
         assert!(matches!(sent[0], ToEngine::Open { .. }));
         assert!(matches!(sent[1], ToEngine::Say { .. }));
         assert_eq!(session.stop().len(), 2, "the say started a turn");
+    }
+
+    #[test]
+    fn a_say_that_crossed_a_settled_still_has_a_turn_to_stop() {
+        let (mut session, _) = Session::start(open());
+        session.frame(FromEngine::Hello { version: VERSION });
+        session.say("one".to_owned(), When::Now);
+        session.say("two".to_owned(), When::After);
+        // The engine settled the first turn before it read the second say.
+        session.frame(FromEngine::Settled(Settled {
+            says: 1,
+            outcome: Outcome::Completed,
+        }));
+        assert_eq!(session.stop().len(), 2, "the second say runs a turn");
+        session.frame(FromEngine::Settled(Settled {
+            says: 1,
+            outcome: Outcome::Stopped,
+        }));
+        assert!(session.stop().is_empty());
     }
 
     #[test]

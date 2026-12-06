@@ -1,5 +1,6 @@
 //! The frames of the engine protocol and the decoder of the engine's lines. Pure: no I/O.
 
+use std::fmt;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub struct Tool {
     pub parameters: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Model {
     pub id: String,
     pub api: String,
@@ -35,6 +36,17 @@ pub struct Model {
     pub context_window: u64,
     pub max_output: u64,
     pub reasoning: bool,
+}
+
+/// A model prints without its key, so no log of a frame holds one.
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Model")
+            .field("id", &self.id)
+            .field("api", &self.api)
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the core opens a session with. The version is the frame's own, so no caller can send a wrong one.
@@ -111,8 +123,7 @@ pub struct Failed {
 }
 
 /// How a turn ended. A failure with the status 429 is its own variant, with the wait the gateway named.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(try_from = "Settled")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Completed,
     Stopped,
@@ -139,27 +150,41 @@ struct Cause {
 }
 
 #[derive(Deserialize)]
-struct Settled {
+struct RawSettled {
+    says: u32,
     outcome: Kind,
     error: Option<Cause>,
 }
 
-impl TryFrom<Settled> for Outcome {
+/// The end of a turn, and how many `say` frames it took up: a `say` the core sent that no `settled` has counted yet
+/// still has a turn to come.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RawSettled")]
+pub struct Settled {
+    pub says: u32,
+    pub outcome: Outcome,
+}
+
+impl TryFrom<RawSettled> for Settled {
     type Error = &'static str;
 
-    fn try_from(settled: Settled) -> Result<Self, Self::Error> {
-        Ok(match (settled.outcome, settled.error) {
-            (Kind::Completed, _) => Self::Completed,
-            (Kind::Stopped, _) => Self::Stopped,
+    fn try_from(settled: RawSettled) -> Result<Self, Self::Error> {
+        let outcome = match (settled.outcome, settled.error) {
+            (Kind::Completed, _) => Outcome::Completed,
+            (Kind::Stopped, _) => Outcome::Stopped,
             (Kind::Failed, None) => return Err("a failed outcome has no error"),
-            (Kind::Failed, Some(cause)) if cause.status == Some(429) => Self::RateLimited {
+            (Kind::Failed, Some(cause)) if cause.status == Some(429) => Outcome::RateLimited {
                 message: cause.message,
                 retry_after: cause.retry_after_ms.map(Duration::from_millis),
             },
-            (Kind::Failed, Some(cause)) => Self::Failed(Failed {
+            (Kind::Failed, Some(cause)) => Outcome::Failed(Failed {
                 message: cause.message,
                 status: cause.status,
             }),
+        };
+        Ok(Self {
+            says: settled.says,
+            outcome,
         })
     }
 }
@@ -174,7 +199,7 @@ pub enum FromEngine {
     Piece { text: String },
     Usage(Usage),
     Read(Read),
-    Settled(Outcome),
+    Settled(Settled),
     Error { name: String, message: String },
 }
 
