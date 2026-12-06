@@ -1,0 +1,4 @@
+[
+  {"slow": {"chunks": ["one ", "two."], "pause_ms": 60000}},
+  {"slow": {"chunks": ["one ", "two."], "pause_ms": 60000}}
+]

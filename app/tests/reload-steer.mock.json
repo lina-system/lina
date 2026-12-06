@@ -1,0 +1,86 @@
+[
+  {
+    "call": [
+      {
+        "name": "terminal",
+        "arguments": {
+          "command": "sleep 20"
+        }
+      }
+    ]
+  },
+  {
+    "call": [
+      {
+        "name": "report",
+        "arguments": {
+          "title": "Release check",
+          "summary": "Three findings on the release",
+          "body": "# Findings\n\n- One\n- Two\n- Three",
+          "line": "Read the three findings."
+        }
+      }
+    ]
+  },
+  {
+    "say": [
+      "First closing line.\n[next]\nSecond closing line.\n[next]\nThird closing line."
+    ]
+  },
+  {
+    "call": [
+      {
+        "name": "terminal",
+        "arguments": {
+          "command": "sleep 20"
+        }
+      }
+    ]
+  },
+  {
+    "call": [
+      {
+        "name": "report",
+        "arguments": {
+          "title": "Release check",
+          "summary": "Three findings on the release",
+          "body": "# Findings\n\n- One\n- Two\n- Three",
+          "line": "Read the three findings."
+        }
+      }
+    ]
+  },
+  {
+    "say": [
+      "First closing line.\n[next]\nSecond closing line.\n[next]\nThird closing line."
+    ]
+  },
+  {
+    "call": [
+      {
+        "name": "terminal",
+        "arguments": {
+          "command": "sleep 20"
+        }
+      }
+    ]
+  },
+  {
+    "call": [
+      {
+        "name": "report",
+        "arguments": {
+          "title": "Release check",
+          "summary": "Three findings on the release",
+          "body": "# Findings\n\n- One\n- Two\n- Three",
+          "line": "Read the three findings."
+        }
+      }
+    ]
+  },
+  {
+    "say": [
+      "First closing line.\n[next]\nSecond closing line.\n[next]\nThird closing line."
+    ]
+  }
+]

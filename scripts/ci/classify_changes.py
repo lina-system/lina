@@ -17,11 +17,14 @@ Lanes:
 * ``macos``        — the Rust tests on macOS (:func:`macos_lane`).
 * ``macos_python`` — the macOS-marked Python tests (:func:`macos_python_lane`).
 * ``ci_scripts``   — CI's own script tests (``tests/ci/``).
+* ``core``         — the Rust tests on Linux (:func:`core_lane`): any path outside ``app/``.
+* ``app``          — the app's jobs (:func:`app_lane`): ``app/``, or a schema file under ``docs/api/`` its
+  types are generated from.
 * ``parity``       — the parity tests against the built Rust binaries (:func:`parity_tests`): one of
   the three crates they run changed, or the diff selects one of their files (:func:`selected_tests`).
 
-A ``.github/`` change also turns ``scan``, ``deps``, ``uv_lock``, ``helper``, ``macos`` and
-``ci_scripts`` on.
+A ``.github/`` change also turns ``scan``, ``deps``, ``uv_lock``, ``helper``, ``macos``,
+``ci_scripts`` and ``app`` on.
 
 ``head_diff`` is not a lane: the changed paths, one per line, when a pull request head runs only
 the Linux test files its diff selects (:func:`selected_tests`). Empty, the shards run the full
@@ -42,6 +45,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The app (TypeScript, with its own Rust workspace in app/native): its jobs alone build and test it.
+_APP = "app/"
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 _ROOT_NPM = {"package.json", "package-lock.json"}  # shifts every package's tree
 _DOCKER_META = ("docker/", "Dockerfile", ".dockerignore") # docker setup
@@ -53,7 +58,7 @@ _RUST_FILENAMES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml
 _STORE = "services/store/"
 # Prose/frontend trees that can't touch Python. skills/ is excluded on purpose: the skill-doc
 # tests read it, so a doc-looking edit there can still break Python.
-_PY_SKIP = ("docs/", "website/") + _FRONTEND
+_PY_SKIP = ("docs/", "website/", _APP) + _FRONTEND
 # Published artifacts that live under website/ but that Python asserts about.
 # The OAuth Client ID Metadata Document is cross-checked against the pinned
 # callback ports in tools/mcp_oauth.py, so editing it alone must still run the
@@ -149,6 +154,8 @@ def classify(files: list[str]) -> dict[str, bool]:
         "macos_python": every,
         "ci_scripts": every or any(
             f.startswith(_CI_SCRIPT_PATHS) or f in _CI_SCRIPT_FILES for f in files),
+        "core": core_lane(files),
+        "app": app_lane(files),
         # main() turns this on too when the diff selects a parity test file.
         "parity": every or any(f.startswith(_PARITY_CRATES) for f in files),
     }
@@ -159,6 +166,8 @@ _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 
 def _macos_path(path: str) -> bool:
+    if path.startswith(_APP):
+        return False
     if path.startswith(_MACOS_PREFIXES):
         return True
     lowered = path.lower()
@@ -189,6 +198,21 @@ def _macos_not_linux_tests(root: Path) -> set[str]:
                 found.add(path.relative_to(root).as_posix())
                 break
     return found
+
+
+def core_lane(files: list[str]) -> bool:
+    """Whether the diff runs the Rust tests on Linux: a path outside ``app/``, or an empty diff."""
+    files = [f.strip() for f in files if f.strip()]
+    return not files or any(not f.startswith(_APP) for f in files)
+
+
+def app_lane(files: list[str]) -> bool:
+    """Whether the diff runs the app's jobs: a path under ``app/``, a schema file under ``docs/api/``
+    (the app's committed types are generated from them), a ``.github/`` file, or an empty diff."""
+    files = [f.strip() for f in files if f.strip()]
+    return not files or any(
+        f.startswith((_APP, ".github/")) or (f.startswith("docs/api/") and f.endswith(".yaml"))
+        for f in files)
 
 
 def macos_lane(files: list[str], *, red_fix: bool = False, root: Path = _REPO_ROOT) -> bool:

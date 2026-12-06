@@ -144,7 +144,7 @@ async fn on_one_connection_an_agent_reads_the_shared_page_and_line_and_nothing_o
 }
 
 /// The Rollback of 0077_brain_lines.sql, after memory.search is as in 0068 again.
-const ROLLBACK: &str = "DROP FUNCTION brain.person_page(text, boolean), brain.add_line(text, text, date, text, bigint[]),
+const ROLLBACK: &str = "DROP FUNCTION brain.person_page(text, boolean), brain.add_line(text, text, date, text, bigint[], bigint[], text),
         brain.index(text, jsonb);
     DROP TABLE brain.line_sources, brain.lines;
     DROP FUNCTION brain.line_sources_drop_line();
