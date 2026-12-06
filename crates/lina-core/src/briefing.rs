@@ -41,13 +41,14 @@ const MARKED: &str = "SELECT slug, compiled_truth,
 const OWN_PAGE: &str =
     "SELECT slug, compiled_truth FROM brain.pages WHERE person = 'owner' AND agent_id <> '*'";
 
-/// The newest `$3` lines of the pages `$1` that a card may show: no external one unless confirmed, and none that the
-/// text `$2` the card already shows says.
+/// The newest `$3` lines of the pages `$1` that a card may show: no external one unless confirmed, none a newer line
+/// replaced or an end closed, and none that the text `$2` the card already shows says.
 const LINES: &str = "SELECT '- ' || text || ' (' || at
         || CASE WHEN grade = 'external' THEN ', from someone else, line:' ELSE ', line:' END || line_id || ')'
     FROM brain.lines
     WHERE page_slug = ANY ($1)
         AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed_by IS NOT NULL)
+        AND state IN ('current', 'contested')
         AND strpos(memory.fold($2), memory.fold(text)) = 0
     ORDER BY at DESC, line_id DESC
     LIMIT $3";

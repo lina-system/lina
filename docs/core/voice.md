@@ -16,8 +16,8 @@ happens in CI.
 The check reads `LINA_STORE_DSN` (the `lina_app` role), `MAGPIE_API_KEY`, `MAGPIE_BASE_URL` (default
 `http://127.0.0.1:3425/v1`) and `LINA_HOME` as `lina-core serve` does, and `LINA_STORE_OWNER_DSN` as
 `lina-core agent set` does: only the owner writes `memory.agents`. It offers `clarify`, which opens the question
-card, `goal_open` and `todo_open`, which open a goal or a to-do and its card, and `search` and `open`, which search
-the store and open a hit. It offers no terminal, no file write (`write_file`, `patch`) and no MCP server, and it does
+card, `goal_open` and `todo_open`, which open a goal or a to-do and its card, `search` and `open`, which search
+the store and open a hit, and `remember`, which keeps a line about the person. It offers no terminal, no file write (`write_file`, `patch`) and no MCP server, and it does
 not write the default web servers into a home. With `--secrets` and its token it also offers `secrets` (below).
 `--all-tools on` offers every tool an app turn of `serve` offers, including the terminal, the file writes and the MCP
 servers of `LINA_HOME`. `--all-tools off` is the default. A tool call may run 60 seconds, `serve`'s default.

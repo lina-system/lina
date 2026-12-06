@@ -66,6 +66,7 @@ are described together in [goal.md](goal.md#the-tools).
 - [`patch`](tools/patch.md)
 - [`plan`](goal.md#the-tools)
 - [`read_file`](tools/read_file.md)
+- [`remember`](tools/remember.md): one line about the person, sourced by the core to the person's message of the turn; a similar line comes back unwritten, and `replaces` or `keeps` says what to do with it
 - [`report`](tools/report.md)
 - [`search`](tools/search.md): a line hit names the page it is on, the shared one or the agent's own
 - [`search_files`](tools/search_files.md)

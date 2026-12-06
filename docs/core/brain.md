@@ -20,16 +20,19 @@ its sources goes: deleting a message deletes its source rows by the foreign key,
 A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
 `lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
-`brain.line_channel_sources`. Ten functions with the store owner's rights are the only writers, each holding its rule:
+`brain.line_channel_sources`. Thirteen functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
 | `brain.page_for(kind, name, codes, private, make)` | the slug of the page of type `kind` that `name` and `codes` name, among the shared pages or the caller's private ones, or NULL; with `make`, a new page when none matches ([below](#finding-a-page)) |
 | `brain.person_page(person, private)` | `brain.page_for('person', person, ARRAY['person:' || person], private, true)`: the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
-| `brain.add_line(page, who, at, text, sources, spans, use_state)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay. `spans` and `use_state` default to none and `'used'`, so a call with five arguments is as before. It refuses a span that is not on a [source](sources.md) of the caller's agent. Each span is kept as a row `(line, the source's message, span)`, and a new line with any span is graded `external`: an outside source is the least trusted. A repeated text keeps each new span on the line that holds it. A call with `use_state = 'used'` raises a `read` line to `used`; nothing lowers one |
+| `brain.add_line(page, who, at, text, sources, spans, use_state)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text a shown line of the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay. A similar line does not stop it: the new line is written beside it, since dropping it could lose a correction. `spans` and `use_state` default to none and `'used'`, so a call with five arguments is as before. It refuses a span that is not on a [source](sources.md) of the caller's agent. Each span is kept as a row `(line, the source's message, span)`, and a new line with any span is graded `external`: an outside source is the least trusted. A repeated text keeps each new span on the line that holds it. A call with `use_state = 'used'` raises a `read` line to `used`; nothing lowers one |
 | `brain.use_line(line)` | sets a line that is shared or the caller's to `used`: an answer rests on it now. It refuses any other line, and a line already `used` stays so |
-| `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page and repeated-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
-| `brain.write_line(page, who, at, text, sources, channel_source, spans, use_state)` | the body of the two above: `brain.add_line` calls it with no channel source, `brain.add_channel_line` with no message sources. `lina_app` cannot call it. It writes the `added` or `repeated` event ([the history](#the-history-of-a-line)) |
+| `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page, repeated-text and similar-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
+| `brain.remember_line(page, at, text, source, replaces, keeps)` | `brain.write_line` with no `who`, the one message `source` and no channel source; it returns the outcome and the line. The [`remember`](tools/remember.md) tool calls it |
+| `brain.write_line(page, who, at, text, sources, channel_source, spans, use_state, replaces, keeps)` | the body of the three above ([below](#writing-a-line)). `lina_app` cannot call it. It returns `(outcome, line_id)` and writes the events of [the history](#the-history-of-a-line) |
+| `brain.end_line(line, reason, sources)` | ends a shown line the caller reads: `state` `ended`, `ended_at` now and `end_reason` the code `reason`. A contested partner goes back to `current`. A protected line the person did not say to end stays as it is, writes `refused`, and the call returns false. Any other line, or a source the caller may not read, is refused. No core code calls it yet |
+| `brain.contest_lines(line, other, sources)` | makes two different current lines of one place that the caller reads `contested`, each pointing at the other. It refuses anything else. No core code calls it yet |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
 | `brain.confirm_line(line, by)` | sets `confirmed_by` of an external line, shared or the caller's, to the message `by`. `by` is not forgotten, and is either the person's message to the calling agent, or a kept external message (source `messages`) from another conversation than every source of the line. It refuses any other line or message |
 | `brain.set_compiled(page, text)` | writes `compiled_truth` of a page that is shared or the caller's, and sets `compiled_at`. It refuses any other page |
@@ -83,6 +86,55 @@ page with codes, when another page of the same type and owner shares one of its 
 `brain.page_for` would match another page for its title and codes. The error names the existing page. A file page with
 no codes is the person's own: the index and the Python import never meet the trigger.
 
+## The states of a line
+
+A line has a `state`: `current`, `replaced`, `ended` or `contested`. A fact can change without losing what was known
+before: a change of state deletes nothing. A replaced line names its successor in `replaced_by`; when the successor
+goes (its source was deleted), the line stays `replaced` with no successor. An ended line has `ended_at` and
+`end_reason`, a code such as `moved_away`. A contested line names in `contested_with` the other line of its place that
+says otherwise, and that line names it back. The table's checks hold each field to its state.
+
+| From | To |
+| --- | --- |
+| `current` | `replaced`, `ended` or `contested` |
+| `contested` | `replaced` or `ended`, and its partner goes back to `current`; `current` when its partner is deleted |
+| `replaced`, `ended` | nothing: both are final |
+
+A line is shown when it is `current` or `contested`. Cards, [`search`](tools/search.md) (both legs) and consolidation
+see only shown lines; [`open`](tools/open.md) opens a line in any state. Replacing or ending a line of a page of rows
+empties that page's compiled truth, which may still say what the line said, and drops the consolidate refiner's mark
+for the page, so the next consolidation writes it again from the lines that stand. A file's compiled truth is the file's own and stays.
+
+A line graded `owner` and a line of a page file are protected: they are the person's own. A protected line is replaced
+or ended only when the person said so, which means the call has sources and each one is the person's own message to
+the calling agent (`speaker` and `grade` `owner`), not forgotten. Any other attempt changes nothing and writes
+`refused` with reason `owner_line`. The refusal is an answer, not an error, so its event stays.
+
+### Writing a line
+
+`brain.write_line` checks the page and the sources first and refuses a page or a source the caller may not read.
+`replaces` and `keeps`, when given, must each name a line the caller reads in the same place as the call (the same
+page, or no page and the same `who`). `replaces` may also name a line of a file marked as a person's when the call's
+page is that person's shared page: a card shows those lines together, and a file takes no line from here. It returns
+one outcome:
+
+| Outcome | When | What is written |
+| --- | --- | --- |
+| `missing` | `replaces` or `keeps` names no such line; `line_id` is that id | nothing |
+| `closed` | the `replaces` line is not shown; `line_id` is its successor, or the line itself when it has none | nothing |
+| `refused` | the `replaces` line is protected and the person did not say so; `line_id` is that line | `refused` on it |
+| `repeated` | a shown line of the place holds the same text after `memory.fold`; `line_id` is that line | the new message sources on it, with `at` as `seen`, and `repeated` |
+| `similar` | unless `keeps` is given, a shown line of the place other than the `replaces` line holds at least 0.8 of the call's terms, even when it has the call's own source (two alike texts of one message can be two facts); `line_id` is that line | nothing |
+| `added` | otherwise; `line_id` is the new line | the line, its sources and `added` |
+
+The terms are the distinct `memory.term` of the words of the text; a line holds a term its folded text contains. The
+similar line is the one that holds the largest share, the newest on a tie (`brain.similar_line` holds the rule and the
+0.8). A replaced or ended line of the same text does not stop a write. After `repeated` or `added`, the `replaces` line,
+if it is another line, becomes `replaced` with that line as its successor.
+
+Migration `0197_line_states.sql` adds the states, these functions and the filter of `memory.search`. Every line already
+stored becomes `current`.
+
 ## The history of a line
 
 `brain.line_events` (0181) holds one row for each thing that happens to a line, or to the compiled truth of a page:
@@ -97,11 +149,14 @@ Each writer writes its row in the same transaction as its change:
 
 | Writer | Event |
 | --- | --- |
-| `brain.add_line`, `brain.add_channel_line` | `added` for a new line; `repeated` on the line that already holds the text (`after` is the call's text) |
+| `brain.write_line` and the functions that call it | `added` for a new line; `repeated` on the line that already holds the text (`after` is the call's text); `replaced` on the line it replaces (`before` its text; the successor is the line's `replaced_by`); `refused` with reason `owner_line` on a protected line (`before` its text). Neither copies the new text: it belongs to another line or message, and goes when that one goes |
+| `brain.end_line` | `ended` with its reason (`before` the line's text), or `refused` with reason `owner_line` |
+| `brain.contest_lines` | `contested` on each line, with `before` its own text |
 | `brain.confirm_repeated`, `brain.confirm_line` | `confirmed`, with the confirming message as source, when `confirmed_by` is set |
 | `brain.set_compiled` | `replaced` on the page, with `before` the text it replaced and `after` the new one; the same text writes nothing |
 
-The other kinds are allowed by the table and written by later changes. The index writes no event: a file's lines
+Each of these events carries the sources of the call that caused it, and its channel source when it has one. `forgotten` is allowed by the table and written by
+a later change. A line that goes back to `current` because its partner changed writes no event. The index writes no event: a file's lines
 and compiled truth have their history in the brain repository. Only the store owner writes the table: `lina_app`
 has no grant on it and cannot read it.
 
@@ -218,7 +273,7 @@ Migration `0191_page_finder.sql` adds `brain.pages.codes` with a GIN index, the 
 
 | Table | What it holds |
 | --- | --- |
-| `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by`, `made_at` and `use_state` (`0195`: `read` for a line drawn from a source no answer used, `used` once an answer rests on it; a line made before it, or by the index, is `used`) |
+| `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by`, `made_at`, `use_state` (`0195`: `read` for a line drawn from a source no answer used, `used` once an answer rests on it; a line made before it, or by the index, is `used`), and its [state](#the-states-of-a-line): `state`, `replaced_by`, `ended_at`, `end_reason` and `contested_with` (0197) |
 | `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id`, the owner, `seen`, the date that source was given (`0176`), and `span_id`, the passage of a [source](sources.md) the line cites (`0195`; NULL for a message). A line may cite a message and passages of it: the key is `(line_id, message_id, span_id)`, NULL counting as one value. Deleting a span deletes its row, and the trigger then deletes the line |
 | `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0172) |
 

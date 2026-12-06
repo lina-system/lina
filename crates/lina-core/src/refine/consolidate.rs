@@ -19,14 +19,25 @@ const LINES: i64 = 150;
 
 const AGENT: &str = "SELECT public.lina_current_agent()";
 
-/// What consolidate may show of a line: any but an unconfirmed external one.
-const SHOWN: &str = "(l.grade <> 'external' OR l.confirmed_by IS NOT NULL)";
+/// What consolidate may show of a line: any but an unconfirmed external one, and none that was replaced or ended.
+const SHOWN: &str =
+    "(l.grade <> 'external' OR l.confirmed_by IS NOT NULL) AND l.state IN ('current', 'contested')";
 
 fn pages_sql() -> String {
     format!(
         "SELECT p.slug, p.title FROM brain.pages AS p
         WHERE p.path IS NULL AND EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})
         ORDER BY p.slug"
+    )
+}
+
+/// Empties the compiled truth of each page of rows with no line left to show: nothing it says still stands, and the
+/// cards and search would go on showing it.
+fn emptied_sql() -> String {
+    format!(
+        "SELECT brain.set_compiled(p.slug, '') FROM brain.pages AS p
+        WHERE p.path IS NULL AND p.compiled_truth <> ''
+            AND NOT EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})"
     )
 }
 
@@ -71,6 +82,7 @@ impl Refiner for Consolidate {
         let Some(row) = turn::agent(transaction, &agent).await? else {
             return Ok(None);
         };
+        transaction.query(&emptied_sql(), &[]).await?;
         let lines_sql = lines_sql();
         for page in transaction.query(&pages_sql(), &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));

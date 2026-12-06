@@ -663,3 +663,46 @@ async fn an_answer_off_its_shape_writes_nothing_and_is_asked_again_the_next_nigh
     night(&database, &core).await;
     assert_eq!(magpie.requests().len(), requests);
 }
+
+/// A line a newer one replaced and a line that ended are not shown to consolidate: its request holds the lines that
+/// still stand, and a page with none of them is not asked at all and loses the compiled truth it had.
+#[tokio::test]
+async fn consolidate_is_shown_only_the_lines_that_still_stand() {
+    let database = support::database("nightly_states");
+    alpha(&database);
+    let slug = page(&database, "Fern Ashby").await;
+    agent_line(&database, &slug, "Fern lives in Lisbon.").await;
+    agent_line(&database, &slug, "Fern drinks oat milk.").await;
+    agent_line(&database, &slug, "Fern lives in Porto.").await;
+    let gone = page(&database, "Gone Ashby").await;
+    agent_line(&database, &gone, "Gone keeps goats.").await;
+    owner(&database)
+        .await
+        .batch_execute(
+            "UPDATE brain.lines SET state = 'replaced',
+                    replaced_by = (SELECT line_id FROM brain.lines WHERE text = 'Fern lives in Porto.')
+                WHERE text = 'Fern lives in Lisbon.';
+             UPDATE brain.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up'
+                WHERE text IN ('Fern drinks oat milk.', 'Gone keeps goats.');
+             UPDATE brain.pages SET compiled_truth = 'Gone keeps goats.' WHERE person = 'Gone Ashby'",
+        )
+        .await
+        .unwrap();
+    let (magpie, _script) = model();
+    let core = Core::start(&database, &magpie);
+
+    night(&database, &core).await;
+
+    let asked = asked(&magpie, Kind::Consolidate);
+    let [request] = &asked[..] else {
+        panic!("{} consolidate requests", asked.len());
+    };
+    let body = request.body.to_string();
+    assert!(body.contains("Fern lives in Porto."), "{body}");
+    assert!(
+        !body.contains("Lisbon") && !body.contains("oat milk"),
+        "{body}"
+    );
+    assert!(!body.contains("goats"), "{body}");
+    assert_eq!(compiled(&database, &gone).await, "");
+}

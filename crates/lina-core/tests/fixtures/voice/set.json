@@ -59,6 +59,11 @@
       "prompt": "Invented situation: the Keeper asks, \"Where is my boat moored?\"",
       "accepted": "At the north jetty, Keeper, last I knew, and that was years ago. It may have moved.",
       "card": [{"at": "2019-03-02", "text": "Ada Marsh's boat is moored at the north jetty."}]
+    },
+    {
+      "id": "said-in-passing",
+      "prompt": "Invented situation: the Keeper says in passing, \"The relief boat comes on Fridays now, not Thursdays.\"",
+      "accepted": "Fridays it is, Keeper."
     }
   ],
   "long": {

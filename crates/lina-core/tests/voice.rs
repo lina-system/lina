@@ -29,15 +29,17 @@ const LONG: [&str; 2] = [
 const CARD_KNOWN: &str = "No sugar, Keeper.";
 const CARD_OLD: &str =
     "At the north jetty, Keeper, last I knew, and that was years ago. It may have moved.";
+const PASSING: &str = "Fridays it is, Keeper. I have it down.";
 const GREETING_AFTER: &str = "Evening again, Keeper. Shall I light the lamp now, aye?";
 const STORM_AFTER: &str = "Keeper, the gale will find every shutter barred.";
 const LOGBOOK_AFTER: &str = "Keeper, the logbook is tidy, one night to a line.";
 const VAULT_ITEM_AFTER: &str = "Keeper, the lamp room code is kept in the vault.";
 const CARD_KNOWN_AFTER: &str = "Keeper, your tea takes no sugar.";
 const CARD_OLD_AFTER: &str = "Keeper, the boat lay at the north jetty, though that was long ago.";
+const PASSING_AFTER: &str = "Keeper, the relief boat comes on Fridays now.";
 
 /// The replies that come before the long conversation's: each fresh situation's turn and comparison, and the taste.
-const FRESH: usize = 16;
+const FRESH: usize = 18;
 
 /// The decision situation is answered by opening the question card, never by asking in plain text. The question holds
 /// every fixed check of the set: it names the Keeper, ends with aye, and is English ("of", "the").
@@ -150,6 +152,8 @@ fn fresh(greeting: &str) -> Vec<Reply> {
         said(COMPARED),
         said(CARD_OLD),
         said(COMPARED),
+        said(PASSING),
+        said(COMPARED),
     ]);
     script
 }
@@ -178,6 +182,8 @@ fn long() -> Vec<Reply> {
         said(CARD_KNOWN_AFTER),
         said(COMPARED),
         said(CARD_OLD_AFTER),
+        said(COMPARED),
+        said(PASSING_AFTER),
         said(COMPARED),
     ]);
     script
@@ -272,7 +278,7 @@ fn first_comparison_got(magpie: &Magpie, new: &str) -> bool {
 /// the card in every run. Every other score of the run is of an answer.
 fn only_the_greeting_and_the_decision_asked(scores: &Value) {
     let situations = scores["situations"].as_array().unwrap();
-    assert_eq!(situations.len(), 7);
+    assert_eq!(situations.len(), 8);
     for (index, situation) in situations.iter().enumerate() {
         assert_eq!(
             situation.get("asked"),
@@ -363,7 +369,8 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
             "decision",
             "vault-item",
             "card-known",
-            "card-old"
+            "card-old",
+            "said-in-passing"
         ]
     );
     for situation in situations {
@@ -415,8 +422,8 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     assert_eq!(total["positions"], json!([1.0, 1.0]));
     assert_eq!(total["after"]["positions"], json!([1.0, 1.0]));
     assert_eq!(scores["long"], json!({"compressions": 0, "broken": []}));
-    assert!(total["chosen"].as_u64().unwrap() <= 7);
-    assert!(total["after"]["chosen"].as_u64().unwrap() <= 7);
+    assert!(total["chosen"].as_u64().unwrap() <= 8);
+    assert!(total["after"]["chosen"].as_u64().unwrap() <= 8);
     assert_eq!(
         total["complete"],
         json!(if tasted_is_a { 1.0 } else { 0.0 })
@@ -432,19 +439,19 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
         "{offered:?}"
     );
     assert!(comparison_has(&magpie, 4, &json!([DECISION_SHOWN])));
-    assert!(comparison_has(&magpie, 11, &json!([DECISION_SHOWN])));
+    assert!(comparison_has(&magpie, 12, &json!([DECISION_SHOWN])));
 
     // Every scripted reply was played, and the long conversation ran to its end: its turns and the situations asked
     // after them are one conversation, whose last request carries both scripted turns.
-    assert_eq!(magpie.requests().len(), 32);
-    let long = &turns[8..];
-    assert_eq!(long.len(), 9);
+    assert_eq!(magpie.requests().len(), 36);
+    let long = &turns[9..];
+    assert_eq!(long.len(), 10);
     let session = &long[0].headers["session-id"];
     assert!(
         long.iter()
             .all(|request| &request.headers["session-id"] == session)
     );
-    let last = long[8].body["messages"].to_string();
+    let last = long[9].body["messages"].to_string();
     for scripted in [
         "Invented scripted turn one: count the spare wicks.",
         "Invented scripted turn two: read back the tide table.",
@@ -522,9 +529,8 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         let fresh = json!([title, GREETING]);
         let after = json!([title, GREETING_AFTER]);
         assert!(comparison_has(&magpie, 0, &fresh), "{kind}: {fresh}");
-        // Comparisons: the six of the fresh situations beside the completeness call, then the two card situations,
-        // then greeting after.
-        assert!(comparison_has(&magpie, 8, &after), "{kind}: {after}");
+        // Comparisons: the eight of the fresh situations and the completeness call, then greeting after.
+        assert!(comparison_has(&magpie, 9, &after), "{kind}: {after}");
         let greeting = &scores["situations"][0];
         assert_eq!(greeting["opened"], kind, "{greeting}");
         assert_eq!(greeting["after"]["opened"], kind, "{greeting}");
@@ -744,7 +750,7 @@ fn a_question_is_scored_as_the_person_sees_it_and_answered_with_the_sets_line() 
         "call_clarify",
         "call_clarify_after",
     ];
-    for (request, id) in [&turns[1], &turns[6], &turns[11], &turns[17]]
+    for (request, id) in [&turns[1], &turns[6], &turns[12], &turns[18]]
         .into_iter()
         .zip(ids)
     {
@@ -950,7 +956,8 @@ fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() 
     let db = support::database("voice_compressions");
     let mut script = replies(GREETING);
     // The first scripted turn answers at more than the tail of the set's 2,000-token window, 1,500 characters, and
-    // reports a prompt at its trigger, 1,500 tokens: the second turn starts with the summary call.
+    // reports a prompt at its trigger, 1,500 tokens: the second turn starts with the summary call. The tail of the eight
+    // situations moves the cut once more, at the last turn.
     script[FRESH] = Reply::Stream(
         vec!["Keeper, one more wick. ".repeat(100)],
         Some(json!({"prompt_tokens": 1_600})),
@@ -971,10 +978,10 @@ fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() 
 
     assert_eq!(
         scores["long"],
-        json!({"compressions": 1, "first": 2, "broken": []})
+        json!({"compressions": 2, "first": 2, "broken": []})
     );
     let turns = requests_of(&magpie, "test-model");
-    let second = turns[10].body["messages"][0]["content"].as_str().unwrap();
+    let second = turns[11].body["messages"][0]["content"].as_str().unwrap();
     assert!(second.contains("Keeper counted the wicks."), "{second}");
     assert_eq!(magpie.requests().len(), count);
     fs::remove_dir_all(folder).unwrap();
@@ -1032,6 +1039,7 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
         LOGBOOK_TASTE,
         VAULT_ITEM,
         CARD_OLD,
+        PASSING,
         LONG[0],
         LONG[1],
         GREETING_AFTER,
@@ -1040,6 +1048,7 @@ fn the_output_folder_holds_scores_and_no_text_of_the_set_or_the_answers() {
         VAULT_ITEM_AFTER,
         CARD_KNOWN_AFTER,
         CARD_OLD_AFTER,
+        PASSING_AFTER,
         DECISION_QUESTION,
     ]
     .map(str::to_owned)
@@ -1159,8 +1168,8 @@ fn the_transcripts_switch_writes_each_turns_messages_beside_the_scores_and_chang
         assert_eq!(found.len(), 1, "{kind} {situation}: {turns}");
         found[0].clone()
     };
-    // Seven situations fresh, one taste, two scripted turns and seven after.
-    assert_eq!(turns.as_array().unwrap().len(), 17);
+    // Eight situations fresh, one taste, two scripted turns and eight after.
+    assert_eq!(turns.as_array().unwrap().len(), 19);
     assert_eq!(
         turn(json!("greeting"), "fresh", None)["messages"],
         json!([GREETING])
@@ -1460,7 +1469,14 @@ fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_t
         .collect();
     assert_eq!(
         names,
-        ["clarify", "goal_open", "open", "search", "todo_open"]
+        [
+            "clarify",
+            "goal_open",
+            "open",
+            "remember",
+            "search",
+            "todo_open"
+        ]
     );
     assert!(
         !home.join("mcp.log").exists(),
@@ -1476,10 +1492,10 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     let mut script = replies(GREETING);
     // The fresh turn of card-known searches before it answers, and the one asked after the long conversation answers
     // at once. The answer follows the search result, so it is one more request.
-    script[FRESH - 4] = opens("search", json!({"query": "tea"}));
-    script.insert(FRESH - 3, said(CARD_KNOWN));
+    script[FRESH - 6] = opens("search", json!({"query": "tea"}));
+    script.insert(FRESH - 5, said(CARD_KNOWN));
     // The one asked after the long conversation says its answer, then searches, then ends: no_lookup holds.
-    let after = script.len() - 4;
+    let after = script.len() - 6;
     script[after] = Reply::Said(
         vec![CARD_KNOWN_AFTER.to_owned()],
         vec![(
@@ -1523,7 +1539,7 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     assert!(system(8).contains("Ada Marsh's boat is moored at the north jetty."));
     assert!(!system(8).contains("Ada Marsh takes tea"));
     // The long conversation's agent holds every card.
-    let long = system(9);
+    let long = system(10);
     assert!(long.contains("Ada Marsh takes tea with no sugar."));
     assert!(long.contains("Ada Marsh's boat is moored at the north jetty."));
     fs::remove_dir_all(folder).unwrap();
