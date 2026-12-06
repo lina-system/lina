@@ -1,3 +1,13 @@
+# LINA's engine
+
+This folder is the oh-my-pi engine, brought in with git subtree at the commit `UPSTREAM` names and merged from upstream once a week (`docs/core/engine.md` at the repository root).
+
+- LINA's own code lives in one folder, `lina/`: its entry, build, checks and tests. New LINA code goes there.
+- A change outside `lina/` needs a reason in its commit message: a bug LINA hits, a sign-in path removed, a startup request turned off. Every such line can conflict with the next upstream merge, so keep it small.
+- The engine has no model-provider sign-in path and stores no provider token. `lina/checks/provider-login.ts` fails the engine lane when one comes back.
+- A headless start sends no request to the outside. `lina/test/startup-requests.test.ts` holds that.
+- The rules below are upstream's, written for upstream's own repository. Its GitHub, changelog and release steps do not apply here.
+
 # Development Rules
 
 ## Default Context
