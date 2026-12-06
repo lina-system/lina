@@ -3,17 +3,19 @@ name: CI
 # LINA CI (docs/ci.md). One workflow, one run per pull request or push: `detect` classifies the
 # diff once (scripts/ci/classify_changes.py) and the lanes a change cannot affect do not start a
 # runner. A manual run has no diff, so every lane runs (the classifier fails open). The lanes:
-# Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/) and on
-# macOS; the app's jobs (app/ and the schema files under docs/api/ its types come from); LINA
-# Helper (helper/); and CI's own script tests (tests/ci). A skipped job passes its check.
+# Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/), on
+# Linux arm64 and on macOS; the app's jobs (app/ and the schema files under docs/api/ its types
+# come from), with a build and test on Linux arm64; LINA Helper (helper/); and CI's own script
+# tests (tests/ci). A push to dev and a manual run also build the Linux binaries for x86_64 and
+# arm64. A skipped job passes its check.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
-# (label lina-ci). Their `runs-on` picks those runners only for the project's own runs: a push, a
-# merge queue run, a dispatch on dev, or a pull request from a branch of this repository, by an
-# actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only for a job whose key is listed in
-# vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything when the variables are unset,
-# runs on ubuntu-24.04. The runners themselves refuse any other job before a step runs; the
+# (label lina-ci, with x64 or arm64 for the architecture). Their `runs-on` picks those runners
+# only for the project's own runs: a push, a merge queue run, a dispatch on dev, or a pull request
+# from a branch of this repository, by an actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only
+# for a job whose key is listed in vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything
+# when the variables are unset, runs on ubuntu-24.04 (ubuntu-24.04-arm for an arm64 job). The runners themselves refuse any other job before a step runs; the
 # expression only keeps such a job from failing there. The macOS jobs stay on GitHub's runners.
 
 on:
@@ -128,18 +130,32 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
-        # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
-        # A release tarball from the ripgrep project, checked against the hash below; no root needed.
-        env:
-          RG_VERSION: 14.1.1
-          RG_SHA256: 4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
-        run: |
-          set -euo pipefail
-          name="ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${name}.tar.gz"
-          echo "${RG_SHA256}  $RUNNER_TEMP/rg.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+        uses: ./.github/actions/pinned-ripgrep
+      - name: Run Rust tests
+        run: cargo test --locked --workspace
+
+  rust-arm64:
+    # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
+    # that every change proves it still builds and passes there. No `cargo fmt`: it does not depend on
+    # the architecture, and `rust` runs it. The project's arm64 runner has 4 vCPUs, hence the longer limit.
+    # The core's tests start their Postgres in Docker on GitHub's arm64 runner (the pgvector image is
+    # multi-arch) and from a local initdb with pgvector on the project's runner.
+    name: Rust tests (Linux arm64)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Put the pinned ripgrep on PATH
+        uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
         run: cargo test --locked --workspace
 
@@ -184,18 +200,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Put the pinned ripgrep on PATH
-        # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
-        # A release tarball from the ripgrep project, checked against the hash below; no root needed.
-        env:
-          RG_VERSION: 14.1.1
-          RG_SHA256: 24ad76777745fbff131c8fbc466742b011f925bfa4fffa2ded6def23b5b937be
-        run: |
-          set -euo pipefail
-          name="ripgrep-${RG_VERSION}-aarch64-apple-darwin"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${name}.tar.gz"
-          echo "${RG_SHA256}  $RUNNER_TEMP/rg.tar.gz" | shasum -a 256 -c -
-          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+        uses: ./.github/actions/pinned-ripgrep
 
       - name: Install Postgres with pgvector
         # The core's store tests start this Postgres: the macOS runners have no Docker.
@@ -369,6 +374,38 @@ jobs:
           path: app/captures/
           if-no-files-found: error
 
+  app-arm64:
+    # Not a required check. The app's install, tests and build on arm64 Linux, on the `app` lane. No
+    # secrets and no Playwright: its `--with-deps` needs root, which the project's runners do not
+    # have, so the captures stay in the `app` job.
+    name: App build (Linux arm64)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'app-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
   app-glasses:
     # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
     name: App glasses lens (simulator)
@@ -408,4 +445,68 @@ jobs:
         with:
           name: glasses-lens
           path: app/captures/glasses-lens.png
+          if-no-files-found: error
+
+  binaries-x64:
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev` and manual
+    # run, and kept for 7 days. Not a required check. Not built: `mcp-fixture` (a test fixture) and
+    # `lina-mock-magpie` (a mock model).
+    name: Linux binaries (x64)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'binaries-x64') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Build the release binaries
+        run: |
+          cargo build --release --locked \
+            --bin lina --bin lina-core --bin lina-runner --bin lina-telegram \
+            --bin lina-turn-host --bin lina-store-reader
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lina-linux-x86_64
+          path: |
+            target/release/lina
+            target/release/lina-core
+            target/release/lina-runner
+            target/release/lina-telegram
+            target/release/lina-turn-host
+            target/release/lina-store-reader
+          retention-days: 7
+          if-no-files-found: error
+
+  binaries-arm64:
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev` and manual
+    # run, and kept for 7 days. Not a required check. Not built: `mcp-fixture` (a test fixture) and
+    # `lina-mock-magpie` (a mock model).
+    name: Linux binaries (arm64)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'binaries-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Build the release binaries
+        run: |
+          cargo build --release --locked \
+            --bin lina --bin lina-core --bin lina-runner --bin lina-telegram \
+            --bin lina-turn-host --bin lina-store-reader
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lina-linux-arm64
+          path: |
+            target/release/lina
+            target/release/lina-core
+            target/release/lina-runner
+            target/release/lina-telegram
+            target/release/lina-turn-host
+            target/release/lina-store-reader
+          retention-days: 7
           if-no-files-found: error
