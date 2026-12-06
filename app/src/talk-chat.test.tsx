@@ -90,6 +90,10 @@ function scrollBox(element: HTMLElement, height: number, view: number) {
       element.scrollTop = value;
       fireEvent.scroll(element);
     },
+    /** The lines grow, and nothing has told the window yet. */
+    grow(by: number) {
+      height += by;
+    },
   };
 }
 
@@ -232,6 +236,38 @@ test("at the bottom, a new reply keeps the window at the bottom", async () => {
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() => expect(box.getAllByTestId("talk-reply")).toHaveLength(2));
   expect(scroll.top).toBe(1500);
+  expect(box.queryByTestId("talk-jump")).toBeNull();
+});
+
+test("sent to the bottom, the window stays there when the lines grow before its own scroll is heard", async () => {
+  let answer: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (answer = resolve));
+  class Held extends SyntheticSource {
+    override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
+      await gate;
+      return super.agentTalk(agent, body, signal);
+    }
+  }
+  const view = await open("#/talk/ag-1", true, new Held({ now: Math.floor(Date.now() / 1000) }));
+  const talk = view.getByTestId("agent-talk");
+  const box = within(talk);
+  await waitFor(() => expect(box.getAllByTestId("talk-reply")).toHaveLength(1));
+  const turns = talk.querySelector(".agent-talk-turns") as HTMLElement;
+  const scroll = scrollBox(turns, 2000, 500);
+  const field = box.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement;
+  field.value = "하나 더";
+  fireEvent.input(field);
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => expect(box.getAllByTestId("talk-mine")).toHaveLength(2));
+  expect(scroll.top).toBe(1500);
+
+  // The browser tells of the move to the bottom only after the lines grew past it: 67 px under the window's edge.
+  scroll.grow(67);
+  fireEvent.scroll(turns);
+  expect(box.queryByTestId("talk-jump")).toBeNull();
+  answer();
+  await waitFor(() => expect(box.getAllByTestId("talk-reply")).toHaveLength(2));
+  expect(scroll.top).toBe(1567);
   expect(box.queryByTestId("talk-jump")).toBeNull();
 });
 
