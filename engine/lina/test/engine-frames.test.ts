@@ -140,6 +140,19 @@ export default function () {}
 		}
 	}, 90_000);
 
+	// A worker thread or a child process inherits fd 1 and could write a non-frame line into the frame
+	// channel, which the core ends the session for. Linux only: /proc is how a test sees another process's fds.
+	test.skipIf(process.platform !== "linux")("fd 1 of the engine is its stderr, not the frame channel", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		engine.send(say("ping"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		const fds = `/proc/${engine.pid}/fd`;
+		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
+	}, 90_000);
+
 	test("an open sends no request and opens no connection until the person speaks", async () => {
 		const layout = await makeLayout();
 		const connectionsBefore = recorder.connections();

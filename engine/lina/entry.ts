@@ -10,15 +10,14 @@ import * as path from "node:path";
 import { setAgentDir } from "@oh-my-pi/pi-utils/dirs";
 import { setTransports } from "@oh-my-pi/pi-utils/logger";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
-import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame } from "./frames";
+import { moveFramesOffStdout } from "./channel";
+import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
 import type { Engine } from "./host";
 
-/** Stdout is the protocol channel: whatever else prints goes to stderr, which is not read as frames. */
+/** Whatever else prints, in this thread or any other, goes to stderr, which is not read as frames. */
 function keepStdoutForFrames(): void {
 	process.env.PI_NOTIFICATIONS = "off";
-	const toStderr = (chunk: string | Uint8Array): boolean => process.stderr.write(chunk);
-	process.stdout.write = toStderr as typeof process.stdout.write;
-	console.log = console.info = console.debug = console.error;
+	sendFramesTo(moveFramesOffStdout());
 }
 
 function fail(error: unknown): never {
@@ -31,9 +30,9 @@ function fail(error: unknown): never {
 }
 
 export async function runLinaEngine(): Promise<void> {
-	keepStdoutForFrames();
-	sendFrame({ type: "hello", version: PROTOCOL_VERSION });
 	try {
+		keepStdoutForFrames();
+		sendFrame({ type: "hello", version: PROTOCOL_VERSION });
 		const home = process.env.LINA_ENGINE_HOME;
 		if (!home) throw new FrameError("failed", "LINA_ENGINE_HOME is not set");
 		setAgentDir(home);

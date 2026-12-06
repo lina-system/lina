@@ -121,6 +121,10 @@ export class EngineProcess {
 		this.#child.stdin.end();
 	}
 
+	get pid(): number {
+		return this.#child.pid;
+	}
+
 	get exited(): Promise<number> {
 		return this.#child.exited;
 	}

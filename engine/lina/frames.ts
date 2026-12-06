@@ -206,17 +206,24 @@ export function parseCoreFrame(line: string): CoreFrame {
 	}
 }
 
+let frameFd = 1;
+
+/** Frames go to this descriptor from now on; the entry points fd 1 elsewhere (`channel.ts`). */
+export function sendFramesTo(fd: number): void {
+	frameFd = fd;
+}
+
 /**
- * Writes one frame to stdout and returns once the bytes are in the pipe. The write is blocking on
- * purpose: a `line` frame is the session's only copy outside this process, and ordering between
- * frames must not depend on the event loop. Nothing else may write to fd 1.
+ * Writes one frame to the frame channel and returns once the bytes are in the pipe. The write is
+ * blocking on purpose: a `line` frame is the session's only copy outside this process, and ordering
+ * between frames must not depend on the event loop.
  */
 export function sendFrame(frame: EngineFrame): void {
 	const bytes = Buffer.from(`${JSON.stringify(frame)}\n`, "utf8");
 	let written = 0;
 	while (written < bytes.length) {
 		try {
-			written += fs.writeSync(1, bytes, written);
+			written += fs.writeSync(frameFd, bytes, written);
 		} catch (error) {
 			// A full pipe on a non-blocking descriptor: the reader will drain it.
 			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
