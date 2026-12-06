@@ -1,14 +1,12 @@
 import * as fs from "node:fs";
 import * as tls from "node:tls";
-import { isOfficialAnthropicApiUrl } from "@oh-my-pi/pi-catalog/compat/anthropic";
 import { $env, isEnoent } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
-import type { Api, Model } from "../types";
+import type { Model } from "../types";
 import { isFoundryEnabled } from "../utils/foundry";
 import type { AnthropicFetchOptions } from "./anthropic-client";
 import { normalizeAnthropicBaseUrl, resolveDirectAnthropicBaseUrl } from "./anthropic-state";
 import { resolveGitHubCopilotBaseUrl } from "./github-copilot-headers";
-import { isAnthropicMessagesModel } from "./transform-messages";
 
 const CLAUDE_CODE_TLS_CIPHERS = tls.DEFAULT_CIPHERS;
 
@@ -130,23 +128,5 @@ export function buildClaudeCodeTlsFetchOptions(
 			...(CLAUDE_CODE_TLS_CIPHERS ? { ciphers: CLAUDE_CODE_TLS_CIPHERS } : {}),
 			...foundryTlsOptions,
 		},
-	};
-}
-
-/**
- * Warm-up target for a first-party `anthropic` model: Claude Code's preconnect
- * probe (`/api/hello`, which answers 200 where the API root answers 404) on the
- * effective official API host, plus the TLS options real requests use (sockets
- * pool per TLS configuration, so a warm-up made with other options is never reused).
- * `undefined` when requests resolve elsewhere — `ANTHROPIC_BASE_URL` or
- * Foundry gateways never receive unsolicited probes.
- */
-export function resolveAnthropicPrewarmTarget(model: Model<Api>): { url: string; init: RequestInit } | undefined {
-	if (!isAnthropicMessagesModel(model)) return undefined;
-	const baseUrl = resolveAnthropicBaseUrl(model) ?? "https://api.anthropic.com";
-	if (!isOfficialAnthropicApiUrl(baseUrl)) return undefined;
-	return {
-		url: new URL("/api/hello", baseUrl).href,
-		init: { ...buildClaudeCodeTlsFetchOptions(model, baseUrl) },
 	};
 }

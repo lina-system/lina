@@ -89,7 +89,6 @@ import * as AIError from "@oh-my-pi/pi-ai/error";
 import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
 import { clearAnthropicFastModeFallback } from "@oh-my-pi/pi-ai/providers/anthropic-state";
 import { noteClaudeCacheActivity } from "@oh-my-pi/pi-ai/providers/anthropic-cache-keepalive";
-import { prewarmModelConnection } from "@oh-my-pi/pi-ai/providers/connection-prewarm";
 import { resetOpenAICodexHistoryAfterCompaction } from "@oh-my-pi/pi-ai/providers/openai-codex-state";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
@@ -8319,17 +8318,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/**
-	 * Warms the active model's API connection while idle, so the next turn
-	 * skips connection setup. Throttled and best effort; no-op mid-turn, where
-	 * the pooled socket is busy and a warm-up would open a redundant one.
+	 * Idle-user signal from the UI: keeps a live cache-keepalive record renewing. The name predates the
+	 * removal of the connection warm-up request, which LINA's engine never sends (nothing leaves before a
+	 * model call); the UI callers and their tests still use this entry point.
 	 */
 	prewarmModelConnection(): void {
-		const model = this.model;
-		if (!model || this.#isDisposed || this.isStreaming) return;
-		// The user is active: a live cache-keepalive record keeps renewing.
+		if (!this.model || this.#isDisposed || this.isStreaming) return;
 		const sessionId = this.agent.sessionId;
 		if (sessionId) noteClaudeCacheActivity(sessionId);
-		void prewarmModelConnection(model);
 	}
 
 	get isAborting(): boolean {

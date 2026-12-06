@@ -36,7 +36,6 @@ import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
 import { isJudgmentApi } from "@oh-my-pi/pi-ai/judgment";
 import { getProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { anthropicHostRunsTool } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { prewarmModelConnection } from "@oh-my-pi/pi-ai/providers/connection-prewarm";
 import { isOpenAICodexWebSocketPreferred } from "@oh-my-pi/pi-ai/providers/openai-codex-transport";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
@@ -2535,32 +2534,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// provisional level shown until the first per-turn classification resolves;
 	// `auto` itself stays a session-only concept handled by AgentSession.
 	let effectiveThinkingLevel: ThinkingLevel | undefined = concreteThinkingLevel(thinkingLevel);
-	const prefetchCredentialUsage = (selected: Model, sessionId: string): void => {
-		// Only warm the usage report; the request still owns credential eligibility and selection.
-		void logger
-			.time("prefetchCredentialUsage", () =>
-				modelRegistry.authStorage.keys.prefetchUsage(selected.provider, sessionId, {
-					baseUrl: selected.baseUrl,
-					modelId: selected.id,
-					accountIds: selected.accountAccess && Object.keys(selected.accountAccess),
-				}),
-			)
-			.catch(error => {
-				logger.debug("Startup credential usage prefetch failed", {
-					provider: selected.provider,
-					error: String(error),
-				});
-			});
-	};
 	if (model) {
 		const resolvedModel = model;
 		effectiveThinkingLevel = logger.time("resolveThinkingLevelForModel", () =>
 			resolveConfiguredThinkingLevel(resolvedModel, thinkingLevel),
 		);
-		if (!options.deferInteractiveStartupWork) {
-			void prewarmModelConnection(resolvedModel);
-			prefetchCredentialUsage(resolvedModel, providerSessionId);
-		}
 	}
 
 	// The terminal host can finish the catalog after paint on an ordinary
@@ -3511,7 +3489,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						// model: any value derived from the earlier fallback model's
 						// `thinking.defaultLevel` must not become sticky.
 						adoptThinkingForModel(restoredModel);
-						void prewarmModelConnection(restoredModel);
 						return true;
 					}
 				}
@@ -3846,7 +3823,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					);
 					modelFallbackMessage = `Fallback: ${usageFallbackReason.from} -> ${target}\n${usageFallbackReason.reason}`;
 				}
-				void prewarmModelConnection(selectedModel);
 				break;
 			}
 			if (!model) {
@@ -3868,7 +3844,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					model = parentFallback.model;
 					if (parentFallback.explicitThinkingLevel) restoredSessionThinkingLevel = parentFallback.thinkingLevel;
 					adoptThinkingForModel(parentFallback.model);
-					void prewarmModelConnection(parentFallback.model);
 					modelFallbackMessage += `. Using parent model ${parentFallback.model.provider}/${parentFallback.model.id}`;
 				}
 			}
@@ -3908,7 +3883,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// `pickInitialThinkingLevel` closes over `defaultRoleSpec`,
 				// so the role's explicit selector (e.g. `:max`) now applies.
 				adoptThinkingForModel(resolvedDefaultModel);
-				void prewarmModelConnection(resolvedDefaultModel);
 				return true;
 			};
 
@@ -3982,7 +3956,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						restoredSessionThinkingLevel = retryFallback.originalThinkingLevel;
 					}
 					adoptThinkingForModel(resolved.model);
-					void prewarmModelConnection(resolved.model);
 					return true;
 				}
 				return false;
@@ -6887,9 +6860,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				? () => {
 						if (session.isDisposed) return;
 						session.startPendingMCPDiscovery();
-						if (session.model) {
-							prefetchCredentialUsage(session.model, options.providerSessionId ?? sessionManager.getSessionId());
-						}
 					}
 				: undefined,
 			eventBus,
