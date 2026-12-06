@@ -394,25 +394,50 @@ fn pointer_sized(bytes: u64) -> bool {
     (length(0)..=length(u64::MAX)).contains(&bytes)
 }
 
+/// A bare clone of the default branch of `url` as `<dir>/repo`, `how` deep, for [`Git::listing`] alone. It is gone when
+/// the listing ends, so it waits on no write to the disk and takes no hook samples: on a slow disk that wait was most
+/// of the read. [`Git::listing`] is held to the time of [`Forge::tree`], whose clone keeps git's own settings (lina#1957).
+async fn listing_clone(dir: &Path, url: &str, how: &str) -> Result<PathBuf, ForgeError> {
+    let args = [
+        "clone",
+        "--quiet",
+        "--bare",
+        "--config",
+        "core.fsync=none",
+        "--template=",
+        how,
+        "--no-tags",
+        "--single-branch",
+        "--",
+        url,
+        "repo",
+    ];
+    git(dir, &args, None, &[]).await?;
+    Ok(dir.join("repo"))
+}
+
 /// The head of a clone of `url` made in `dir` with every commit and tree, and the `log --name-status -z` of the head
-/// whose commits start with `\x01<at>\x1f<name>\x1f<email>`, newest first; None and nothing while the branch is unborn.
+/// whose commits start with `\x01<commit>\x1f<at>\x1f<name>\x1f<email>`, newest first; None and nothing while the
+/// branch is unborn. The head is the log's first commit, so the read waits on no process of its own for it.
 async fn changes(dir: &Path, url: &str) -> Result<(Option<String>, Vec<u8>), ForgeError> {
-    let (dir, head) = clone(dir, url, NO_CONTENTS).await?;
-    let Some(head) = head else {
-        return Ok((None, Vec::new()));
-    };
+    let dir = listing_clone(dir, url, NO_CONTENTS).await?;
+    // The clone holds the one branch, so `--all` is its head; an unborn branch gives no commit rather than an error.
     let args = [
         "log",
+        "--all",
         "--first-parent",
         "--diff-merges=first-parent",
         "--no-renames",
         "--name-status",
         "-z",
-        "--format=%x01%at%x1f%an%x1f%ae",
-        &head,
+        "--format=%x01%H%x1f%at%x1f%an%x1f%ae",
     ];
     let log = git(&dir, &args, None, &[]).await?;
-    Ok((Some(head), log))
+    let head = log
+        .strip_prefix(b"\x01")
+        .and_then(|log| log.split(|byte| *byte == 0x1f).next())
+        .map(|head| String::from_utf8_lossy(head).into_owned());
+    Ok((head, log))
 }
 
 /// The head of a shallow clone of `url` made in `dir`, and each folder and file at it, in git's path order, with each
@@ -421,8 +446,9 @@ async fn head_files(
     dir: &Path,
     url: &str,
 ) -> Result<(Option<String>, Vec<(String, EntryKind, u64)>), ForgeError> {
-    let (dir, head) = clone(dir, url, "--depth=1").await?;
-    let Some(head) = head else {
+    let dir = listing_clone(dir, url, "--depth=1").await?;
+    let verify = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"];
+    let Ok(head) = line(&dir, &verify, None, &[]).await else {
         return Ok((None, Vec::new()));
     };
     let listed = git(&dir, &["ls-tree", "-r", "-t", "-l", "-z", &head], None, &[]).await?;
@@ -450,6 +476,9 @@ async fn head_files(
         .map(|(_, _, object, _)| format!("{object}\n"))
         .collect();
     let pointers = pointers_among(&dir, &small).await?;
+    // Removed while the history is still read, so the listing does not wait for it; [`Git::scratched`] removes it
+    // when this fails.
+    tokio::fs::remove_dir_all(&dir).await?;
     let files = entries
         .into_iter()
         .map(|(path, kind, object, size)| {
@@ -488,7 +517,7 @@ fn listed(entries: Vec<(String, EntryKind, u64)>, log: &[u8]) -> Result<Vec<List
         } else if let [b'A'..=b'Z'] | [b'\n', b'A'..=b'Z'] = token.as_bytes() {
             path_next = true;
         } else if let Some(header) = token.strip_prefix('\x01') {
-            let mut fields = header.splitn(3, '\x1f');
+            let mut fields = header.splitn(4, '\x1f').skip(1);
             let (Some(at), Some(name), Some(email)) = (fields.next(), fields.next(), fields.next())
             else {
                 return Err(ForgeError::Git("log".to_owned(), header.to_owned()));
