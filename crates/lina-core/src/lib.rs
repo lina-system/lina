@@ -47,4 +47,5 @@ mod turn;
 pub mod verify;
 pub mod voice;
 pub mod web;
+pub mod wire;
 pub mod work;
