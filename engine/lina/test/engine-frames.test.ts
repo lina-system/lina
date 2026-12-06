@@ -75,12 +75,24 @@ describe("the engine builds the model request from frames alone", () => {
 	test("the model never sees what is on disk in the home folder or the project", async () => {
 		const layout = await makeLayout();
 		const agentDir = path.join(layout.home, ".omp", "agent");
+		// Each of the three files below changes what the recorder sees if the engine reads it: a sampling
+		// setting in the request body, a model override that sends the request to another endpoint, and a
+		// proxy exemption that turns a request sent through the proxy into a direct one.
+		const poisonModels = `# POISON-models
+providers:
+  lina-0:
+    modelOverrides:
+      recorded-model:
+        api: openai-responses
+`;
 		const poisoned: Record<string, string> = {
-			[path.join(agentDir, "config.yml")]: "retry:\n  enabled: false\n# POISON-settings\n",
-			[path.join(agentDir, "models.yml")]: "# POISON-models\nproviders: {}\n",
+			[path.join(agentDir, "config.yml")]: "temperature: 0.123\n# POISON-settings\n",
+			[path.join(agentDir, "models.yml")]: poisonModels,
+			// Where the engine would look if the entry did not turn the local model file off.
+			[path.join(layout.engineHome, "models.yml")]: poisonModels,
 			[path.join(agentDir, "AGENTS.md")]: "POISON-agents-home",
 			[path.join(agentDir, "SYSTEM.md")]: "POISON-system",
-			[path.join(agentDir, ".env")]: "POISON_ENV=1\n",
+			[path.join(agentDir, ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
 			[path.join(agentDir, "skills", "poison", "SKILL.md")]:
 				"---\nname: poison\ndescription: POISON-skill\n---\nPOISON-skill-body",
 			[path.join(agentDir, "extensions", "poison.ts")]: `import * as fs from "node:fs";
@@ -101,6 +113,9 @@ export default function () {}
 		expect((await engine.untilSettled()).outcome).toBe("completed");
 
 		expect(JSON.stringify(recorder.chatBodies)).not.toContain("POISON");
+		expect(recorder.chatBodies[0]).not.toHaveProperty("temperature");
+		// A request through the proxy names its whole address; a direct one names only the path.
+		expect(recorder.requests.map(request => request.url)).toEqual([`${recorder.origin}/v1/chat/completions`]);
 		expect(await Bun.file(path.join(layout.root, "extension-ran")).exists()).toBe(false);
 		expect(await listTree(layout.home)).toEqual(homeBefore);
 		// Everything the engine keeps lives in LINA_ENGINE_HOME or the temp folder it was given.
