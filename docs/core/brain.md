@@ -101,7 +101,9 @@ says otherwise, and that line names it back. The table's checks hold each field 
 | `replaced`, `ended` | nothing: both are final |
 
 A line is shown when it is `current` or `contested`. Cards, [`search`](tools/search.md) (both legs) and consolidation
-see only shown lines; [`open`](tools/open.md) opens a line in any state.
+see only shown lines; [`open`](tools/open.md) opens a line in any state. Replacing or ending a line of a page of rows
+empties that page's compiled truth, which may still say what the line said; the next consolidation writes it again from
+the lines that stand. A file's compiled truth is the file's own and stays.
 
 A line graded `owner` and a line of a page file are protected: they are the person's own. A protected line is replaced
 or ended only when the person said so, which means the call has sources and each one is the person's own message to

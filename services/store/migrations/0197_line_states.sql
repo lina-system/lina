@@ -13,7 +13,7 @@
 -- brain.remember_line(text, date, text, bigint, bigint, bigint), brain.end_line(bigint, text, bigint[]),
 -- brain.contest_lines(bigint, bigint, bigint[]), brain.write_line(text, text, date, text, bigint[], bigint, bigint[],
 -- text, bigint, bigint), brain.similar_line(text, text, text, bigint), brain.person_said(bigint[]),
--- brain.check_sources(bigint[]);
+-- brain.check_sources(bigint[]), brain.stale_compiled(text);
 -- DROP TRIGGER lines_partner_gone ON brain.lines; DROP FUNCTION brain.partner_gone(); ALTER TABLE brain.lines DROP
 -- COLUMN contested_with, DROP COLUMN end_reason, DROP COLUMN ended_at, DROP COLUMN replaced_by, DROP COLUMN state.
 
@@ -97,6 +97,25 @@ BEGIN ATOMIC
     ORDER BY held.share DESC, l.at DESC, l.line_id DESC
     LIMIT 1;
 END;
+
+-- Empties the compiled truth of *page*, a page of rows, when a line of it was replaced or ended: the text may still
+-- say what that line said, and a card and a search would show it until the next consolidation writes it again. A
+-- file's compiled truth is the file's own and stays.
+CREATE FUNCTION brain.stale_compiled(page text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    old text;
+BEGIN
+    SELECT p.compiled_truth INTO old
+    FROM brain.pages AS p
+    WHERE p.slug = stale_compiled.page AND p.path IS NULL AND p.compiled_truth <> ''
+    FOR UPDATE;
+    IF FOUND THEN
+        UPDATE brain.pages SET compiled_truth = '', compiled_at = now() WHERE slug = stale_compiled.page;
+        INSERT INTO brain.line_events (page_slug, kind, before, after)
+        VALUES (stale_compiled.page, 'replaced', left(old, 300), '');
+    END IF;
+END $$;
 
 -- One line on *page* (shared or the caller's), or about *who* when no page claims it yet, drawn from message
 -- *sources*, which must be messages the caller may read, or from channel message *channel_source*. It is trusted no
@@ -239,11 +258,12 @@ BEGIN
         UPDATE brain.lines SET state = 'current', contested_with = NULL WHERE line_id = prior.contested_with;
         INSERT INTO brain.line_events (line_id, kind, sources, channel_source, before)
         VALUES (prior.line_id, 'replaced', write_line.sources, write_line.channel_source, left(prior.text, 300));
+        PERFORM brain.stale_compiled(prior.page_slug);
     END IF;
     RETURN QUERY SELECT CASE WHEN held IS NULL THEN 'added' ELSE 'repeated' END, made;
 END $$;
 
-REVOKE ALL ON FUNCTION brain.check_sources(bigint[]), brain.person_said(bigint[]),
+REVOKE ALL ON FUNCTION brain.check_sources(bigint[]), brain.person_said(bigint[]), brain.stale_compiled(text),
     brain.similar_line(text, text, text, bigint),
     brain.write_line(text, text, date, text, bigint[], bigint, bigint[], text, bigint, bigint) FROM PUBLIC;
 
@@ -328,6 +348,7 @@ BEGIN
     UPDATE brain.lines SET state = 'current', contested_with = NULL WHERE line_id = prior.contested_with;
     INSERT INTO brain.line_events (line_id, kind, reason, sources, before)
     VALUES (prior.line_id, 'ended', end_line.reason, end_line.sources, left(prior.text, 300));
+    PERFORM brain.stale_compiled(prior.page_slug);
     RETURN true;
 END $$;
 

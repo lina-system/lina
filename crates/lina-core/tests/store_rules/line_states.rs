@@ -267,6 +267,61 @@ async fn only_the_persons_own_message_replaces_or_ends_an_owner_line_or_a_file_l
     assert_eq!(state(&owner, berth).await.0, "ended");
 }
 
+/// The compiled truth may still say what a closed line said, so it goes with the line and consolidation writes it again.
+#[tokio::test]
+async fn replacing_or_ending_a_line_empties_the_compiled_truth_of_its_page_of_rows() {
+    let database = support::database("line_states_compiled");
+    let owner = connect(&database.owner_dsn()).await;
+    let person = said(&owner, "alpha:person").await;
+    let alpha = agent(&database, "alpha").await;
+    let page = page(&alpha).await;
+    let compiled = async |text: Option<&str>| -> String {
+        if let Some(text) = text {
+            owner
+                .execute(
+                    "UPDATE brain.pages SET compiled_truth = $2 WHERE slug = $1",
+                    &[&page, &text],
+                )
+                .await
+                .unwrap();
+        }
+        owner
+            .query_one(
+                "SELECT compiled_truth FROM brain.pages WHERE slug = $1",
+                &[&page],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let (_, lisbon) = remember(&alpha, &page, "the office is in lisbon", person, None, None).await;
+    compiled(Some("The office is in Lisbon.")).await;
+
+    remember(
+        &alpha,
+        &page,
+        "the office moved to porto",
+        person,
+        Some(lisbon),
+        None,
+    )
+    .await;
+    assert_eq!(compiled(None).await, "");
+
+    let (_, bees) = remember(
+        &alpha,
+        &page,
+        "the garden has two hives",
+        person,
+        None,
+        None,
+    )
+    .await;
+    compiled(Some("The garden has two hives.")).await;
+    assert!(end(&alpha, bees, "sold", person).await);
+    assert_eq!(compiled(None).await, "");
+}
+
 /// A card shows a marked file's lines beside the shared page's, so the person corrects one in the same words.
 #[tokio::test]
 async fn the_persons_message_replaces_a_line_of_their_marked_file_from_the_shared_page_only() {
