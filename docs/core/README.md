@@ -180,7 +180,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [routines.md](routines.md): `lina-core routine set`, the routines' tick and the core's jobs
 - [secrets.md](secrets.md): the secrets interface, the `op` backend and `lina-core secrets check`
 - [settings.md](settings.md): the table `work.settings`, the reads and writes of the work settings, and who may write
-- [sources.md](sources.md): the originals an agent read, kept whole
+- [sources.md](sources.md): the originals an agent read, kept whole, and the spans of them a line cites
 - [storage.md](storage.md): `lina-core storage backup` and `lina-core storage check` after a restore
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
