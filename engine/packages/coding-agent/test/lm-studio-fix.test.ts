@@ -45,7 +45,7 @@ describe("ModelRegistry LM Studio Fixes", () => {
 	let authStorage: AuthStorage;
 	const createRegistry = async (fetch: FetchImpl) => {
 		const registry = new ModelRegistry(authStorage, path.join(tempDir, "models.json"), { fetch });
-		await registry.refresh();
+		await registry.refresh("online");
 		return registry;
 	};
 
@@ -59,7 +59,7 @@ describe("ModelRegistry LM Studio Fixes", () => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	test("auto-discovers both ollama and lm-studio models independently", async () => {
+	test("an explicit refresh discovers both ollama and lm-studio models independently", async () => {
 		const registry = await createRegistry(
 			routes({
 				":11434/api/tags": () => ({ models: [{ name: "ollama-model" }] }),

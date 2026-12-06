@@ -228,19 +228,21 @@ describe("ModelRegistry runtime provider registration", () => {
 		expect(registry.find("my-gateway", "gpt-image-2")).toMatchObject({ kind: "image" });
 	});
 
-	test("refreshRuntimeProviders refetches an extension catalog once it is past the TTL", async () => {
+	test("an automatic refresh serves the cached extension catalog even past the TTL; only an explicit online refresh refetches", async () => {
 		const served = ["old-model"];
 		register("ttl-gateway", runtime({ fetchDynamicModels: async () => served.map(id => spec(id)) }));
 		const startedAt = Date.now();
 		try {
 			setSystemTime(new Date(startedAt));
-			await registry.refreshRuntimeProviders();
+			await registry.refreshRuntimeProviders("online");
 			served.push("new-model");
 			await registry.refreshRuntimeProviders();
 			expect(registry.find("ttl-gateway", "new-model")).toBeUndefined();
 
 			setSystemTime(new Date(startedAt + 3 * 60 * 60 * 1000));
 			await registry.refreshRuntimeProviders();
+			expect(registry.find("ttl-gateway", "new-model")).toBeUndefined();
+			await registry.refreshRuntimeProviders("online");
 			expect(registry.find("ttl-gateway", "new-model")).toBeDefined();
 		} finally {
 			setSystemTime();
@@ -422,7 +424,7 @@ describe("ModelRegistry runtime provider registration", () => {
 		expect(runtimeIds(mirror)).toEqual(runtimeIds(registry));
 	});
 
-	test("static fallback models combine with dynamic discovery, which retryUnavailableDiscovery recovers", async () => {
+	test("static fallback models combine with dynamic discovery, which an explicit refresh recovers but retryUnavailableDiscovery never fetches", async () => {
 		const provider = "flaky-runtime-provider";
 		let failing = true;
 		register(
@@ -440,6 +442,8 @@ describe("ModelRegistry runtime provider registration", () => {
 
 		failing = false;
 		await registry.retryUnavailableDiscovery();
+		expect(registry.find(provider, "dynamic-model")).toBeUndefined();
+		await registry.refreshRuntimeProviders("online");
 		expect(registry.find(provider, "dynamic-model")).toBeDefined();
 		expect(registry.find(provider, "fallback-model")).toBeDefined();
 	});
@@ -994,7 +998,7 @@ describe("ModelRegistry runtime provider registration", () => {
 				fetchDynamicModels: async (apiKey?: string) => (apiKey ? [gatedModel] : []),
 			});
 			// Unauthenticated refresh stores a fresh, authoritative empty cache entry.
-			await registry.refreshRuntimeProviders();
+			await registry.refreshRuntimeProviders("online");
 			expect(registry.find(provider, "gated-model")).toBeUndefined();
 
 			await authStorage.credentials.set(provider, { type: "api_key", key: fakeKey });

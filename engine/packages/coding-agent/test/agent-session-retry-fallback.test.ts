@@ -3140,7 +3140,7 @@ describe("AgentSession retry fallback", () => {
 
 			const resolved = `openai-codex/${discoveredId}:xhigh`;
 			const unresolved = "openai-codex/no-such-codex-model";
-			const session = cliChainSession(h, registry, [resolved, unresolved], "online-if-uncached");
+			const session = cliChainSession(h, registry, [resolved, unresolved], "online");
 			const warningsChanged = nextSessionEvent(session, "config_warnings_changed");
 			expect(session.configWarnings).not.toContain(chainWarning(resolved));
 			expect(session.configWarnings).not.toContain(chainWarning(unresolved));

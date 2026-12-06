@@ -270,6 +270,18 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		return { fetch, calls };
 	}
 
+	/** What an earlier `omp models refresh` leaves behind: the discovery cache that startup reads without a request. */
+	async function primeDiscoveryCache(fetch: FetchImpl, providerIds: string[]) {
+		await new ModelRegistry(auth(), modelsPath(), { fetch }).refreshDiscoverableProviders(providerIds, "online");
+	}
+
+	/** The same for an extension provider whose models come from `fetchDynamicModels`. */
+	async function primeRuntimeCache(config: ProviderConfigInput = dynamicOnlyProviderConfig) {
+		const primer = new ModelRegistry(auth(), modelsPath());
+		primer.registerProvider("runtime-provider", config, "ext://runtime");
+		await primer.refreshRuntimeProviders("online");
+	}
+
 	/** A session file saving `models` as default-role changes (plus an optional smol change and user turn). */
 	async function writeSession(models: string[], { smol, message = false }: { smol?: string; message?: boolean } = {}) {
 		const file = path.join(tempDir, `saved-${Snowflake.next()}.jsonl`);
@@ -539,14 +551,16 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		},
 	);
 
-	test("fetches a mixed-case cold extension provider without probing unrelated providers", async () => {
+	test("resolves a mixed-case extension provider from its cache without fetching any provider", async () => {
+		await primeRuntimeCache();
 		const unrelatedFetch = vi.fn(async () => []);
+		const runtimeFetch = vi.fn(dynamicOnlyProviderConfig.fetchDynamicModels!);
 		const session = await startPrewalk("Runtime-Provider/cached-runtime-model", {
 			model: SONNET,
 			keyed: ["anthropic"],
 			hasUI: true,
 			extension: pi => {
-				pi.registerProvider("runtime-provider", dynamicOnlyProviderConfig);
+				pi.registerProvider("runtime-provider", { ...dynamicOnlyProviderConfig, fetchDynamicModels: runtimeFetch });
 				pi.registerProvider("unrelated-provider", {
 					...dynamicOnlyProviderConfig,
 					fetchDynamicModels: unrelatedFetch,
@@ -554,6 +568,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 			},
 		});
 		expect(session.getPrewalkState()?.target.id).toBe("cached-runtime-model");
+		expect(runtimeFetch).not.toHaveBeenCalled();
 		expect(unrelatedFetch).not.toHaveBeenCalled();
 	});
 
@@ -582,7 +597,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		expect(modelFallbackMessage).toBeUndefined();
 	});
 
-	test("defers online runtime discovery until the UI starts it after first paint", async () => {
+	test("never starts online runtime discovery on its own, not even after the UI's first paint", async () => {
 		const env = authed(["anthropic"]);
 		let fetches = 0;
 		const extension: ExtensionFactory = pi => {
@@ -598,6 +613,9 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		expect(fetches).toBe(0);
 		expect(result.startBackgroundModelDiscovery).toBeDefined();
 		await result.startBackgroundModelDiscovery?.();
+		expect(fetches).toBe(0);
+		expect(env.modelRegistry.find("deferred-runtime-provider", "deferred-runtime-model")).toBeUndefined();
+		await env.modelRegistry.refreshRuntimeProviders("online");
 		expect(fetches).toBe(1);
 		expect(env.modelRegistry.find("deferred-runtime-provider", "deferred-runtime-model")).toBeDefined();
 	});
@@ -670,16 +688,18 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		}
 	});
 
-	test("advances past a disabled first selector to an enabled discovery-backed model", async () => {
+	test("advances past a disabled first selector to an enabled discovery-backed model from its cache", async () => {
 		// The disabled model sits in the static catalog; matching it must not short-circuit the
-		// deferred discovery refresh that makes the second selector reachable.
+		// cached discovery roster that makes the second selector reachable.
 		const { fetch, calls } = await discoveryProviders({ gateway: ["http://127.0.0.1:9995", "dynamic-model"] });
+		await primeDiscoveryCache(fetch, ["gateway"]);
+		calls.gateway = 0;
 		const { session, modelFallbackMessage } = await start({
 			...authed([], { fetch }),
 			settings: Settings.isolated({ disabledProviders: ["anthropic"] }),
 			modelPattern: [SONNET, "gateway/dynamic-model"],
 		});
-		expect(calls.gateway).toBeGreaterThan(0);
+		expect(calls.gateway).toBe(0);
 		expect(modelKey(session.model)).toBe("gateway/dynamic-model");
 		expect(modelFallbackMessage).toBeUndefined();
 	});
@@ -907,31 +927,18 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		expect(chainFor(revived)).toEqual(empty);
 	});
 
-	test.each(["pending", "failed"])(
-		"selects the settings default model without waiting for %s usage prefetch or validating auth",
-		async prefetchState => {
-			const defaultModel = sonnet();
-			const env = authed(["anthropic"]);
-			const getApiKey = vi
-				.spyOn(env.modelRegistry, "getApiKey")
-				.mockRejectedValue(new Error("settings default model should not validate auth during startup"));
-			const prefetch = vi
-				.spyOn(env.authStorage.keys, "prefetchUsage")
-				.mockImplementation(() =>
-					prefetchState === "pending"
-						? Promise.withResolvers<void>().promise
-						: Promise.reject(new Error("Usage prefetch unavailable")),
-				);
-			const { session } = await start({ ...env, settings: withRoles({ default: SONNET }) });
-			expect(modelKey(session.model)).toBe(SONNET);
-			expect(getApiKey).not.toHaveBeenCalled();
-			expect(prefetch).toHaveBeenCalledWith("anthropic", session.sessionId, {
-				baseUrl: defaultModel.baseUrl,
-				modelId: defaultModel.id,
-				accountIds: undefined,
-			});
-		},
-	);
+	test("selects the settings default model without validating auth or asking the provider for credential usage", async () => {
+		const env = authed(["anthropic"]);
+		const getApiKey = vi
+			.spyOn(env.modelRegistry, "getApiKey")
+			.mockRejectedValue(new Error("settings default model should not validate auth during startup"));
+		const prefetch = vi.spyOn(env.authStorage.keys, "prefetchUsage");
+		const { session } = await start({ ...env, settings: withRoles({ default: SONNET }) });
+		expect(modelKey(session.model)).toBe(SONNET);
+		expect(getApiKey).not.toHaveBeenCalled();
+		// The usage report is a request to the provider; it waits for the first model call.
+		expect(prefetch).not.toHaveBeenCalled();
+	});
 
 	test.each(["no native judge", "cached-only native judge"] as const)(
 		"publishes the first interactive auto-find roster with %s",
@@ -1064,35 +1071,31 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		const modelRegistry = new ModelRegistry(authStorage, modelsPath(), { settings });
 		const hydrate = modelRegistry.createStartupModelCacheHydrator();
 		const broad = vi.spyOn(modelRegistry, "getAvailable");
-		let broadReadsAtSelection: number | undefined;
 		const events: string[] = [];
-		vi.spyOn(authStorage.keys, "prefetchUsage").mockImplementation(async () => {
-			broadReadsAtSelection ??= broad.mock.calls.length;
-			events.push("selected");
-		});
 		const { session } = await start({
 			authStorage,
 			modelRegistry,
 			settings,
 			hydrateStartupModelCaches: providers => {
-				if (!providers) events.push("hydrate-all");
+				events.push(providers ? "hydrate-selected" : "hydrate-all");
 				return hydrate(providers);
 			},
 		});
 		if (selection === "literal shadow" || selection === "standard cache shadow") {
 			expect(session.model?.provider).toBe(selection === "standard cache shadow" ? "openai" : "opencode-go");
 			expect(session.model?.id).toBe(selector);
-			expect(events[0]).toBe("hydrate-all");
+			expect(broad).toHaveBeenCalled();
 		} else if (variantAlias) {
 			expect(modelKey(session.model)).toBe(`${provider}/${aliasTarget}`);
-			expect(events[0]).toBe("hydrate-all");
+			expect(broad).toHaveBeenCalled();
 		} else {
 			expect(session.model && formatModelStringWithRouting(session.model)).toBe(
 				`${provider}/${id}${routes ? "@test-upstream" : ""}`,
 			);
 			expect(session.configuredThinkingLevel()).toBe(Effort.High);
-			expect(events[0]).toBe(selection === "unrelated available roster" ? "hydrate-all" : "selected");
-			if (selection === "unrelated available roster") expect(broadReadsAtSelection).toBe(0);
+			// The selected provider's cache alone settles the role; the broad roster is never read.
+			expect(events[0]).toBe("hydrate-selected");
+			expect(broad).not.toHaveBeenCalled();
 		}
 	});
 
@@ -1104,6 +1107,10 @@ describe("createAgentSession deferred model pattern resolution", () => {
 			const id = discovery ? "test/sdk-discovered-routing" : "z-ai/glm-4.7";
 			const selectors = [`openrouter/${id}@sambanova`, `openrouter/${id}@cerebras`];
 			const { fetch, calls } = await discoveryProviders({ openrouter: ["http://127.0.0.1:9995", id] }, discovery);
+			if (discovery) {
+				await primeDiscoveryCache(fetch, ["openrouter"]);
+				calls.openrouter = 0;
+			}
 			const { session, modelFallbackMessage } = await start({
 				...authed(["openrouter"], { fetch }),
 				settings: Settings.isolated({
@@ -1113,7 +1120,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 					"retry.fallbackChains": retry ? { default: selectors } : {},
 				}),
 			});
-			if (discovery) expect(calls.openrouter).toBeGreaterThan(0);
+			expect(calls.openrouter ?? 0).toBe(0);
 			expect(session.model && formatModelStringWithRouting(session.model)).toBe(selectors[1]);
 			expect(modelFallbackMessage).toBeUndefined();
 		},
@@ -1295,27 +1302,18 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		}
 	});
 
-	test("restores an extension-discovered session model before rejecting headless resume", async () => {
+	test("restores an extension-discovered session model from its cache before rejecting headless resume", async () => {
+		await primeRuntimeCache();
 		const options = resumeOptions();
 		options.sessionManager.appendModelChange("runtime-provider/cached-runtime-model");
-		const discoveryStarted = Promise.withResolvers<void>();
-		const finishDiscovery = Promise.withResolvers<void>();
+		const runtimeFetch = vi.fn(dynamicOnlyProviderConfig.fetchDynamicModels!);
 		const extension: ExtensionFactory = pi => {
-			pi.registerProvider("runtime-provider", {
-				...dynamicOnlyProviderConfig,
-				fetchDynamicModels: async context => {
-					discoveryStarted.resolve();
-					await finishDiscovery.promise;
-					return dynamicOnlyProviderConfig.fetchDynamicModels!(context);
-				},
-			});
+			pi.registerProvider("runtime-provider", { ...dynamicOnlyProviderConfig, fetchDynamicModels: runtimeFetch });
 		};
-		const startup = start({ ...options, extensions: [extension] });
-		await discoveryStarted.promise;
-		finishDiscovery.resolve();
-		const { session, modelFallbackMessage } = await startup;
+		const { session, modelFallbackMessage } = await start({ ...options, extensions: [extension] });
 		expect(modelKey(session.model)).toBe("runtime-provider/cached-runtime-model");
 		expect(modelFallbackMessage).toBeUndefined();
+		expect(runtimeFetch).not.toHaveBeenCalled();
 	});
 
 	/** A fresh persisted session on the settings default, ready to switch at runtime. */
@@ -1357,9 +1355,9 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		expect(notices).toHaveLength(1);
 	});
 
-	test("restores an extension-discovered model when switching before discovery ran", async () => {
-		// UI startup defers runtime discovery until after the first paint, so
-		// `/resume` can run before the provider's models exist in the registry.
+	test("restores an extension-discovered model from its cache when switching", async () => {
+		// Startup never discovers, so `/resume` finds the provider's models only in the cache an earlier refresh wrote.
+		await primeRuntimeCache();
 		const { session } = await start({ ...switchOptions(), hasUI: true, extensions: [dynamicOnlyProviderExtension] });
 		const target = await writeSession(["runtime-provider/cached-runtime-model"], { message: true });
 		await expect(session.switchSession(target)).resolves.toBe(true);
@@ -1391,19 +1389,21 @@ describe("createAgentSession deferred model pattern resolution", () => {
 	});
 
 	test("restores a discovery-backed session model instead of falling back to the default role", async () => {
-		// Regression: `omp --resume` probed saved models only against the static+cached catalog, so a
-		// not-yet-fetched discovery provider's model silently downgraded to modelRoles.default. The
-		// unrelated discovery provider must never be fetched by the scoped resume refresh.
+		// Regression: `omp --resume` probed saved models only against the static catalog, so a discovery
+		// provider's model silently downgraded to modelRoles.default. The cache an earlier refresh wrote now
+		// restores it, and resuming fetches neither provider.
 		const { fetch, calls } = await discoveryProviders({
 			gateway: ["http://127.0.0.1:9994", "dynamic-model"],
 			"other-gateway": ["http://127.0.0.1:9993", "other-model"],
 		});
+		await primeDiscoveryCache(fetch, ["gateway", "other-gateway"]);
+		for (const name in calls) delete calls[name];
 		const { session } = await start({
 			...authed(["anthropic"], { fetch }),
 			sessionManager: await openSaved(["gateway/dynamic-model"]),
 			settings: Settings.isolated({ modelRoles: { default: SONNET } }),
 		});
-		expect(calls.gateway).toBeGreaterThan(0);
+		expect(calls.gateway).toBeUndefined();
 		expect(calls["other-gateway"]).toBeUndefined();
 		expect(modelKey(session.model)).toBe("gateway/dynamic-model");
 	});

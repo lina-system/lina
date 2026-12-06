@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { CreateAgentSessionOptions, ExtensionFactory } from "@oh-my-pi/pi-coding-agent/sdk";
@@ -36,10 +37,13 @@ interface RoleCase {
 	keys: string[];
 	role: [string, string];
 	options?: Partial<CreateAgentSessionOptions>;
+	/** Requests startup still makes: LM Studio's runtime metadata probe of the selected model's own server. */
+	requests?: string[];
 }
 
-// Each case: a role resolves to a model the SDK cannot see in its static+cached startup catalog, while (in most
+// Each case: a role resolves to a model the SDK cannot see in its static startup catalog, while (in most
 // cases) a stray bundled-provider key would win `pickDefaultAvailableModel` and mask the still-unresolved role.
+// Startup sends nothing, so the model must already sit in the discovery cache an earlier explicit refresh wrote.
 const CASES: RoleCase[] = [
 	{
 		// Extensions register their providers after the SDK's early `defaultRoleSpec` resolution.
@@ -49,11 +53,12 @@ const CASES: RoleCase[] = [
 		options: { extensions: [runtimeProvider] },
 	},
 	{
-		// Discovery-only local providers ship no bundled models; main.ts discovers only after createAgentSession.
+		// Discovery-only local providers ship no bundled models; only a cached roster can resolve them at startup.
 		issue: "#6114 default role on discovery-only LM Studio",
 		routes: { "http://127.0.0.1:1234/v1/models": { data: [{ id: "qwen3-coder-30b" }] } },
 		keys: ["openai"],
 		role: ["default", "lm-studio/qwen3-coder-30b"],
+		requests: ["http://127.0.0.1:1234/api/v0/models", "http://127.0.0.1:1234/api/v1/models"],
 	},
 	{
 		issue: "#6162 default role on a models.yml openai-models-list provider",
@@ -104,25 +109,39 @@ describe("startup role resolution against providers outside the startup catalog"
 		kit = undefined;
 	});
 
-	it.each(CASES)("$issue", async ({ providers, routes = {}, keys, role: [role, target], options }) => {
-		kit = new LeanSessionKit("@pi-sdk-role-discovery-", {
-			keys,
-			registry: (authStorage, modelsPath) => {
-				if (providers) fs.writeFileSync(modelsPath, JSON.stringify({ providers }));
-				return new ModelRegistry(authStorage, modelsPath, {
-					fetch: async input => {
-						const body = routes[String(input)];
-						return body ? Response.json(body) : new Response("not found", { status: 404 });
-					},
-				});
-			},
-		});
-		const session = await kit.start({
-			model: undefined,
-			settings: Settings.isolated({ modelRoles: { [role]: target }, "compaction.enabled": false }),
-			toolNames: ["read"],
-			...options,
-		});
-		expect(`${session.model?.provider}/${session.model?.id}`).toBe(target);
-	});
+	it.each(CASES)(
+		"$issue",
+		async ({ providers, routes = {}, keys, role: [role, target], options, requests: expected = [] }) => {
+			const requests: string[] = [];
+			const fetch = async (input: string | URL | Request) => {
+				requests.push(String(input));
+				const body = routes[String(input)];
+				return body ? Response.json(body) : new Response("not found", { status: 404 });
+			};
+			const registryOptions = (modelsPath: string) => ({
+				fetch,
+				cacheDbPath: path.join(path.dirname(modelsPath), "models.db"),
+			});
+			kit = new LeanSessionKit("@pi-sdk-role-discovery-", {
+				keys,
+				registry: (authStorage, modelsPath) => {
+					if (providers) fs.writeFileSync(modelsPath, JSON.stringify({ providers }));
+					return new ModelRegistry(authStorage, modelsPath, registryOptions(modelsPath));
+				},
+			});
+			// `omp models refresh` in an earlier run: the one request that fills the cache the session reads.
+			const modelsPath = kit.dir.join("models.yml");
+			await new ModelRegistry(kit.authStorage, modelsPath, registryOptions(modelsPath)).refresh("online");
+			requests.length = 0;
+
+			const session = await kit.start({
+				model: undefined,
+				settings: Settings.isolated({ modelRoles: { [role]: target }, "compaction.enabled": false }),
+				toolNames: ["read"],
+				...options,
+			});
+			expect(`${session.model?.provider}/${session.model?.id}`).toBe(target);
+			expect(requests).toEqual(expected);
+		},
+	);
 });

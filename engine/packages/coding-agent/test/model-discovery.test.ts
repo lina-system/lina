@@ -259,7 +259,7 @@ describe("ModelRegistry runtime discovery", () => {
 	async function discoverGateway(type: string, data: Json[], extra: Json = {}) {
 		writeRawModelsJson({ gw: provider(GW, type, extra) });
 		const registry = newRegistry(routes({ [`${GW}/v1/models`]: { data } }));
-		await registry.refresh();
+		await registry.refresh("online");
 		return registry;
 	}
 
@@ -349,7 +349,7 @@ describe("ModelRegistry runtime discovery", () => {
 		});
 		const registry = newRegistry(fetch);
 
-		registry.refreshInBackground();
+		registry.refreshInBackground("online");
 		await started.promise;
 		const scopedRefresh = registry.refreshDiscoverableProviders(["gw"], "online-if-uncached");
 		response.resolve(Response.json({ data: [{ id: "dynamic-model" }] }));
@@ -396,10 +396,10 @@ describe("ModelRegistry runtime discovery", () => {
 		});
 		const registry = newRegistry(fetch);
 
-		registry.refreshInBackground();
+		registry.refreshInBackground("online");
 		await oldStarted.promise;
 		rewriteModelsJson({ gw: provider("http://127.0.0.1:9991", "openai-models-list") });
-		const refreshed = registry.refresh("online-if-uncached");
+		const refreshed = registry.refresh("online");
 		oldResponse.resolve(Response.json({ data: [{ id: "old-model" }] }));
 		await Promise.all([refreshed, registry.awaitBackgroundRefresh()]);
 
@@ -432,7 +432,7 @@ describe("ModelRegistry runtime discovery", () => {
 		try {
 			setSystemTime(new Date(startedAt));
 			const session = newRegistry(fetch);
-			await session.refresh("online-if-uncached");
+			await session.refresh("online");
 
 			// A later process (`omp models refresh`, a new session) sees the provider's new model.
 			served = ["old-model", "new-model"];
@@ -452,7 +452,7 @@ describe("ModelRegistry runtime discovery", () => {
 		}
 	});
 
-	test("refreshIfStale refetches a configured discovery provider once its catalog is past the TTL", async () => {
+	test("refreshIfStale reloads a configured discovery provider's cache past the TTL but never refetches it", async () => {
 		writeRawModelsJson({ gw: provider(GW, "openai-models-list") });
 		let served = ["old-model"];
 		const fetch = routes({ [`${GW}/v1/models`]: () => ({ data: served.map(id => ({ id })) }) });
@@ -460,13 +460,13 @@ describe("ModelRegistry runtime discovery", () => {
 		try {
 			setSystemTime(new Date(startedAt));
 			const session = newRegistry(fetch);
-			await session.refresh("online-if-uncached");
+			await session.refresh("online");
 
 			served = ["old-model", "new-model"];
 			setSystemTime(new Date(startedAt + 3 * 60 * 60 * 1000));
-			expect(await session.refreshIfStale()).toBe(true);
-			expect(fetch.to(`${GW}/v1/models`)).toHaveLength(2);
-			expect(session.find("gw", "new-model")).toBeDefined();
+			await session.refreshIfStale();
+			expect(fetch.to(`${GW}/v1/models`)).toHaveLength(1);
+			expect(session.find("gw", "new-model")).toBeUndefined();
 		} finally {
 			setSystemTime();
 		}
@@ -505,8 +505,8 @@ describe("ModelRegistry runtime discovery", () => {
 		// Fresh authoritative cache: opening a cached selector must not rotate (or risk disabling) credentials.
 		["fresh", 60_000, false],
 	] as const)(
-		"online-if-uncached with a %s discovery cache refreshes expired OAuth only when it will fetch",
-		async (_label, cacheAge, refreshes) => {
+		"online-if-uncached with a %s discovery cache neither rotates expired OAuth nor fetches",
+		async (_label, cacheAge) => {
 			const { refreshCalls } = await useAuthStorageWithRefreshTracker();
 			await setOAuth("anthropic", EXPIRED_ANTHROPIC, -60_000);
 			cacheModels("anthropic", [], Date.now() - cacheAge);
@@ -514,12 +514,12 @@ describe("ModelRegistry runtime discovery", () => {
 
 			await newRegistry(fetch).refreshProvider("anthropic", "online-if-uncached");
 
-			expect(refreshCalls).toEqual(refreshes ? ["anthropic"] : []);
-			expect(auth(fetch.to(ANTHROPIC_API))).toEqual(refreshes ? [`Bearer ${FRESH_ANTHROPIC}`] : []);
+			expect(refreshCalls).toEqual([]);
+			expect(fetch.to(ANTHROPIC_API)).toEqual([]);
 		},
 	);
 
-	test("online-if-uncached refreshes expired OAuth for authoritative providers even when the cache is fresh (#5364)", async () => {
+	test("an online refresh rotates expired OAuth for authoritative providers even when the cache is fresh (#5364)", async () => {
 		// openai-codex prunes its bundled models only once its manager is built, which needs an
 		// authenticated key; skipping the refresh would keep unsupported ids (gpt-5.4-nano) selectable.
 		const { refreshCalls } = await useAuthStorageWithRefreshTracker();
@@ -529,7 +529,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const fetch = routes({ [`${CODEX_MODELS}*`]: codexRoster("gpt-5.6-terra") });
 		const registry = newRegistry(fetch);
 
-		await registry.refreshProvider("openai-codex", "online-if-uncached");
+		await registry.refreshProvider("openai-codex", "online");
 
 		expect(refreshCalls).toEqual(["openai-codex"]);
 		expect(auth(fetch.to(CODEX_MODELS))).toEqual(["Bearer fresh-openai-codex"]);
@@ -639,7 +639,7 @@ describe("ModelRegistry runtime discovery", () => {
 
 	test("auto-discovers ollama models without provider config", async () => {
 		const registry = newRegistry(routes(ollamaRoutes(["phi4-mini"])));
-		await registry.refresh();
+		await registry.refresh("online");
 		const model = registry.getAvailable().find(m => m.provider === "ollama" && m.id === "phi4-mini");
 		expect(model).toBeDefined();
 		expect(await registry.getApiKey(model!)).toBe(kNoAuth);
@@ -745,7 +745,7 @@ describe("ModelRegistry runtime discovery", () => {
 		using _baseUrl = withEnv("OLLAMA_BASE_URL", baseUrl);
 		using _host = withEnv("OLLAMA_HOST", host);
 		const registry = newRegistry(routes(ollamaRoutes(["phi4-mini"], endpoint)));
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("ollama", "phi4-mini")?.baseUrl).toBe(`${endpoint}/v1`);
 		expect(registry.getProviderDiscoveryState("ollama")?.optional).toBe(false);
@@ -762,14 +762,14 @@ describe("ModelRegistry runtime discovery", () => {
 			},
 		});
 		const registry = newRegistry(routes(ollamaRoutes(["phi-4-4bit"], "http://ollama.lan:11434")));
-		await registry.refresh();
+		await registry.refresh("online");
 		expect(registry.find("ollama", "phi-4-4bit")).toBeDefined();
 
 		const resolved = resolveCliModel({ cliModel: "phi-4-4bit", modelRegistry: registry });
 		expect(resolved.model).toMatchObject({ provider: "omlx", baseUrl: "http://omlx.lan:11434/v1" });
 	});
 
-	test("implicit local probes share an in-flight reservation and retry after the offline cooldown", async () => {
+	test("implicit local probes share an in-flight reservation, and only an explicit refresh retries after the offline cooldown", async () => {
 		const now = Date.now();
 		const probeStarted = Promise.withResolvers<void>();
 		const refused = Promise.withResolvers<Response>();
@@ -792,15 +792,15 @@ describe("ModelRegistry runtime discovery", () => {
 		try {
 			setSystemTime(new Date(now));
 			const first = newRegistry(fetch);
-			first.refreshInBackground();
+			first.refreshInBackground("online");
 			await probeStarted.promise;
 			const concurrent = newRegistry(fetch);
-			const concurrentRefresh = concurrent.refresh();
+			const concurrentRefresh = concurrent.refresh("online");
 			refused.reject(Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" }));
 			await Promise.all([first.awaitBackgroundRefresh(), concurrentRefresh]);
 
 			const later = newRegistry(fetch);
-			await later.refresh();
+			await later.refresh("online");
 			for (const url of [`${OLLAMA}/api/tags`, `${LLAMA}/models`, fallbackLlama, lmStudio]) {
 				expect(fetch.to(url)).toHaveLength(1);
 			}
@@ -824,6 +824,9 @@ describe("ModelRegistry runtime discovery", () => {
 			setSystemTime(new Date(now + 60_001));
 			online = true;
 			await later.retryUnavailableDiscovery();
+			expect(later.find("ollama", "recovered-ollama")).toBeUndefined();
+			expect(fetch.to(`${OLLAMA}/api/tags`)).toHaveLength(1);
+			await later.refreshDiscoverableProviders(["ollama"], "online");
 			expect(later.find("ollama", "recovered-ollama")).toBeDefined();
 			expect(fetch.to(`${OLLAMA}/api/tags`)).toHaveLength(2);
 		} finally {
@@ -842,10 +845,10 @@ describe("ModelRegistry runtime discovery", () => {
 			},
 		});
 		const first = newRegistry(fetch);
-		const firstRefresh = first.refreshDiscoverableProviders(["llama.cpp"]);
+		const firstRefresh = first.refreshDiscoverableProviders(["llama.cpp"], "online");
 		await started.promise;
 		const concurrent = newRegistry(fetch);
-		const concurrentRefresh = concurrent.refreshDiscoverableProviders(["llama.cpp"]);
+		const concurrentRefresh = concurrent.refreshDiscoverableProviders(["llama.cpp"], "online");
 		list.resolve(Response.json({ data: [{ id: "shared-local" }] }));
 		await Promise.all([firstRefresh, concurrentRefresh]);
 
@@ -862,7 +865,7 @@ describe("ModelRegistry runtime discovery", () => {
 				return { models: [{ name: "started-local" }] };
 			},
 		});
-		await newRegistry(fetch).refreshDiscoverableProviders(["ollama"]);
+		await newRegistry(fetch).refreshDiscoverableProviders(["ollama"], "online");
 		online = true;
 		const registry = newRegistry(fetch);
 		await registry.refreshProvider("ollama", "online");
@@ -884,7 +887,7 @@ describe("ModelRegistry runtime discovery", () => {
 		};
 		const ollamaWarnings = async () => {
 			const registry = newRegistry(unreachable);
-			await registry.refreshDiscoverableProviders(["ollama"]);
+			await registry.refreshDiscoverableProviders(["ollama"], "online");
 			return registry.drainConfigWarnings();
 		};
 		// The default loopback probe is optional: a missing local Ollama stays silent.
@@ -909,13 +912,13 @@ describe("ModelRegistry runtime discovery", () => {
 		{
 			using _baseUrl = withEnv("OLLAMA_BASE_URL", "http://old-ollama.example:11434/v1/");
 			const registry = newRegistry(fetch);
-			await registry.refresh();
+			await registry.refresh("online");
 			expect(registry.find("ollama", "old-model")).toBeDefined();
 		}
 		using _baseUrl = withEnv("OLLAMA_BASE_URL", "http://new-ollama.example:11434");
 		const registry = newRegistry(fetch);
 		// The old endpoint has a fresh cache row, but default refresh must miss that namespace.
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("ollama", "old-model")).toBeUndefined();
 		expect(registry.find("ollama", "new-model")?.baseUrl).toBe("http://new-ollama.example:11434/v1");
@@ -926,7 +929,7 @@ describe("ModelRegistry runtime discovery", () => {
 		using _contextLength = withEnv("OLLAMA_CONTEXT_LENGTH", "16384");
 		const show = { model_info: { "phi4.context_length": 4096 }, capabilities: ["completion"] };
 		const registry = newRegistry(routes(ollamaRoutes(["phi4-mini"], OLLAMA, show)));
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("ollama", "phi4-mini")).toMatchObject({ contextWindow: 16384, maxTokens: 16384 });
 	});
@@ -944,7 +947,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const registry = newRegistry(
 			routes(ollamaRoutes(Object.keys(shows), OLLAMA, call => shows[String(call.body?.model)])),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		// Runtime num_ctx outranks the training context length.
 		const qwen = registry.find("ollama", "qwen3.5:397b-cloud");
@@ -970,7 +973,7 @@ describe("ModelRegistry runtime discovery", () => {
 			...ollamaRoutes(["gpt-oss:120b"], "https://ollama.com", cloudShow),
 		});
 		const registry = newRegistry(fetch);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect([...new Set(auth(fetch.to("https://ollama.com/")))]).toEqual(["Bearer cloud-test-key"]);
 		expect(fetch.to("https://ollama.com/api/show").map(call => call.body?.model)).toEqual(["gpt-oss:120b"]);
@@ -997,7 +1000,7 @@ describe("ModelRegistry runtime discovery", () => {
 			},
 		});
 		const registry = newRegistry(fetch);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		const available = registry.getAvailable().filter(m => m.provider === "ollama");
 		expect(available.map(m => m.id).sort()).toEqual(["llama3.2:3b", "qwen2.5-coder:7b"]);
@@ -1019,7 +1022,7 @@ describe("ModelRegistry runtime discovery", () => {
 		expect(registry.getProviderDiscoveryState("ollama")?.status).toBe("cached");
 	});
 
-	test("refreshes cached discovery when models config is newer than the cache", async () => {
+	test("an explicit refresh re-discovers when models config is newer than the cache; an automatic one reads the cache and sends nothing", async () => {
 		writeRawModelsJson({
 			ollama: provider(`${OLLAMA}/v1`, "ollama", {
 				api: "openai-responses",
@@ -1037,6 +1040,9 @@ describe("ModelRegistry runtime discovery", () => {
 		const registry = newRegistry(fetch);
 
 		await registry.refresh("online-if-uncached");
+		expect(fetch.calls).toEqual([]);
+
+		await registry.refresh("online");
 
 		expect(fetch.to(`${OLLAMA}/api/tags`)).toHaveLength(1);
 		expect(registry.find("ollama", "phi3:3.8b")).toMatchObject({ contextWindow: 8192, maxTokens: 4096 });
@@ -1097,12 +1103,12 @@ describe("ModelRegistry runtime discovery", () => {
 			throw new Error("connection refused");
 		};
 		const uncached = newRegistry(failing);
-		await uncached.refresh();
+		await uncached.refresh("online");
 		// A discovery failure never fails the registry refresh.
 		expect(providerIds(uncached, "ollama")).toEqual([]);
 		expect(uncached.getError()).toBeUndefined();
 
-		await newRegistry(routes(ollamaRoutes(["phi4-mini"]))).refresh();
+		await newRegistry(routes(ollamaRoutes(["phi4-mini"]))).refresh("online");
 		const cachedRegistry = newRegistry(failing);
 		expect(providerIds(cachedRegistry, "ollama")).toEqual(["phi4-mini"]);
 		expect(cachedRegistry.getProviderDiscoveryState("ollama")?.status).toBe("cached");
@@ -1148,7 +1154,7 @@ describe("ModelRegistry runtime discovery", () => {
 			setSystemTime(new Date(startedAt + 3 * 60 * 60 * 1000));
 			const fetch = routes(ollamaRoutes(["anonymous-model"], endpoint));
 			const registry = newRegistry(fetch);
-			await registry.refresh("online-if-uncached");
+			await registry.refresh("online");
 
 			expect(fetch.to(endpoint)).toHaveLength(0);
 			expect(registry.getProviderDiscoveryState("custom-local")?.status).toBe("unauthenticated");
@@ -1165,7 +1171,7 @@ describe("ModelRegistry runtime discovery", () => {
 		if (key) authStorage.keys.setRuntime("llama.cpp", key);
 		const fetch = routes(llamaRoutes([{ id: "llama-3.2:3b" }], { n_ctx: 262144 }));
 		const registry = newRegistry(fetch);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.getProviderDiscoveryState("llama.cpp")?.status).toBe("ok");
 		expect([...new Set(auth(fetch.to(LLAMA)))]).toEqual([authorization]);
@@ -1252,7 +1258,7 @@ describe("ModelRegistry runtime discovery", () => {
 			const registry = newRegistry(
 				routes(llamaRoutes([{ id: "vlm", ...row }], { n_ctx: 262144, params: UNLIMITED }, props)),
 			);
-			await registry.refresh();
+			await registry.refresh("online");
 
 			expect(registry.find("llama.cpp", "vlm")).toMatchObject({
 				contextWindow: 262144,
@@ -1279,7 +1285,7 @@ describe("ModelRegistry runtime discovery", () => {
 			...llamaRoutes([{ id: "gemma-3-4b" }], { n_ctx: 16384 }, {}, "http://127.0.0.1:9931"),
 		});
 		const registry = newRegistry(fetch);
-		await registry.refreshDiscoverableProviders(["llama.cpp"]);
+		await registry.refreshDiscoverableProviders(["llama.cpp"], "online");
 
 		expect(registry.find("llama.cpp", "gemma-3-4b")).toMatchObject({
 			baseUrl: "http://127.0.0.1:9931/v1",
@@ -1299,7 +1305,7 @@ describe("ModelRegistry runtime discovery", () => {
 		});
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const registry = newRegistry(fetch);
-			await registry.refreshDiscoverableProviders(["llama.cpp"]);
+			await registry.refreshDiscoverableProviders(["llama.cpp"], "online");
 			expect(registry.getProviderDiscoveryState("llama.cpp")).toMatchObject({
 				status: "unavailable",
 				error: expect.stringContaining(message),
@@ -1315,7 +1321,7 @@ describe("ModelRegistry runtime discovery", () => {
 				"http://127.0.0.1:9931/*": () => new Response("unauthorized", { status: 401 }),
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 		expect(registry.getProviderDiscoveryState("llama.cpp")?.status).toBe("unauthenticated");
 	});
 
@@ -1323,7 +1329,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const qwenIds = ["qwen3-8b", "ternary-bonsai-27b-q2_0", "bonsai-2-27b"];
 		const rows = [...qwenIds, "llama-3.1-8b"].map(id => ({ id }));
 		const registry = newRegistry(routes(llamaRoutes(rows, { n_ctx: 32768, params: UNLIMITED })));
-		await registry.refresh();
+		await registry.refresh("online");
 
 		for (const id of qwenIds) {
 			expect(registry.find("llama.cpp", id)).toMatchObject({
@@ -1358,7 +1364,7 @@ describe("ModelRegistry runtime discovery", () => {
 		writeRawModelsJson({ "llama.cpp": provider(LLAMA, "llama.cpp", { api: "openai-responses" }) });
 		const fetch = routes(llamaRoutes([{ id: "qwen3-8b" }], { n_ctx: 32768 }));
 		const registry = newRegistry(fetch);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		// The configured native-root baseUrl wins in mergeDiscoveredModel; without the outermost
 		// re-application the routed completions model would POST to `${LLAMA}/chat/completions`.
@@ -1378,7 +1384,7 @@ describe("ModelRegistry runtime discovery", () => {
 		});
 		const id = "prismml/Bonsai-2-27B-Q4_K_M.gguf";
 		const registry = newRegistry(routes({ "http://gw:4000/models": { data: [{ id }] } }));
-		await registry.refresh();
+		await registry.refresh("online");
 		const model = registry.find("custom-llama", id);
 
 		// The custom transport appends /v1/pi/stream to this gateway root.
@@ -1467,7 +1473,7 @@ describe("ModelRegistry runtime discovery", () => {
 				{ id: "unloaded" },
 			];
 			const registry = newRegistry(routes(llamaRoutes(rows, settings)));
-			await registry.refresh();
+			await registry.refresh("online");
 
 			expect(registry.find("llama.cpp", "ctx-88k")?.contextWindow).toBe(88832);
 			expect(registry.find("llama.cpp", "ctx-train")?.contextWindow).toBe(trainContext);
@@ -1498,7 +1504,7 @@ describe("ModelRegistry runtime discovery", () => {
 				),
 			),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("llama.cpp", "long-preset")?.contextWindow).toBe(65536);
 		expect(registry.find("llama.cpp", "short-preset")?.contextWindow).toBe(8192);
@@ -1650,7 +1656,7 @@ describe("ModelRegistry runtime discovery", () => {
 		cacheModels("llama.cpp", [localModel("llama.cpp", "restarted-model")]);
 		const fetch = routes(llamaRoutes([{ id: "restarted-model", meta: { n_ctx: 88832 } }], { n_ctx: 0 }));
 		const registry = newRegistry(fetch);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(fetch.to(`${LLAMA}/models`)).toHaveLength(1);
 		expect(registry.find("llama.cpp", "restarted-model")?.contextWindow).toBe(88832);
@@ -1730,7 +1736,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const registry = newRegistry(
 			routes({ [`${baseUrl}/models`]: { data: [{ id: "flat-window", context_window: 1_000_000 }] } }),
 		);
-		await registry.refreshProvider("litellm-test", "online-if-uncached");
+		await registry.refreshProvider("litellm-test", "online");
 
 		expect(registry.find("litellm-test", "flat-window")?.contextWindow).toBe(1_000_000);
 	});
@@ -1740,7 +1746,7 @@ describe("ModelRegistry runtime discovery", () => {
 		cacheModels("vllm-fast", [localModel("vllm-fast", "Stale", { api: "openai-completions", baseUrl: VLLM })]);
 		const fetch = routes({ [`${VLLM}/models`]: { data: [{ id: "Fresh", max_model_len: 262_144 }] } });
 		const registry = newRegistry(fetch);
-		await registry.refreshProvider("vllm-fast", "online-if-uncached");
+		await registry.refreshProvider("vllm-fast", "online");
 
 		expect(fetch.calls.map(call => call.url)).toEqual([`${VLLM}/models`]);
 		expect(registry.find("vllm-fast", "Fresh")?.contextWindow).toBe(262_144);
@@ -1771,7 +1777,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			});
 			const registry = newRegistry(fetch);
-			await registry.refreshDiscoverableProviders(["gw"], "online-if-uncached");
+			await registry.refreshDiscoverableProviders(["gw"], "online");
 
 			expect(fetch.to("https://gw.example/v1/models")).toHaveLength(1);
 			expect(registry.find("gw", "acme-object")?.thinking).toMatchObject({
@@ -1823,7 +1829,7 @@ describe("ModelRegistry runtime discovery", () => {
 
 		writeRawModelsJson({ vllm: { baseUrl: "http://192.168.5.4:8085/v1", auth: "none" } });
 		const moved = newRegistry(fetch);
-		await moved.refresh();
+		await moved.refresh("online");
 
 		expect(moved.find("vllm", "New")?.contextWindow).toBe(524_288);
 		expect(fetch.to("http://192.168.5.").map(call => call.url)).toEqual([
@@ -2502,7 +2508,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const registry = newRegistry(
 			routes({ "https://api.opper.ai/v3/compat/models": { data: [{ id: "opper-full-a" }] } }),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 		expect(registry.find("opper", "opper-full-a")?.baseUrl).toBe("https://api.opper.ai/v3/compat");
 	});
 
@@ -2516,7 +2522,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 		expect(registry.find("lms", "local-vlm")?.input).toEqual(["text", "image"]);
 	});
 
@@ -2530,7 +2536,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 		expect(registry.find("lms", "local-llm")?.contextWindow).toBe(82_000);
 	});
 
@@ -2548,7 +2554,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		const judgeModel = registry.find("lms", "kev-0.8b");
 		expect(judgeModel).toMatchObject({ api: "openai-decisions", kind: "judge", contextWindow: 262144 });
@@ -2776,7 +2782,7 @@ describe("ModelRegistry runtime discovery", () => {
 			const registry = newRegistry(
 				routes({ [source === "rich" ? `${GW}/model_group/info` : `${GW}/v1/models`]: { data } }),
 			);
-			await registry.refresh();
+			await registry.refresh("online");
 
 			expect(providerIds(registry, "litellm-test")).toEqual(kept.map(([id]) => id).sort());
 		},
@@ -2824,7 +2830,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const registry = newRegistry(
 			routes({ [`${GW}/model_group/info`]: { data: [{ model_group: "gpt-5", supports_reasoning: true }] } }),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("litellm-test", "gpt-5")).toMatchObject({
 			name: "GPT-5",
@@ -2840,7 +2846,7 @@ describe("ModelRegistry runtime discovery", () => {
 		const registry = newRegistry(
 			routes({ "http://localhost:4000/v1/models": { data: [{ id: "default-litellm" }, { id: "openai/gpt-5" }] } }),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("litellm-test", "default-litellm")?.baseUrl).toBe("http://localhost:4000/v1");
 		expect(registry.find("litellm-test", "openai/gpt-5")?.api).toBe("openai-responses");
@@ -2868,7 +2874,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		for (const providerId of ["litellm-rich", "litellm-fallback"]) {
 			expect(registry.find(providerId, judgeId)).toMatchObject({ api: "openai-decisions", kind: "judge" });
@@ -2884,7 +2890,7 @@ describe("ModelRegistry runtime discovery", () => {
 			[`${GW}/v1/models`]: { data: [{ id: "fallback-model" }] },
 		});
 		const registry = newRegistry(fetch);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		const probes = ["model_group/info", "v2/model/info", "model/info", "v1/model/info", "v1/models"];
 		for (const probe of probes) {
@@ -2903,7 +2909,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("litellm-test", "bad-limits")).toMatchObject({ contextWindow: 128000, maxTokens: 32768 });
 	});
@@ -2922,7 +2928,7 @@ describe("ModelRegistry runtime discovery", () => {
 				},
 			}),
 		);
-		await registry.refresh();
+		await registry.refresh("online");
 
 		expect(registry.find("litellm-test", "team-gpt")?.contextWindow).toBe(200_000);
 		expect(registry.find("litellm-test", "deployment-id")).toBeUndefined();

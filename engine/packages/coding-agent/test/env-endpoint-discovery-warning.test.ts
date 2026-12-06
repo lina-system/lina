@@ -3,7 +3,7 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 
-test("surfaces a failed env-provider discovery after background startup", async () => {
+test("surfaces a failed env-provider discovery after an explicit background refresh", async () => {
 	const url = "http://ollama.typo:11434";
 	const oldUrl = Bun.env.OLLAMA_BASE_URL;
 	const oldHost = Bun.env.OLLAMA_HOST;
@@ -24,7 +24,7 @@ test("surfaces a failed env-provider discovery after background startup", async 
 		session.subscribe(event => {
 			if (event.type === "config_warnings_changed") changed.resolve();
 		});
-		kit.modelRegistry.refreshInBackground();
+		kit.modelRegistry.refreshInBackground("online");
 		await changed.promise;
 
 		const warning = session.configWarnings.find(entry => entry.includes("OLLAMA_BASE_URL"));

@@ -1,7 +1,8 @@
 /**
  * Regression: issue #11820. A `models.yml` `discovery:` provider ships no static models, so prewalk
- * gave up at startup with `Model "…" not found` before online discovery ran. It now refreshes only the
- * provider named by the selector, then retries after that provider's discovery completes.
+ * gave up at startup with `Model "…" not found` before discovery ran. LINA's engine sends nothing at
+ * startup, so the target must come from the cache an earlier explicit refresh (`omp models refresh`)
+ * wrote, and resolving it makes no request.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { FetchImpl } from "@oh-my-pi/pi-ai";
@@ -51,7 +52,7 @@ describe("issue #11820 prewalk into a models.yml discovery provider target", () 
 		tempDir.removeSync();
 	});
 
-	/** Resolves session options against a registry whose discovery endpoints are mocked. */
+	/** Resolves session options against a registry whose cache an explicit refresh filled and whose endpoints are mocked. */
 	async function prewalkTarget(argv: string[], configure: (settings: Settings) => void = () => {}) {
 		const modelsPath = tempDir.join("models.yml");
 		await Bun.write(modelsPath, MODELS_YML);
@@ -62,13 +63,16 @@ describe("issue #11820 prewalk into a models.yml discovery provider target", () 
 			if (url === `${UNRELATED_URL}/models`) return Response.json({ data: [{ id: "unrelated-model" }] });
 			return new Response("not found", { status: 404 });
 		};
+		const cacheDbPath = tempDir.join("models.db");
+		await new ModelRegistry(authStorage, modelsPath, { fetch, cacheDbPath }).refresh("online");
+		requestedUrls.length = 0;
 		const settings = Settings.isolated();
 		configure(settings);
 		const options = await buildSessionOptions(
 			parseArgs(argv),
 			[],
 			SessionManager.inMemory(),
-			new ModelRegistry(authStorage, modelsPath, { fetch }),
+			new ModelRegistry(authStorage, modelsPath, { fetch, cacheDbPath }),
 			settings,
 		);
 		const target = options.prewalk?.target;
@@ -76,47 +80,42 @@ describe("issue #11820 prewalk into a models.yml discovery provider target", () 
 	}
 
 	const sonnet = getBundledModel("anthropic", "claude-sonnet-4-5");
-	test.each<[string, string[], (settings: Settings) => void, string | undefined, string[]]>([
+	test.each<[string, string[], (settings: Settings) => void, string | undefined]>([
 		[
-			"arms prewalk for the configured smol role after discovery",
+			"arms prewalk for the configured smol role from the discovery cache",
 			[],
 			settings => {
 				cfgPrewalkEnabled.set(settings, true);
 				settings.setModelRole("smol", "my-provider/some-model");
 			},
 			"my-provider/some-model",
-			[`${BASE_URL}/models`],
 		],
 		[
 			"arms prewalk for an explicit --prewalk-into discovery selector",
 			["--prewalk-into", "my-provider/some-model"],
 			() => {},
 			"my-provider/some-model",
-			[`${BASE_URL}/models`],
 		],
 		[
 			"checks an earlier discovery-backed fallback before a later static model",
 			["--prewalk-into", "@default"],
 			settings => settings.setModelRole("default", `my-provider/some-model,${sonnet.provider}/${sonnet.id}`),
 			"my-provider/some-model",
-			[`${BASE_URL}/models`],
 		],
 		[
-			"continues discovery through ordered fallback providers",
+			"continues through ordered fallback providers from the discovery cache",
 			["--prewalk-into", "@default"],
 			settings => settings.setModelRole("default", "my-provider/missing,unrelated-provider/unrelated-model"),
 			"unrelated-provider/unrelated-model",
-			[`${BASE_URL}/models`, `${UNRELATED_URL}/models`],
 		],
 		[
 			"does not probe discovery providers for an unqualified missing target",
 			["--prewalk-into", "definitely-missing-prewalk-target"],
 			() => {},
 			undefined,
-			[],
 		],
-	])("%s", async (_label, argv, configure, target, probed) => {
+	])("%s", async (_label, argv, configure, target) => {
 		expect(await prewalkTarget(argv, configure)).toBe(target);
-		expect([...new Set(requestedUrls)]).toEqual(probed);
+		expect(requestedUrls).toEqual([]);
 	});
 });

@@ -176,12 +176,12 @@ describe("ModelRegistry", () => {
 `,
 		);
 
-		const failed = await listModels([extPath]);
+		const failed = await listModels([extPath], "refresh");
 		expect(failed.models).not.toContainEqual(expect.objectContaining({ provider: "flow-api" }));
 		expect(failed.stderr).toBe("Warning: flow-api model discovery failed (unavailable): HTTP 401 unauthorized\n");
 
 		fs.rmSync(failMarker);
-		const recovered = await listModels([extPath]);
+		const recovered = await listModels([extPath], "refresh");
 		expect(recovered.models).toContainEqual(expect.objectContaining({ provider: "flow-api", id: "flow-model" }));
 		expect(recovered.stderr).toBe("");
 	});

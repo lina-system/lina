@@ -593,6 +593,17 @@ export type ResolvedRequestAuth =
 	| { ok: false; error: string };
 
 /**
+ * The root switch for model-list network reads. LINA's engine sends nothing before the first model call, so
+ * the default `online-if-uncached` strategy (every automatic caller: session open, background refresh,
+ * `models ls`) reads the cache and the bundled catalogue only. Only an explicit `online` refresh (`models
+ * refresh`, the model hub's refresh key) reaches the catalogue, provider model lists, endpoint
+ * probes and local server probes.
+ */
+function withoutAutomaticNetwork(strategy: ModelRefreshStrategy): ModelRefreshStrategy {
+	return strategy === "online-if-uncached" ? "offline" : strategy;
+}
+
+/**
  * Model registry - loads and manages models, resolves API keys via AuthStorage.
  */
 export class ModelRegistry {
@@ -1221,6 +1232,7 @@ export class ModelRegistry {
 		options?: ModelRegistryRefreshOptions,
 	): Promise<void> {
 		if (this.#owner) return this.#owner.refresh(strategy, options);
+		strategy = withoutAutomaticNetwork(strategy);
 		// Credential minting is opt-in. `strategy: "online"` only means "hit the
 		// network for catalogs" — the unscoped model hub opens with that strategy
 		// as a background reconcile, and must not spawn `!command` helpers.
@@ -3195,6 +3207,7 @@ export class ModelRegistry {
 		credentialScoped: CredentialScopedCacheDiscovery | undefined,
 		forceLocalProbe: boolean,
 	): Promise<void> {
+		strategy = withoutAutomaticNetwork(strategy);
 		// Credential-scoped hydration composes a separate runtime layer. It may
 		// precede getAll(), but cannot replace a synchronous standard-cache input.
 		if (!providerFilter || this.#startupCatalog?.providers.some(provider => providerFilter.has(provider))) {

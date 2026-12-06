@@ -228,7 +228,7 @@ describe("provider endpoint type detection", () => {
 		);
 		const registry = await open({ "gpu-box": untyped() }, vllm.fetch);
 		expect(registry.find("gpu-box", DEEPSEEK)?.providerType).toBeUndefined();
-		await registry.refresh("online-if-uncached");
+		await registry.refresh("online");
 		expect(registry.find("gpu-box", DEEPSEEK)).toMatchObject({
 			providerType: "vllm",
 			compat: { thinkingFormat: "chat-template" },
@@ -256,10 +256,10 @@ describe("provider endpoint type detection", () => {
 		expect(registry.find("gpu-box", DEEPSEEK)?.providerType).toBe("sglang");
 	});
 
-	test("an undetectable endpoint stays untyped and is not re-probed while its negative entry is fresh", async () => {
+	test("an undetectable endpoint stays untyped, and an automatic refresh never probes it again", async () => {
 		const gateway = serve(() => Response.json({ detail: "Not Found" }, { status: 404 }));
 		const registry = await open({ "gpu-box": untyped() }, gateway.fetch);
-		await registry.refresh("online-if-uncached");
+		await registry.refresh("online");
 		expect(registry.find("gpu-box", DEEPSEEK)?.providerType).toBeUndefined();
 		expect(gateway.requests).toContain(`${HOST}/v1/models`);
 		expect(gateway.requests).toContain(`${HOST}/live`);
@@ -275,9 +275,9 @@ describe("provider endpoint type detection", () => {
 			throw new TypeError("connection refused");
 		});
 		const registry = await open({ "gpu-box": untyped() }, down.fetch);
-		await registry.refresh("online-if-uncached");
+		await registry.refresh("online");
 		expect(down.requests).toEqual([`${HOST}/v1/models`]);
-		await registry.refresh("online-if-uncached");
+		await registry.refresh("online");
 		expect(down.requests).toEqual([`${HOST}/v1/models`, `${HOST}/v1/models`]);
 		expect(registry.find("gpu-box", DEEPSEEK)?.providerType).toBeUndefined();
 	});
@@ -302,7 +302,7 @@ describe("provider endpoint type detection", () => {
 				},
 			],
 		});
-		await registry.refresh("online-if-uncached");
+		await registry.refresh("online");
 		expect(registry.find("gpu-runtime", DEEPSEEK)).toMatchObject({
 			providerType: "ollama",
 			compat: { reasoningDisableMode: "none-effort" },
