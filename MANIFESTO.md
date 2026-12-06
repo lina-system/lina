@@ -52,7 +52,7 @@ Where the work happens is LINA’s problem. Decisions, changes, and results must
 
 Memory stays in one place. The brain that thinks can be swapped. When a better brain comes along, only the brain changes. Your memory stays.
 
-Change the machine. Keep the work.
+Change the machine. Keep all of the work.
 
 ## Build the strange thing. Make it work.
 
