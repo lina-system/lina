@@ -15,7 +15,8 @@ export interface RecordedRequest {
 
 /** What the model answers to one chat completion. */
 export type ScriptedReply =
-	| { text: string }
+	/** `promptTokens` is the usage the reply reports, to make a session look full. */
+	| { text: string; promptTokens?: number }
 	| { toolCall: { name: string; arguments: Record<string, unknown> } }
 	/** Streams the start of an answer and then nothing, until the client gives up. */
 	| { neverEnds: string }
@@ -64,6 +65,10 @@ function chunk(delta: object, finish: string | null, usage?: object): string {
 
 /** The stream for a reply that ends; `neverEnds` and `status` replies are written by the server. */
 function completionStream(reply: ScriptedReply | undefined): string {
+	const usage =
+		reply && "promptTokens" in reply && reply.promptTokens !== undefined
+			? { ...USAGE, prompt_tokens: reply.promptTokens, total_tokens: reply.promptTokens + USAGE.completion_tokens }
+			: USAGE;
 	if (reply && "toolCall" in reply) {
 		const call = {
 			index: 0,
@@ -71,10 +76,10 @@ function completionStream(reply: ScriptedReply | undefined): string {
 			type: "function",
 			function: { name: reply.toolCall.name, arguments: JSON.stringify(reply.toolCall.arguments) },
 		};
-		return `${chunk({ role: "assistant", tool_calls: [call] }, null)}${chunk({}, "tool_calls", USAGE)}data: [DONE]\n\n`;
+		return `${chunk({ role: "assistant", tool_calls: [call] }, null)}${chunk({}, "tool_calls", usage)}data: [DONE]\n\n`;
 	}
 	const text = reply && "text" in reply ? reply.text : "pong";
-	return `${chunk({ role: "assistant", content: text }, null)}${chunk({}, "stop", USAGE)}data: [DONE]\n\n`;
+	return `${chunk({ role: "assistant", content: text }, null)}${chunk({}, "stop", usage)}data: [DONE]\n\n`;
 }
 
 export async function startRecorder(): Promise<Recorder> {

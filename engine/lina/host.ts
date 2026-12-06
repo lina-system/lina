@@ -81,6 +81,16 @@ export class Engine {
 			"retry.enabled": false,
 			"eval.py": false,
 			"eval.js": false,
+			// Each of these would send a request the core did not ask for, or rewrite the session in memory
+			// where the core's copy is not told: the engine's own summary of a long session, the pruning of
+			// stale reads, a stream interrupted to inject a rule and sent again, a model describing an image,
+			// and notices added to what the person said.
+			"compaction.enabled": false,
+			"compaction.supersedeReads": false,
+			"compaction.dropUseless": false,
+			"ttsr.enabled": false,
+			"images.describeForTextModels": false,
+			"magicKeywords.enabled": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
@@ -138,6 +148,8 @@ export class Engine {
 			enableLsp: false,
 			hasUI: false,
 			autoTitle: false,
+			// A warming request replays the last prompt while the session is idle.
+			cacheWarming: "off",
 			noDateCwdReminder: true,
 		});
 		return new Engine(session, results, verdicts);

@@ -33,23 +33,26 @@ export async function makeLayout(): Promise<Layout> {
 	return layout;
 }
 
+export function modelSpec(recorder: Recorder, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+	return {
+		id: "recorded-model",
+		api: "openai-completions",
+		base_url: `${recorder.origin}/v1`,
+		api_key: "invented-key",
+		context_window: 32000,
+		max_output: 4096,
+		reasoning: false,
+		...overrides,
+	};
+}
+
 export function openFrame(recorder: Recorder, overrides: Record<string, unknown> = {}): Frame {
 	return {
 		type: "open",
 		version: 1,
 		system_prompt: "You are the build helper.",
 		tools: [],
-		models: [
-			{
-				id: "recorded-model",
-				api: "openai-completions",
-				base_url: `${recorder.origin}/v1`,
-				api_key: "invented-key",
-				context_window: 32000,
-				max_output: 4096,
-				reasoning: false,
-			},
-		],
+		models: [modelSpec(recorder)],
 		model: "recorded-model",
 		...overrides,
 	};

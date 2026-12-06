@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { EngineProcess, type Frame, type Layout, makeLayout, openFrame } from "./engine-process";
+import { EngineProcess, type Frame, type Layout, makeLayout, modelSpec, openFrame } from "./engine-process";
 import { type ChatBody, type Recorder, SETTLE_MS, startRecorder } from "./recorder";
 
 let recorder: Recorder;
@@ -106,6 +106,23 @@ export default function () {}
 		// Everything the engine keeps lives in LINA_ENGINE_HOME or the temp folder it was given.
 		expect((await fs.readdir(layout.root)).sort()).toEqual(["engine-home", "home", "project", "tmp"]);
 		expect(await listTree(layout.project)).toEqual(projectBefore);
+	}, 90_000);
+
+	test("a session that outgrows its window sends one request per turn, none of the engine's own", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { context_window: 40_000 })] }));
+		recorder.script({ text: "one", promptTokens: 38_000 }, { text: "two", promptTokens: 38_000 });
+		// More than the engine keeps verbatim when it summarises, so there is something to summarise.
+		engine.send(say(`first ${"filler ".repeat(30_000)}`));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		engine.send(say("second"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		expect(recorder.chatBodies).toHaveLength(2);
+		for (const body of recorder.chatBodies) {
+			expect(body.messages[0]).toEqual({ role: "system", content: "You are the build helper." });
+		}
 	}, 90_000);
 
 	test("an open sends no request and opens no connection until the person speaks", async () => {
