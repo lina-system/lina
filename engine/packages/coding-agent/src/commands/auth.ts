@@ -71,6 +71,10 @@ export function exportAuthCredentials(store: Pick<AuthCredentialStore, "listAuth
 
 function parseCredential(value: unknown, where: string): AuthCredential {
 	if (!isRecord(value)) throw new AuthTransferError(`${where}: credential is not an object.`);
+	// LINA writes no provider credential (#98): `omp auth import` takes no row.
+	if (value.type === "api_key" || value.type === "oauth") {
+		throw new AuthTransferError(`${where}: LINA stores no provider credential.`);
+	}
 	if (value.type === "api_key") {
 		if (typeof value.key !== "string" || value.key.length === 0) {
 			throw new AuthTransferError(`${where}: API key credential has no key.`);

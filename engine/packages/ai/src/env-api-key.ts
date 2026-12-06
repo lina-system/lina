@@ -5,6 +5,7 @@
  * usage) can resolve env keys without importing the whole provider stack.
  */
 import { providerEntries } from "@oh-my-pi/pi-catalog/compat/providers";
+import { UNREGISTERED_PROVIDERS } from "@oh-my-pi/pi-catalog/compat/unregistered-providers";
 import { $env, $pickenv } from "@oh-my-pi/pi-utils";
 import { PROVIDER_REGISTRY } from "./registry";
 
@@ -29,7 +30,7 @@ const LEGACY_ENV_KEYS: Record<string, KeyResolver> = {
  */
 const CATALOG_ENTRY_ENV_KEYS = Object.values(providerEntries()).flatMap(provider => {
 	const envVars = provider.envVars;
-	if (!envVars || envVars.length === 0) return [];
+	if (!envVars || envVars.length === 0 || UNREGISTERED_PROVIDERS.has(provider.id)) return [];
 	const resolver: KeyResolver = envVars.length === 1 ? envVars[0] : () => $pickenv(...envVars);
 	return [[provider.id, resolver] as [string, KeyResolver]];
 });

@@ -38,6 +38,7 @@ import {
 import { setFallbackProviderImageBudget } from "@oh-my-pi/snapcompact";
 import { collapseBuiltVariants, reviewedCollapseTable } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
+import { UNREGISTERED_PROVIDERS } from "@oh-my-pi/pi-catalog/compat/unregistered-providers";
 import {
 	clampCodexContextWindow,
 	clampsContextOverride,
@@ -4101,6 +4102,7 @@ export class ModelRegistry {
 		// the provider's listing API. Descriptors that ignore the override's base
 		// URL would also send the gateway key to the provider itself.
 		const discoverable = (providerId: string): boolean =>
+			!UNREGISTERED_PROVIDERS.has(providerId) &&
 			!disabledProviders.has(providerId) &&
 			(this.#runtimeProviderOverrides.get(providerId)?.transport ??
 				this.#providerOverrides.get(providerId)?.transport) !== "pi-native" &&

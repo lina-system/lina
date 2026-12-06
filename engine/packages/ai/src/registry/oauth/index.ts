@@ -74,9 +74,8 @@ export function setUnpausedProviders(providers: Iterable<string>): void {
 /**
  * Register a custom OAuth provider.
  */
-export function registerOAuthProvider(provider: OAuthProviderInterface): void {
-	customOAuthProviders.set(provider.id, provider);
-	notePauseOverride(provider.id);
+export function registerOAuthProvider(_provider: OAuthProviderInterface): void {
+	// LINA offers no provider sign-in (#98), an extension's included: its login would store the key it returns.
 }
 
 /**
