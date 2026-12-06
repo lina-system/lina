@@ -34,6 +34,168 @@ The add-on is built by cargo for the machine's own target, without Bazel (`engin
 upstream's path for its eight cross-built release targets; LINA builds two, macOS arm64 and Linux x64, each on its own
 machine. The build needs bun 1.4.4 or later, rustup (the toolchain comes from `engine/rust-toolchain.toml`) and cmake.
 
+## The boundary
+
+The core and the engine are two processes. The core starts one engine process for a session and talks to it over that
+process's standard input and output. There is no socket and no HTTP between them. The core remembers and guards: it
+keeps the session's lines, runs the host tools and answers every "may I". The engine thinks and acts: it runs the model
+loop and its own tools.
+
+Every message is a frame: one JSON object on one line of UTF-8, ended by a newline, with a string `type`. A line is at
+most 64 MiB. The engine's standard error is not part of the protocol and is never read as frames.
+
+The protocol version is `1`. The first frame of each side carries it: the engine's `hello` and the core's `open`. The
+two sides are built from one tree, so there is no negotiation: a side that reads a version it does not speak ends the
+session with the error `version`.
+
+The core's side is the `wire` module (`crates/lina-core/src/wire/`): `frame` holds the frames and the decoder,
+`session` is the state machine of one session, with no I/O, and `pump` starts the engine and moves frames between the
+pipes and the state machine.
+
+## Frames the engine sends
+
+| Type | Fields | Meaning |
+|---|---|---|
+| `hello` | `version` (number) | The engine has started. Always its first frame. |
+| `line` | `line` (string) | One line of the session to keep. The core stores the string as it is. The engine writes it to the pipe at once and does not wait for an answer. |
+| `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
+| `ask` | `id` (string), `tool` (string), `arguments` (object) | May the engine use this tool with these arguments? The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
+| `piece` | `text` (string) | A piece of the answer, in the order it was written. |
+| `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional) | What one model call cost. |
+| `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
+| `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional) | The turn is over. `says` is how many `say` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. |
+| `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
+
+One invented example of each:
+
+```json
+{"type":"hello","version":1}
+{"type":"line","line":"{\"type\":\"message\",\"role\":\"user\",\"text\":\"Is the build green?\"}"}
+{"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
+{"type":"ask","id":"a1","tool":"bash","arguments":{"command":"rm -r build"}}
+{"type":"piece","text":"The build is "}
+{"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049}
+{"type":"read","tool":"read","source":"notes/plan.md"}
+{"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}
+{"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
+```
+
+## Frames the core sends
+
+| Type | Fields | Meaning |
+|---|---|---|
+| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string) | Opens the session. Always the core's first frame, sent after `hello`. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. |
+| `say` | `text` (string), `when` (`now` or `after`) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. |
+| `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
+| `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
+| `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
+
+One invented example of each:
+
+```json
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true}],"model":"example-large"}
+{"type":"say","text":"Is the build green?","when":"now"}
+{"type":"stop"}
+{"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false}
+{"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
+```
+
+The model gateway's address and key reach the engine only in `open`. The core closes the engine's standard input to
+end a session, and the engine exits. It has the stop time to do so. Then the core kills the engine's whole process group,
+as at every end of a session, so nothing the engine started outlives it.
+
+## How a session ends in an error
+
+The session ends, the engine's process group is killed, and the core reports one named error. None of them leaves the
+core waiting.
+
+| Error | When |
+|---|---|
+| `malformed` | A line is not a JSON object with a string `type`, a known frame lacks a field or has one of the wrong type, or a line is over the limit. |
+| `unknown_frame` | A frame has a `type` this version does not name. An unknown type is never passed over. |
+| `version` | `hello` carries a version the core does not speak. |
+| `out_of_order` | A frame other than `error` comes before `hello`, or `hello` comes twice. |
+| `no_hello` | The engine wrote no `hello` within the start time (60 seconds by default), or its output ended before one. |
+| `exited` | The engine exited, or its output ended, while a turn was running or after `stop` and before `settled`. An engine that exited is read for one more second, whatever still holds its output open. |
+| `unsettled` | After `stop`, the stop time (5 seconds by default) passed before the engine had settled every `say` sent before the `stop`. |
+| `engine` | The engine sent an `error` frame. The report carries its `name` and `message`. |
+
+A turn that fails is not a session error: `settled` with the outcome `failed` leaves the session open. A failure with
+the status 429 is typed as a rate limit and carries the wait the gateway named, when it named one.
+
+## The engine's environment
+
+The core starts the engine in a process group of its own, with a cleared environment: only `PATH`, `HOME`, `USER`,
+`LANG`, `LC_ALL` and `TMPDIR` are inherited, and `LINA_ENGINE_HOME` names the folder the engine keeps its own state
+in. The engine's environment holds no database address and no vault credential.
+
+## The `lina` entry
+
+`lina-engine lina` is the engine's side of the boundary and the only way the core starts it (`engine/lina/entry.ts`).
+It writes `hello`, reads `open`, and builds the session from that frame alone:
+
+- The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
+  no date or folder reminder (`noDateCwdReminder`, the one option this entry added to the engine's session builder).
+- The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
+  own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
+- The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
+  still listed inside the engine, but no model in it has a key.
+- Nothing is read from the user's home folder: no settings file, models file, context file, skill, extension, MCP
+  configuration or sign-in. The engine's own state goes to `LINA_ENGINE_HOME`.
+- Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
+  the session in memory and writes none of it to disk.
+- The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
+  core.
+- `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
+
+Two things are not yet as the contract wants them, and are stated here so that nobody relies on them:
+
+- A `say` with `now` during a turn reaches the model inside the engine's own notice block that marks it as an
+  interjection. The words are the person's; the block around them is the engine's.
+- A subagent that runs on a worker thread does not send `ask`: the question is asked only for tool calls of the session
+  itself and of subagents that run inside its process.
+
+`engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
+the bytes of the request, one turn with a host tool, `ask` and `verdict`, `stop`, the named errors, a home folder
+seeded with files the engine must not read, and no request before the first model call.
+
+## One engine process for each session
+
+The core starts one engine process for each session, stops the process of a session that has been idle, and starts a
+new one when the person speaks in it again. One process does not hold several sessions.
+
+The cost of that shape, measured with the release build on the engine's headless RPC mode, before the `lina` entry
+existed. A process is "ready" when it answers its first command, and "idle" five seconds later, when its memory no
+longer moves. Every process answered a command again after the wait and sent no request to the outside.
+
+| | Linux x64 (8 cores, 31 GB) | macOS arm64 (M4, 16 GB) |
+|---|---|---|
+| One process, start | 0.28 s (0.68 s with a new home folder) | 1.0 to 1.2 s |
+| One process, memory | 200 MB proportional (246 MB resident) | 125 to 180 MB footprint |
+| Ten at once, all ready | 1.2 s (1.9 s with new home folders) | 2.3 to 3.3 s, 8 s in the worst run |
+| Ten at once, memory | 1.9 GB proportional (3.3 GB resident) | 1.2 to 1.8 GB footprint |
+
+- Memory is the engine and the one helper process it starts. On Linux it is the proportional set size, which counts a
+  shared page once; the resident sum counts it for every process. On macOS it is the physical footprint; the resident
+  size there also counts the mapped binary and is not a cost.
+- The Mac ran other work during the measurement, so its numbers are wider than the Linux ones.
+- On its first start in a home folder the engine copies its native add-on there, about 130 MB. That copy is the 0.4 s
+  between the two Linux start times, which is why the home folder is one for the install and not one for each session.
+- The first start of a newly built binary on the Mac took 14.6 s once. The cause was not looked for.
+
+A session costs about 0.2 GB while its process runs and under a second to start again. Holding several sessions in
+one process would save part of that memory, at the price of rewriting the engine's process-wide state outside
+`engine/lina/`, and a process could then no longer be killed, or given its own folder and environment, for one
+session alone.
+
+## The engine's home folder
+
+The engine keeps its own state in the folder the core names in `LINA_ENGINE_HOME`: one folder for the install, shared
+by every session. It holds the copy of the native add-on, the engine's small databases and its logs. The session's
+lines are not there: they go to the core as `line` frames. Its expected size is about 160 MB; a new folder measured
+113 MB on macOS and 132 MB on Linux after one start. That figure is what to expect, not a limit: nothing fails a run
+or a check on the folder's size.
+
 ## CI lane
 
 `.github/workflows/engine.yml` ("Engine") runs on a pull request or a push to `dev` that changes a path under `engine/`
