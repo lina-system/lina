@@ -74,8 +74,9 @@ export function setUnpausedProviders(providers: Iterable<string>): void {
 /**
  * Register a custom OAuth provider.
  */
-export function registerOAuthProvider(_provider: OAuthProviderInterface): void {
-	// LINA offers no provider sign-in (#98), an extension's included: its login would store the key it returns.
+export function registerOAuthProvider(provider: OAuthProviderInterface): void {
+	customOAuthProviders.set(provider.id, provider);
+	notePauseOverride(provider.id);
 }
 
 /**
@@ -285,7 +286,8 @@ export function getOAuthProviders(): OAuthProviderInfo[] {
 	const builtIns = builtInOAuthProviders.filter(
 		provider => !customOAuthProviders.has(provider.id) && providerPauseReason(provider.id) === undefined,
 	);
-	return [...builtIns, ...customProviders];
+	// LINA offers no provider sign-in (#98), an extension's included: its login would store the key it returns.
+	return [...builtIns, ...customProviders].filter(provider => !customOAuthProviders.has(provider.id));
 }
 
 /** Provider id that stores `providerId`'s credentials: login aliases (`openai-codex-device`) map to their target (`openai-codex`). */
