@@ -1,0 +1,20 @@
+[
+  {
+    "slow": {
+      "chunks": ["one ", "two ", "three ", "four ", "five ", "six ", "seven ", "eight."],
+      "pause_ms": 1000
+    }
+  },
+  {
+    "slow": {
+      "chunks": ["one ", "two ", "three ", "four ", "five ", "six ", "seven ", "eight."],
+      "pause_ms": 1000
+    }
+  },
+  {
+    "slow": {
+      "chunks": ["one ", "two ", "three ", "four ", "five ", "six ", "seven ", "eight."],
+      "pause_ms": 1000
+    }
+  }
+]

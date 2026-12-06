@@ -29,7 +29,8 @@ def _lanes(lines: list[str]) -> dict[str, bool]:
 
 def test_a_docs_entry_skips_the_python_suite():
     lanes = _lanes(_output(["README.md"]))
-    assert not any(lanes.values())
+    # The Rust tests on Linux run for every change outside app/; nothing else starts.
+    assert [lane for lane, on in lanes.items() if on] == ["core"]
 
 
 def test_a_python_entry_runs_the_full_suite():

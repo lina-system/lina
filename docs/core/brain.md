@@ -20,16 +20,17 @@ its sources goes: deleting a message deletes its source rows by the foreign key,
 A line drawn from a channel message goes the same way through its row of `brain.line_channel_sources`.
 
 `lina_app` reads pages, lines and the source rows of `brain.line_sources`, and writes none of them. It has no grant on
-`brain.line_channel_sources`. Twelve functions with the store owner's rights are the only writers, each holding its rule:
+`brain.line_channel_sources`. Thirteen functions with the store owner's rights are the only writers, each holding its rule:
 
 | Function | What it does |
 | --- | --- |
 | `brain.page_for(kind, name, codes, private, make)` | the slug of the page of type `kind` that `name` and `codes` name, among the shared pages or the caller's private ones, or NULL; with `make`, a new page when none matches ([below](#finding-a-page)) |
 | `brain.person_page(person, private)` | `brain.page_for('person', person, ARRAY['person:' || person], private, true)`: the slug of the shared page of `person` (`'owner'` or an id of `memory.identities`), or of the caller's private one, made at its first use: `person:<person>` or `person:<person>@<agent>`. A file's slug never holds `:` |
-| `brain.add_line(page, who, at, text, sources)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text a shown line of the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay. A similar line does not stop it: the new line is written beside it, since dropping it could lose a correction |
+| `brain.add_line(page, who, at, text, sources, spans, use_state)` | adds one line on a page that is shared or the caller's, or about `who` when no page claims it yet, and its source rows. It refuses a source that is not a message the caller may read (its own, or `scope = 'agents'`). A text a shown line of the page already holds after `memory.fold` is not stored again: the call returns NULL, and each new message source is kept on that line with `at` as `seen`. The line's text and date stay. A similar line does not stop it: the new line is written beside it, since dropping it could lose a correction. `spans` and `use_state` default to none and `'used'`, so a call with five arguments is as before. It refuses a span that is not on a [source](sources.md) of the caller's agent. Each span is kept as a row `(line, the source's message, span)`, and a new line with any span is graded `external`: an outside source is the least trusted. A repeated text keeps each new span on the line that holds it. A call with `use_state = 'used'` raises a `read` line to `used`; nothing lowers one |
+| `brain.use_line(line)` | sets a line that is shared or the caller's to `used`: an answer rests on it now. It refuses any other line, and a line already `used` stays so |
 | `brain.add_channel_line(page, who, at, text, source)` | adds one line under `brain.add_line`'s page, repeated-text and similar-text rules, graded `external`, with the channel message `source` as its row of `brain.line_channel_sources` ([channels.md](channels.md#the-extract-refiner)) |
 | `brain.remember_line(page, at, text, source, replaces, keeps)` | `brain.write_line` with no `who`, the one message `source` and no channel source; it returns the outcome and the line. The [`remember`](tools/remember.md) tool calls it |
-| `brain.write_line(page, who, at, text, sources, channel_source, replaces, keeps)` | the body of the three above ([below](#writing-a-line)). `lina_app` cannot call it. It returns `(outcome, line_id)` and writes the events of [the history](#the-history-of-a-line) |
+| `brain.write_line(page, who, at, text, sources, channel_source, spans, use_state, replaces, keeps)` | the body of the three above ([below](#writing-a-line)). `lina_app` cannot call it. It returns `(outcome, line_id)` and writes the events of [the history](#the-history-of-a-line) |
 | `brain.end_line(line, reason, sources)` | ends a shown line the caller reads: `state` `ended`, `ended_at` now and `end_reason` the code `reason`. A contested partner goes back to `current`. A protected line the person did not say to end stays as it is, writes `refused`, and the call returns false. Any other line, or a source the caller may not read, is refused. No core code calls it yet |
 | `brain.contest_lines(line, other, sources)` | makes two different current lines of one place that the caller reads `contested`, each pointing at the other. It refuses anything else. No core code calls it yet |
 | `brain.index(head, pages)` | converges the index of the file pages to the brain repository at commit `head` ([below](#the-index)) |
@@ -129,7 +130,7 @@ similar line is the one that holds the largest share, the newest on a tie (`brai
 0.8). A replaced or ended line of the same text does not stop a write. After `repeated` or `added`, the `replaces` line,
 if it is another line, becomes `replaced` with that line as its successor.
 
-Migration `0199_line_states.sql` adds the states, these functions and the filter of `memory.search`. Every line already
+Migration `0197_line_states.sql` adds the states, these functions and the filter of `memory.search`. Every line already
 stored becomes `current`.
 
 ## The history of a line
@@ -270,8 +271,8 @@ Migration `0191_page_finder.sql` adds `brain.pages.codes` with a GIN index, the 
 
 | Table | What it holds |
 | --- | --- |
-| `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by`, `made_at`, and its [state](#the-states-of-a-line): `state`, `replaced_by`, `ended_at`, `end_reason` and `contested_with` (0199) |
-| `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id`, the owner and `seen`, the date that source was given (`0176`) |
+| `brain.lines` | one line: `line_id`, its owner, `page_slug` or `who`, `at` (its date), `grade`, `text`, `in_file` (a line of the page's file, owned by the index), `confirmed_by`, `made_at`, `use_state` (`0195`: `read` for a line drawn from a source no answer used, `used` once an answer rests on it; a line made before it, or by the index, is `used`), and its [state](#the-states-of-a-line): `state`, `replaced_by`, `ended_at`, `end_reason` and `contested_with` (0197) |
+| `brain.line_sources` | the messages a line was drawn from: `line_id`, `message_id`, the owner, `seen`, the date that source was given (`0176`), and `span_id`, the passage of a [source](sources.md) the line cites (`0195`; NULL for a message). A line may cite a message and passages of it: the key is `(line_id, message_id, span_id)`, NULL counting as one value. Deleting a span deletes its row, and the trigger then deletes the line |
 | `brain.line_channel_sources` | the channel message a line was drawn from: `line_id` and a `message_id` of `channel.messages` (0172) |
 
 `brain.pages`, `brain.lines` and `brain.line_sources` carry the agent policy and a policy that shows every agent the

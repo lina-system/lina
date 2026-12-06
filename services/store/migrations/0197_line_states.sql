@@ -9,10 +9,11 @@
 -- A text close to a shown line of its place (0.8 of its terms) is not written beside it unasked: brain.write_line
 -- answers similar, and the caller says whether the new text replaces that line or keeps both.
 -- Rollback: recreate memory.search as in 0157_vector_leg.sql, brain.write_line(text, text, date, text, bigint[],
--- bigint), brain.add_line and brain.add_channel_line as in 0181_line_events.sql; then DROP FUNCTION
+-- bigint, bigint[], text), brain.add_line and brain.add_channel_line as in 0195_spans.sql; then DROP FUNCTION
 -- brain.remember_line(text, date, text, bigint, bigint, bigint), brain.end_line(bigint, text, bigint[]),
--- brain.contest_lines(bigint, bigint, bigint[]), brain.write_line(text, text, date, text, bigint[], bigint, bigint,
--- bigint), brain.similar_line(text, text, text, bigint), brain.person_said(bigint[]), brain.check_sources(bigint[]);
+-- brain.contest_lines(bigint, bigint, bigint[]), brain.write_line(text, text, date, text, bigint[], bigint, bigint[],
+-- text, bigint, bigint), brain.similar_line(text, text, text, bigint), brain.person_said(bigint[]),
+-- brain.check_sources(bigint[]);
 -- DROP TRIGGER lines_partner_gone ON brain.lines; DROP FUNCTION brain.partner_gone(); ALTER TABLE brain.lines DROP
 -- COLUMN contested_with, DROP COLUMN end_reason, DROP COLUMN ended_at, DROP COLUMN replaced_by, DROP COLUMN state.
 
@@ -100,20 +101,22 @@ END;
 -- One line on *page* (shared or the caller's), or about *who* when no page claims it yet, drawn from message
 -- *sources*, which must be messages the caller may read, or from channel message *channel_source*. It is trusted no
 -- more than its least trusted source and never above agent; a channel message is external, so its line is too.
+-- *spans* and *use_state* are as 0195 has them: the passages of the caller's own sources the line cites, which make it
+-- external, and read or used, where used raises a read line that holds the text and nothing lowers one.
 -- *replaces* and *keeps*, when given, name a line of the same place the caller reads, else the outcome is missing;
 -- *replaces* may also name a line of a file marked as a person's when *page* is that person's shared page.
 -- In order:
 -- - a *replaces* line that is not shown: closed, with its successor when it has one;
 -- - a protected *replaces* line (graded owner, or of a file) that the person did not say to change: refused, written
 --   as its event and nothing else;
--- - a shown line of the place with the same folded text keeps each new message source with *at* as the date it was
---   seen, and writes repeated: outcome repeated with that line;
+-- - a shown line of the place with the same folded text keeps each new message source and span with *at* as the date
+--   it was seen, and writes repeated: outcome repeated with that line;
 -- - unless *keeps* is given, a similar line (brain.similar_line): outcome similar, nothing written. Two alike texts
 --   from one message can be two facts (a daughter and a son who start school in March), so only the caller decides;
 -- - otherwise the new line, its sources and added: outcome added.
 -- A repeated or added line replaces the *replaces* line, whose contested partner goes back to current.
 CREATE FUNCTION brain.write_line(page text, who text, at date, text text, sources bigint[], channel_source bigint,
-                                 replaces bigint, keeps bigint)
+                                 spans bigint[], use_state text, replaces bigint, keeps bigint)
     RETURNS TABLE (outcome text, line_id bigint)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
@@ -124,6 +127,10 @@ DECLARE
     held bigint;
     made bigint;
 BEGIN
+    IF write_line.use_state IS NULL OR write_line.use_state NOT IN ('read', 'used') THEN
+        RAISE EXCEPTION 'use_state % is neither read nor used', write_line.use_state
+            USING ERRCODE = 'check_violation';
+    END IF;
     IF write_line.page IS NOT NULL THEN
         SELECT p.agent_id INTO page_owner FROM brain.pages AS p WHERE p.slug = write_line.page;
         IF NOT coalesce(page_owner IN ('*', public.lina_current_agent()), false) THEN
@@ -132,6 +139,12 @@ BEGIN
         END IF;
     END IF;
     PERFORM brain.check_sources(write_line.sources);
+    IF EXISTS (SELECT 1 FROM unnest(write_line.spans) AS c(span_id)
+               WHERE NOT EXISTS (SELECT 1 FROM memory.spans AS p
+                                 WHERE p.span_id = c.span_id AND p.agent_id = public.lina_current_agent())) THEN
+        RAISE EXCEPTION 'a span of the line is not a passage of a source of the caller'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF write_line.replaces IS NOT NULL THEN
         SELECT l.* INTO prior
         FROM brain.lines AS l
@@ -189,31 +202,36 @@ BEGIN
     END IF;
 
     IF held IS NOT NULL THEN
-        INSERT INTO brain.line_sources (line_id, message_id, agent_id, seen)
-        SELECT DISTINCT held, s.message_id, page_owner, write_line.at
-        FROM unnest(write_line.sources) AS s(message_id)
-        ON CONFLICT DO NOTHING;
-        INSERT INTO brain.line_events (line_id, kind, sources, channel_source, after)
-        VALUES (held, 'repeated', write_line.sources, write_line.channel_source, left(write_line.text, 300));
+        IF write_line.use_state = 'used' THEN
+            UPDATE brain.lines AS l SET use_state = 'used' WHERE l.line_id = held AND l.use_state = 'read';
+        END IF;
         made := held;
     ELSE
-        INSERT INTO brain.lines (agent_id, page_slug, who, at, grade, text)
+        INSERT INTO brain.lines (agent_id, page_slug, who, at, grade, text, use_state)
         VALUES (page_owner, write_line.page, write_line.who, write_line.at,
-                CASE WHEN write_line.channel_source IS NOT NULL THEN 'external'
+                CASE WHEN write_line.channel_source IS NOT NULL OR cardinality(write_line.spans) > 0 THEN 'external'
                      ELSE (SELECT memory.lowest_grade(ARRAY[memory.lowest_grade(array_agg(m.grade)), 'agent'])
                            FROM memory.messages AS m WHERE m.message_id = ANY (write_line.sources))
                 END,
-                write_line.text)
+                write_line.text, write_line.use_state)
         RETURNING line_id INTO made;
-        INSERT INTO brain.line_sources (line_id, message_id, agent_id, seen)
-        SELECT DISTINCT made, s.message_id, page_owner, write_line.at
-        FROM unnest(write_line.sources) AS s(message_id);
         IF write_line.channel_source IS NOT NULL THEN
             INSERT INTO brain.line_channel_sources (line_id, message_id) VALUES (made, write_line.channel_source);
         END IF;
-        INSERT INTO brain.line_events (line_id, kind, sources, channel_source, after)
-        VALUES (made, 'added', write_line.sources, write_line.channel_source, left(write_line.text, 300));
     END IF;
+    INSERT INTO brain.line_sources (line_id, message_id, agent_id, seen)
+    SELECT DISTINCT made, s.message_id, page_owner, write_line.at
+    FROM unnest(write_line.sources) AS s(message_id)
+    ON CONFLICT DO NOTHING;
+    INSERT INTO brain.line_sources (line_id, message_id, agent_id, seen, span_id)
+    SELECT DISTINCT made, s.message_id, page_owner, write_line.at, p.span_id
+    FROM unnest(write_line.spans) AS c(span_id)
+    JOIN memory.spans AS p ON p.span_id = c.span_id
+    JOIN memory.sources AS s ON s.source_id = p.source_id
+    ON CONFLICT DO NOTHING;
+    INSERT INTO brain.line_events (line_id, kind, sources, channel_source, after)
+    VALUES (made, CASE WHEN held IS NULL THEN 'added' ELSE 'repeated' END, write_line.sources,
+            write_line.channel_source, left(write_line.text, 300));
 
     IF write_line.replaces IS NOT NULL AND write_line.replaces <> made THEN
         UPDATE brain.lines SET state = 'replaced', replaced_by = made, contested_with = NULL
@@ -227,22 +245,24 @@ END $$;
 
 REVOKE ALL ON FUNCTION brain.check_sources(bigint[]), brain.person_said(bigint[]),
     brain.similar_line(text, text, text, bigint),
-    brain.write_line(text, text, date, text, bigint[], bigint, bigint, bigint) FROM PUBLIC;
+    brain.write_line(text, text, date, text, bigint[], bigint, bigint[], text, bigint, bigint) FROM PUBLIC;
 
--- One line on *page* or about *who*, drawn from *sources*: brain.write_line with no channel source. Nobody is there to
--- answer similar, so a similar line is kept beside the new one: dropping the new one could lose a correction. The new
--- line's id, else NULL.
-CREATE OR REPLACE FUNCTION brain.add_line(page text, who text, at date, text text, sources bigint[]) RETURNS bigint
+-- One line on *page* or about *who*, drawn from *sources* and from *spans*: brain.write_line with no channel source.
+-- Nobody is there to answer similar, so a similar line is kept beside the new one: dropping the new one could lose a
+-- correction. The new line's id, else NULL.
+CREATE OR REPLACE FUNCTION brain.add_line(page text, who text, at date, text text, sources bigint[],
+                                          spans bigint[] DEFAULT '{}', use_state text DEFAULT 'used') RETURNS bigint
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     written record;
 BEGIN
     SELECT * INTO written
-    FROM brain.write_line(add_line.page, add_line.who, add_line.at, add_line.text, add_line.sources, NULL, NULL, NULL);
+    FROM brain.write_line(add_line.page, add_line.who, add_line.at, add_line.text, add_line.sources, NULL,
+                          add_line.spans, add_line.use_state, NULL, NULL);
     IF written.outcome = 'similar' THEN
         SELECT * INTO written
-        FROM brain.write_line(add_line.page, add_line.who, add_line.at, add_line.text, add_line.sources, NULL, NULL,
-                              written.line_id);
+        FROM brain.write_line(add_line.page, add_line.who, add_line.at, add_line.text, add_line.sources, NULL,
+                              add_line.spans, add_line.use_state, NULL, written.line_id);
     END IF;
     RETURN CASE WHEN written.outcome = 'added' THEN written.line_id END;
 END $$;
@@ -257,17 +277,17 @@ DECLARE
 BEGIN
     SELECT * INTO written
     FROM brain.write_line(add_channel_line.page, add_channel_line.who, add_channel_line.at, add_channel_line.text,
-                          '{}', add_channel_line.source, NULL, NULL);
+                          '{}', add_channel_line.source, '{}', 'used', NULL, NULL);
     IF written.outcome = 'similar' THEN
         SELECT * INTO written
         FROM brain.write_line(add_channel_line.page, add_channel_line.who, add_channel_line.at, add_channel_line.text,
-                              '{}', add_channel_line.source, NULL, written.line_id);
+                              '{}', add_channel_line.source, '{}', 'used', NULL, written.line_id);
     END IF;
     RETURN CASE WHEN written.outcome = 'added' THEN written.line_id END;
 END $$;
 
 -- The add functions no longer call it.
-DROP FUNCTION brain.write_line(text, text, date, text, bigint[], bigint);
+DROP FUNCTION brain.write_line(text, text, date, text, bigint[], bigint, bigint[], text);
 
 -- What an agent keeps of the person's message *source*: brain.write_line on *page* with that one source and no channel
 -- source. Its outcome is the caller's to answer.
@@ -277,7 +297,8 @@ CREATE FUNCTION brain.remember_line(page text, at date, text text, source bigint
 BEGIN ATOMIC
     SELECT written.outcome, written.line_id
     FROM brain.write_line(remember_line.page, NULL, remember_line.at, remember_line.text,
-                          ARRAY[remember_line.source], NULL, remember_line.replaces, remember_line.keeps) AS written;
+                          ARRAY[remember_line.source], NULL, '{}', 'used', remember_line.replaces,
+                          remember_line.keeps) AS written;
 END;
 
 -- Ends a shown *line* the caller reads for *reason*, a code, caused by *sources*; a contested partner goes back to

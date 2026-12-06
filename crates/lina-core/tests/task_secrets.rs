@@ -335,6 +335,23 @@ async fn poll(core: &str, token: &str) -> Value {
     answer["run"].take()
 }
 
+/// GET /connections of the core without each row's time.
+async fn connections(core: &str) -> Value {
+    let mut answer: Value = reqwest::Client::new()
+        .get(format!("{core}/api/lina/connections"))
+        .header("x-hermes-session-token", "synthetic-app-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for connection in answer["connections"].as_array_mut().unwrap() {
+        assert!(connection.as_object_mut().unwrap().remove("at").is_some());
+    }
+    answer["connections"].take()
+}
+
 /// The run's state, cause, attempt, and seconds until it may be claimed.
 async fn run(store: &Store, run: RunId) -> (String, Option<String>, i32, f64) {
     store
@@ -481,6 +498,9 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
     );
     assert!((240.0..=300.0).contains(&wait), "{wait}");
     assert_eq!(uses(&store).await, []);
+    let away = json!([{"name": "mail", "vault": "stand-in", "ok": false,
+        "error": "The secrets backend did not answer: connection refused. Nothing was read."}]);
+    assert_eq!(connections(&core).await, away);
 
     items.away(None);
     store
@@ -498,6 +518,8 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
     );
     assert_eq!(run(&store, run_id).await.2, 1);
     assert_eq!(uses(&store).await.len(), 1);
+    let works = json!([{"name": "mail", "vault": "stand-in", "ok": true, "error": null}]);
+    assert_eq!(connections(&core).await, works);
 }
 
 #[tokio::test]

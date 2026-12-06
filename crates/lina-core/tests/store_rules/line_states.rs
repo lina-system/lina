@@ -1,4 +1,4 @@
-//! The states of a line (migration 0199): a line is replaced, ended or contested without being deleted, the person's
+//! The states of a line (migration 0197): a line is replaced, ended or contested without being deleted, the person's
 //! own lines change only by the person's word, a text close to a shown line is answered rather than written, and a
 //! search shows only current and contested lines. Each change of state leaves its row in brain.line_events.
 

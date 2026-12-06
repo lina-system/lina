@@ -1,0 +1,1352 @@
+import { act, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { render as renderPreact } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AgentTalkEvent, RouteName } from "./api/client";
+import { App } from "./app";
+import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
+import type { ReadResult, Source } from "./data/source";
+import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "./data/live";
+import { Store } from "./data/store";
+import { navigate } from "./router";
+import { APP_VERSION } from "./version";
+import { BANNED_WORDS } from "./words";
+
+const SCREENS = [
+  "#/",
+  "#/goals/G2",
+  "#/goals/G4",
+  "#/items/T2",
+  "#/items/T3",
+  "#/talk",
+  "#/talk/ag-1",
+] as const;
+
+function setWide(wide: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
+}
+
+async function open(hash: string, options: { wide: boolean; source?: Source }) {
+  setWide(options.wide);
+  window.history.replaceState(null, "", `/app/${hash}`);
+  const source = options.source ?? new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const view = render(<App store={new Store(source)} />);
+  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
+  if (/^#\/(goals|items|cards)\//.test(hash)) {
+    await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
+    // A card opens on its list row and fills in when its detail answers.
+    await waitFor(() => expect(view.container.querySelector("[data-testid=detail-loading]")).toBeNull());
+  }
+  return view;
+}
+
+function screenText(root: Element): string {
+  const version = root.querySelector("[data-testid=version]");
+  const texts: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!version?.contains(node)) texts.push(node.textContent ?? "");
+  }
+  const labels = [...root.querySelectorAll("[aria-label]")].map((element) => element.getAttribute("aria-label"));
+  return [...texts, ...labels].join("\n");
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+// The shared term table, written out here so a change to src/words.ts cannot widen it unnoticed.
+const STATES = ["예정", "진행 중", "대기", "중단됨", "완료"];
+const REASONS = ["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락"];
+// A wait's word stands for 대기 on a waiting record, and follows another state's word (lina-app#174). What the person has
+// to do reads 결정 필요, never a wait (lina-app#337). An approval reads 승인 필요.
+const WAITS = ["결정 필요", "승인 필요", "다른 일 대기"];
+// A task read by its latest run says one word alone (lina-app#337, #355).
+const READINGS = ["대기열", "머신 없음", "검증 중"];
+// Latin words the term table allows on screen: the app name, CPU and the services' display names.
+const LATIN_WORDS = ["LINA", "CPU", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
+// A goal or to-do past its due date says 지남 after its state's words, or alone instead of 예정 (lina-app#221, #225).
+// A stopped or waiting row may add the core's own Korean line after its words (a task's `detail`).
+const STATE_LINE = new RegExp(`^(?:(?:${[...WAITS, ...READINGS].join("|")}|(?:${STATES.join("|")})(?: · (?:${[...REASONS, ...WAITS].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
+
+describe.each([
+  ["1280", true],
+  ["390", false],
+])("at %s", (_width, wide) => {
+  test.each(SCREENS)("%s shows only the five states and their reason words", async (hash) => {
+    const view = await open(hash, { wide });
+    const labels = [...view.container.querySelectorAll("[data-testid=state]")].map((element) => element.textContent ?? "");
+    for (const label of labels) expect(label).toMatch(STATE_LINE);
+    expect(screenText(view.container)).not.toMatch(/\b(?:planned|in_progress|waiting|stopped|done|unresponsive|no_response|blocked_by_item|result_missing|review|decision|feedback|hold|failed|rejected|cancelled|gate|budget)\b/);
+  });
+
+  test.each(SCREENS)("%s shows no ids, paths, numbers of record, tool names or banned words", async (hash) => {
+    const view = await open(hash, { wide });
+    const text = screenText(view.container);
+    expect(text).not.toMatch(/\b[GT]\d+\b/);
+    expect(text).not.toMatch(/\bt_\w+|\bOT-\w+|\b(?:ag|kg|k|acct|check)-\w+|\br\d+\b/);
+    expect(text).not.toMatch(/#\d+/);
+    expect(text).not.toMatch(/(?:^|[\s(])\/[\w.-]+\/[\w./-]*/);
+    expect(text).not.toMatch(/\b[0-9a-f]{7,40}\b/);
+    expect(text).not.toMatch(/\b(?:ulw|research|mass|omo|quick-issue|lina-worker|kanban|worker|session)\b/i);
+    expect(text).not.toMatch(/\b\d+\s*(?:h|m|s|min)\b|\d+시간(?![째 전후])/);
+    for (const word of BANNED_WORDS) expect(text).not.toContain(word);
+    const scene = new SyntheticSource().scene;
+    // Data the screen shows may be Latin: the agents' invented names, the model ids a run used (named as 설정 names
+    // them) and the model and machine names usage lists.
+    const names = new Set([...scene.agents.agents.map((agent) => agent.name), ...scene.settings.models.map((model) => model.id)]);
+    const latinData = new Set([...names].flatMap((name) => name.match(/[A-Za-z]{2,}/g) ?? []));
+    const latin = (text.match(/[A-Za-z]{2,}/g) ?? []).filter((word) => !latinData.has(word) && !LATIN_WORDS.includes(word));
+    expect(latin).toEqual([]);
+  });
+});
+
+// lina-app#125: every route, in the default scene and in `&runs=ended`, read as a person reads it. No phrase the owner's
+// table rules out, no internal name (a runner, a rule, a machine id, the proxy, a revision, the owner's id), and no
+// Latin word but the allowed ones and the names the data gives (agents, models, usage rows).
+const SETTINGS_SCREENS = ["#/settings", "#/settings/default-runner", "#/settings/fallback", "#/settings/runner/omo", "#/settings/runner/codex", "#/settings/runner/codex/model", "#/settings/rule-new", "#/settings/models", "#/settings/history"];
+const DENIED = [
+  /\d+\s*(?:분|시간|일)째/,
+  /끝남|끝난 것|작업 마침|소식이 끊김|오래됨|검토 반려/,
+  /설정 r\d+/,
+  /\bOCX\b/,
+  /\b(?:omo|codex|dsh|quick|docs)\b/,
+  /\b(?:machine|files|laptop|phone)-[a-z]\b/,
+  /\b(?:owner|local)\b/,
+  /(?:^|\n)카드(?: · |\n|$)/,
+  /(?:^|\n| )나 확인 필요/,
+];
+const ALLOWED_LATIN = ["LINA", "CPU", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
+
+describe("in the default scene", () => {
+  const scene = new SyntheticSource().scene;
+  const settings = scene.settings.revisions.at(-1);
+  const device = Object.keys(settings?.devices?.workers ?? {})[0];
+  const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
+  const dataNames = [
+    ...scene.agents.agents.map((agent) => agent.name),
+    ...scene.settings.models.map((model) => model.id),
+    ...Object.values(settings?.worker?.runners ?? {}).flatMap((runner) => [runner.model ?? "", runner.fallback_model ?? ""].map((value) => value.split("/").at(-1)?.split(":")[0] ?? "")),
+  ];
+  const latinData = new Set(dataNames.flatMap((name) => name.match(/[A-Za-z]{2,}/g) ?? []));
+
+  test.each(routes.flatMap((route) => [[route, true] as const, [route, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
+    const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });
+    if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page]")).not.toBeNull());
+    await waitFor(() => expect(view.container.textContent).not.toContain("불러오는 중"));
+    const text = screenText(view.container);
+    expect(DENIED.filter((pattern) => pattern.test(text)).map((pattern) => `${pattern} → ${text.match(pattern)?.[0]}`)).toEqual([]);
+    expect(BANNED_WORDS.filter((word) => text.includes(word))).toEqual([]);
+    const latin = (text.match(/[A-Za-z]{2,}/g) ?? []).filter((word) => !latinData.has(word) && !ALLOWED_LATIN.includes(word));
+    expect([...new Set(latin)]).toEqual([]);
+  });
+});
+
+/** The synthetic scene with some reads failing; its writes are the synthetic source's own. */
+class FailingSource extends SyntheticSource {
+  constructor(
+    private readonly failing: (name: RouteName) => "offline" | "failed" | null,
+    options: ConstructorParameters<typeof SyntheticSource>[0] = {},
+  ) {
+    super(options);
+  }
+  override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<import("./api/client").Routes[N]>> {
+    const failure = this.failing(name);
+    if (failure) return { kind: "failed", offline: failure === "offline", at: Date.now() / 1000 };
+    return super.read(name, id);
+  }
+}
+
+describe("freshness", () => {
+  beforeEach(() => setWide(true));
+
+  test("an unreachable core reads 연결 끊김", async () => {
+    setWide(true);
+    window.history.replaceState(null, "", "/app/#/inbox");
+    const view = render(<App store={new Store(new FailingSource(() => "offline"))} />);
+    await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe("연결 끊김"));
+  });
+
+  test("with the stream open the line shows no word (lina-app#187); down past the settle time, it reads 갱신 지연 until a reconnect", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const source = new SyntheticSource();
+      const view = await open("#/inbox", { wide: true, source });
+      source.setStreamDown(true);
+      await act(async () => source.dropStreams());
+      // The word holds for the settle time, so a drop mended sooner never shows (lina-app#150).
+      expect(view.getByTestId("freshness-line").textContent).toBe("");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LIVE_SETTLE_MS);
+      });
+      expect(view.getByTestId("freshness-line").textContent).toBe("갱신 지연");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS * 2);
+      });
+      expect(view.getByTestId("freshness-line").textContent).toBe("갱신 지연");
+      source.setStreamDown(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS);
+      });
+      expect(view.getByTestId("freshness-line").textContent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("phone navigation", () => {
+  test("a list's back names the chat list it returns to (lina-app#514)", async () => {
+    const view = await open("#/todos", { wide: false });
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
+    expect(view.getByTestId("screen-title").textContent).toBe("할 일");
+    expect(view.getByTestId("back").textContent).toBe("대화");
+  });
+});
+
+describe("wide split view", () => {
+  test("the to-do list with nothing selected folds the detail pane", async () => {
+    const view = await open("#/todos", { wide: true });
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
+    expect(view.getByTestId("panes").classList.contains("is-folded")).toBe(true);
+    expect(view.queryByTestId("detail-pane")).toBeNull();
+  });
+});
+
+describe("the retired addresses (lina-app#285)", () => {
+  describe.each([
+    ["1280", true],
+    ["390", false],
+  ])("at %s", (_width, wide) => {
+    test.each(["#/inbox", "#/today", "#/due", "#/goals", "#/done", "#/done?agent=ag-1", "#/running", "#/home"])("%s opens the to-do view", async (hash) => {
+      const view = await open(hash, { wide });
+      expect(view.getByTestId("screen-todos")).toBeTruthy();
+    });
+
+    test("#/agents/<id> opens that agent's chat", async () => {
+      const view = await open("#/agents/ag-1", { wide });
+      expect(view.getByTestId("agent-talk")).toBeTruthy();
+      expect(view.getByTestId("screen-title").textContent).toBe(new SyntheticSource().scene.agents.agents[0].name);
+    });
+
+    test("#/status opens settings", async () => {
+      const view = await open("#/status", { wide });
+      await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings]")).not.toBeNull());
+    });
+
+    test.each(["#/cards/k-101", "#/group/k-101?agent=ag-1"])("%s opens the item's detail", async (hash) => {
+      const view = await open(hash, { wide });
+      await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
+    });
+  });
+});
+
+const TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] };
+
+describe("agent talk", () => {
+  function parts(view: ReturnType<typeof render>) {
+    const box = within(view.getByTestId("agent-talk"));
+    return { box, field: box.getByRole("textbox", { name: "메시지" }) as HTMLInputElement, send: box.getByRole("button", { name: "보내기" }) as HTMLButtonElement };
+  }
+
+  test("choosing an agent shows its earlier turns and leaves the right column closed; a sent message streams the reply and is kept", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const source = new SyntheticSource();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      const { box, field, send } = parts(view);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(view.getByTestId("agent-talk-name").textContent).toBe(source.scene.agents.agents[0].name);
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?"]);
+      expect(box.getAllByTestId("talk-reply")).toHaveLength(1);
+      expect(view.queryByTestId("card-pane")).toBeNull();
+      expect(view.queryByTestId("agent-card")).toBeNull();
+      field.value = "오늘 어디까지 했어요?";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 4);
+      });
+      expect(box.getAllByTestId("talk-mine").at(-1)?.textContent).toBe("오늘 어디까지 했어요?");
+      expect(box.getByTestId("talk-live")).toBeTruthy();
+      expect(send.disabled).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
+      });
+      expect(box.getAllByTestId("talk-reply").at(-1)?.querySelector(".talk-bubble")?.textContent).toBe(AGENT_REPLY_DELTAS.join(""));
+      expect(box.queryByTestId("talk-live")).toBeNull();
+      expect(source.agentTalks.get("ag-1")?.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+      expect(source.agentTalks.get("ag-1")?.[2].content).toBe("[LINA app]\n오늘 어디까지 했어요?");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("on a phone a window with no turns yet shows the conversation and no card", async () => {
+    const view = await open("#/talk/ag-2", { wide: false });
+    await waitFor(() => expect(view.queryByTestId("talk-loading")).toBeNull());
+    expect(view.queryByTestId("no-turns")).toBeNull();
+    expect(view.container.textContent).not.toContain("아직 나눈 대화 없음");
+    expect(view.queryByTestId("back")).toBeNull();
+    expect(view.getByRole("button", { name: "뒤로" })).toBeTruthy();
+    // The phone's window has a screen title like every other screen: the agent's name, in the bar (lina-app#191).
+    expect(view.getAllByTestId("screen-title").map((title) => title.textContent)).toEqual([view.getByTestId("agent-talk-name").textContent]);
+    expect(view.queryByTestId("agent-card")).toBeNull();
+    expect(view.container.textContent).not.toContain("에이전트 · 목표");
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
+  });
+
+  test("a goal opened in 대화 opens in the agent's sidebar beside the window, and its close returns to the plain window (lina-app#514)", async () => {
+    const view = await open("#/talk/ag-1", { wide: true });
+    expect(view.queryByTestId("side-panel")).toBeNull();
+    const title = view.getByTestId("screen-title").textContent;
+    const thread = view.getByTestId("agent-talk");
+    act(() => navigate({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } }));
+    await waitFor(() => expect(view.getByTestId("side-panel").querySelector("article.detail")).not.toBeNull());
+    expect(window.location.hash).toBe("#/talk/ag-1/items/G1");
+    expect(view.getByTestId("side-panel").getAttribute("data-form")).toBe("aside");
+    expect(view.container.querySelector("[data-testid=screen-goals]")).toBeNull();
+    expect(view.getByTestId("screen-title").textContent).toBe(title);
+    // The window is the same one: it did not remount.
+    expect(view.getByTestId("agent-talk")).toBe(thread);
+    expect(view.getByTestId("side-panel").querySelector(".detail-title")?.textContent).toBe("릴리스 노트 정리");
+    // The screens inside draw no close of their own: the sidebar's is the only one.
+    expect(within(view.getByTestId("side-panel")).queryByTestId("frame-close")).toBeNull();
+    fireEvent.click(view.getByTestId("side-close"));
+    await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
+    await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
+    expect(view.getByTestId("agent-talk")).toBe(thread);
+  });
+
+  test("on a phone a goal in 대화 opens in a sheet over the chat, and its close returns to the chat (lina-app#514)", async () => {
+    const view = await open("#/talk/ag-1", { wide: false });
+    act(() => navigate({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } }));
+    await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
+    expect(window.location.hash).toBe("#/talk/ag-1/items/G1");
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
+    const sheet = view.getByTestId("side-panel");
+    expect(sheet.getAttribute("data-form")).toBe("sheet");
+    expect(sheet.getAttribute("data-height")).toBe("half");
+    expect(within(sheet).getByTestId("screen-goal")).toBeTruthy();
+    // There is no scrim that hides the chat.
+    expect(view.container.querySelector(".detail-scrim")).toBeNull();
+    fireEvent.click(view.getByTestId("side-close"));
+    await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
+    await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
+  });
+
+  test("each agent row shows the first line of the agent's last message, and nothing when there is none (lina-app#143, #190)", async () => {
+    // ag-3 holds the owner's message alone: the agent has said nothing yet (lina-app#190).
+    class Multiline extends SyntheticSource {
+      override async agentTalkHistory(agent: string) {
+        const result = await super.agentTalkHistory(agent);
+        if (agent !== "ag-3" || result.kind !== "data") return result;
+        return { ...result, data: { ...result.data, messages: [{ id: "ag3-user", role: "user" as const, content: "[LINA app] web\n배포 전에 확인\n둘째 줄", timestamp: 1 }] } };
+      }
+    }
+    for (const wide of [true, false]) {
+      const view = await open(wide ? "#/talk/ag-1" : "#/talk", { wide, source: new Multiline() });
+      const row = (index: number) => view.getByTestId(`nav-talk-${index}`);
+      await waitFor(() => expect(row(0).querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
+      expect(row(1).querySelector("[data-testid=talk-preview]")).toBeNull();
+      expect(row(2).querySelector("[data-testid=talk-preview]")).toBeNull();
+      view.unmount();
+    }
+  });
+
+  test("the owner's message reads from its first line: the core's blank line after [LINA app] draws no empty line (lina-app#150)", async () => {
+    class CoreShaped extends SyntheticSource {
+      override async agentTalkHistory(agent: string) {
+        const result = await super.agentTalkHistory(agent);
+        if (result.kind !== "data") return result;
+        // The core writes the owner's turn as "[LINA app]\n\n<message>" (hermes_cli/lina_talk.py).
+        return { ...result, data: { ...result.data, messages: result.data.messages.map((message) => (message.role === "user" ? { ...message, content: message.content.replace(/^\[LINA app\]\n/, "[LINA app]\n\n") } : message)) } };
+      }
+    }
+    for (const wide of [true, false]) {
+      const view = await open("#/talk/ag-1", { wide, source: new CoreShaped() });
+      await waitFor(() => expect(view.getAllByTestId("talk-mine")).toHaveLength(1));
+      expect(view.getByTestId("talk-mine").textContent).toBe("어디까지 왔어요?");
+      view.unmount();
+    }
+  });
+
+  test("each agent row is the name, a dot when that agent waits, and one line, the same on a phone (lina-app#143)", async () => {
+    const shape = (root: Element) => {
+      expect(root.querySelectorAll("[data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
+      expect(root.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
+      const name = root.querySelector("[data-testid=talk-name-line] .one-line")?.textContent;
+      expect(root.querySelector("a")?.getAttribute("aria-label")).toBe(name);
+      const dot = root.querySelector("[data-testid=talk-wait]");
+      expect(dot?.getAttribute("aria-hidden")).toBe("true");
+      return name;
+    };
+    const wide = await open("#/talk", { wide: true });
+    const sidebar = [0, 1, 2].map((index) => shape(wide.getByTestId(`nav-talk-${index}`)));
+    expect(sidebar.filter(Boolean)).toHaveLength(3);
+    wide.unmount();
+    const phone = await open("#/talk", { wide: false });
+    expect([0, 1, 2].map((index) => shape(phone.getByTestId(`nav-talk-${index}`)))).toEqual(sidebar);
+  });
+
+  test("no sidebar shows the build string, on any screen (lina-app#207)", async () => {
+    for (const hash of ["#/inbox", "#/talk", "#/status"]) {
+      const view = await open(hash, { wide: true });
+      expect(view.getByTestId("sidebar").textContent).not.toContain(APP_VERSION);
+      expect(view.container.textContent).not.toContain(APP_VERSION);
+      view.unmount();
+    }
+  });
+
+  test("the agent's window has no card beside it (lina-app#143)", async () => {
+    const view = await open("#/talk/ag-2", { wide: true });
+    expect(view.queryByTestId("agent-card")).toBeNull();
+    expect(view.queryByTestId("agent-card-counts")).toBeNull();
+    expect(view.queryByTestId("card-pane")).toBeNull();
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
+  });
+
+  test("a message sent before the earlier turns arrive shows once, even when they already hold it", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      class SlowHistory extends SyntheticSource {
+        override async agentTalkHistory(agent: string) {
+          await gate;
+          return super.agentTalkHistory(agent);
+        }
+      }
+      const source = new SlowHistory();
+      const view = await open("#/talk/ag-2", { wide: true, source });
+      const { box, field } = parts(view);
+      field.value = "오늘 어디까지 했어요?";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 12);
+      });
+      release();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 12);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["오늘 어디까지 했어요?"]);
+      expect(box.getAllByTestId("talk-reply").map((line) => line.querySelector(".talk-bubble")?.textContent)).toEqual([AGENT_REPLY_DELTAS.join("")]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function leaveAndReturn(view: ReturnType<typeof render>, message: string) {
+    const { field } = parts(view);
+    const first = view.getByTestId("agent-talk-name").textContent;
+    field.value = message;
+    fireEvent.input(field);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TALK_FRAME_MS);
+    });
+    fireEvent.click(view.getByTestId("nav-talk-1").querySelector("a") as HTMLElement);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.getByTestId("agent-talk-name").textContent).not.toBe(first);
+    fireEvent.click(view.getByTestId("nav-talk-0").querySelector("a") as HTMLElement);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(view.getByTestId("agent-talk-name").textContent).toBe(first);
+    return within(view.getByTestId("agent-talk"));
+  }
+
+  test("a message another device sends to the agent shows in this window and on its row within 5 s, without a reload (lina-app#205)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const source = new SyntheticSource();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { box } = parts(view);
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?"]);
+      const otherDevice = new SyntheticSource({ scene: source.scene });
+      const turn = await otherDevice.agentTalk("ag-1", { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
+      if (!turn.ok) throw new Error("the turn was refused");
+      const frames = (async () => {
+        for await (const _ of turn.events);
+      })();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await frames;
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "배포 순서는 정해졌어요?"]);
+      expect(box.getAllByTestId("talk-reply").at(-1)?.querySelector(".talk-bubble")?.textContent).toBe(AGENT_REPLY_DELTAS.join(""));
+      expect(view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe(AGENT_REPLY_DELTAS.join(""));
+      // This page's own turn after it is drawn once, its kept copy read back in place.
+      const { field } = parts(view);
+      field.value = "오늘 어디까지 했어요?";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "배포 순서는 정해졌어요?", "오늘 어디까지 했어요?"]);
+      expect(box.getAllByTestId("talk-reply")).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a message another device sends while the first history read is out shows once that read has landed (lina-app#209)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const source = new SyntheticSource();
+      const real = source.agentTalkHistory.bind(source);
+      const releases: (() => void)[] = [];
+      let held = true;
+      // The first read takes its snapshot now and answers late: what another device adds meanwhile is not in it.
+      source.agentTalkHistory = async (agent) => {
+        const snapshot = await real(agent);
+        if (held) await new Promise<void>((resolve) => releases.push(resolve));
+        return snapshot;
+      };
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const otherDevice = new SyntheticSource({ scene: source.scene });
+      const turn = await otherDevice.agentTalk("ag-1", { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
+      if (!turn.ok) throw new Error("the turn was refused");
+      const frames = (async () => {
+        for await (const _ of turn.events);
+      })();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await frames;
+      held = false;
+      await act(async () => {
+        for (const release of releases) release();
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      const { box } = parts(view);
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "배포 순서는 정해졌어요?"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a message another device sends while this window's own send is out shows once that send is refused (lina-app#209)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      let refuse: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (refuse = resolve));
+      class Refusing extends SyntheticSource {
+        override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+          await gate;
+          return { ok: false as const, status: 503, code: null };
+        }
+      }
+      const source = new Refusing();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { field } = parts(view);
+      field.value = "곧 거절될 말";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const otherDevice = new SyntheticSource({ scene: source.scene });
+      const turn = await otherDevice.agentTalk("ag-1", { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
+      if (!turn.ok) throw new Error("the turn was refused");
+      const frames = (async () => {
+        for await (const _ of turn.events);
+      })();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await frames;
+      // The refused turn brings no event of its own: the change that came meanwhile is read when the send ends.
+      refuse();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      const { box } = parts(view);
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "배포 순서는 정해졌어요?"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a read another device's message started is not lost when this window sends meanwhile and that send is refused (lina-app#209)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      let refuse: () => void = () => undefined;
+      const refusal = new Promise<void>((resolve) => (refuse = resolve));
+      let land: () => void = () => undefined;
+      const landing = new Promise<void>((resolve) => (land = resolve));
+      let held = false;
+      class Slow extends SyntheticSource {
+        override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+          await refusal;
+          return { ok: false as const, status: 503, code: null };
+        }
+        override async agentTalkHistory(agent: string) {
+          if (held) await landing;
+          return super.agentTalkHistory(agent);
+        }
+      }
+      const source = new Slow();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      held = true;
+      const otherDevice = new SyntheticSource({ scene: source.scene });
+      const turn = await otherDevice.agentTalk("ag-1", { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
+      if (!turn.ok) throw new Error("the turn was refused");
+      const frames = (async () => {
+        for await (const _ of turn.events);
+      })();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await frames;
+      // The read the change started is out; this window sends before it lands.
+      const { field } = parts(view);
+      field.value = "곧 거절될 말";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      land();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      refuse();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      const { box } = parts(view);
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "배포 순서는 정해졌어요?"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a turn this window sent and finished while a change read was out is kept when that older read lands (lina-app#209)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      let land: () => void = () => undefined;
+      const landing = new Promise<void>((resolve) => (land = resolve));
+      let held = false;
+      let landed = false;
+      class Slow extends SyntheticSource {
+        override async agentTalkHistory(agent: string) {
+          // The snapshot is taken now; it reaches the window later.
+          const snapshot = await super.agentTalkHistory(agent);
+          if (held) await landing;
+          // Reads that begin after the older one has landed never answer: only the older snapshot is looked at.
+          else if (landed) await new Promise<never>(() => undefined);
+          return snapshot;
+        }
+      }
+      const source = new Slow();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      held = true;
+      const otherDevice = new SyntheticSource({ scene: source.scene });
+      const turn = await otherDevice.agentTalk("ag-1", { message: "배포 순서는 정해졌어요?", after_this: false, images: [] });
+      if (!turn.ok) throw new Error("the turn was refused");
+      const frames = (async () => {
+        for await (const _ of turn.events);
+      })();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await frames;
+      // The read the change started is out; this window sends and the reply completes before it lands.
+      // The completion event of this window's own turn never reaches it (the change socket is down), so no newer read starts.
+      (source as unknown as { talked: () => void }).talked = () => undefined;
+      const { field } = parts(view);
+      field.value = "끝까지 가는 말";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      held = false;
+      landed = true;
+      land();
+      // Looked at the moment the older read has landed, before any later read can bring the turn back.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { box } = parts(view);
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toContain("끝까지 가는 말");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a turn whose reply broke off before the core kept it stays whole, message and reply, when another device's turn makes the window read again (lina-app#209)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      class Breaks extends SyntheticSource {
+        // The reply starts, then the stream is cut: the core keeps nothing of this turn.
+        override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+          async function* events(): AsyncGenerator<AgentTalkEvent> {
+            yield { event: "assistant.delta", data: { delta: "반쯤 쓴 답" } } as AgentTalkEvent;
+            throw new Error("stream cut");
+          }
+          return { ok: true as const, events: events() };
+        }
+      }
+      const source = new Breaks();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { field } = parts(view);
+      field.value = "끊길 말";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
+      });
+      const bubbles = () => parts(view).box.getAllByTestId("talk-reply").map((line) => line.querySelector(".talk-bubble")?.textContent);
+      expect(parts(view).box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "끊길 말"]);
+      expect(bubbles().at(-1)).toBe("반쯤 쓴 답");
+      // Another device adds a turn; the window reads the history again, which holds none of the cut turn.
+      const otherDevice = new SyntheticSource({ scene: source.scene });
+      const turn = await otherDevice.agentTalk("ag-1", { message: "다른 기기에서 보낸 말", after_this: false, images: [] });
+      if (!turn.ok) throw new Error("the turn was refused");
+      const frames = (async () => {
+        for await (const _ of turn.events);
+      })();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await frames;
+      const { box } = parts(view);
+      const mine = box.getAllByTestId("talk-mine").map((line) => line.textContent);
+      expect(mine).toContain("다른 기기에서 보낸 말");
+      expect(mine.filter((line) => line === "끊길 말")).toHaveLength(1);
+      expect(bubbles()).toContain("반쯤 쓴 답");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a message sent just before choosing another agent stays in its window, and the reply joins it there", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const source = new SyntheticSource();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const box = await leaveAndReturn(view, "오늘 어디까지 했어요?");
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+      expect(box.getByTestId("talk-live")).toBeTruthy();
+      expect(parts(view).send.disabled).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+      expect(box.getAllByTestId("talk-reply").at(-1)?.querySelector(".talk-bubble")?.textContent).toBe(AGENT_REPLY_DELTAS.join(""));
+      expect(box.queryByTestId("talk-live")).toBeNull();
+      expect(source.agentTalks.get("ag-1")?.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+      // Once the reply is kept, opening the window again reads it back once.
+      fireEvent.click(view.getByTestId("nav-talk-1").querySelector("a") as HTMLElement);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      fireEvent.click(view.getByTestId("nav-talk-0").querySelector("a") as HTMLElement);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const again = within(view.getByTestId("agent-talk"));
+      expect(again.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+      expect(again.getAllByTestId("talk-reply")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("reopening a chat while its reply completes shows each exchange once, whichever of the history read and the completion comes first", async () => {
+    const reply = AGENT_REPLY_DELTAS.join("");
+    for (const order of ["history after the completion", "history holds the whole turn before the completion"] as const) {
+      vi.useFakeTimers(TIMERS);
+      try {
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        class Overlap extends SyntheticSource {
+          sent = false;
+          override async agentTalk(...args: Parameters<SyntheticSource["agentTalk"]>) {
+            if (args[0] === "ag-1") this.sent = true;
+            return await super.agentTalk(...args);
+          }
+          override async agentTalkHistory(agent: string) {
+            const result = await super.agentTalkHistory(agent);
+            // A read that began before the turn went out cannot hold it: only the reads after are held back or hold it.
+            if (agent !== "ag-1" || !this.sent || result.kind !== "data") return result;
+            if (order === "history after the completion") {
+              await gate;
+              return await super.agentTalkHistory(agent);
+            }
+            // Once the reply is kept the history holds the turn already: a later read (the stream's talk event) gets it once.
+            if (result.data.messages.some((message) => message.content === "[LINA app]\n오늘 어디까지 했어요?")) return result;
+            const messages = [...result.data.messages, { id: "overlap-user", role: "user" as const, content: "[LINA app]\n오늘 어디까지 했어요?", timestamp: null }, { id: "overlap-reply", role: "assistant" as const, content: reply, timestamp: null }];
+            return { ...result, data: { ...result.data, messages } };
+          }
+        }
+        const view = await open("#/talk/ag-1", { wide: true, source: new Overlap() });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        const box = await leaveAndReturn(view, "오늘 어디까지 했어요?");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 12);
+        });
+        release();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(box.getAllByTestId("talk-mine").map((line) => line.textContent), order).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+        expect(box.getAllByTestId("talk-reply"), order).toHaveLength(2);
+        expect(box.getAllByTestId("talk-reply").at(-1)?.querySelector(".talk-bubble")?.textContent, order).toBe(reply);
+        view.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  test("the same message sent twice with the same reply is two exchanges, each shown once", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const view = await open("#/talk/ag-1", { wide: true, source: new SyntheticSource() });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { field } = parts(view);
+      for (let n = 0; n < 2; n++) {
+        field.value = "오늘 어디까지 했어요?";
+        fireEvent.input(field);
+        fireEvent.keyDown(field, { key: "Enter" });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 12);
+        });
+      }
+      const box = within(view.getByTestId("agent-talk"));
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?", "오늘 어디까지 했어요?"]);
+      expect(box.getAllByTestId("talk-reply")).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a turn the core has not accepted yet blocks a second send from a reopened chat, and its refusal shows there", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      let refuse: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (refuse = resolve));
+      let posts = 0;
+      class Refusing extends SyntheticSource {
+        override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+          posts += 1;
+          await gate;
+          return { ok: false as const, status: 503, code: null };
+        }
+      }
+      const view = await open("#/talk/ag-1", { wide: true, source: new Refusing() });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const box = await leaveAndReturn(view, "오늘 어디까지 했어요?");
+      expect(parts(view).send.disabled).toBe(true);
+      const { field } = parts(view);
+      field.value = "또 보냅니다";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(posts).toBe(1);
+      refuse();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(view.getByTestId("agent-talk").textContent).toContain("에이전트 연결 안 됨");
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?"]);
+      // Nothing is going any more: the second message typed meanwhile can be sent.
+      expect(parts(view).send.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a reply that breaks off while the owner is in another window shows as not received when they come back", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      class BreaksOff extends SyntheticSource {
+        override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
+          const result = await super.agentTalk(agent, body, signal);
+          if (!result.ok) return result;
+          const events = result.events;
+          async function* broken() {
+            let count = 0;
+            for await (const event of events) {
+              if (++count > 4) throw new Error("stream cut");
+              yield event;
+            }
+          }
+          return { ok: true as const, events: broken() };
+        }
+      }
+      const view = await open("#/talk/ag-1", { wide: true, source: new BreaksOff() });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const box = await leaveAndReturn(view, "오늘 어디까지 했어요?");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+      expect(box.queryByTestId("talk-live")).toBeNull();
+      expect(box.getByTestId("write-error").textContent).toBe("답을 받지 못함");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a refused turn shows one line and keeps the message in the field", async () => {
+    const view = await open("#/talk/ag-1", { wide: true, source: new SyntheticSource({ talk: "busy" }) });
+    const { field, send } = parts(view);
+    field.value = "오늘 어디까지 했어요?";
+    fireEvent.input(field);
+    fireEvent.click(send);
+    await waitFor(() => expect(within(view.getByTestId("agent-talk")).getByTestId("write-error").textContent).toBe("에이전트가 바쁨"));
+    expect(field.value).toBe("오늘 어디까지 했어요?");
+  });
+
+  // lina-app#200 item 1, #467: while a turn goes out and the reply comes in, the line above the field says so; between
+  // turns it is the agent's open goal again.
+  test("보내기 in the agent's window is a dim icon while it is off; the line above the field says the turn goes out and the reply comes in, then shows the goal again (lina-app#187, #200, #467)", async () => {
+    let answer: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    class Held extends SyntheticSource {
+      override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
+        await gate;
+        return super.agentTalk(agent, body, signal);
+      }
+    }
+    const view = await open("#/talk/ag-1", { wide: true, source: new Held() });
+    const { box, field, send } = parts(view);
+    const line = () => box.queryByTestId("doing-line");
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(send.textContent).toBe("");
+    expect(send.disabled).toBe(true);
+    expect(line()?.tagName).toBe("BUTTON");
+    field.value = "가짜 질문 하나";
+    fireEvent.input(field);
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(box.getAllByTestId("talk-mine").at(-1)?.dataset.state).toBe("sending"));
+    expect(send.disabled).toBe(true);
+    expect(line()?.textContent).toBe("보내는 중");
+    answer();
+    await waitFor(() => expect(box.getAllByTestId("talk-live")).toHaveLength(1));
+    expect(send.disabled).toBe(true);
+    expect(line()?.textContent).toBe("답하는 중");
+    // The line sits in the field's bar, never in the turns.
+    expect(view.getByTestId("agent-talk").querySelector(".agent-talk-turns")?.textContent).not.toContain("답하는 중");
+    await waitFor(() => expect(box.queryAllByTestId("talk-live")).toHaveLength(0), { timeout: 5000 });
+    expect(line()?.tagName).toBe("BUTTON");
+  });
+
+  test("a refused turn puts the agent row's preview back to what it showed before the send (lina-app#143)", async () => {
+    let refuse: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (refuse = resolve));
+    // Once the rows have read their history, no later read answers: only the refusal itself can put the preview back.
+    let reading = true;
+    class Refusing extends SyntheticSource {
+      override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+        await gate;
+        return { ok: false as const, status: 503, code: null };
+      }
+      override async agentTalkHistory(agent: string) {
+        return reading ? super.agentTalkHistory(agent) : new Promise<never>(() => undefined);
+      }
+    }
+    const view = await open("#/talk/ag-1", { wide: true, source: new Refusing() });
+    const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const before = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
+    await waitFor(() => expect(preview()).toBe(before));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    reading = false;
+    const { field, send } = parts(view);
+    field.value = "오늘 어디까지 했어요?";
+    fireEvent.input(field);
+    fireEvent.click(send);
+    await waitFor(() => expect(preview()).toBe("오늘 어디까지 했어요?"));
+    refuse();
+    await waitFor(() => expect(within(view.getByTestId("agent-talk")).getByTestId("write-error")).toBeTruthy());
+    expect(preview()).toBe(before);
+  });
+  test("a preview read that began before a send does not overwrite the sent message when it answers late (lina-app#143)", async () => {
+    let release: () => void = () => undefined;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    let cut: () => void = () => undefined;
+    const broken = new Promise<void>((resolve) => (cut = resolve));
+    let reads = 0;
+    class Slow extends SyntheticSource {
+      // The reply breaks off: the owner's message is then the row's last line (lina-app#190).
+      override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+        async function* events(): AsyncGenerator<never> {
+          await broken;
+          throw new Error("stream cut");
+        }
+        return { ok: true as const, events: events() };
+      }
+      override async agentTalkHistory(agent: string) {
+        const result = await super.agentTalkHistory(agent);
+        // The agent list asks first; its answer is the snapshot from before the send.
+        if (agent === "ag-1" && (reads += 1) === 1) await late;
+        return result;
+      }
+    }
+    const view = await open("#/talk/ag-1", { wide: true, source: new Slow() });
+    const preview = () => view.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const { field, send } = parts(view);
+    await waitFor(() => expect(send).toBeTruthy());
+    field.value = "오늘 어디까지 했어요?";
+    fireEvent.input(field);
+    fireEvent.click(send);
+    await waitFor(() => expect(preview()).toBe("오늘 어디까지 했어요?"));
+    release();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    cut();
+    await waitFor(() => expect(preview()).toBe("오늘 어디까지 했어요?"));
+  });
+
+  /** A gateway that does not answer, as the core met it: the history read gives up after 30 s, a send after 60 s (lina-app#154). */
+  class Unreachable extends SyntheticSource {
+    posts = 0;
+    override async agentTalkHistory(agent: string) {
+      await new Promise((resolve) => setTimeout(resolve, 30_000));
+      return agent === "ag-1" ? { kind: "failed" as const, offline: false, at: Date.now() / 1000 } : super.agentTalkHistory(agent);
+    }
+    override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+      this.posts += 1;
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return { ok: false as const, status: 503, code: "gateway_unreachable" };
+    }
+  }
+
+  test("a send shows at once, drawn as going, while the history read waits on the gateway, is not held behind it, and its refusal shows when it comes with the text back in the field (lina-app#154)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      const source = new Unreachable();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { box, field } = parts(view);
+      expect(box.getByTestId("talk-loading").textContent).toBe("불러오는 중");
+      field.value = "지금 상태 알려 주세요";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["지금 상태 알려 주세요"]);
+      expect(box.getByTestId("talk-mine").dataset.state).toBe("sending");
+      expect(field.value).toBe("");
+      expect(source.posts).toBe(1);
+      // The history read gives up first; the turn still shows as going.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(box.queryByTestId("talk-loading")).toBeNull();
+      expect(box.getByTestId("talk-mine").dataset.state).toBe("sending");
+      // The send's answer comes 60 s after it went out; its reason shows within 5 s of it.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000 + 5_000);
+      });
+      expect(box.getByTestId("write-error").textContent).toBe("에이전트 연결 안 됨");
+      expect(box.queryAllByTestId("talk-mine")).toHaveLength(0);
+      expect(field.value).toBe("지금 상태 알려 주세요");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a turn sent while the history read is out shows once when the read lands holding it (lina-app#154)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      class SlowHistory extends SyntheticSource {
+        override async agentTalkHistory(agent: string) {
+          await new Promise((resolve) => setTimeout(resolve, 30_000));
+          return super.agentTalkHistory(agent);
+        }
+      }
+      const source = new SlowHistory();
+      const view = await open("#/talk/ag-1", { wide: true, source });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { box, field } = parts(view);
+      field.value = "오늘 어디까지 했어요?";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 10);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["오늘 어디까지 했어요?"]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "오늘 어디까지 했어요?"]);
+      expect(box.getAllByTestId("talk-reply")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a message sent before the history lands, equal to the last earlier one, keeps that exchange whether or not the send is refused (lina-app#155)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      class SlowThenRefused extends SyntheticSource {
+        override async agentTalkHistory(agent: string) {
+          await new Promise((resolve) => setTimeout(resolve, 30_000));
+          return super.agentTalkHistory(agent);
+        }
+        override async agentTalk(_agent: string, _body: { message: string; after_this: boolean }, _signal?: AbortSignal) {
+          await new Promise((resolve) => setTimeout(resolve, 40_000));
+          return { ok: false as const, status: 503, code: "gateway_unreachable" };
+        }
+      }
+      const view = await open("#/talk/ag-1", { wide: true, source: new SlowThenRefused() });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { box, field } = parts(view);
+      field.value = "어디까지 왔어요?";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      // The history landed first: the earlier exchange is its own, not this send.
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "어디까지 왔어요?"]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000 + 5_000);
+      });
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?"]);
+      expect(box.getAllByTestId("talk-reply")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a message equal to a recent earlier one, sent before the first history lands, is not taken for it, whatever its time says (lina-app#209)", async () => {
+    vi.useFakeTimers(TIMERS);
+    try {
+      class SnapshotThenSlow extends SyntheticSource {
+        private took: string | null = null;
+        constructor() {
+          super();
+          // No `talk` event after the turn: only the reads decide what the window holds.
+          (this as unknown as { talked: () => void }).talked = () => undefined;
+        }
+        // The core keeps the owner's message when it takes the turn, and answers from the moment the read began; the
+        // gateway holds the answer back (lina-app#154). The earlier exchange is a minute old, within any clock skew of the send.
+        override async agentTalk(agent: string, body: { message: string; after_this: boolean; images: string[] }, signal?: AbortSignal) {
+          const result = await super.agentTalk(agent, body, signal);
+          if (result.ok) this.took = body.message;
+          return result;
+        }
+        override async agentTalkHistory(agent: string) {
+          const result = await super.agentTalkHistory(agent);
+          if (result.kind === "data") {
+            const now = Date.now() / 1000;
+            result.data.messages.forEach((message, index) => (message.timestamp = now - 60 + index));
+            if (this.took) result.data.messages.push({ id: `user-${agent}-${now}`, role: "user", content: `${APP_FIRST_LINE}\n${this.took}`, timestamp: now });
+          }
+          await new Promise((resolve) => setTimeout(resolve, 30_000));
+          return result;
+        }
+      }
+      const view = await open("#/talk/ag-1", { wide: true, source: new SnapshotThenSlow() });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const { box, field } = parts(view);
+      field.value = "어디까지 왔어요?";
+      fireEvent.input(field);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      // The earlier exchange and this one, each with its reply: the history that began before the send held only the earlier.
+      expect(box.getAllByTestId("talk-mine").map((line) => line.textContent)).toEqual(["어디까지 왔어요?", "어디까지 왔어요?"]);
+      expect(box.getAllByTestId("talk-reply")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([true, false])("an agent id no agent has reads 찾을 수 없는 대화 with a way back, no field and no raw id (wide %s, lina-app#154)", async (wide) => {
+    const view = await open("#/talk/ag-zz9", { wide });
+    const missing = await waitFor(() => view.getByTestId("talk-missing"));
+    expect(missing.textContent).toContain("찾을 수 없는 대화");
+    expect(within(missing).getByRole("link", { name: "대화" }).getAttribute("href")).toBe("#/talk");
+    expect(view.queryByRole("textbox", { name: "메시지" })).toBeNull();
+    expect(view.queryByRole("button", { name: "보내기" })).toBeNull();
+    expect(screenText(view.container)).not.toContain("ag-zz9");
+  });
+});
+
+describe("an open task's current line in its detail (lina-app#431)", () => {
+  for (const [id, state] of [["k-102", "running"], ["T11", "stuck"]] as const) {
+    test(`a ${state} task's detail reads its line, on its page and in the to-do panel`, async () => {
+      for (const hash of [`#/items/${id}`, `#/todos?detail=${id}`]) {
+        const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+        const task = source.scene.rows.find((row) => row.id === id);
+        if (task?.kind !== "task" || task.state !== state) throw new Error(`${id} is a ${state} task`);
+        task.line = "가짜 목록 셋을 차례로 맞추는 중";
+        const view = await open(hash, { wide: true, source });
+        const detail = await waitFor(() => view.getByTestId("screen-item"), { timeout: 5_000 });
+        await waitFor(() => expect(within(detail).getByTestId("task-line").textContent, hash).toBe("가짜 목록 셋을 차례로 맞추는 중"));
+        view.unmount();
+      }
+    });
+  }
+});
+
+test("a planned task's detail reads no current line, as its card page did not", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  const task = source.scene.rows.find((row) => row.id === "k-106");
+  if (task?.kind !== "task" || task.state !== "not_started") throw new Error("k-106 is a task not started");
+  task.line = "가짜 목록 셋을 차례로 맞추는 중";
+  const view = await open("#/items/k-106", { wide: true, source });
+  const detail = await waitFor(() => view.getByTestId("screen-item"), { timeout: 5_000 });
+  await waitFor(() => expect(within(detail).getByTestId("state")).toBeTruthy());
+  expect(within(detail).queryByTestId("task-line")).toBeNull();
+});
+
+describe("a stopped run's result in a task's log (lina-app#406)", () => {
+  test("a stopped task's own page reads its result under its state", async () => {
+    const view = await open("#/items/k-103", { wide: true });
+    expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
+    expect(view.getByTestId("stop-reason").textContent).toBe("응답이 없어 멈췄어요");
+  });
+
+  test("a stopped task's own page says its latest run's line when nothing else says why", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const task = source.scene.rows.find((row) => row.id === "k-103");
+    if (task?.kind !== "task") throw new Error("k-103 is a task");
+    task.detail = [];
+    task.task.runs[2].line = "응답 없음";
+    const view = await open("#/items/k-103", { wide: true, source });
+    expect(view.getByTestId("stop-reason").textContent).toBe("응답 없음");
+  });
+
+  // lina-app#411: a stop with no reason reads its state word alone, in the head and on the row, never 이유 없음.
+  const reasonless = () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const task = source.scene.rows.find((row) => row.id === "k-103");
+    if (task?.kind !== "task") throw new Error("k-103 is a task");
+    task.detail = [];
+    task.line = "";
+    for (const run of task.task.runs) run.line = null;
+    return source;
+  };
+
+  test("a stopped task with no reason reads 중단됨 alone in its head, never 이유 없음", async () => {
+    const view = await open("#/items/k-103", { wide: true, source: reasonless() });
+    expect(view.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
+    expect(view.queryByTestId("stop-reason")).toBeNull();
+    expect(view.container.textContent).not.toContain("이유 없음");
+  });
+
+  test("a stopped task with no reason reads 중단됨 alone on its row, never 이유 없음", async () => {
+    const view = await open("#/goals/G2", { wide: true, source: reasonless() });
+    await waitFor(() => expect(view.container.querySelector('[data-testid=row] a[href="#/items/k-103"]')).not.toBeNull());
+    const row = view.container.querySelector('[data-testid=row] a[href="#/items/k-103"]')!;
+    expect(row.querySelector("[data-testid=state]")?.textContent).toBe("중단됨");
+    expect(view.container.textContent).not.toContain("이유 없음");
+  });
+});
+
+
+describe("test environment teardown", () => {
+  test("an effect left pending when the environment is torn down does not throw", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    function Pending() {
+      const [ran, setRan] = useState(false);
+      useEffect(() => setRan(true), []);
+      return <span>{ran ? "ran" : "pending"}</span>;
+    }
+
+    // testing-library's render runs inside act, which flushes effects and their
+    // after-paint flush. Rendering with preact directly leaves the effect in
+    // preact's after-paint queue, as a test that ends mid-update does.
+    renderPreact(<Pending />, container);
+
+    // The same flush src/test-setup.ts runs before a file's environment goes.
+    // The setup before this fix had no such step, so the effect is still
+    // pending below and its fallback timer throws once the globals are gone.
+    const { flushAfterPaint } = (await import("./test-setup")) as {
+      flushAfterPaint?: () => Promise<void>;
+    };
+    await flushAfterPaint?.();
+
+    // vitest's jsdom teardown deletes the window globals. A preact fallback
+    // timer still pending then calls cancelAnimationFrame and throws, which
+    // vitest reports as an unhandled error and fails the run for.
+    const cancelAnimationFrame = globalThis.cancelAnimationFrame;
+    delete (globalThis as { cancelAnimationFrame?: typeof globalThis.cancelAnimationFrame }).cancelAnimationFrame;
+    let text: string | null;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      text = container.textContent;
+    } finally {
+      globalThis.cancelAnimationFrame = cancelAnimationFrame;
+      renderPreact(null, container);
+      container.remove();
+    }
+
+    expect(text).toBe("ran");
+    expect(flushAfterPaint).toBeTypeOf("function");
+  });
+});
