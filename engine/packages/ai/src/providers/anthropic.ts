@@ -11,7 +11,6 @@ import { mapEffortToAnthropicAdaptiveEffort } from "@oh-my-pi/pi-catalog/model-t
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import { calculateCost, getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
 import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@oh-my-pi/pi-catalog/wire/github-copilot";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import {
@@ -1616,7 +1615,8 @@ const streamAnthropicOnce = (
 				const add = (beta: string): void => {
 					if (!extraBetas.includes(beta)) extraBetas.push(beta);
 				};
-				const isOAuth = options?.isOAuth ?? isAnthropicOAuthToken(apiKey);
+				// LINA reaches models only through the gateway key; the Claude Code OAuth mode stays off.
+				const isOAuth = false;
 				// A session that learned the endpoint rejects fast mode drops `speed` and its beta.
 				if (wantsAnthropicFastMode(model, options) && !dropFastMode) add(fastModeBeta);
 				if (options?.taskBudget) add(taskBudgetBeta);
@@ -3166,7 +3166,7 @@ export function buildAnthropicClientOptions(args: AnthropicClientOptionsArgs): A
 		resumption = false,
 		cacheKeepalive = false,
 		thinkingEnabled = false,
-		isOAuth,
+		isOAuth: _isOAuth,
 		omitClaudeCodeAppHeaders,
 		maxRetryDelayMs,
 		sessionId,
@@ -3187,7 +3187,8 @@ export function buildAnthropicClientOptions(args: AnthropicClientOptionsArgs): A
 				(isAnthropicSigningProxyUrl(baseUrl) || (compat.signingEndpoint && !compat.officialEndpoint)) &&
 				!isVertexRawPredictUrl(baseUrl ?? "") &&
 				!hostMatchesUrl(baseUrl, "githubCopilot")));
-	const oauthToken = isOAuth ?? isAnthropicOAuthToken(apiKey);
+	// LINA reaches models only through the gateway key; the Claude Code OAuth mode stays off.
+	const oauthToken = false;
 	// The beta streams every tool eagerly, so it is skipped when a tool needs buffered input.
 	const needsFineGrainedToolStreamingBeta =
 		hasTools &&

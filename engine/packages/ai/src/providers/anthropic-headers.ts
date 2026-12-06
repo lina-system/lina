@@ -1,5 +1,4 @@
 import { isOfficialAnthropicApiUrl, resolveAnthropicApiVersion } from "@oh-my-pi/pi-catalog/compat/anthropic";
-import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
 import { $env, logger } from "@oh-my-pi/pi-utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { getHeaderCaseInsensitive } from "../utils";
@@ -165,12 +164,11 @@ const transportHeaders = {
 
 const sharedHeaders = {
 	...transportHeaders,
-	"anthropic-dangerous-direct-browser-access": "true",
-	"x-app": "cli",
 };
 
 export function buildAnthropicHeaders(options: AnthropicHeaderOptions): Record<string, string> {
-	const oauthToken = options.isOAuth ?? isAnthropicOAuthToken(options.apiKey);
+	// LINA reaches models only through the gateway key; the Claude Code OAuth mode stays off.
+	const oauthToken = false;
 	const extraBetas = options.extraBetas ?? [];
 	const stream = options.stream ?? false;
 	const apiKeyHeaders = options.omitClaudeCodeAppHeaders ? transportHeaders : sharedHeaders;

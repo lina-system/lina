@@ -70,12 +70,13 @@ export interface AnthropicAuthOptions {
 export function buildAnthropicAuthConfig(
 	apiKey: string,
 	baseUrl?: string,
-	options: AnthropicAuthOptions = {},
+	_options: AnthropicAuthOptions = {},
 ): AnthropicAuthConfig {
 	return {
 		apiKey,
 		baseUrl: normalizeBaseUrl(baseUrl) ?? resolveAnthropicBaseUrlFromEnv() ?? DEFAULT_BASE_URL,
-		isOAuth: options.isOAuth ?? isOAuthToken(apiKey),
+		// LINA reaches models only through the gateway key; the Claude Code OAuth mode stays off.
+		isOAuth: false,
 	};
 }
 
