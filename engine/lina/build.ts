@@ -4,7 +4,9 @@
 //   bun lina/build.ts            development build (cargo profile `local`, incremental)
 //   bun lina/build.ts --release  release build (cargo profile `release`, the one that ships)
 import * as path from "node:path";
+import { minimumBun, bunIsRecentEnough } from "./checks/bun-version";
 
+if (!bunIsRecentEnough(Bun.version)) throw new Error(`bun ${Bun.version} is older than ${minimumBun}, which the engine needs`);
 const engineDir = path.resolve(import.meta.dir, "..");
 const release = process.argv.includes("--release");
 

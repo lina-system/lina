@@ -104,7 +104,7 @@ remaining="$(cd engine && bun lina/checks/provider-login.ts || true)"
 tests="not run here; the engine lane runs them on this pull request"
 if ((run_tests)); then
     tests=""
-    for step in "bun install --frozen-lockfile" "bun run build:native" "bun run check:ts" \
+    for step in "bun lina/checks/bun-version.ts" "bun install --frozen-lockfile" "bun run build:native" "bun run check:ts" \
         "bun run ci:test:ts" "bun test lina/test"; do
         if (cd engine && $step) >"$work/step.log" 2>&1; then
             tests+=$'\n'"- \`$step\`: passed"
