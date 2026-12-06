@@ -3,7 +3,8 @@
 `remember` writes one line about the person to a brain page ([brain.md](../brain.md)), so a `search` in any later
 conversation finds it and a new conversation's card can show it. An app conversation is offered it, and so is a voice
 check ([voice.md](../voice.md)); a goal's conversation is not ([goal.md](../goal.md#the-tools)). It runs by itself:
-no question to the person, no notice, no message.
+no question to the person, no notice, no message. A line is what the person said about themselves and their world; what
+they ask to have made or done is work for a goal or the tool that does it, and is not kept as a line.
 
 | Argument | Meaning |
 | --- | --- |
