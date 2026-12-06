@@ -38,6 +38,7 @@ import {
 	cfgProvidersStreamFirstEventTimeoutSeconds,
 	cfgProvidersStreamIdleTimeoutSeconds,
 	cfgRetryMaxDelayMs,
+	cfgRetryMaxHttpAttempts,
 	cfgTextVerbosity,
 	validateProviderMaxInFlightRequests,
 } from "./settings";
@@ -179,6 +180,7 @@ export function createSettingsAwareStreamFn(
 			streamFirstEventTimeoutMs: streamOptions?.streamFirstEventTimeoutMs ?? streamFirstEventTimeoutMs,
 			streamIdleTimeoutMs: streamOptions?.streamIdleTimeoutMs ?? streamIdleTimeoutMs,
 			maxRetryDelayMs: streamOptions?.maxRetryDelayMs ?? cfgRetryMaxDelayMs.get(settings),
+			maxHttpAttempts: streamOptions?.maxHttpAttempts ?? (cfgRetryMaxHttpAttempts.get(settings) || undefined),
 			maxInFlightRequests,
 			loopGuard: {
 				enabled: cfgModelLoopGuardEnabled.get(settings),

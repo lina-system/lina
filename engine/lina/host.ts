@@ -79,6 +79,8 @@ export class Engine {
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
 			"retry.enabled": false,
+			// The HTTP client would send a failed request again, up to six times, before the failure counts.
+			"retry.maxHttpAttempts": 1,
 			// The `wait` tool lists background services through a per-user daemon that it starts, in the home folder.
 			"launch.enabled": false,
 			"eval.py": false,

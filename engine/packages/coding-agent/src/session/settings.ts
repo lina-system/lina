@@ -880,6 +880,9 @@ export const cfgRetryMaxRetries = register({
 
 export const cfgRetryBaseDelayMs = register({ id: "retry.baseDelayMs", type: "number", default: 500 });
 
+/** Attempts the HTTP client makes for one request before the failure counts; 0 leaves the provider's own budget. */
+export const cfgRetryMaxHttpAttempts = register({ id: "retry.maxHttpAttempts", type: "number", default: 0 });
+
 export const cfgRetryMaxDelayMs = register({
 	id: "retry.maxDelayMs",
 	type: "number",

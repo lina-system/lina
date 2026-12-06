@@ -409,6 +409,20 @@ describe("a turn crosses the wire", () => {
 	}, 120_000);
 });
 
+describe("a failed model call is the core's to retry", () => {
+	test("a 503 is sent once, and the core sees settled failed with its status", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		// The HTTP client under the session would send the request again and settle completed.
+		recorder.script({ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) }, { text: "Too late." });
+		engine.send(say("hello"));
+		const settled = await engine.untilSettled();
+		expect(settled).toMatchObject({ outcome: "failed", error: { status: 503 } });
+		expect(recorder.chatBodies).toHaveLength(1);
+	}, 90_000);
+});
+
 describe("a frame the engine cannot take ends the session with a named error", () => {
 	const cases: Array<{ name: string; errorName: string; line: (recorder: Recorder) => string }> = [
 		{ name: "a line that is not a frame", errorName: "malformed", line: () => "this is not json" },
