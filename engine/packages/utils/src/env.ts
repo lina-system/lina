@@ -286,9 +286,11 @@ export function parseEnvFile(filePath: string): Record<string, string> {
 	return result;
 }
 
-// LINA: an engine the core started (it names LINA_ENGINE_HOME) takes its environment from the core
-// alone, so no dotenv file is read. This module loads before the `lina` entry can say so itself.
-const readsDotenv = !Bun.env.LINA_ENGINE_HOME;
+// LINA: an engine the core started (it names LINA_ENGINE_HOME) takes its prompt, tools, models and
+// environment from the core alone: nothing in the home folder, the engine home or the project may reach
+// a request. This module loads before the `lina` entry can say so itself, so discovery sites ask here.
+export const discoversFromDisk = !Bun.env.LINA_ENGINE_HOME;
+const readsDotenv = discoversFromDisk;
 // Eagerly parse the user's $HOME/.env and the launch project's .env
 const homeEnv = readsDotenv ? parseEnvFile(path.join(homeDir, ".env")) : {};
 const piEnv = readsDotenv ? parseEnvFile(path.join(getConfigRootDir(), ".env")) : {};

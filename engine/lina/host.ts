@@ -9,7 +9,7 @@ import { ModelRegistry } from "../packages/coding-agent/src/config/model-registr
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
-import { createAgentSession } from "../packages/coding-agent/src/sdk";
+import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import {
@@ -79,6 +79,8 @@ export class Engine {
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
 			"retry.enabled": false,
+			// The `wait` tool lists background services through a per-user daemon that it starts, in the home folder.
+			"launch.enabled": false,
 			"eval.py": false,
 			"eval.js": false,
 			// Each of these would send a request the core did not ask for, or rewrite the session in memory
@@ -138,14 +140,7 @@ export class Engine {
 			customTools: hostTools,
 			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
 			sessionManager: SessionManager.create(cwd, path.join(agentDir, "sessions"), new FrameSessionStorage()),
-			disableExtensionDiscovery: true,
-			noContextFiles: true,
-			skills: [],
-			rules: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
+			...DISKLESS_SESSION_OPTIONS,
 			hasUI: false,
 			autoTitle: false,
 			// A warming request replays the last prompt while the session is idle.
