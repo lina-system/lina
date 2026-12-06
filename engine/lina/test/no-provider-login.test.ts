@@ -16,7 +16,7 @@ import { buildModel } from "../../packages/catalog/src/build";
 import { providerEntry } from "../../packages/catalog/src/compat/providers";
 import { commands } from "../../packages/coding-agent/src/cli-commands";
 import { RpcClient } from "../../packages/coding-agent/src/modes/rpc/rpc-client";
-import { BUILTIN_SESSION_SLASH_COMMANDS } from "../../packages/coding-agent/src/slash-commands/builtin-session";
+import { BUILTIN_SLASH_COMMAND_DEFS } from "../../packages/coding-agent/src/slash-commands/builtin-registry";
 
 const CLI = path.join(import.meta.dir, "..", "..", "packages", "coding-agent", "src", "cli.ts");
 
@@ -53,7 +53,7 @@ describe("no login or logout command", () => {
 		const names = commands.map(c => c.name);
 		expect(names).toContain("auth");
 		expect(names.filter(n => n === "login" || n === "auth-broker")).toEqual([]);
-		expect(BUILTIN_SESSION_SLASH_COMMANDS.map(c => c.name).filter(n => n === "logout")).toEqual([]);
+		expect(BUILTIN_SLASH_COMMAND_DEFS.map(c => c.name).filter(n => n === "logout")).toEqual([]);
 	});
 
 	test("RPC login and logout answer as unknown commands", async () => {

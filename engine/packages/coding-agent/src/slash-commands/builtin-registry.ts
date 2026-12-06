@@ -47,7 +47,9 @@ export interface TuiBuiltinSlashCommand extends BuiltinSlashCommand {
 const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 	...BUILTIN_MODE_SLASH_COMMANDS,
 	...BUILTIN_COLLABORATION_SLASH_COMMANDS,
-	...BUILTIN_SESSION_SLASH_COMMANDS,
+	// LINA has no provider sign-in (#98): no /logout. /login keeps only the MCP OAuth callback, since no
+	// built-in provider offers a login.
+	...BUILTIN_SESSION_SLASH_COMMANDS.filter(command => command.name !== "logout"),
 	...BUILTIN_COMMIT_SLASH_COMMANDS,
 	...BUILTIN_LIFECYCLE_SLASH_COMMANDS,
 	...BUILTIN_MARKETPLACE_SLASH_COMMANDS,

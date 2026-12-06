@@ -2321,8 +2321,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const handleCommandImpl = async (command: RpcCommand): Promise<RpcResponse> => {
 		const id = command.id;
 		// LINA has no provider sign-in (#98): `login` and `logout` answer as unknown commands.
-		if (command.type === "login" || command.type === "logout") {
-			return error(id, command.type, `Unknown command: ${command.type}`);
+		// A widened copy, so the dead login and logout cases below still type-check.
+		const commandType: string = command.type;
+		if (commandType === "login" || commandType === "logout") {
+			return error(id, commandType, `Unknown command: ${commandType}`);
 		}
 
 		switch (command.type) {
