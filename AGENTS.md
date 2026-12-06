@@ -1,0 +1,36 @@
+# LINA development guide
+
+What every change in this repository needs and no check can hold. The rest is in the checks, in
+a folder's own `AGENTS.md` (read it before editing there), and in the skills under
+`.agents/skills/`:
+
+- The Python tree: `.agents/skills/python-tree/SKILL.md`. Where a folder's `AGENTS.md` says
+  "root", the rule is in that skill or below.
+- From an issue to a merged pull request: `.agents/skills/delivery/SKILL.md`.
+
+**Never give up on the right solution.**
+
+## Rules that apply everywhere
+
+- **Before you call it a bug,** verify the claim AND the intent (`git log -p -S "<symbol>"`): the
+  isolation is often the design (profiles are islands on purpose), an absence can be load-bearing,
+  and a fix that cannot point to the line where the bug manifests has an unverified premise.
+- **No defensive clutter:** no wrappers or `try/except: pass` around code that cannot fail, no flags
+  nobody sets, no dead code wired in without E2E proof. Comments keep the WHY, cut the WHAT.
+- **Tests:** one or two invariant tests per fix, proven red on the base. Behaviour contracts, never
+  change-detectors or source-reading tests.
+- **Rejected even when well-built:** outbound telemetry without an opt-in gate; third-party
+  products in the core tree (ship it outside LINA, e.g. an MCP server); "fixes" that destroy the
+  feature they secure.
+- **Security:** `SECURITY.md` is the scope authority. A §3.1 finding goes private (this repo's
+  Security Advisories, Report a vulnerability), never into a public issue, PR, commit or comment;
+  §3.2 hardening is ordinary public work. Name the §2 boundary crossed, with a repro on `dev`.
+- **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge
+  commits (`docs/delivery.md`).
+
+## Code Review Rules
+
+`docs/delivery.md`. P1 unless noted:
+- The diff misses an item of the PR's `## Done when`.
+- Behaviour changed outside the issue's scope (formatting, renames there: P2).
+- A test disabled, skipped, weakened.

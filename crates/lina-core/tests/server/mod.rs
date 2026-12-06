@@ -1,0 +1,239 @@
+//! `lina-core serve` against a test database and a mock magpie, for the tests that talk to it over its paths.
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{self, Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::magpie::Magpie;
+use crate::support::Database;
+
+pub const TOKEN: &str = "synthetic-app-token";
+pub const KEY: &str = "synthetic-magpie-key";
+/// The serve arguments of a test that asserts what the goal driver does. Every other test core runs without it, so it
+/// does not queue, wake or judge between a test's steps.
+#[allow(dead_code, reason = "only the binaries that test the driver read it")]
+pub const GOAL_DRIVER_ON: &[&str] = &["--goal-driver", "on"];
+
+/// A tailnet address whois names the owner's `phone`, which [`owner_args`] lists. A test sends it as
+/// `X-Forwarded-For`: its direct peer is loopback, so the gate checks that entry.
+#[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
+pub const OWNER_ADDRESS: &str = "100.64.0.1";
+/// A tailnet address whois names the owner's login on a device `stranger`, which [`owner_args`] does not list.
+#[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
+pub const OTHER_ADDRESS: &str = "100.64.0.2";
+
+/// A whois of the two addresses above; any other address is not on the tailnet.
+const TAILSCALE: &str = r#"#!/bin/sh
+[ "$1 $2" = "whois --json" ] || exit 1
+case "$3" in
+    100.64.0.1) device=phone ;;
+    100.64.0.2) device=stranger ;;
+    *) exit 1 ;;
+esac
+printf '{"Node":{"ComputedName":"%s","Name":"%s.example.ts.net."},"UserProfile":{"LoginName":"owner@example.com"}}\n' "$device" "$device"
+"#;
+
+/// The `serve` arguments that put the writes behind the gate with the owner `owner@example.com` on the device `phone`,
+/// asking a fake tailscale this writes into `folder`.
+#[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
+pub fn owner_args(folder: &Path) -> Vec<String> {
+    let script = folder.join("tailscale");
+    fs::write(&script, TAILSCALE).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    [
+        "--owner-login",
+        "owner@example.com",
+        "--owner-devices",
+        "phone",
+        "--tailscale",
+        script.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// `lina-core serve` on a port it chose itself, killed when dropped.
+pub struct Core {
+    child: Child,
+    #[allow(dead_code, reason = "only the tests that call the app read it")]
+    pub agents: String,
+    /// Its LINA_HOME; empty for a core started elsewhere and handed to [`Core::listening`].
+    #[allow(dead_code, reason = "only the tests that write into the home read it")]
+    pub home: PathBuf,
+    stderr: Arc<Mutex<Vec<String>>>,
+}
+
+/// `lina-core serve` against this database and magpie, with the goal driver off and nothing set on where its output
+/// goes. A later `--goal-driver on` wins.
+pub fn command(database: &Database, magpie: &Magpie) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+    command
+        // A test core never reaches the internet, so no home of a test gets the default web servers.
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--web-seed",
+            "off",
+            "--goal-driver",
+            "off",
+        ])
+        .env("LINA_HOME", home())
+        .env("LINA_STORE_DSN", database.app_dsn())
+        .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
+        .env("LINA_APP_TOKEN", TOKEN)
+        .env("MAGPIE_API_KEY", KEY)
+        .env("MAGPIE_BASE_URL", magpie.base_url());
+    command
+}
+
+/// A fresh, empty LINA_HOME.
+fn home() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let home =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("core-home-{}-{next}", process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    home
+}
+
+impl Core {
+    #[allow(
+        dead_code,
+        reason = "the binaries that test the goal driver start with arguments"
+    )]
+    pub fn start(database: &Database, magpie: &Magpie) -> Self {
+        Self::start_with(database, magpie, &[])
+    }
+
+    /// A core with these variables set on top of the test's own environment.
+    #[allow(
+        dead_code,
+        reason = "the binaries that test the goal driver start with arguments"
+    )]
+    pub fn start_with(database: &Database, magpie: &Magpie, vars: &[(&str, &str)]) -> Self {
+        Self::launch(database, magpie, vars, &[])
+    }
+
+    /// A core started with these arguments after `serve --listen`.
+    #[allow(
+        dead_code,
+        reason = "not every test binary passes extra serve arguments"
+    )]
+    pub fn start_with_args(database: &Database, magpie: &Magpie, args: &[&str]) -> Self {
+        Self::launch(database, magpie, &[], args)
+    }
+
+    /// A core with both these variables and these arguments.
+    #[allow(dead_code, reason = "not every test binary sets both")]
+    pub fn launch(
+        database: &Database,
+        magpie: &Magpie,
+        vars: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
+        let mut command = command(database, magpie);
+        command
+            .args(args)
+            .envs(vars.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // The last value set wins, so a test's own LINA_HOME among `vars` is the one read here.
+        let home = command
+            .get_envs()
+            .find_map(|(name, value)| (name == "LINA_HOME").then_some(value).flatten())
+            .map(PathBuf::from)
+            .unwrap();
+        let mut child = command.spawn().unwrap();
+        // Read to its end, so a core that logs much never stops on a full pipe; a failing test still shows the lines.
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let lines = Arc::clone(&stderr);
+        let pipe = child.stderr.take().unwrap();
+        thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                lines.lock().unwrap().push(line);
+            }
+        });
+        // The line comes after the bind, so the port accepts from here on.
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let mut core = Self::listening(child, &line);
+        core.home = home;
+        core.stderr = stderr;
+        core
+    }
+
+    /// The core `child`, which printed `line` first.
+    pub fn listening(child: Child, line: &str) -> Self {
+        let address = line
+            .trim()
+            .strip_prefix("lina-core: listening on ")
+            .unwrap_or_else(|| panic!("lina-core serve did not start: {line:?}"))
+            .to_owned();
+        Self {
+            child,
+            agents: format!("http://{address}/api/lina/agents"),
+            home: PathBuf::new(),
+            stderr: Arc::default(),
+        }
+    }
+
+    /// Sends the core SIGTERM and waits for it to exit.
+    #[allow(dead_code, reason = "not every test binary shuts the core down")]
+    pub fn terminate(&mut self) {
+        let pid = self.child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the core did not exit on SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The lines the core wrote to its stderr so far.
+    #[allow(dead_code, reason = "not every test binary reads the log")]
+    pub fn stderr(&self) -> Vec<String> {
+        self.stderr.lock().unwrap().clone()
+    }
+
+    /// Returns once a line of stderr contains `line`. The core writes some lines after the row a test
+    /// already saw, so one read of the log races them.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged(&self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.stderr().iter().any(|entry| entry.contains(line)) {
+            assert!(
+                Instant::now() < deadline,
+                "stderr never held {line:?}: {:?}",
+                self.stderr()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

@@ -1,0 +1,12 @@
+[
+  {"say": ["Hello. ", "This is the mock model."]},
+  {"say": ["This answer comes in three bubbles.\n[next]\n", "This is the second.\n[next]\n", "And the third."]},
+  {"call": [{"name": "terminal", "arguments": {"command": "echo hello from the mock"}}]},
+  {"say": ["The command printed its line."]},
+  {"call": [{"name": "clarify", "arguments": {"question": "Which colour?", "choices": ["Red", "Green", "Blue"]}}]},
+  {"say": ["Noted."]},
+  {"call": [{"name": "terminal", "arguments": {"command": "mkdir -p mock-demo && rm -r mock-demo"}}]},
+  {"say": ["The approval step is done."]},
+  {"slow": {"chunks": ["This ", "answer ", "comes ", "slowly, ", "one ", "word ", "every ", "half ", "second, ", "so ", "there ", "is ", "time ", "to ", "steer ", "it ", "or ", "to ", "stop ", "it."], "pause_ms": 500}},
+  {"fail": 400}
+]

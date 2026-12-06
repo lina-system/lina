@@ -1,0 +1,61 @@
+"""The app and the core each run on their own paths (scripts/ci/classify_changes.py, ci.yml).
+
+The real classifier's lanes go through the real job conditions of ci.yml, so a change to app/
+alone starts the app's jobs and no core suite, and a change to the core starts no app job.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from ruamel.yaml import YAML
+
+from tests.ci import _gha_expr as gha
+
+_REPO = Path(__file__).resolve().parents[2]
+_APP_JOBS = {"app", "app-glasses"}
+_CORE_JOBS = {"rust", "rust-macos", "helper-macos"}
+
+
+def _lanes(paths: list[str], event: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_EVENT_PATH")}
+    env["EVENT_NAME"] = event
+    out = subprocess.run([sys.executable, str(_REPO / "scripts/ci/classify_changes.py")],
+                         input="".join(f"{p}\n" for p in paths), capture_output=True, text=True,
+                         env=env, cwd=_REPO, check=True, timeout=120)
+    return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+
+
+def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
+    """The app and core jobs of ci.yml whose ``if:`` is true for this diff."""
+    jobs = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
+    outputs = _lanes(paths, event) if detect == "success" else {}
+    ctx = {"github": {"event_name": event},
+           "needs": {"detect": {"result": detect, "outputs": outputs}},
+           "__status__": {"cancelled": False}}
+    return {name for name in _APP_JOBS | _CORE_JOBS if gha.condition(jobs[name].get("if"), ctx)}
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_an_app_change_starts_the_apps_jobs_and_no_core_suite(event):
+    assert _started(["app/src/screens/talk.tsx", "app/native/app/src/macos.rs"], event) == _APP_JOBS
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_a_core_change_starts_no_app_job(event):
+    started = _started(["crates/lina-core/src/lib.rs"], event)
+    assert "rust" in started
+    assert not started & _APP_JOBS
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_a_schema_change_starts_both_sides(event):
+    assert {"rust"} | _APP_JOBS <= _started(["docs/api/work-client.yaml"], event)
+
+
+def test_a_failed_detect_skips_neither_required_side():
+    assert {"rust", "app"} <= _started(["app/src/app.tsx"], "pull_request", detect="failure")

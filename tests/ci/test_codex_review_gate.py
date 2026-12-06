@@ -1,0 +1,652 @@
+"""Behavior tests for the merge gates in scripts/ci/codex_review_gate.py.
+
+Regression for #55 and #57, merged with Codex P1 findings on their head commits.
+Regression for #180: a pull request that merges during the ``--all`` sweep gets no status.
+Regression for #1314: a clean second review of the same head clears the first review's P1.
+Regression for #1347: a P1 that Codex writes into the review body, not an inline comment, fails the gate.
+Regression for #1532: a green dev push refreshes a merge-queue ``dev green`` that is still pending.
+Regression for #1572: a failed dev push that is being re-run stays red, and a first attempt still running does not.
+Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
+Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
+"""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "codex_review_gate.py"
+_spec = importlib.util.spec_from_file_location("codex_review_gate", SCRIPT)
+assert _spec and _spec.loader
+gate = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = gate
+_spec.loader.exec_module(gate)
+
+BOT = {"login": "chatgpt-codex-connector[bot]"}
+OLD = "bbdcc5d8324516b0b551d46dbb9d754b12c32030"
+HEAD = "0e96e7e854b120cec9926e79377afa2ad002e0ff"
+REPO = "lina-system/lina"
+
+
+def _badge(priority: int, title: str) -> str:
+    return (f"**<sub><sub>![P{priority} Badge](https://img.shields.io/badge/P{priority}-orange"
+            f"?style=flat)</sub></sub>  {title}**\n\nDetails.\n\nUseful? React with 👍 / 👎.\n\n"
+            "<!-- codex-code-review-finding:v1 -->")
+
+
+def _review(commit: str, rid: int = 1) -> dict[str, Any]:
+    return {"id": rid, "user": BOT, "commit_id": commit, "state": "COMMENTED",
+            "submitted_at": "2026-12-01T09:25:59Z",
+            "body": "<!-- codex-review-receipt:v1 -->\n### 💡 Codex Review"}
+
+
+def _finding(cid: int, commit: str, priority: int, title: str, review: int = 1) -> dict[str, Any]:
+    return {"id": cid, "user": BOT, "commit_id": HEAD, "original_commit_id": commit,
+            "pull_request_review_id": review,
+            "path": "plugins/memory/honcho/client.py", "line": 10, "body": _badge(priority, title)}
+
+
+def _no_major(commit: str, created: str = "2026-12-01T09:36:00Z") -> dict[str, Any]:
+    return {"id": 4, "user": BOT, "created_at": created, "updated_at": created,
+            "body": f"Codex Review: Didn't find any major issues. Bravo.\n\n**Reviewed commit:** `{commit[:10]}`"}
+
+
+def _summary(commit: str, status: str = "completed", findings: bool = False) -> dict[str, Any]:
+    flag = str(findings).lower()
+    state = (f'{{"code_review":{{"commit_sha":"{commit}","has_any_findings":{flag},'
+             f'"has_unresolved_findings":{flag},"status":"{status}"}}}}')
+    return {"id": 9, "user": BOT, "body": f"<!-- codex-pull-request-review-summary -->\n"
+            f"<!-- codex-review-state:v1 {state} -->\n## Codex Review Summary"}
+
+
+CASES = {
+    "no review": ([], [], [], "pending"),
+    "review only on an earlier head": (
+        [_review(OLD)], [_finding(5, OLD, 1, "Flush buffered messages")], [_summary(OLD)], "pending"),
+    "clean review summary on the new head": (
+        [_review(OLD)], [_finding(5, OLD, 1, "Flush buffered messages")], [_summary(HEAD)], "success"),
+    "completed head summary with an older P2": (
+        [], [_finding(5, OLD, 2, "Minor")], [_summary(HEAD, findings=True)], "success"),
+    "completed head summary with an older P2 and a head P1": (
+        [_review(OLD), _review(HEAD, rid=2)],
+        [_finding(5, OLD, 2, "Minor"), _finding(6, HEAD, 1, "Gate attribution", review=2)],
+        [_summary(HEAD, findings=True)], "failure"),
+    "older P2 without a summary for the head": (
+        [], [_finding(5, OLD, 2, "Minor")], [_summary(OLD, findings=True)], "pending"),
+    "P1 on the head": (
+        [_review(HEAD)], [_finding(7, HEAD, 2, "Minor"), _finding(6, HEAD, 1, "Gate attribution")],
+        [_summary(HEAD, findings=True)], "failure"),
+    "P1 only in the body of the head's review": (
+        [{**_review(HEAD), "body": "<!-- codex-code-review-finding:v1 -->\n### 💡 Codex Review\n\n"
+          "https://github.com/lina-system/lina/blob/0e96e7e/gone.py#L1-L2\n" + _badge(1, "Keep the deleted cases")}],
+        [], [_summary(HEAD, findings=True)], "failure"),
+    "P2 only on the head": (
+        [_review(HEAD)], [_finding(6, HEAD, 2, "Preserve driver resolution")],
+        [_summary(HEAD, findings=True)], "success"),
+    "first review P1, second review of the same head clean": (
+        [_review(HEAD)], [_finding(6, HEAD, 1, "Gate attribution")],
+        [_summary(HEAD, findings=True), _no_major(HEAD)], "success"),
+    "no major issues comment naming the head": (
+        [], [], [{"id": 3, "user": BOT, "updated_at": "2026-11-02T02:00:00Z",
+                  "body": f"Codex Review: Didn't find any major issues (reviewed {HEAD[:10]})."}], "success"),
+}
+
+
+@pytest.mark.parametrize("reviews,comments,issue_comments,expected", CASES.values(), ids=CASES.keys())
+def test_review_status(reviews, comments, issue_comments, expected):
+    status = gate.review_status(HEAD, reviews, comments, issue_comments)
+    assert status.state == expected
+    assert len(status.description) <= gate.DESCRIPTION_LIMIT
+
+
+def test_failure_counts_blocking_findings_and_names_the_first():
+    reviews, comments, issue_comments, _ = CASES["P1 on the head"]
+    comments = [*comments, _finding(8, HEAD, 0, "Second blocker")]
+    status = gate.review_status(HEAD, reviews, comments, issue_comments)
+    assert status.description == "2 P0/P1 finding(s) on 0e96e7e; first: Gate attribution"
+
+
+def test_no_major_issues_comment_older_than_the_head_does_not_count():
+    old = [{"id": 3, "user": BOT, "updated_at": "2026-11-01T00:00:00Z",
+            "body": "Codex Review: Didn't find any major issues."}]
+    assert gate.review_status(HEAD, [], [], old).state == "pending"
+
+
+def test_a_clean_comment_newer_than_the_head_does_not_pass_an_unreviewed_head(monkeypatch):
+    # A commit made before the previous head's review finished and pushed after it has an older
+    # committer date than that clean comment, though Codex never looked at it. Judged end to end,
+    # with the head's commit date available, the time must not count as a review.
+    pull = {"number": 101, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "ci/61-delivery-procedure"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/101"}
+    clean = {"id": 3, "user": BOT, "updated_at": "2026-11-02T02:00:00Z",
+             "body": "Codex Review: Didn't find any major issues. Keep them coming!"}
+    closing = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [
+        {"number": 61, "state": "OPEN", "repository": {"nameWithOwner": REPO}}]}}}}}
+
+    def fake_gh(*args: str) -> str:
+        path = next((a for a in args if a.startswith("repos/") or a == "graphql"), "")
+        if path == "graphql":
+            return json.dumps(closing)
+        if path == f"repos/{REPO}/pulls/101":
+            return json.dumps(pull)
+        if path == f"repos/{REPO}/commits/{HEAD}":
+            return json.dumps({"commit": {"committer": {"date": "2026-11-02T01:30:00Z"}}})
+        if path.startswith(f"repos/{REPO}/issues/101/comments"):
+            return json.dumps(clean) + "\n"
+        return ""
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    _, statuses, _facts = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    assert statuses[gate.REVIEW_CONTEXT].state == "pending"
+
+
+def test_comments_from_other_authors_never_count():
+    human = {"login": "thisisjun786"}
+    reviews = [{**_review(HEAD), "user": human}]
+    comments = [{**_finding(6, HEAD, 1, "Not Codex"), "user": human}]
+    issue_comments = [{**_summary(HEAD), "user": human}]
+    assert gate.review_status(HEAD, reviews, comments, issue_comments).state == "pending"
+
+
+def test_failed_codex_review_stays_pending():
+    status = gate.review_status(HEAD, [], [], [_summary(HEAD, status="failed", findings=True)])
+    assert status.state == "pending" and "@codex review" in status.description
+
+
+def _issue(number: int, state: str = "OPEN", repo: str = REPO) -> dict[str, Any]:
+    return {"number": number, "state": state, "repository": {"nameWithOwner": repo}}
+
+
+LINKED = {
+    "no Closes": ("feat/14-honcho-adapter", [], "failure"),
+    "closed issue": ("feat/14-honcho-adapter", [_issue(14, "CLOSED")], "failure"),
+    "issue of another repository": ("feat/14-honcho-adapter", [_issue(14, repo="lina-system/lina-app")],
+                                    "failure"),
+    "branch number not closed": ("feat/14-honcho-adapter", [_issue(15)], "failure"),
+    "linked": ("feat/14-honcho-adapter", [_issue(14)], "success"),
+    "several issues, branch names one": ("fix/14-x", [_issue(15), _issue(14)], "success"),
+    "branch without a number": ("ci/merge-gates", [_issue(61)], "success"),
+}
+
+
+def test_no_issue_label_passes_without_an_issue():
+    status = gate.linked_issue_status(REPO, "fix/typo", [], frozenset({"no-issue", "bug"}))
+    assert status.state == "success"
+    assert gate.linked_issue_status(REPO, "fix/typo", [], frozenset({"bug"})).state == "failure"
+
+
+@pytest.mark.parametrize("branch,closing,expected", LINKED.values(), ids=LINKED.keys())
+def test_linked_issue_status(branch, closing, expected):
+    status = gate.linked_issue_status(REPO, branch, closing)
+    assert status.state == expected
+    assert len(status.description) <= gate.DESCRIPTION_LIMIT
+
+
+DEV_GREEN = {"conclusion": "success", "head_sha": "df74379616710654957481dda9035122cad73760"}
+DEV_RED = {"conclusion": "failure", "head_sha": "df74379616710654957481dda9035122cad73760"}
+RED_JOBS = frozenset({"Prune check", "Python tests (macOS)"})
+
+
+def _check(name: str, conclusion: str | None = "success", status: str = "completed") -> dict[str, Any]:
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+FIX = frozenset({"dev-red-fix"})
+DEV = {
+    "dev green": (DEV_GREEN, frozenset(), frozenset(), [], "success"),
+    "dev red, not a fix: wait": (DEV_RED, RED_JOBS, frozenset({"bug"}), [_check("Lint")], "pending"),
+    "fix removes a red, adds none": (DEV_RED, RED_JOBS, FIX, [
+        _check("Prune check"), _check("Python tests (macOS)", "failure"), _check("Lint"),
+        _check("Set merge gate statuses", None, "in_progress")], "success"),
+    "fix adds a red": (DEV_RED, RED_JOBS, FIX, [_check("Prune check"), _check("Lint", "failure")], "failure"),
+    "fix removes nothing": (DEV_RED, RED_JOBS, FIX, [
+        _check("Prune check", "failure"), _check("Python tests (macOS)", "failure")], "failure"),
+    "fix still running": (DEV_RED, RED_JOBS, FIX, [_check("Prune check", None, "in_progress")], "pending"),
+    "fix only skips dev's red": (DEV_RED, RED_JOBS, FIX, [
+        _check("Prune check", "skipped"), _check("Python tests (macOS)", "skipped"), _check("Lint")], "failure"),
+    "no completed dev run": (None, frozenset(), frozenset(), [], "pending"),
+}
+
+
+def test_owner_approval_is_the_only_way_over_a_red_dev():
+    labels = frozenset({"dev-red-approved"})
+    assert gate.dev_green_status(DEV_RED, RED_JOBS, labels, [], owner_approved=True).state == "success"
+    assert gate.dev_green_status(DEV_RED, RED_JOBS, labels, [], owner_approved=False).state == "pending"
+    assert gate.dev_green_status(DEV_RED, RED_JOBS, frozenset(), [], owner_approved=True).state == "pending"
+
+
+@pytest.mark.parametrize("run,red,labels,checks,expected", DEV.values(), ids=DEV.keys())
+def test_dev_green_status(run, red, labels, checks, expected):
+    status = gate.dev_green_status(run, red, labels, checks)
+    assert status.state == expected
+    assert len(status.description) <= gate.DESCRIPTION_LIMIT
+
+
+@pytest.mark.parametrize("ref,number", [
+    ("refs/heads/gh-readonly-queue/dev/pr-61-9d1bbd23026a1b2c3d4e5f60718293a4b5c6d7e8", 61),
+    ("gh-readonly-queue/dev/pr-123-abc123", 123),
+])
+def test_queue_ref_names_its_pull_request(ref, number):
+    assert gate.queue_pull_request(ref) == number
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/dev", "refs/heads/ci/61-delivery-procedure", ""])
+def test_other_refs_are_not_queue_refs(ref):
+    with pytest.raises(ValueError):
+        gate.queue_pull_request(ref)
+
+
+def _run(conclusion: str | None, status: str = "completed", sha: str = "a" * 40) -> dict[str, Any]:
+    return {"id": 1, "status": status, "conclusion": conclusion, "head_sha": sha}
+
+
+def test_dev_state_skips_runs_cancelled_by_a_newer_push():
+    # Pushes that land seconds apart cancel each other's CI in one concurrency group; the
+    # cancelled run is no verdict on dev, so the newest finished run with one decides.
+    runs = [_run("cancelled", sha="c" * 40), _run("cancelled", sha="b" * 40), _run("success")]
+    assert gate.pick_dev_run(runs)["head_sha"] == "a" * 40
+    assert gate.pick_dev_run([_run("cancelled"), _run("failure", sha="f" * 40)])["conclusion"] == "failure"
+    assert gate.pick_dev_run([_run("cancelled"), _run("skipped")]) is None
+
+
+def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(monkeypatch):
+    green = _run("success", sha="2" * 40)
+    green["id"] = 4
+    rerun = {"id": 5, "status": "in_progress", "conclusion": None, "run_attempt": 2,
+             "head_sha": "6" * 40}
+    fresh = {"id": 6, "status": "in_progress", "conclusion": None, "run_attempt": 1,
+             "head_sha": "1" * 40}
+    rows: list[dict[str, Any]] = []
+
+    def fake_json(path: str):
+        if "workflows/ci.yml/runs" not in path:
+            raise AssertionError(path)
+        found = rows
+        if "status=completed" in path:
+            found = [run for run in rows if run.get("status") == "completed"]
+        return {"workflow_runs": found}
+
+    def fake_gh(*args: str) -> str:
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "/attempts/1/jobs" in path:
+            return "Python tests (macOS)\tfailure\n"
+        if "/jobs?" in path:
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+
+    rows[:] = [rerun, green]
+    run, red = gate.latest_dev_run(REPO)
+    status = gate.dev_green_status(run, red, frozenset(), [])
+    assert run["id"] == rerun["id"]
+    assert status.state == "pending"
+    assert red == frozenset({"Python tests (macOS)"})
+    assert "Python tests (macOS)" in status.description
+
+    rows[:] = [fresh, green]
+    run, _red = gate.latest_dev_run(REPO)
+    assert run["head_sha"] == green["head_sha"]
+    assert gate.dev_green_status(run, _red, frozenset(), []).state == "success"
+
+
+def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
+    older = _run("success", sha="2" * 40)
+    older["id"] = 4
+    rerun = {"id": 8, "status": "in_progress", "conclusion": None, "run_attempt": 2,
+             "head_sha": "a" * 40}
+    rows = [rerun, older]
+
+    def fake_json(path: str):
+        if "workflows/ci.yml/runs" not in path:
+            raise AssertionError(path)
+        found = rows
+        if "status=completed" in path:
+            found = [run for run in rows if run.get("status") == "completed"]
+        return {"workflow_runs": found}
+
+    def fake_gh(*args: str) -> str:
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "/attempts/1/jobs" in path:
+            return "Lint\tsuccess\n"
+        if "/jobs?" in path:
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    run, red = gate.latest_dev_run(REPO)
+    assert run["id"] == rerun["id"]
+    assert red == frozenset()
+    assert gate.dev_green_status(run, red, frozenset(), []).state == "pending"
+    fix = gate.dev_green_status(run, red, frozenset({"dev-red-fix"}), [_check("Lint")])
+    assert fix.state == "failure"
+
+
+@pytest.mark.parametrize("state,merged", [
+    ("closed", True),   # the sweep's fetch after a merge (#174 / #180)
+    ("closed", False),  # closed without merging: state != "open"
+    ("open", True),     # merged flag alone, even if state still says open
+])
+def test_sweep_posts_nothing_when_the_fetched_pull_request_is_not_open(
+    monkeypatch, capsys, state, merged,
+):
+    """Listed as open, then no longer open at judging time: one skip line, no status."""
+    posted: list[tuple[str, ...]] = []
+    fetched = {"number": 174, "state": state, "merged": merged,
+               "head": {"sha": HEAD, "ref": "fix/166-gate"}, "labels": [],
+               "html_url": "https://github.com/lina-system/lina/pull/174"}
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "pulls?state=open" in path:
+            return json.dumps({"number": 174, "state": "open"})
+        if path == f"repos/{REPO}/pulls/174":
+            return json.dumps(fetched)
+        if "/actions/workflows/ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": []})
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert posted == []
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines == ["#174 skipped: pull request is no longer open"]
+
+
+def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys):
+    pending = "1" * 40
+    done = "2" * 40
+    dev_sha = "e2576d6" + "a" * 33
+    posted: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
+                {"pullRequest": {"number": 10}, "headCommit": {"oid": pending}},
+                {"pullRequest": {"number": 11}, "headCommit": {"oid": done}},
+            ]}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return ""
+        if "/actions/workflows/ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": dev_sha,
+            }]})
+        if "/actions/runs/7/jobs" in path:
+            return ""
+        if path == f"repos/{REPO}/commits/{pending}/statuses?per_page=100":
+            # Newest first. An older success must not hide the pending state.
+            return "\n".join([
+                json.dumps({"context": "Codex review", "state": "success"}),
+                json.dumps({"context": "dev green", "state": "pending"}),
+                json.dumps({"context": "dev green", "state": "success"}),
+                json.dumps({"context": "Linked issue", "state": "success"}),
+            ])
+        if path == f"repos/{REPO}/commits/{done}/statuses?per_page=100":
+            return json.dumps({"context": "dev green", "state": "success"})
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert posted == [(
+        "api", "-X", "POST", f"repos/{REPO}/statuses/{pending}",
+        "-f", "state=success", "-f", "context=dev green",
+        "-f", f"description=dev push CI is green at {dev_sha[:7]}", "-f", "target_url=",
+    )]
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines == [
+        f"#10 dev green @ {pending[:7]}: success - dev push CI is green at {dev_sha[:7]}",
+    ]
+
+
+def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
+    """Regression for #1677. The posted ``dev green`` is the later read of dev, not the first."""
+    green = "b507bc1" + "a" * 33
+    red = "091b026" + "b" * 33
+    queue = "c" * 40
+    readings = [
+        ({"conclusion": "success", "head_sha": green}, frozenset()),
+        ({"conclusion": "failure", "head_sha": red}, frozenset({"Lint"})),
+    ]
+    posted: list[tuple[str, ...]] = []
+    pull = {"number": 1677, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "fix/1677-gate-older-reading-wins"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/1677"}
+
+    def latest(_repo: str):
+        return readings.pop(0) if len(readings) > 1 else readings[0]
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "nodes": []}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if path == f"repos/{REPO}/pulls/1677":
+            return json.dumps(pull)
+        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/1677/") or path.startswith(
+                f"repos/{REPO}/issues/1677/"):
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "latest_dev_run", latest)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
+    assert gate.main(["--repo", REPO, "--merge-group", ref, "--sha", queue]) == 0
+    dev_posts = [args for args in posted if "context=dev green" in args]
+    assert posted[0] == dev_posts[0]
+    assert dev_posts == [(
+        "api", "-X", "POST", f"repos/{REPO}/statuses/{queue}",
+        "-f", "state=pending", "-f", "context=dev green",
+        "-f", f"description=dev is red at {red[:7]} (Lint); only a 'dev-red-fix' PR merges",
+        "-f", f"target_url={pull['html_url']}",
+    )]
+
+
+def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
+    """The dev read that is written happens before any status post. A failure posts none."""
+    posted: list[tuple[str, ...]] = []
+    calls = {"n": 0}
+    pull = {"number": 11, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "fix/11-ok"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/11"}
+
+    def latest(_repo: str):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise subprocess.CalledProcessError(1, ["gh"], stderr="gh: HTTP 502")
+        return {"conclusion": "success", "head_sha": "e" * 40}, frozenset()
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "nodes": []}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if path == f"repos/{REPO}/pulls/11":
+            return json.dumps(pull)
+        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/11/") or path.startswith(
+                f"repos/{REPO}/issues/11/"):
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "latest_dev_run", latest)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--pr", "11"]) == 1
+    assert posted == []
+    assert "Could not judge #11" in capsys.readouterr().out
+
+
+def _no_wait(monkeypatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr(
+        gate, "time", types.SimpleNamespace(sleep=lambda seconds: waits.append(seconds)),
+        raising=False)
+    return waits
+
+
+def _completed(stdout: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["gh"], 0, stdout, "")
+
+
+def test_a_502_followed_by_an_answer(monkeypatch):
+    """A jobs read that answers after one 502 is that answer, with one wait between."""
+    waits = _no_wait(monkeypatch)
+    jobs = {"n": 0}
+
+    def fake_run(cmd, **_kwargs):
+        text = " ".join(cmd)
+        if "workflows/ci.yml/runs" in text:
+            run = {"id": 9, "status": "completed", "conclusion": "failure", "head_sha": "f" * 40}
+            return _completed(json.dumps({"workflow_runs": [run]}))
+        if "/jobs" in text:
+            jobs["n"] += 1
+            if jobs["n"] == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+            return _completed("Lint\tfailure\n")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    run, red = gate.latest_dev_run(REPO)
+    assert run["id"] == 9
+    assert red == frozenset({"Lint"})
+    assert jobs["n"] == 2
+    assert len(waits) == 1 and 0 < waits[0] <= 5
+
+
+def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):
+    """A dev green write is one try. A retry would post the payload from before the failure."""
+    waits = _no_wait(monkeypatch)
+    calls = {"n": 0}
+
+    def fake_run(cmd, **_kwargs):
+        calls["n"] += 1
+        raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        gate.post_status(REPO, HEAD, gate.DEV_CONTEXT,
+                         gate.Status("success", "dev push CI is green at b507bc1"), "")
+    assert calls["n"] == 1
+    assert waits == []
+
+
+def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
+    """One pull request's read fails three times. The other is posted. The run names the first."""
+    waits = _no_wait(monkeypatch)
+    good = "a" * 40
+    posted: list[list[str]] = []
+    calls: list[list[str]] = []
+    hits = {"bad": 0}
+    pull = {"number": 11, "state": "open", "merged": False,
+            "head": {"sha": good, "ref": "fix/11-ok"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/11"}
+
+    def fake_run(cmd, **_kwargs):
+        args = [str(part) for part in cmd]
+        calls.append(args)
+        if "POST" in args:
+            posted.append(args)
+            return _completed("")
+        if "graphql" in args:
+            if "mergeQueue" in " ".join(args):
+                return _completed(json.dumps(
+                    {"data": {"repository": {"mergeQueue": None}}}))
+            return _completed(json.dumps({"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": []}}}}}))
+        path = next((part for part in args if part.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+        if "/actions/workflows/ci.yml/runs" in path:
+            return _completed(json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
+            }]}))
+        if path == f"repos/{REPO}/pulls/12":
+            hits["bad"] += 1
+            raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+        if path == f"repos/{REPO}/pulls/11":
+            return _completed(json.dumps(pull))
+        if path.startswith("repos/"):
+            return _completed("")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert hits["bad"] == 3
+    assert len(waits) == 2
+    assert not any("/jobs" in part for args in calls for part in args)
+    assert len(posted) == 3
+    assert all(good in part for args in posted for part in args if part.startswith("repos/"))
+    out = capsys.readouterr().out
+    assert "Could not judge #12" in out
+    assert "#12" not in out.replace("Could not judge #12", "")
+    assert f"#11 Codex review @ {good[:7]}:" in out
+
+
+def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeypatch, capsys):
+    """The first pull request's first status write fails. The second still gets its three posts."""
+    first = "a" * 40
+    second = "b" * 40
+    posted: list[list[str]] = []
+    writes = {"n": 0}
+
+    def pull(number: int, sha: str) -> dict[str, Any]:
+        return {"number": number, "state": "open", "merged": False,
+                "head": {"sha": sha, "ref": f"fix/{number}-ok"}, "labels": [],
+                "html_url": f"https://github.com/lina-system/lina/pull/{number}"}
+
+    def fake_run(cmd, **_kwargs):
+        args = [str(part) for part in cmd]
+        if "POST" in args:
+            writes["n"] += 1
+            if writes["n"] == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
+            posted.append(args)
+            return _completed("")
+        if "graphql" in args:
+            if "mergeQueue" in " ".join(args):
+                return _completed(json.dumps(
+                    {"data": {"repository": {"mergeQueue": None}}}))
+            return _completed(json.dumps({"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": []}}}}}))
+        path = next((part for part in args if part.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+        if "/actions/workflows/ci.yml/runs" in path:
+            return _completed(json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
+            }]}))
+        if path == f"repos/{REPO}/pulls/11":
+            return _completed(json.dumps(pull(11, first)))
+        if path == f"repos/{REPO}/pulls/12":
+            return _completed(json.dumps(pull(12, second)))
+        if path.startswith("repos/"):
+            return _completed("")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert writes["n"] == 4
+    assert len(posted) == 3
+    assert all(second in part for args in posted for part in args if part.startswith("repos/"))
+    assert not any(first in part for args in posted for part in args)
+    out = capsys.readouterr().out
+    assert "Could not judge #11" in out

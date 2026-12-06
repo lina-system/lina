@@ -1,0 +1,185 @@
+import { mkdirSync } from "node:fs";
+import { chromium, expect, test, type Page } from "@playwright/test";
+
+// Every screen on the synthetic scene, at 1280 (light and dark) and 390. The app is served under /app/
+// like the core serves it (lina-system/lina#168).
+const APP = "/app/?source=synthetic";
+
+// `line`: the freshness line the screen is ready at (empty once the change stream is open, lina-app#187).
+const SCREENS: readonly { id: string; hash: string; query?: string; line?: string; wideOnly?: boolean; phoneOnly?: boolean; open?: (page: Page) => Promise<void> }[] = [
+  // `#/talk` opens the first agent's chat; one agent's window with its card, and 오늘.
+  { id: "talk-agents", hash: "#/talk" },
+  { id: "talk-agent", hash: "#/talk/ag-1", open: async (page) => void (await page.getByTestId("talk-mine").first().waitFor()) },
+  { id: "todos", hash: "#/todos" },
+  { id: "live-connecting", hash: "#/todos", query: "&live=down", line: "연결 중" },
+  { id: "goal-detail", hash: "#/goals/G2" },
+  { id: "goal-done", hash: "#/goals/G4" },
+  { id: "item-detail", hash: "#/items/T3" },
+  { id: "item-decision", hash: "#/items/T2" },
+  { id: "goal-decision", hash: "#/goals/G3" },
+  { id: "task-question", hash: "#/items/k-102-ask" },
+  { id: "task-detail", hash: "#/items/k-101" },
+  { id: "settings", hash: "#/settings" },
+  { id: "settings-model-picker", hash: "#/settings/runner/codex/model" },
+  { id: "settings-device", hash: "#/settings/device/machine-a" },
+  { id: "settings-readonly", hash: "#/settings", query: "&settings=readonly" },
+  {
+    id: "settings-rollback",
+    hash: "#/settings",
+    open: async (page) => {
+      await page.getByTestId("rollback").click();
+      await expect(page.getByRole("dialog", { name: "한 단계 되돌리기" })).toBeVisible();
+    },
+  },
+  {
+    id: "settings-refused",
+    hash: "#/settings",
+    open: async (page) => {
+      await page.getByTestId("screen-settings").getByRole("switch", { name: "model-a 켜기" }).click();
+      await expect(page.getByTestId("write-error")).toHaveText("worker.default_runner: runner 'omo' is off");
+    },
+  },
+  {
+    id: "safe-area",
+    hash: "#/items/k-101",
+    phoneOnly: true,
+    open: async (page) => {
+      // An iPhone's status bar and home indicator, through the tokens the page reads from env().
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty("--safe-top", "47px");
+        document.documentElement.style.setProperty("--safe-bottom", "34px");
+      });
+    },
+  },
+  {
+    id: "bell",
+    // The bell is in the chat list's head, which is the first screen on a phone.
+    hash: "#/talk",
+    open: async (page) => {
+      await page.getByTestId("bell").click();
+      await expect(page.getByTestId("notices")).toBeVisible();
+    },
+  },
+];
+
+function suffix(project: string): string {
+  if (project === "phone") return "390";
+  return project === "wide-dark" ? "1280-dark" : "1280";
+}
+
+test.beforeAll(() => {
+  mkdirSync("captures", { recursive: true });
+});
+
+for (const screen of SCREENS) {
+  test(`capture ${screen.id}`, async ({ page }, testInfo) => {
+    const phone = testInfo.project.name === "phone";
+    test.skip(Boolean(screen.wideOnly && phone) || Boolean(screen.phoneOnly && !phone), "not drawn at this width");
+    await page.goto(`${APP}${screen.query ?? ""}${screen.hash}`);
+    await expect(page.getByTestId("freshness-line")).toHaveText(screen.line ?? "");
+    // A card with no checked title has a detail head without a title (lina#151).
+    await expect(page.locator("[data-testid=screen-title], .detail-head").first()).toBeVisible();
+    if (screen.open) await screen.open(page);
+    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    expect(fits).toBe(true);
+    // On a phone only the screen between the bars scrolls, so a full capture grows the window to the screen's length.
+    if (phone) {
+      const tall = await page.evaluate(() => {
+        const main = document.querySelector(".phone-main");
+        return main ? Math.ceil(innerHeight - main.clientHeight + main.scrollHeight) : 0;
+      });
+      if (tall > page.viewportSize()!.height) await page.setViewportSize({ width: page.viewportSize()!.width, height: tall });
+    }
+    await page.screenshot({ path: `captures/${screen.id}-${suffix(testInfo.project.name)}.png`, fullPage: true, animations: "disabled" });
+  });
+}
+
+// lina-app#181: the head with the install's label the core sets on /app/ (lina#730), on the three tab roots and one
+// detail; the synthetic scene has none unless the page sets it.
+const LABELS = [
+  { id: "test", label: { text: "시험 사본", kind: "test" } },
+  { id: "real", label: { text: "실제 · 읽기 전용", kind: "real" } },
+] as const;
+const LABEL_SCREENS = [
+  { id: "talk-agents", hash: "#/talk" },
+  { id: "todos", hash: "#/todos" },
+  { id: "settings", hash: "#/settings" },
+  { id: "task-detail", hash: "#/items/k-101" },
+] as const;
+
+test.describe("install label", () => {
+  for (const { id, label } of LABELS) {
+    for (const screen of LABEL_SCREENS) {
+      test(`capture label-${id}-${screen.id}`, async ({ page }, testInfo) => {
+        test.skip(testInfo.project.name === "wide-dark", "1280 and 390 only");
+        await page.addInitScript((value) => {
+          (window as unknown as { __LINA_APP_LABEL__: unknown }).__LINA_APP_LABEL__ = value;
+        }, label);
+        await page.goto(`${APP}${screen.hash}`);
+        await expect(page.getByTestId("freshness-line")).toHaveText("");
+        const chip = page.getByTestId("install-label");
+        await expect(chip).toHaveText(label.text);
+        await expect(chip).toBeVisible();
+        // The chip keeps its full text and never covers the title or the back control.
+        expect(await chip.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        const box = (await chip.boundingBox())!;
+        for (const other of [page.locator("[data-testid=screen-title], .detail-head").first(), page.locator(".navbar > .back, .navbar > .menu")]) {
+          if (!(await other.count()) || !(await other.isVisible())) continue;
+          const near = (await other.boundingBox())!;
+          const apart = near.x + near.width <= box.x || box.x + box.width <= near.x || near.y + near.height <= box.y || box.y + box.height <= near.y;
+          expect(apart).toBe(true);
+        }
+        const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+        expect(fits).toBe(true);
+        await page.screenshot({ path: `captures/label-${id}-${screen.id}-${suffix(testInfo.project.name)}.png`, animations: "disabled" });
+      });
+    }
+  }
+});
+
+// The bell's 알림 받기 row in each state, opened from the chat list's head. A full Chromium: the headless shell denies notifications, so its row would
+// always read 브라우저에서 알림 막힘.
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const PUSH_ROWS: readonly { id: string; query?: string; userAgent?: string; granted?: boolean; turnOn?: boolean }[] = [
+  { id: "off", query: "&push=off" },
+  { id: "home", userAgent: IPHONE },
+  { id: "ready" },
+  { id: "on", granted: true, turnOn: true },
+];
+
+test.describe("push row", () => {
+  for (const row of PUSH_ROWS) {
+    test(`capture push-row-${row.id}`, async ({}, testInfo) => {
+      const browser = await chromium.launch({ channel: "chromium" });
+      const { viewport, colorScheme, hasTouch, isMobile, locale, baseURL } = testInfo.project.use;
+      const context = await browser.newContext({ viewport, colorScheme, hasTouch, isMobile, locale, baseURL, deviceScaleFactor: 1, ...(row.userAgent ? { userAgent: row.userAgent } : {}), ...(row.granted ? { permissions: ["notifications"] } : {}) });
+      const page = await context.newPage();
+      await page.goto(`${APP}${row.query ?? ""}#/talk`);
+      await expect(page.getByTestId("freshness-line")).toHaveText("");
+      await page.getByTestId("bell").click();
+      const shown = page.getByTestId("notices").getByTestId("push-row");
+      if (row.turnOn) {
+        await shown.getByRole("switch", { name: "알림 받기" }).click();
+      }
+      await expect(shown).toHaveAttribute("data-state", row.id);
+      await page.getByTestId("notices").evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+      await page.screenshot({ path: `captures/push-row-${row.id}-${suffix(testInfo.project.name)}.png`, fullPage: true, animations: "disabled" });
+      await browser.close();
+    });
+  }
+});
+
+test("installs from /app/ with its manifest, icons and worker", async ({ page }) => {
+  await page.goto(APP);
+  const href = await page.locator('link[rel="manifest"]').getAttribute("href");
+  expect(href).toBe("/app/manifest.webmanifest");
+  const manifest = (await (await page.request.get(href ?? "")).json()) as { display: string; start_url: string; icons: { src: string }[] };
+  expect(manifest.display).toBe("standalone");
+  for (const icon of manifest.icons) {
+    expect((await page.request.get(new URL(icon.src, `http://x${href}`).pathname)).status()).toBe(200);
+  }
+  expect((await page.request.get("/app/icons/apple-touch-icon.png")).status()).toBe(200);
+  expect(await (await page.request.get("/app/sw.js")).text()).toContain('addEventListener("fetch"');
+  await page.reload();
+  await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active));
+});

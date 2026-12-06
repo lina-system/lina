@@ -1,0 +1,76 @@
+"""The ``macos`` lane of scripts/ci/classify_changes.py.
+
+On a pull request and in the merge queue it runs for a macOS-specific change or the
+dev-red-fix label. The app's paths never start it, whatever they are called.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from ruamel.yaml import YAML
+
+import importlib.util
+
+_REPO = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("classify_changes", _REPO / "scripts" / "ci" / "classify_changes.py")
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+
+
+@pytest.mark.parametrize("changed", [
+    "helper/unlock/Makefile",
+    "crates/lina-turn-host/src/lib.rs",
+    "crates/lina-core/src/macos.rs",
+    ".github/workflows/ci.yml",
+    "rust-toolchain.toml",
+    "crates/lina-core/src/darwin_path.rs",
+    "crates/lina-cli/src/launchd_agent.rs",
+    "crates/lina-core/src/keychain_store.rs",
+])
+def test_a_macos_specific_change_runs_the_lane(changed):
+    assert _mod.macos_lane([changed])
+
+
+@pytest.mark.parametrize("changed", [
+    "crates/lina-core/src/lib.rs",
+    "README.md",
+    "services/store/migrations/0001_memory_messages.sql",
+    # The app is its own: its names do not start the Rust tests on macOS.
+    "app/native/app/src/macos.rs",
+])
+def test_other_changes_skip_the_lane(changed):
+    assert not _mod.macos_lane([changed])
+
+
+def test_the_red_fix_label_and_fail_open_run_the_lane():
+    assert _mod.macos_lane(["README.md"], red_fix=True)
+    assert _mod.macos_lane([])
+
+
+def test_main_emits_the_lane_from_the_label(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
+    assert _mod.main() == 0
+    assert "macos=false" in capsys.readouterr().out.splitlines()
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
+    monkeypatch.setattr(_mod, "pull_request_labels", lambda: [_mod.DEV_RED_FIX_LABEL])
+    assert _mod.main() == 0
+    assert "macos=true" in capsys.readouterr().out.splitlines()
+
+
+def test_ci_gates_the_macos_job_on_an_output_detect_declares():
+    """An undeclared ``needs.detect.outputs.<lane>`` reads as "" and skips the job on every PR."""
+    yaml = YAML(typ="safe")
+    ci = yaml.load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))
+    action = yaml.load((_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
+    job = ci["jobs"]["rust-macos"]
+    assert "detect" in job["needs"]
+    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {"macos"}
+    assert "macos" in ci["jobs"]["detect"]["outputs"] and "macos" in action["outputs"]

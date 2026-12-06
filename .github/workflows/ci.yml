@@ -1,0 +1,405 @@
+name: CI
+
+# LINA CI (docs/ci.md). One workflow, one run per pull request or push: `detect` classifies the
+# diff once (scripts/ci/classify_changes.py) and the lanes a change cannot affect do not start a
+# runner. A manual run has no diff, so every lane runs (the classifier fails open). The lanes:
+# Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/) and on
+# macOS; the app's jobs (app/ and the schema files under docs/api/ its types come from); LINA
+# Helper (helper/); and CI's own script tests (tests/ci). A skipped job passes its check.
+# No upstream organisation secrets, runners or apps.
+#
+# Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
+# (label lina-ci). Their `runs-on` picks those runners only for the project's own runs: a push, a
+# merge queue run, a dispatch on dev, or a pull request from a branch of this repository, by an
+# actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only for a job whose key is listed in
+# vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything when the variables are unset,
+# runs on ubuntu-24.04. The runners themselves refuse any other job before a step runs; the
+# expression only keeps such a job from failing there. The macOS jobs stay on GitHub's runners.
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev]
+  # The merge queue: required checks must report on the queue's merge commit too, or a queued
+  # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
+  # entry's diff, as on a pull request. A skip passes a check.
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per pull request, per queue entry (merge_group head_ref) and per pushed ref.
+  group: ci-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  detect:
+    name: Detect affected areas
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    outputs:
+      scan: ${{ steps.classify.outputs.scan }}
+      helper: ${{ steps.classify.outputs.helper }}
+      # Rust tests (macOS) on a pull request or queue entry.
+      macos: ${{ steps.classify.outputs.macos }}
+      ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
+      # Rust tests (Linux): any change outside app/.
+      core: ${{ steps.classify.outputs.core }}
+      # The app's jobs: app/ and the schema files its types are generated from.
+      app: ${{ steps.classify.outputs.app }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/actions/detect-changes
+            scripts/ci/classify_changes.py
+          sparse-checkout-cone-mode: false
+
+      - name: Detect affected areas
+        id: classify
+        uses: ./.github/actions/detect-changes
+
+  lint:
+    # Required check. The migration numbers, the agent-facing text, the action pins and ruff over
+    # the Python that remains (scripts/ci, tests/ci). Runs on every change: it takes under a minute and a required check never waits on detect.
+    name: Lint
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lint') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
+
+      - name: Store migration numbers
+        run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
+
+      - name: Agent-facing text is short and names files that exist
+        run: bash scripts/ci/check_agent_text.sh
+
+      - name: Outside actions are pinned to a commit SHA
+        run: bash scripts/ci/check_action_pins.sh
+
+      - name: Put the pinned ruff on PATH
+        # A release tarball from the ruff project, checked against the hash below: the project's
+        # runners have no pip or venv, and none is needed.
+        env:
+          RUFF_VERSION: 0.15.13
+          RUFF_SHA256: 66ac0b0582c8d24badc210b8e933e9aa0ad6707414e236409c9b9ad638972fb9
+        run: |
+          set -euo pipefail
+          name=ruff-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ruff.tar.gz" "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/${name}.tar.gz"
+          echo "${RUFF_SHA256}  $RUNNER_TEMP/ruff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ruff.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: ruff check .
+        run: ruff check .
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
+  rust:
+    # Required check under this name once the ruleset changes (#1717): format, Clippy and
+    # `cargo test --workspace` on Linux, on the `core` lane (any change outside app/) and when
+    # detect failed (fail open); skipped (which passes) for a change to app/ alone.
+    name: Rust tests (Linux)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Put the pinned ripgrep on PATH
+        # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
+        # A release tarball from the ripgrep project, checked against the hash below; no root needed.
+        env:
+          RG_VERSION: 14.1.1
+          RG_SHA256: 4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
+        run: |
+          set -euo pipefail
+          name="ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${name}.tar.gz"
+          echo "${RG_SHA256}  $RUNNER_TEMP/rg.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Run Rust tests
+        run: cargo test --locked --workspace
+
+  ci-scripts:
+    # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),
+    # with pytest and ruamel.yaml only.
+    # Runs when those paths or .github/ change, and when detect failed (fail open); skipped otherwise.
+    name: CI script tests
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
+    # Never routed: it builds a venv, and the project's runners have no venv or pip.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Install pytest and ruamel.yaml
+        # A venv: the Ubuntu runner image refuses a system-wide pip install.
+        uses: ./.github/actions/retry
+        with:
+          command: python3 -m venv "$RUNNER_TEMP/test-venv" && "$RUNNER_TEMP/test-venv/bin/pip" install --quiet pytest==9.1.1 ruamel.yaml==0.18.16
+
+      - name: Run tests/ci
+        run: '"$RUNNER_TEMP/test-venv/bin/python" -m pytest tests/ci -q'
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
+  rust-macos:
+    # The Rust tests on macOS: the core and the lina entry.
+    # Required check under this name once the ruleset changes (#1717). Runs on every push to dev and
+    # manual run, and on a pull request or merge-queue entry when the macos lane is on or detect failed.
+    name: Rust tests (macOS)
+    needs: detect
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Put the pinned ripgrep on PATH
+        # The core's search_files runs the rg on its PATH, and its tests search with the real one (#1088).
+        # A release tarball from the ripgrep project, checked against the hash below; no root needed.
+        env:
+          RG_VERSION: 14.1.1
+          RG_SHA256: 24ad76777745fbff131c8fbc466742b011f925bfa4fffa2ded6def23b5b937be
+        run: |
+          set -euo pipefail
+          name="ripgrep-${RG_VERSION}-aarch64-apple-darwin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${name}.tar.gz"
+          echo "${RG_SHA256}  $RUNNER_TEMP/rg.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Install Postgres with pgvector
+        # The core's store tests start this Postgres: the macOS runners have no Docker.
+        # Homebrew's pgvector bottle is built for postgresql@18 and @19 only
+        # (0.8.7_1, 2026-11-19; @17 was dropped). No brew service is started.
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install postgresql@18 pgvector
+          PG_BIN="$(brew --prefix postgresql@18)/bin"
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+          SHAREDIR="$("$PG_BIN/pg_config" --sharedir)"
+          test -f "$SHAREDIR/extension/vector.control" || {
+            echo "::error::pgvector is not visible to $PG_BIN/pg_config (sharedir=$SHAREDIR)"
+            ls -la "$SHAREDIR/extension" || true
+            exit 1
+          }
+
+      - name: Run the lina entry's Rust tests
+        run: cargo test --locked --package lina-cli
+
+      - name: Run the core's Rust tests
+        # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
+        # the protected folders search_files leaves out (#1088).
+        # A test stuck on a turn shows within 25 minutes, not at the job's 40 (#1449).
+        # No locale, as a background service has none. The helper sets its own (#1508).
+        timeout-minutes: 25
+        run: |
+          env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
+            cargo test --locked --package lina-core
+
+  helper-macos:
+    # Required check. LINA Helper (helper/macos): Swift tests, the unlock package's native checks
+    # and an ad-hoc app build, on the `helper` lane (helper/ changes); skipped (which passes)
+    # otherwise.
+    name: LINA Helper (macOS)
+    needs: detect
+    if: needs.detect.outputs.helper == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Swift tests
+        run: make -C helper/macos swift-test
+
+      - name: Unlock package native checks
+        run: make -C helper/macos/unlock native-check
+
+      - name: Build the app (ad-hoc signature)
+        run: make -C helper/macos app
+
+  helper-macos-sign:
+    # Placeholder. Developer ID signing and notarisation need credentials held outside the
+    # repository; this job stays off until they are provisioned for this workflow.
+    name: LINA Helper sign and notarise (not wired)
+    if: ${{ false }}
+    needs: helper-macos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Sign and notarise
+        run: echo "Signing and notarisation are not wired yet; see helper/macos/docs/install.md."
+
+  diff-checks:
+    # Upstream blob-size-check.yml and the two critical patterns of supply-chain-audit.yml, in one
+    # job: both read only HEAD^1..HEAD and need no toolchain.
+    name: Diff checks
+    needs: detect
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'diff-checks') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
+
+      - name: Blob size check
+        # Rejects a change that adds or modifies a binary over 500 KiB.
+        # Exceptions: .github/blob-size-allowlist.txt.
+        run: python3 scripts/ci/check_blob_size.py --base HEAD^1
+
+      - name: Outside source copies match their records
+        run: bash scripts/ci/check_upstream_copies.sh
+
+      - name: Only rust-toolchain.toml names the Rust toolchain
+        run: bash scripts/ci/check_rust_toolchain_pin.sh
+
+      - name: Supply chain audit
+        if: needs.detect.outputs.scan == 'true'
+        run: |
+          set -euo pipefail
+          # Pull request: the merge commit against the base tip. Push to dev: the pushed (merge)
+          # commit against its first parent, which is everything the merged pull request added.
+          DIFF=$(git diff HEAD^1 HEAD -- . ':!*.lock' ':!package-lock.json' ':!yarn.lock' || true)
+          ADDED=$(printf '%s\n' "$DIFF" | grep -n '^+' || true)
+          B64=$(printf '%s\n' "$ADDED" | grep -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep -iE 'exec\(|eval\(' | head -10 || true)
+          PROC=$(printf '%s\n' "$ADDED" | grep -E 'subprocess\.(Popen|call|run)\s*\(' | grep -iE 'base64|\\x[0-9a-f]{2}|chr\(' | head -10 || true)
+          if [ -n "$B64$PROC" ]; then
+            [ -z "$B64" ] || printf '::error::base64 decode passed to exec/eval:\n%s\n' "$B64"
+            [ -z "$PROC" ] || printf '::error::subprocess with an encoded command:\n%s\n' "$PROC"
+            exit 1
+          fi
+          echo "No critical supply chain patterns in HEAD^1..HEAD"
+
+  app:
+    # The web client in app/: its personal-data check, its API types against docs/api, its tests,
+    # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
+    # committed). Runs on the `app` lane and when detect failed (fail open); skipped (which passes)
+    # otherwise.
+    name: App (build, test and capture)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Check personal data
+        env:
+          # Names have no reliable shape, so the check takes them from a secret:
+          # variables are not masked in logs and this repository's logs are public.
+          # A pull request from a fork receives no secrets, so the value is empty
+          # there and the check reports that the name rule was skipped.
+          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+        run: npm run check:personal
+
+      - name: The committed API types match docs/api
+        # app/src/api/*.generated.ts are generated from the core's schema files in this checkout.
+        run: |
+          npm run generate
+          git diff --exit-code -- src/api || {
+            echo "::error::app/src/api differs from docs/api: run 'npm run generate' in app/ and commit the result"
+            exit 1
+          }
+
+      - name: Test
+        env:
+          # Same secret, same fork behaviour, for the fixture scan in the tests.
+          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Capture at 1280 and 390
+        run: npx playwright test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: captures
+          path: app/captures/
+          if-no-files-found: error
+
+  app-glasses:
+    # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
+    name: App glasses lens (simulator)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # The maker's simulator draws in WebKitGTK; the test reads its lens with OCR.
+      - name: Install WebKitGTK, Xvfb and tesseract
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
+
+      - name: Build the glasses client
+        run: npm run build:glasses
+
+      - name: Lens on the simulator
+        run: xvfb-run -a npm run test:glasses
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: glasses-lens
+          path: app/captures/glasses-lens.png
+          if-no-files-found: error
