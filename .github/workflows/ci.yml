@@ -84,14 +84,22 @@ jobs:
       - name: Outside actions are pinned to a commit SHA
         run: bash scripts/ci/check_action_pins.sh
 
-      - name: Install pinned ruff
-        # A venv: the Ubuntu runner image refuses a system-wide pip install.
-        uses: ./.github/actions/retry
-        with:
-          command: python3 -m venv "$RUNNER_TEMP/ruff-venv" && "$RUNNER_TEMP/ruff-venv/bin/pip" install --quiet ruff==0.15.13
+      - name: Put the pinned ruff on PATH
+        # A release tarball from the ruff project, checked against the hash below: the project's
+        # runners have no pip or venv, and none is needed.
+        env:
+          RUFF_VERSION: 0.15.13
+          RUFF_SHA256: 66ac0b0582c8d24badc210b8e933e9aa0ad6707414e236409c9b9ad638972fb9
+        run: |
+          set -euo pipefail
+          name=ruff-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ruff.tar.gz" "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/${name}.tar.gz"
+          echo "${RUFF_SHA256}  $RUNNER_TEMP/ruff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ruff.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
 
       - name: ruff check .
-        run: '"$RUNNER_TEMP/ruff-venv/bin/ruff" check .'
+        run: ruff check .
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
