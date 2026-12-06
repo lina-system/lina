@@ -246,15 +246,26 @@ async fn a_stop_settles_the_turn_and_the_session_goes_on() {
             event(&mut reports).await,
             Event::Piece("working".to_owned())
         );
+        // A say the stop drops is counted by its settled: the session is idle after it, so it serves the next turn
+        // and ends as a closed one, not as one whose turn the engine left.
+        handle.say("never run", When::After);
         handle.stop();
         assert_eq!(event(&mut reports).await, Event::Settled(Outcome::Stopped));
         normal_turn(&handle, &mut reports, "passed").await;
+        drop(handle);
+        assert_eq!(end_of(&mut reports).await.name(), "closed");
     })
     .await;
 }
 
+/// No process, or one that was killed and only waits to be reaped: a runner with no init never reaps an orphan.
 fn gone(pid: i32) -> bool {
-    test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+    let killed = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    });
+    killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
 }
 
 #[tokio::test]
@@ -294,6 +305,7 @@ async fn each_way_to_break_the_contract_ends_the_session_with_its_name() {
         ("hello", Some("garbage"), "malformed"),
         ("hello", Some("invented"), "unknown_frame"),
         ("hello", Some("vanish"), "exited"),
+        ("hello", Some("leave-a-child"), "exited"),
         ("hello", Some("fail"), "engine"),
         ("version2", None, "version"),
         ("silent", None, "no_hello"),
@@ -341,14 +353,6 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
             .collect();
         assert!(names.is_subset(&allowed), "{names:?}");
         assert!(seen.contains(&format!("LINA_ENGINE_HOME={}", dir.join("home").display())));
-        for secret in [
-            "LINA_STORE_DSN",
-            "LINA_STORE_OWNER_DSN",
-            "LINA_SECRETS_TOKEN",
-            "MAGPIE_API_KEY",
-        ] {
-            assert!(!names.contains(secret));
-        }
     })
     .await;
 }

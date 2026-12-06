@@ -328,6 +328,21 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_before_hello_and_a_second_hello_are_out_of_order() {
+        let (mut session, _) = Session::start(open());
+        assert_eq!(
+            session.frame(FromEngine::ToolCall(call("c1"))),
+            vec![Act::End(End::OutOfOrder)]
+        );
+        let (mut session, _) = Session::start(open());
+        session.frame(FromEngine::Hello { version: VERSION });
+        assert_eq!(
+            session.frame(FromEngine::Hello { version: VERSION }),
+            vec![Act::End(End::OutOfOrder)]
+        );
+    }
+
+    #[test]
     fn an_answer_goes_out_once_and_only_for_an_open_id() {
         let (mut session, _) = Session::start(open());
         session.frame(FromEngine::Hello { version: VERSION });

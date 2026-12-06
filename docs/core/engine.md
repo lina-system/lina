@@ -29,7 +29,7 @@ pipes and the state machine.
 | `piece` | `text` (string) | A piece of the answer, in the order it was written. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional) | What one model call cost. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
-| `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional) | The turn is over. `says` is how many `say` frames it took up. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come, and the engine is idle only when every `say` is counted. |
+| `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional) | The turn is over. `says` is how many `say` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
 
 One invented example of each:
@@ -53,7 +53,7 @@ One invented example of each:
 | `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string) | Opens the session. Always the core's first frame, sent after `hello`. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. |
 | `say` | `text` (string), `when` (`now` or `after`) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. |
 | `stop` | none | Ends the running turn and drops what is queued after it. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. |
-| `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. |
+| `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
 | `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
 
 One invented example of each:
@@ -67,7 +67,8 @@ One invented example of each:
 ```
 
 The model gateway's address and key reach the engine only in `open`. The core closes the engine's standard input to
-end a session, and the engine exits.
+end a session, and the engine exits. It has the stop time to do so. Then the core kills the engine's whole process group,
+as at every end of a session, so nothing the engine started outlives it.
 
 ## How a session ends in an error
 
@@ -79,9 +80,9 @@ core waiting.
 | `malformed` | A line is not a JSON object with a string `type`, a known frame lacks a field or has one of the wrong type, or a line is over the limit. |
 | `unknown_frame` | A frame has a `type` this version does not name. An unknown type is never passed over. |
 | `version` | `hello` carries a version the core does not speak. |
-| `out_of_order` | A frame comes before `hello`, or `hello` comes twice. |
+| `out_of_order` | A frame other than `error` comes before `hello`, or `hello` comes twice. |
 | `no_hello` | The engine wrote no `hello` within the start time (60 seconds by default), or its output ended before one. |
-| `exited` | The engine's output ended while a turn was running, or after `stop` and before `settled`. |
+| `exited` | The engine exited, or its output ended, while a turn was running or after `stop` and before `settled`. An engine that exited is read for one more second, whatever still holds its output open. |
 | `unsettled` | After `stop`, the engine wrote no `settled` within the stop time (5 seconds by default). |
 | `engine` | The engine sent an `error` frame. The report carries its `name` and `message`. |
 

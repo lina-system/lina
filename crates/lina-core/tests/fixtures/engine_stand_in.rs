@@ -3,7 +3,7 @@
 //! file that gets the pids of the ignore-stop turn, and how it starts: `hello`, `version2` (a hello of version 2) or
 //! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped,
 //! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
-//! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits. Any other
+//! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that holds its output open. Any other
 //! text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
 use std::fs;
@@ -49,8 +49,14 @@ fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
         match text.as_str() {
             "stoppable" => {
                 send(r#"{"type":"piece","text":"working"}"#);
-                while next_frame(lines).is_some_and(|frame| frame["type"] != "stop") {}
-                send(r#"{"type":"settled","says":1,"outcome":"stopped"}"#);
+                // The says a stop drops are counted like the one that started the turn.
+                let mut says = 1;
+                while let Some(frame) = next_frame(lines)
+                    && frame["type"] != "stop"
+                {
+                    says += u32::from(frame["type"] == "say");
+                }
+                send(&json!({"type": "settled", "says": says, "outcome": "stopped"}).to_string());
             }
             "ignore-stop" => {
                 let mut child = Command::new("sleep")
@@ -72,6 +78,15 @@ fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
             "invented" => send(r#"{"type":"pause"}"#),
             "fail" => send(r#"{"type":"error","name":"failed","message":"boom"}"#),
             "vanish" => exit(0),
+            "leave-a-child" => {
+                // The child keeps this process's output open after it is gone.
+                Command::new("sleep")
+                    .arg("300")
+                    .stdin(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                exit(0);
+            }
             _ => normal(&text, lines),
         }
     }

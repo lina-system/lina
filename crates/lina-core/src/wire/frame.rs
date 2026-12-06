@@ -228,6 +228,7 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
         "settled",
         "error",
     ];
+    // The reader cuts a longer line at one byte over the limit.
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
     }
@@ -240,4 +241,23 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
         return Err(Broken::UnknownFrame(kind.to_owned()));
     }
     serde_json::from_value(value).map_err(|error| Broken::Malformed(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_prints_without_its_key() {
+        let model = Model {
+            id: "example-large".to_owned(),
+            api: "openai-completions".to_owned(),
+            base_url: "http://127.0.0.1:4000/v1".to_owned(),
+            api_key: Some("invented-key".to_owned()),
+            context_window: 200_000,
+            max_output: 8192,
+            reasoning: true,
+        };
+        assert!(!format!("{model:?}").contains("invented-key"));
+    }
 }
