@@ -100,7 +100,8 @@ END;
 
 -- Empties the compiled truth of *page*, a page of rows, when a line of it was replaced or ended: the text may still
 -- say what that line said, and a card and a search would show it until the next consolidation writes it again. A
--- file's compiled truth is the file's own and stays.
+-- file's compiled truth is the file's own and stays. The consolidate refiner's mark for the page goes too: the lines
+-- that stand may be the very ones it last read, and with the mark it would never write the text again.
 CREATE FUNCTION brain.stale_compiled(page text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -114,6 +115,7 @@ BEGIN
         UPDATE brain.pages SET compiled_truth = '', compiled_at = now() WHERE slug = stale_compiled.page;
         INSERT INTO brain.line_events (page_slug, kind, before, after)
         VALUES (stale_compiled.page, 'replaced', left(old, 300), '');
+        DELETE FROM memory.refine_marks WHERE refiner = 'consolidate' AND subject = stale_compiled.page;
     END IF;
 END $$;
 

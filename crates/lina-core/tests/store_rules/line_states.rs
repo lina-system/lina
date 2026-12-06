@@ -318,8 +318,25 @@ async fn replacing_or_ending_a_line_empties_the_compiled_truth_of_its_page_of_ro
     )
     .await;
     compiled(Some("The garden has two hives.")).await;
+    owner
+        .execute(
+            "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('consolidate', $1, 'read')",
+            &[&page],
+        )
+        .await
+        .unwrap();
     assert!(end(&alpha, bees, "sold", person).await);
     assert_eq!(compiled(None).await, "");
+    // With its mark left, consolidation would skip a page whose standing lines it had read before.
+    let marks: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM memory.refine_marks WHERE refiner = 'consolidate'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(marks, 0);
 }
 
 /// A card shows a marked file's lines beside the shared page's, so the person corrects one in the same words.
