@@ -126,8 +126,8 @@ the status 429 is typed as a rate limit and carries the wait the gateway named, 
 ## The engine's environment
 
 The core starts the engine in a process group of its own, with a cleared environment: only `PATH`, `HOME`, `USER`,
-`LANG`, `LC_ALL` and `TMPDIR` are inherited, and `LINA_ENGINE_HOME` names the folder the engine keeps its own state
-in. The engine's environment holds no database address and no vault credential.
+`LANG`, `LC_ALL` and `TMPDIR` are inherited. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
+`PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home folder. The engine's environment holds no database address and no vault credential.
 
 ## The `lina` entry
 
@@ -191,9 +191,9 @@ session alone.
 ## The engine's home folder
 
 The engine keeps its own state in the folder the core names in `LINA_ENGINE_HOME`: one folder for the install, shared
-by every session. It holds the copy of the native add-on, the engine's small databases and its logs. The session's
+by every session. It holds the copy of the native add-on (`natives/`), the engine's small databases and its logs. The session's
 lines are not there: they go to the core as `line` frames. Its expected size is about 160 MB; a new folder measured
-113 MB on macOS and 132 MB on Linux after one start. That figure is what to expect, not a limit: nothing fails a run
+113 MB on macOS and between 132 and 194 MB on Linux after one start, nearly all of it the add-on. That figure is what to expect, not a limit: nothing fails a run
 or a check on the folder's size.
 
 ## CI lane

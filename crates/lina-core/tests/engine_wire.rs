@@ -338,6 +338,7 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
             "LC_ALL",
             "TMPDIR",
             "LINA_ENGINE_HOME",
+            "PI_NATIVES_DIR",
         ]
         .into();
         assert!(
@@ -353,6 +354,10 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
             .collect();
         assert!(names.is_subset(&allowed), "{names:?}");
         assert!(seen.contains(&format!("LINA_ENGINE_HOME={}", dir.join("home").display())));
+        assert!(seen.contains(&format!(
+            "PI_NATIVES_DIR={}",
+            dir.join("home/natives").display()
+        )));
     })
     .await;
 }

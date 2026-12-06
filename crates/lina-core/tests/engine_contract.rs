@@ -153,6 +153,11 @@ async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
         assert_eq!(result["role"], "tool");
         assert_eq!(text_of(result), "The last build passed.");
 
+        // The engine's binary unpacks its add-on on its first start: into its own home, not the user's.
+        let natives =
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-contract-turn/home/natives");
+        assert!(natives.is_dir(), "{} is missing", natives.display());
+
         drop(handle);
         loop {
             if let Report::End(end) = reports.recv().await.expect("the session reports its end") {
