@@ -151,7 +151,8 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        run: cargo test --locked --workspace
+        # Four test files at a time: they wait on their own Postgres more than they compute (#204).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 4 --workspace
 
   rust-arm64:
     # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
@@ -176,7 +177,8 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        run: cargo test --locked --workspace
+        # Four test files at a time: they wait on their own Postgres more than they compute (#204).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 4 --workspace
 
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),
@@ -249,7 +251,7 @@ jobs:
         timeout-minutes: 25
         run: |
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            cargo test --locked --package lina-core
+            python3 scripts/ci/cargo_test_parallel.py --jobs 3 --package lina-core
 
   helper-macos:
     # Required check. LINA Helper (helper/macos): Swift tests, the unlock package's native checks
