@@ -154,8 +154,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
   the session in memory and writes none of it to disk.
 - The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
-  core. The HTTP client sends a request once (`retry.maxHttpAttempts` is 1). Only an answer that came back empty is
-  asked for again.
+  core. For a model with the API `openai-completions` the HTTP client sends a request once
+  (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again. The clients of the other
+  APIs do not read that setting yet and still repeat a request that failed in passing.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
 
 Two things are not yet as the contract wants them, and are stated here so that nobody relies on them:
