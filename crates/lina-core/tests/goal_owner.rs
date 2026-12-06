@@ -288,6 +288,35 @@ async fn a_person_s_entry_cites_their_message_and_opens_no_to_do() {
     drop(core);
 }
 
+/// A goal's turn reads only itself, so a session woken again may record the person's sentence again: the goal holds
+/// it once (lina#2003).
+#[tokio::test]
+async fn a_person_s_sentence_recorded_on_two_wakes_is_held_once() {
+    let opened = open_goal("goal_owner_once").await;
+    let entry = json!([{"said": OAK, "tier": 3, "by": "person", "message": opened.said}]);
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("goal", planned(entry.clone())),
+            ("goal", text("Planned.")),
+            ("goal", planned(entry)),
+            ("goal", text("Planned.")),
+        ],
+    );
+    let core = Core::start_with_args(&opened.database, &magpie, GOAL_DRIVER_ON);
+    // The fourth request carries the second plan's result, so both plans have committed.
+    until("the goal was not woken twice", async || {
+        asked(&magpie, "goal").len() >= 4
+    })
+    .await;
+
+    assert_eq!(
+        decisions(&opened.store, opened.goal).await,
+        [(OAK.to_owned(), "person".to_owned(), Some(opened.said))]
+    );
+    drop(core);
+}
+
 #[tokio::test]
 async fn an_agent_s_tier_2_entry_writes_one_notice_and_a_tier_1_none() {
     let opened = open_goal("goal_owner_notice").await;
