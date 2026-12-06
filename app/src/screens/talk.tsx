@@ -532,6 +532,8 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
   const { model, now, store } = useApp();
   const list = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
+  /** Where the window last stood, as the window moved it or as a scroll told: only a move above it is someone reading up. */
+  const lastTop = useRef(0);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null; question: string | null; approvals: readonly string[] }>({ lines: [], lastMine: null, question: null, approvals: [] });
   /** The message at the window's top edge, and how far under that edge it starts: kept through a resize (lina-app#514). */
   const topMessage = useRef<{ element: Element; gap: number } | null>(null);
@@ -543,7 +545,10 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
 
   const toEnd = () => {
     const scroller = list.current && scrollerOf(list.current);
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    if (scroller) {
+      scroller.scrollTop = scroller.scrollHeight;
+      lastTop.current = scroller.scrollTop;
+    }
     atEnd.current = true;
     setAway(false);
     setUnseen(0);
@@ -563,7 +568,12 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
       noteTop();
+      const up = scroller.scrollTop < lastTop.current;
+      lastTop.current = scroller.scrollTop;
       const end = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
+      // Only a move up leaves the end. The window's own move there is heard a frame later, and by then the lines or the
+      // field's bar may have grown: that is no one reading up, and the window must go on following the end.
+      if (!end && !up) return;
       atEnd.current = end;
       setAway(!end);
       if (end) setUnseen(0);
@@ -578,8 +588,10 @@ function Thread({ lines, agent, after, mark, ask, onAnswer, approvals = [], onDe
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(() => {
-      if (atEnd.current) scroller.scrollTop = scroller.scrollHeight;
-      else if (topMessage.current?.element.isConnected) {
+      if (atEnd.current) {
+        scroller.scrollTop = scroller.scrollHeight;
+        lastTop.current = scroller.scrollTop;
+      } else if (topMessage.current?.element.isConnected) {
         // Read elsewhere: the same message stays at the same place under the top edge, though its column rewraps.
         const edge = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
         scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - edge - topMessage.current.gap;
