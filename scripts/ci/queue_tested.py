@@ -35,10 +35,17 @@ def passed_on_this_tree(api: Api, repo: str, base_sha: str, head_sha: str) -> li
     # today's: dev only moves forward.
     if api(f"repos/{repo}/compare/{base_sha}...{pr_head}")["behind_by"] != 0:
         return []
-    runs = api(f"repos/{repo}/commits/{pr_head}/check-runs?per_page=100")
-    if runs["total_count"] != len(runs["check_runs"]):
+    # Every page: a head that was run again, or by hand, has more than 100 check runs.
+    runs, page = [], 1
+    while True:
+        answer = api(f"repos/{repo}/commits/{pr_head}/check-runs?per_page=100&page={page}")
+        runs += answer["check_runs"]
+        if not answer["check_runs"] or len(runs) >= answer["total_count"]:
+            break
+        page += 1
+    if len(runs) != answer["total_count"]:
         return []
-    ours = [run for run in runs["check_runs"] if run["app"]["slug"] == "github-actions"]
+    ours = [run for run in runs if run["app"]["slug"] == "github-actions"]
     red = {run["name"] for run in ours if run["conclusion"] != "success"}
     return sorted({run["name"] for run in ours} - red)
 
