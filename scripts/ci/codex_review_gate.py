@@ -1,4 +1,4 @@
-"""Merge gates for a pull request: the ``Codex review``, ``Linked issue`` and ``dev green`` statuses.
+"""Merge gates for a pull request: the ``Codex review``, ``Linked issue``, ``dev green`` and ``Manifesto freeze`` statuses.
 
 Behavior tests: tests/ci/test_codex_review_gate.py. Workflow: .github/workflows/codex-review-gate.yml.
 
@@ -32,7 +32,15 @@ attempt said, and a first attempt that is still running is skipped as before.
 - success also when a repository admin (the owner) put the ``dev-red-approved`` label on the pull
   request after seeing why ``dev`` must stay red (docs/delivery.md, step 7).
 
-In the merge queue the three statuses must also report on the queue's merge commit, or the
+``Manifesto freeze``: ``MANIFESTO.md`` and ``MANIFESTO.ko.md`` are the owner's text, so no change
+reaches ``dev`` by accident. A file counts when the pull request adds, removes, renames (either
+name), modifies or changes the mode of it.
+
+- success: the pull request touches neither file, or carries the ``manifesto-approved`` label;
+- failure: it touches one and has no label. The label is the management session's act, after the
+  owner's yes is recorded in the ledger. Adding it later turns the status green without a push.
+
+In the merge queue the four statuses must also report on the queue's merge commit, or the
 queue waits on them for good. ``--merge-group`` judges the pull request the queue ref names
 (``gh-readonly-queue/dev/pr-<n>-<sha>``) exactly as on its head and sets the same verdicts on
 the queue commit.
@@ -74,6 +82,9 @@ NO_ISSUE_LABEL = "no-issue"
 DEV_CONTEXT = "dev green"
 DEV_FIX_LABEL = "dev-red-fix"
 DEV_APPROVED_LABEL = "dev-red-approved"
+FREEZE_CONTEXT = "Manifesto freeze"
+FREEZE_APPROVED_LABEL = "manifesto-approved"
+FROZEN_PATHS = frozenset({"MANIFESTO.md", "MANIFESTO.ko.md"})
 RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure"})
 GATE_JOB = "Set merge gate statuses"
 DESCRIPTION_LIMIT = 140  # GitHub rejects longer commit status descriptions
@@ -207,6 +218,20 @@ def linked_issue_status(repo: str, branch: str, closing: list[dict[str, Any]],
         return Status("failure", _limit(
             f"Branch {branch} names #{match.group(1)} but the PR closes {listed}"))
     return Status("success", _limit("Closes " + ", ".join(f"#{n}" for n in open_numbers)))
+
+
+def freeze_status(files: list[dict[str, Any]], labels: frozenset[str]) -> Status:
+    """``files`` is the ``pulls/{n}/files`` list. A rename away from a frozen path still touches it."""
+    touched = sorted({name for f in files for name in (f.get("filename"), f.get("previous_filename"))
+                      if name in FROZEN_PATHS})
+    if not touched:
+        return Status("success", "Manifesto files unchanged")
+    names = ", ".join(touched)
+    if FREEZE_APPROVED_LABEL in labels:
+        return Status("success", _limit(f"{names} changed with the '{FREEZE_APPROVED_LABEL}' label"))
+    return Status("failure", _limit(
+        "Manifesto files are frozen: a change needs the owner's yes in the ledger and the management"
+        f" session's {FREEZE_APPROVED_LABEL} label"))
 
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str],
@@ -431,7 +456,7 @@ def judge(
     dict[str, Status] | None,
     tuple[frozenset[str], list[dict[str, Any]], bool],
 ]:
-    """The pull request, its three statuses, and the inputs of a fresh ``dev green`` write.
+    """The pull request, its four statuses, and the inputs of a fresh ``dev green`` write.
 
     Statuses are ``None`` when the pull request is no longer open. ``--all`` lists first. A
     pull request that merges before this fetch has just closed its issue; posting the
@@ -454,6 +479,7 @@ def judge(
         ),
         LINKED_CONTEXT: linked_issue_status(repo, pull["head"]["ref"], closing_references(repo, pr), labels),
         DEV_CONTEXT: dev_green_status(*dev, labels, checks, approved),
+        FREEZE_CONTEXT: freeze_status(gh_list(f"repos/{repo}/pulls/{pr}/files?per_page=100"), labels),
     }, (labels, checks, approved)
 
 

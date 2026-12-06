@@ -8,6 +8,7 @@ Regression for #1532: a green dev push refreshes a merge-queue ``dev green`` tha
 Regression for #1572: a failed dev push that is being re-run stays red, and a first attempt still running does not.
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
+Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md needs the approval label.
 """
 
 import importlib.util
@@ -532,6 +533,51 @@ def test_a_502_followed_by_an_answer(monkeypatch):
     assert len(waits) == 1 and 0 < waits[0] <= 5
 
 
+def _file(name: str, status: str = "modified", previous: str | None = None) -> dict[str, Any]:
+    return {"filename": name, "status": status, **({"previous_filename": previous} if previous else {})}
+
+
+APPROVED = frozenset({"manifesto-approved"})
+FREEZE = {
+    "no manifesto file": ([_file("README.md"), _file("docs/MANIFESTO.md")], frozenset(), "success"),
+    "modified, no label": ([_file("MANIFESTO.md")], frozenset({"bug"}), "failure"),
+    "korean copy removed, no label": ([_file("MANIFESTO.ko.md", "removed")], frozenset(), "failure"),
+    "renamed away, no label": ([_file("docs/old.md", "renamed", previous="MANIFESTO.md")], frozenset(), "failure"),
+    "renamed onto it, no label": ([_file("MANIFESTO.ko.md", "renamed", previous="x.md")], frozenset(), "failure"),
+    "modified with the label": ([_file("MANIFESTO.md"), _file("MANIFESTO.ko.md")], APPROVED, "success"),
+}
+
+
+@pytest.mark.parametrize("files,labels,expected", FREEZE.values(), ids=FREEZE.keys())
+def test_manifesto_freeze_status(files, labels, expected):
+    status = gate.freeze_status(files, labels)
+    assert status.state == expected
+    assert len(status.description) <= gate.DESCRIPTION_LIMIT
+    if expected == "failure":
+        assert "frozen" in status.description and "manifesto-approved" in status.description
+
+
+def test_the_pull_request_files_decide_the_freeze_end_to_end(monkeypatch):
+    pull = {"number": 195, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "ci/195-manifesto-guard"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/195"}
+
+    def fake_gh(*args: str) -> str:
+        path = next((a for a in args if a.startswith("repos/") or a == "graphql"), "")
+        if path == "graphql":
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "nodes": []}}}}})
+        if path == f"repos/{REPO}/pulls/195":
+            return json.dumps(pull)
+        if path.startswith(f"repos/{REPO}/pulls/195/files"):
+            return json.dumps(_file("MANIFESTO.md"))
+        return ""
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    _, statuses, _facts = gate.judge(REPO, 195, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    assert statuses[gate.FREEZE_CONTEXT].state == "failure"
+
+
 def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):
     """A dev green write is one try. A retry would post the payload from before the failure."""
     waits = _no_wait(monkeypatch)
@@ -593,7 +639,7 @@ def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
     assert hits["bad"] == 3
     assert len(waits) == 2
     assert not any("/jobs" in part for args in calls for part in args)
-    assert len(posted) == 3
+    assert len(posted) == 4
     assert all(good in part for args in posted for part in args if part.startswith("repos/"))
     out = capsys.readouterr().out
     assert "Could not judge #12" in out
@@ -644,8 +690,8 @@ def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeyp
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     assert gate.main(["--repo", REPO, "--all"]) == 1
-    assert writes["n"] == 4
-    assert len(posted) == 3
+    assert writes["n"] == 5
+    assert len(posted) == 4
     assert all(second in part for args in posted for part in args if part.startswith("repos/"))
     assert not any(first in part for args in posted for part in args)
     out = capsys.readouterr().out
