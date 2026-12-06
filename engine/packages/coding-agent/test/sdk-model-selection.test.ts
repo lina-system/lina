@@ -961,7 +961,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		"literal shadow",
 		"standard cache shadow",
 		"disabled shadow",
-	] as const)("preserves default model precedence at startup with %s", async selection => {
+	] as string[])("preserves default model precedence at startup with %s", async selection => {
 		const authStorage = auth();
 		hideEnvAuth(authStorage);
 		const provider = `startup-${selection.replaceAll(" ", "-")}`;
