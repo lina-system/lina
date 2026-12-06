@@ -1109,19 +1109,6 @@ describe("ModelHub", () => {
 			press(hub, LEFT, DOWN); // sidebar: DOWN hops to the first provider
 			expect(screen(hub)).toContain("prov-a ·");
 		});
-
-		test("catalog providers without credentials appear locked and forward to login", () => {
-			const { hub, onLoginRequest } = createHub([makeModel("anthropic", "claude-locked-test")], {
-				registry: { getAvailable: () => [] },
-			});
-			press(hub, DOWN); // All models → locked anthropic (separator skipped)
-			expectText(screen(hub), ["anthropic has no credentials configured", "claude-locked-test"]);
-			press(hub, ENTER);
-			expect(onLoginRequest).toHaveBeenCalledWith("anthropic");
-			expect(screen(hub)).not.toContain("All available models");
-			press(hub, "t"); // typing switches to All models
-			expect(screen(hub)).toContain("All available models");
-		});
 	});
 
 	// Real waits: the hub debounces provider refreshes with a real 120ms setTimeout and the

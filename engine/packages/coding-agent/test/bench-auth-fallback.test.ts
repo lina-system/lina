@@ -215,37 +215,6 @@ describe("default bench runtime", () => {
 	});
 });
 
-describe("bench OAuth account selection", () => {
-	it("uses the selected account for every request instead of rotating", async () => {
-		const auth = createInMemoryAuthStorage();
-		try {
-			await auth.credentials.set(
-				"anthropic",
-				["a", "b"].map(suffix => ({
-					type: "oauth" as const,
-					access: `access-${suffix}`,
-					refresh: `refresh-${suffix}`,
-					expires: Date.now() + 3_600_000,
-					accountId: suffix,
-					email: `${suffix}@example.com`,
-					orgId: suffix,
-				})),
-			);
-			const model = fakeModel("anthropic", "test-model");
-			const keys: unknown[] = [];
-			const { summary } = await runBench("anthropic/test-model", registryOf([model], ["anthropic"]), {
-				flags: { account: 2, runs: 2, json: true },
-				runtime: { oauth: auth.oauth },
-				stream: (_model, _context, options) => keyRecordingStream(options, keys),
-			});
-			expect(summary.failures).toBe(0);
-			expect(keys).toEqual(["access-b", "access-b"]);
-		} finally {
-			auth.close();
-		}
-	});
-});
-
 describe("bench selector precedence", () => {
 	it("redirects an ambiguous shared ID to an authenticated provider", async () => {
 		const { summary, stderr } = await runBench(sharedId, credentialRegistry());

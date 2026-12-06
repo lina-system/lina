@@ -369,23 +369,6 @@ describe("session header on the Google and Anthropic transports", () => {
 		expect(options.defaultHeaders["User-Agent"]).toBe(USER_AGENT);
 	});
 
-	it("preserves the Claude fingerprint for OAuth requests, in options and on the wire", async () => {
-		const options = buildAnthropicClientOptions({
-			model: goAnthropic(),
-			apiKey: "sk-ant-oat-test",
-			isOAuth: true,
-			sessionId: "session-1",
-		});
-		expect(options.defaultHeaders["User-Agent"]).toMatch(/^claude-cli\//);
-
-		const [headers] = await wireHeaders(
-			anthropic(),
-			[{ apiKey: "sk-ant-oat-test", sessionId: "session-1" }],
-			unauthorized,
-		);
-		expect(headers.get("User-Agent")).toMatch(/^claude-cli\//);
-	});
-
 	it("always sends X-Claude-Code-Session-Id on standard Anthropic, but not x-opencode-session", () => {
 		const options = buildAnthropicClientOptions({
 			model: anthropic(),

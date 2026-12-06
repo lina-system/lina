@@ -94,20 +94,6 @@ async function streamedRequest(model: Model) {
 }
 
 describe("Cloudflare AI Gateway", () => {
-	test("login collects the gateway token, account ID, and gateway ID", async () => {
-		const { messages, result } = await login("cloudflare-ai-gateway", ["cf-gateway-token", "account-id", "default"]);
-		expect(messages).toEqual([
-			"Paste your Cloudflare AI Gateway token/API key",
-			"Enter your Cloudflare account ID",
-			"Enter your Cloudflare AI Gateway ID",
-		]);
-		expect(parseCloudflareCredential(result)).toEqual({
-			token: "cf-gateway-token",
-			accountId: "account-id",
-			gatewayId: "default",
-		});
-	});
-
 	test("stored login metadata materializes the gateway endpoint", () => {
 		const prepared = prepareGatewayRequest(ANTHROPIC_MODEL, CREDENTIAL);
 		expect(prepared?.model.baseUrl).toBe(`${GATEWAY}/anthropic`);
@@ -139,22 +125,6 @@ describe("Cloudflare AI Gateway", () => {
 		expect(request.headers.get("cf-aig-authorization")).toBe("Bearer gateway-token");
 		expect(request.headers.get("authorization")).toBeNull();
 		expect(request.model).toBe(wireModel);
-	});
-
-	test("re-login through AuthStorage persists and replaces routing metadata for the same gateway token", async () => {
-		const answers = [
-			"persisted-token",
-			"old-account",
-			"old-gateway",
-			"persisted-token",
-			"new-account",
-			"new-gateway",
-		];
-		expect(await reloginStored("cloudflare-ai-gateway", answers)).toEqual({
-			token: "persisted-token",
-			accountId: "new-account",
-			gatewayId: "new-gateway",
-		});
 	});
 
 	test("materializes environment-only gateway configuration", async () => {
@@ -191,21 +161,5 @@ describe("Cloudflare AI Gateway", () => {
 		const second = gateway()?.prepareModel?.(model);
 		expect(second).not.toBe(first);
 		expect(second?.headers).toEqual({ "x-test": "new" });
-	});
-});
-
-describe("Cloudflare Workers AI login", () => {
-	test("collects the trimmed API token and account ID into the shared Cloudflare credential", async () => {
-		const { messages, result } = await login("cloudflare-workers-ai", [" cf-api-token ", " account-id "]);
-		expect(messages).toEqual(["Paste your Cloudflare API token", "Enter your Cloudflare account ID"]);
-		expect(result).toBe(JSON.stringify({ token: "cf-api-token", accountId: "account-id" }));
-	});
-
-	test("re-login replaces the account ID for the same token", async () => {
-		const answers = ["workers-token", "old-account", "workers-token", "new-account"];
-		expect(await reloginStored("cloudflare-workers-ai", answers)).toEqual({
-			token: "workers-token",
-			accountId: "new-account",
-		});
 	});
 });

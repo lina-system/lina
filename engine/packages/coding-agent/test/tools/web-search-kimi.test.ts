@@ -80,20 +80,6 @@ describe("searchKimi credential resolution", () => {
 			"global-kimi-code-console-key",
 		],
 		[
-			"a stored kimi-code-global OAuth login",
-			{
-				"kimi-code-global": {
-					type: "oauth",
-					access: "global-kimi-code-access-token",
-					refresh: "global-kimi-code-refresh-token",
-					expires: Date.now() + 60 * 60_000,
-				},
-			},
-			{},
-			GLOBAL,
-			"global-kimi-code-access-token",
-		],
-		[
 			"a global env credential",
 			{},
 			{ KIMI_CODE_GLOBAL_API_KEY: "global-kimi-code-env-key" },

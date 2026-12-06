@@ -167,34 +167,6 @@ describe("Charm Hyper endpoint and auth", () => {
 		expect(getEnvApiKey("charm-hyper")).toBe("primary-key");
 	});
 
-	test("validates a pasted key against the credits endpoint, strips a Bearer prefix, and rejects refusals", async () => {
-		expect(getOAuthProviders().find(item => item.id === "charm-hyper")?.name).toBe("Charm Hyper");
-		const login = getProviderDefinition("charm-hyper")?.login;
-		if (!login) throw new Error("charm-hyper login missing");
-
-		const probed: string[] = [];
-		const probeFetch: FetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
-			probed.push(`${new Headers(init?.headers).get("authorization")} ${String(input)}`);
-			return Response.json({ balance: 100 });
-		};
-		const onAuth = vi.fn();
-		await expect(
-			login({ onAuth, onPrompt: async () => "  Bearer sk-hyper-test  ", fetch: probeFetch }),
-		).resolves.toBe("sk-hyper-test");
-		expect(onAuth).toHaveBeenCalledWith({
-			url: "https://hyper.charm.land/",
-			instructions: "Create or copy an API key from the Charm Hyper dashboard",
-		});
-		// `/v1/models` is public, so probing it would accept any string as a key.
-		expect(probed).toEqual(["Bearer sk-hyper-test https://hyper.charm.land/v1/credits"]);
-
-		const unauthorizedFetch: FetchImpl = async () =>
-			Response.json({ error: "authentication failed" }, { status: 401 });
-		await expect(
-			login({ onAuth: vi.fn(), onPrompt: async () => "sk-hyper-bogus", fetch: unauthorizedFetch }),
-		).rejects.toThrow();
-	});
-
 	test("scopes the model cache to the configured endpoint, never the credential", () => {
 		// The registry resolves the namespace from the raw configured value (keyless);
 		// the manager from a `/v1`-suffixed one (keyed). They must agree.

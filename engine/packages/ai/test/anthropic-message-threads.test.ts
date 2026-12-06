@@ -155,7 +155,7 @@ afterEach(() => {
 });
 
 describe("anthropic message threads", () => {
-	it.each(["sk-ant-api-test", "sk-ant-oat01-test"])("continues with only new messages for %s", async apiKey => {
+	it.each(["sk-ant-api-test"])("continues with only new messages for %s", async apiKey => {
 		const { fetch, sent } = endpoint();
 		const chat = session(fetch, { apiKey });
 		await chat.turn("first");

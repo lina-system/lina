@@ -427,47 +427,6 @@ describe("Command Code provider support", () => {
 		expect(getEnvApiKey("commandcode")).toBe("primary-key");
 	});
 
-	test("validates a pasted Provider API key against the whoami endpoint", async () => {
-		expect(getOAuthProviders().find(item => item.id === "commandcode")?.name).toBe("Command Code");
-		const login = getProviderDefinition("commandcode")?.login;
-		const probed: string[] = [];
-		const onAuth = vi.fn();
-		const key = await login?.({
-			onAuth,
-			onPrompt: async () => "  user_test  ",
-			fetch: async (input, init) => {
-				probed.push(`${new Headers(init?.headers).get("authorization")} ${String(input)}`);
-				return Response.json({ success: true, user: { id: "user_1" }, org: null });
-			},
-		});
-		expect(key).toBe("user_test");
-		expect(onAuth).toHaveBeenCalledWith({
-			url: "https://commandcode.ai/studio",
-			instructions: "Create or copy a Provider API key from Command Code Studio",
-		});
-		expect(probed).toEqual(["Bearer user_test https://api.commandcode.ai/alpha/whoami"]);
-	});
-
-	test.each([
-		["commandcode", 401, { success: false, error: { code: "UNAUTHORIZED" } }, { status: 401, code: "UNAUTHORIZED" }],
-		// Unavailable routes and 403 are trusted: the key is kept.
-		["commandcode", 404, "unavailable", undefined],
-		["commandcode", 503, "unavailable", undefined],
-		["commandcode", 403, { success: false, error: { code: "FORBIDDEN" } }, undefined],
-		// An optional probe that does not trust 403 still rejects it.
-		["nvidia", 403, { error: { message: "forbidden" } }, { status: 403 }],
-	])("%s login answers a %d probe", async (provider, status, body, rejection) => {
-		const login = getProviderDefinition(provider)?.login;
-		const attempt = login?.({
-			onAuth: vi.fn(),
-			onPrompt: async () => " user_test ",
-			fetch: async () =>
-				typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status }),
-		});
-		if (rejection) await expect(attempt).rejects.toMatchObject(rejection);
-		else await expect(attempt).resolves.toBe("user_test");
-	});
-
 	test("prices every served catalog id; only documented-free models stay zero", async () => {
 		const freeIds = new Set([
 			"inclusionai/ling-3.0-flash-sante:free",

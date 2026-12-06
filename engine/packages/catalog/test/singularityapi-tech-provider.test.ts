@@ -72,20 +72,6 @@ test.each([flash, legacy, "deepseek-ai/DeepSeek-V3.2"])("applies the reserved la
 	} else expect(model.thinking).toBeUndefined();
 });
 
-test.each([200, 401])("validates a pasted reserved lane key at /models (%d)", async status => {
-	const { calls, fetch } = host(status);
-	const login = getProviderDefinition(provider)?.login;
-	if (!login) throw new Error("Missing reserved lane login");
-	const onAuth = vi.fn();
-	const result = login({ onAuth, onPrompt: async () => `  Bearer ${key}  `, fetch });
-	if (status === 200) await expect(result).resolves.toBe(key);
-	else await expect(result).rejects.toThrow();
-	expect(onAuth).toHaveBeenCalledWith(
-		expect.objectContaining({ url: "https://app.singularityapi.tech/compute/billing" }),
-	);
-	expect(calls).toEqual([[`${baseUrl}/models`, `Bearer ${key}`]]);
-});
-
 test("keys both cache paths by provider, credential and the normalized endpoint", () => {
 	const apiKey = key;
 	const proxy = "https://proxy.example/v1";

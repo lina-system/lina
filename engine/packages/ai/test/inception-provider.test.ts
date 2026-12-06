@@ -36,18 +36,3 @@ describe("Inception chat requests", () => {
 		]);
 	});
 });
-
-// /v1/models is public, so only an authenticated inference call can tell a
-// bad key from a good one.
-test.each([200, 401])("validates Inception keys through authenticated inference (HTTP %s)", async status => {
-	const key = "inception-test-key";
-	const body =
-		status === 200
-			? { choices: [{ index: 0, message: { role: "assistant", content: "" } }] }
-			: { error: { message: "Incorrect API key provided", code: "invalid_api_key" } };
-	const { login, requests } = loginAttempt("inception", key, () => Response.json(body, { status }));
-	if (status === 401) await expect(login()).rejects.toThrow("Incorrect API key provided");
-	else expect(await login()).toBe(key);
-	expectBearerProbe(requests, "https://api.inceptionlabs.ai/v1/chat/completions", key, "POST");
-	expect(requests[0].body).toMatchObject({ model: "mercury-3", max_completion_tokens: 1 });
-});

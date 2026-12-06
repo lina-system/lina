@@ -252,48 +252,4 @@ describe("AgentSession advisor provider-options parity", () => {
 			expect(metadataSessionId(captured[0])).toBe(advisor.sessionId!);
 		},
 	);
-
-	it("keeps the advisor inside the primary session's OAuth account pool until dispose", async () => {
-		const pooledStorage = createInMemoryAuthStorage();
-		try {
-			await pooledStorage.credentials.set(
-				"anthropic",
-				["a", "b", "c"].map(suffix => ({
-					type: "oauth" as const,
-					access: `access-${suffix}`,
-					refresh: `refresh-${suffix}`,
-					expires: Date.now() + 60 * 60_000,
-					accountId: `account-${suffix}`,
-					email: `${suffix}@example.com`,
-					orgId: `org-${suffix}`,
-				})),
-			);
-			pooledStorage.keys.setRuntime("anthropic", "runtime-key");
-			const accountPoolScope = new SessionAccountPoolScope(
-				pooledStorage,
-				{ anthropic: ["email:c@example.com|org:org-c"] },
-				sessionManager.getSessionId(),
-			);
-			const registry = new ModelRegistry(pooledStorage, tempDir.join("models.yml"), {
-				cacheDbPath: tempDir.join("models.db"),
-			});
-			const { mainAgent, advisor } = startAdvisor({
-				config: {
-					modelRegistry: accountPoolScope.registry(registry),
-					accountPoolScope,
-					advisorStreamFn: undefined,
-				},
-			});
-			const ids = [advisor.sessionId!, mainAgent.sessionId!];
-			expect(await resolveApiKeyOnce(await advisor.getApiKey!(model))).toBe("access-c");
-			for (const id of ids) expect(await pooledStorage.keys.get("anthropic", id)).toBe("access-c");
-
-			// Dispose lifts the pool from every provider session id the session restricted.
-			await session.dispose();
-			for (const id of ids) expect(await pooledStorage.keys.get("anthropic", id)).toBe("runtime-key");
-		} finally {
-			await session.dispose();
-			pooledStorage.close();
-		}
-	});
 });

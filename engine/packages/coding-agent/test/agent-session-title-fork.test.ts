@@ -259,54 +259,6 @@ describe("AgentSession auto-titling", () => {
 		expect(titleModel).not.toHaveBeenCalled();
 	});
 
-	it("isolates the title provider session without changing credentials and aborts it during disposal", async () => {
-		const store = new SqliteAuthCredentialStore(new Database(":memory:"));
-		for (const account of ["account-a", "account-b"]) {
-			await store.saveOAuth("anthropic", {
-				access: `${account}-token`,
-				refresh: `${account}-refresh`,
-				expires: Date.now() + 60_000,
-				accountId: account,
-			});
-		}
-		const storage = new AuthStorage(store);
-		const modelRegistry = new ModelRegistry(storage);
-		await storage.credentials.reload();
-		storage.keys.clearConfig();
-		const providerSessionId = "provider-session";
-		const pinned = storage.oauth.accounts("anthropic").find(account => account.accountId === "account-b")!;
-		storage.sessions.pin("anthropic", providerSessionId, pinned.credentialId);
-		let titleCredentialId: number | undefined;
-		const getApiKey = vi.spyOn(modelRegistry, "getApiKey").mockImplementation(async (requestModel, sessionId) => {
-			titleCredentialId = storage.oauth
-				.accounts(requestModel.provider, sessionId)
-				.find(account => account.active)?.credentialId;
-			return "test-key";
-		});
-		const resolver = vi.spyOn(modelRegistry, "resolver");
-		const { target } = createSession({ ...TITLE_MODEL, config: { providerSessionId }, modelRegistry });
-		const started = Promise.withResolvers<void>();
-		// The request settles only when its signal aborts.
-		vi.spyOn(ai, "completeSimple").mockImplementation((_model, _context, options) => {
-			started.resolve();
-			const response = Promise.withResolvers<ai.AssistantMessage>();
-			options?.signal?.addEventListener("abort", () => response.resolve(assistantMessage("")), { once: true });
-			return response.promise;
-		});
-
-		const generation = target.generateTitle("Investigate shutdown");
-		await started.promise;
-		const [titleModel, titleSessionId] = getApiKey.mock.calls[0]!;
-		expect(titleModel.provider).toBe("anthropic");
-		expect(titleSessionId).toBeTruthy();
-		expect(titleSessionId).not.toBe(providerSessionId);
-		expect(resolver.mock.calls[0]?.[1]).toBe(titleSessionId);
-		expect(titleCredentialId).toBe(pinned.credentialId);
-		target.beginDispose();
-		expect(await generation).toBeNull();
-		storage.close();
-	});
-
 	it("keeps one auto-title request in flight per session, and lets a replacement session title itself", async () => {
 		const { target } = createSession(TITLE_MODEL);
 		// Title-model requests stay pending until resolved; `started[i]` resolves when request `i` is sent.

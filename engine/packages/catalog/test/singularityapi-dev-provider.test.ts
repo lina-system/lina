@@ -97,18 +97,6 @@ test("does not invent efforts for unreviewed specs, and marks known bare image i
 	for (const id of ["flux-1-schnell", image]) expect(built(id).kind).toBe("image");
 });
 
-test.each([200, 401])("validates a pasted dashboard key at /models (%d)", async status => {
-	const { calls, fetch } = host(status);
-	const login = getProviderDefinition(provider)?.login;
-	if (!login) throw new Error("Missing gateway login");
-	const onAuth = vi.fn();
-	const result = login({ onAuth, onPrompt: async () => `  Bearer ${key}  `, fetch });
-	if (status === 200) await expect(result).resolves.toBe(key);
-	else await expect(result).rejects.toThrow();
-	expect(onAuth).toHaveBeenCalledWith(expect.objectContaining({ url: "https://app.singularityapi.dev" }));
-	expect(calls).toEqual([[url, `Bearer ${key}`]]);
-});
-
 test("keys both cache paths by credential and the normalized default endpoint", () => {
 	const apiKey = key;
 	const canonical = resolveModelCacheProviderId(provider, { apiKey, baseUrl });

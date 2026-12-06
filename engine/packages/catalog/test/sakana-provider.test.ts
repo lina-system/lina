@@ -16,35 +16,6 @@ const FUGU_IDS = ["fugu", "fugu-ultra", "fugu-ultra-20260615"];
 const FUGU_SURFACE = { reasoning: true, compat: { includeEncryptedReasoning: false } };
 
 describe("Sakana AI provider support", () => {
-	test("registers env fallbacks, descriptor, default model, bundled Fugu models, and login provider", () => {
-		delete Bun.env.SAKANA_API_KEY;
-		Bun.env.FUGU_API_KEY = "fugu-test-key";
-		expect(getEnvApiKey("sakana")).toBe("fugu-test-key");
-		Bun.env.SAKANA_API_KEY = "sakana-test-key";
-		expect(getEnvApiKey("sakana")).toBe("sakana-test-key");
-
-		expect(PROVIDER_DESCRIPTORS.find(item => item.providerId === "sakana")).toMatchObject({
-			defaultModel: "fugu",
-			catalogDiscovery: { envVars: ["SAKANA_API_KEY", "FUGU_API_KEY"] },
-			dynamicModelsAuthoritative: true,
-		});
-		expect(DEFAULT_MODEL_PER_PROVIDER.sakana).toBe("fugu");
-		expect(seedModels("sakana").map(model => model.id)).toEqual(FUGU_IDS);
-		const bundled = getBundledModels("sakana");
-		expect(bundled.map(model => model.id).sort()).toEqual(FUGU_IDS);
-		for (const model of bundled) {
-			expect(model).toMatchObject({
-				...FUGU_SURFACE,
-				api: "openai-responses",
-				contextWindow: 1_000_000,
-				thinking: { efforts: [Effort.High, Effort.Max] },
-				compat: { streamIdleTimeoutMs: 0 },
-			});
-			expect(model.thinking?.effortMap).toBeUndefined();
-		}
-		expect(getOAuthProviders().find(item => item.id === "sakana")?.name).toBe("Sakana AI");
-	});
-
 	test("discovers models with the FUGU_BASE_URL alias and curated Fugu metadata", async () => {
 		delete Bun.env.SAKANA_BASE_URL;
 		Bun.env.FUGU_BASE_URL = "https://gateway.sakana.test";

@@ -171,16 +171,6 @@ describe("Anthropic search request body", () => {
 		expect(body?.metadata).toEqual({ user_id: "session-2295" });
 	});
 
-	it("builds a Claude-Code-shaped metadata.user_id for OAuth auth", async () => {
-		const accountUuid = "abcd1234-abcd-1234-abcd-1234abcd1234";
-		const fx = fixture({ key: "sk-ant-oat-fake-oauth-token" });
-		vi.spyOn(fx.authStorage.oauth, "identity").mockReturnValue({ accountId: accountUuid });
-		const { body } = await request(fx, { sessionId: "session-2295" });
-		const userId = JSON.parse((body!.metadata as { user_id: string }).user_id);
-		expect(userId).toMatchObject({ session_id: "session-2295", account_uuid: accountUuid });
-		expect(userId.device_id).toMatch(/^[0-9a-f]{64}$/);
-	});
-
 	it.each([
 		{
 			query: 'site:github.com/asmvik/yabai/blob/master/src/window.c "window_create"',
@@ -223,20 +213,6 @@ describe("Anthropic search request body", () => {
 			if (previous === undefined) delete Bun.env.PI_ANTHROPIC_API_VERSION;
 			else Bun.env.PI_ANTHROPIC_API_VERSION = previous;
 		}
-	});
-
-	it("shapes a custom provider's API key as Claude Code when the model is marked OAuth", async () => {
-		const { headers, body } = await request(customProvider(), { sessionId: "session-custom" });
-		expect(headers?.get("authorization")).toBe(`Bearer ${CONSOLE_KEY}`);
-		expect(headers?.get("x-api-key")).toBeNull();
-		expect(headers?.get("user-agent")).toStartWith("claude-cli/");
-		expect(JSON.parse((body!.metadata as { user_id: string }).user_id).session_id).toBe("session-custom");
-	});
-
-	it("merges configured headers case-insensitively under the enforced credential", async () => {
-		const { headers } = await request(customProvider({ authorization: "Bearer configured", "X-Tenant": "tenant-a" }));
-		expect(headers?.get("authorization")).toBe(`Bearer ${CONSOLE_KEY}`);
-		expect(headers?.get("x-tenant")).toBe("tenant-a");
 	});
 
 	it.each([

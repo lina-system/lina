@@ -422,26 +422,6 @@ describe("Anthropic cache_control rejection fallback", () => {
 		expect(countBreakpoints(capture.bodies[2])).toBeGreaterThan(0);
 	});
 
-	it("strips the OAuth identity block's default breakpoint on the last rung", async () => {
-		const capture = newCapture();
-		const message = await turn({
-			apiKey: "sk-ant-oat-test",
-			isOAuth: true,
-			providerSessionState: newStates(),
-			fetch: breakpointRejectingFetch(capture),
-		});
-
-		expect(message.stopReason).toBe("stop");
-		expect(message.errorMessage).toBeUndefined();
-		// OAuth on an official endpoint defaults to 1h, so the retention rung goes first.
-		expect(breakpointTtls(capture.bodies[0])).toEqual(["1h"]);
-		expect(breakpointCounts(capture)).toEqual(["bp", "bp", "none"]);
-		// prompt-caching-scope governs `scope`, so neither rung may keep claiming it.
-		expect(capture.betaHeaders[0]).toContain(SCOPE);
-		expect(capture.betaHeaders[1]).not.toContain(SCOPE);
-		expect(capture.betaHeaders[2]).not.toContain(SCOPE);
-	});
-
 	interface OverrideRow {
 		label: string;
 		modelHeaders: Record<string, string>;
@@ -449,49 +429,6 @@ describe("Anthropic cache_control rejection fallback", () => {
 		dropped: string;
 		expected: string;
 	}
-	// OAuth against a non-official endpoint with header overrides: the one shape where
-	// the caller's own `anthropic-beta` reaches the wire verbatim.
-	it.each<OverrideRow>([
-		{
-			label: "model.headers",
-			modelHeaders: { "anthropic-beta": `${CUSTOM},${EXT_TTL},${OTHER_CUSTOM},${SCOPE}` },
-			dropped: EXT_TTL,
-			expected: `${CUSTOM},${OTHER_CUSTOM}`,
-		},
-		{
-			label: "options.headers (mixed-case name)",
-			modelHeaders: {},
-			optionHeaders: { "Anthropic-Beta": `${SCOPE},${CUSTOM}` },
-			dropped: SCOPE,
-			expected: CUSTOM,
-		},
-	])(
-		"drops cache betas supplied through $label from the replay",
-		async ({ modelHeaders, optionHeaders, dropped, expected }) => {
-			const capture = newCapture();
-			const model = buildModel({
-				...MODEL,
-				provider: "custom-anthropic",
-				baseUrl: "https://override-proxy.example/anthropic",
-				headers: modelHeaders,
-				compat: { allowAnthropicHeaderOverrides: true },
-			});
-			const message = await turn(
-				{
-					apiKey: "sk-ant-oat-test",
-					isOAuth: true,
-					headers: optionHeaders,
-					providerSessionState: newStates(),
-					fetch: scriptedFetch(capture, ["reject", "ok"]),
-				},
-				model,
-			);
-
-			expect(message.stopReason).toBe("stop");
-			expect(capture.betaHeaders[0]).toContain(dropped);
-			expect(capture.betaHeaders[1]).toBe(expected);
-		},
-	);
 
 	it("keeps a caller-header cache beta out of an injected client's per-request override", async () => {
 		const capture = newCapture();

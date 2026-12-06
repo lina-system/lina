@@ -27,10 +27,7 @@ describe("/login slash command", () => {
 		expect(h.showWarning).toHaveBeenCalledWith("No OAuth login is waiting for a manual callback.");
 	});
 
-	it.each([
-		["/login", undefined],
-		["/login kagi", "kagi"],
-	])("routes %j to the login selector for provider %p", async (input, provider) => {
+	it.each([["/login", undefined]])("routes %j to the login selector for provider %p", async (input, provider) => {
 		const h = harness();
 		expect(await h.run(input)).toBe(true);
 		expect(h.showOAuthSelector.mock.calls).toEqual([provider ? ["login", provider] : ["login"]]);

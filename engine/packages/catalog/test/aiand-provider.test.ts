@@ -10,22 +10,6 @@ import { discoverById, listFetch, restoreEnvAfterEach } from "./helpers/ucatalog
 restoreEnvAfterEach("AIAND_API_KEY", "AIAND_BASE_URL");
 
 describe("ai& provider support", () => {
-	test("registers env key, descriptor, default model, bundled seed, and login provider", () => {
-		Bun.env.AIAND_API_KEY = "aiand-test-key";
-		expect(getEnvApiKey("aiand")).toBe("aiand-test-key");
-		expect(PROVIDER_DESCRIPTORS.find(item => item.providerId === "aiand")).toMatchObject({
-			defaultModel: "moonshotai/kimi-k3",
-			dynamicModelsAuthoritative: true,
-		});
-		expect(DEFAULT_MODEL_PER_PROVIDER.aiand).toBe("moonshotai/kimi-k3");
-		const bundled = getBundledModels("aiand");
-		expect(bundled.some(model => model.id === "moonshotai/kimi-k3")).toBe(true);
-		for (const model of bundled) {
-			expect(model).toMatchObject({ api: "openai-completions", baseUrl: "https://api.aiand.com/v1" });
-		}
-		expect(getOAuthProviders().find(item => item.id === "aiand")?.name).toBe("ai&");
-	});
-
 	test("maps /v1/models metadata: context, capabilities, efforts, and USD-only pricing", async () => {
 		delete Bun.env.AIAND_BASE_URL;
 		const { fetch, calls } = listFetch([

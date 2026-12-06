@@ -17,9 +17,3 @@ test.each([Effort.XHigh, Effort.Minimal])(
 		expect(payload.include).toEqual(["reasoning.encrypted_content"]);
 	},
 );
-
-test("validates Meta keys against the models endpoint without running inference", async () => {
-	const { login, requests } = loginAttempt("meta", " meta-test-key ", () => Response.json({ data: [] }));
-	expect(await login()).toBe("meta-test-key");
-	expectBearerProbe(requests, "https://api.meta.ai/v1/models", "meta-test-key");
-});

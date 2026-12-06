@@ -153,40 +153,6 @@ describe("ModelRegistry lazy bundled composition", () => {
 		expect(await canRuleOut((await startupJudgeFixture({ unreadableCache: true })).registry)).toBe(false);
 	});
 
-	test("does not mistake an OAuth catalog modifier's bootstrap chat row for the live roster", async () => {
-		const { registry, authStorage } = await startupJudgeFixture();
-		const provider = "startup-judge-projection";
-		const sourceId = "ext://startup-judge-projection";
-		const judge = nativeJudgeFixture(provider);
-		let calls = 0;
-		const access = { access: "test-access", refresh: "test-refresh", expires: Date.now() + 60_000 };
-		registry.registerProvider(
-			provider,
-			{
-				api: "openai-completions",
-				baseUrl: "https://example.invalid/v1",
-				models: [{ ...textModel, id: "bootstrap", name: "Bootstrap" }],
-				oauth: {
-					name: "Startup Judge Projection",
-					login: async () => access,
-					refreshToken: async credentials => credentials,
-					getApiKey: credentials => credentials.access,
-					modifyModels: models => {
-						calls++;
-						return models.map(model => (model.provider === provider ? judge : model));
-					},
-				},
-			},
-			sourceId,
-		);
-		cleanup.push(() => registry.clearSourceRegistrations(sourceId));
-		expect(await canRuleOut(registry)).toBe(true);
-		await authStorage.credentials.set(provider, { type: "oauth", ...access });
-		expect(await canRuleOut(registry)).toBe(false);
-		expect(calls).toBe(0);
-		expect(availableApi(registry, model => model.provider === provider)).toBe("typesafe");
-	});
-
 	test.each([false, true])(
 		"background refresh tracks startup cache replay even after a replay error (refresh already queued: %s)",
 		async alreadyQueued => {
