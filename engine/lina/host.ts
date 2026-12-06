@@ -14,6 +14,7 @@ import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/s
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import {
 	type CoreFrame,
+	type EngineFrame,
 	FrameError,
 	type OpenFrame,
 	type SayFrame,
@@ -30,27 +31,44 @@ const NO_HANDLER_TIMEOUT_MS = 2 ** 31 - 1;
 
 type FollowingFrame = Exclude<CoreFrame, { type: "open" }>;
 
+/**
+ * Where the one turn at a time stands. A `stop` moves a running turn to `stopping`, which holds the
+ * says read since: they were not read before the stop, so they start a turn once its `settled` is out.
+ */
+type Turn =
+	| { phase: "idle" }
+	| { phase: "running"; id: number }
+	| { phase: "stopping"; id: number; held: SayFrame[] };
+
 export class Engine {
 	readonly #session: AgentSession;
 	readonly #results: Replies<ToolResultFrame>;
 	readonly #verdicts: Replies<VerdictFrame>;
 	readonly #settle: RpcSessionSettleWatcher;
-	#turnOpen = false;
-	#stopRequested = false;
+	readonly #send: (frame: EngineFrame) => void;
+	#turn: Turn = { phase: "idle" };
+	/** Numbers the turns; every async continuation of a turn carries its number and is ignored once the turn is over. */
+	#turnCount = 0;
+	/** Whether the open turn's agent run has begun: a settle seen before that belongs to an earlier turn. */
+	#agentStarted = false;
 	/** `say` frames read since the last `settled`; the core counts them to know when it is idle. */
 	#says = 0;
-	/** Says read after a `stop` and before its `settled`: they belong to the next turn. */
-	#heldSays: SayFrame[] = [];
-	#stopping = false;
 	#lastAnswer: AssistantMessage | undefined;
 	/** Arguments of the tool calls running, since `tool_execution_end` does not repeat them. */
 	#toolArgs = new Map<string, unknown>();
 
-	constructor(session: AgentSession, results: Replies<ToolResultFrame>, verdicts: Replies<VerdictFrame>) {
+	/** `send` is where the engine's own frames go; a test reads them without a pipe. */
+	constructor(
+		session: AgentSession,
+		results: Replies<ToolResultFrame>,
+		verdicts: Replies<VerdictFrame>,
+		send: (frame: EngineFrame) => void = sendFrame,
+	) {
+		this.#send = send;
 		this.#session = session;
 		this.#results = results;
 		this.#verdicts = verdicts;
-		this.#settle = new RpcSessionSettleWatcher(session, () => this.#settled());
+		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
 	}
 
@@ -128,11 +146,11 @@ export class Engine {
 	handle(frame: FollowingFrame): void {
 		switch (frame.type) {
 			case "say":
-				if (this.#stopping) this.#heldSays.push(frame);
-				else this.#say(frame.text, frame.when);
+				if (this.#turn.phase === "stopping") this.#turn.held.push(frame);
+				else this.#say(frame);
 				return;
 			case "stop":
-				void this.#stop();
+				this.#stop();
 				return;
 			case "tool_result":
 				this.#results.deliver(frame.id, frame);
@@ -147,40 +165,53 @@ export class Engine {
 		await this.#session.dispose();
 	}
 
-	#say(text: string, when: "now" | "after"): void {
+	#say(frame: SayFrame): void {
 		this.#says++;
-		if (this.#turnOpen) {
-			const queued = when === "now" ? this.#session.steer(text) : this.#session.followUp(text);
-			queued.catch(error => this.#failed(error));
+		if (this.#turn.phase === "running") {
+			const id = this.#turn.id;
+			const queued = frame.when === "now" ? this.#session.steer(frame.text) : this.#session.followUp(frame.text);
+			queued.catch(error => this.#failed(id, error));
 			return;
 		}
-		this.#turnOpen = true;
-		this.#stopRequested = false;
+		const id = ++this.#turnCount;
+		this.#turn = { phase: "running", id };
+		this.#agentStarted = false;
 		this.#lastAnswer = undefined;
-		this.#session.prompt(text).catch(error => this.#failed(error));
+		this.#session.prompt(frame.text).catch(error => this.#failed(id, error));
 	}
 
-	async #stop(): Promise<void> {
-		if (!this.#turnOpen) return;
-		this.#stopping = true;
-		this.#stopRequested = true;
+	/** A second `stop` while one is in progress drops the says held since the first. */
+	#stop(): void {
+		if (this.#turn.phase === "idle") return;
+		if (this.#turn.phase === "stopping") {
+			this.#says += this.#turn.held.length;
+			this.#turn.held.length = 0;
+			return;
+		}
+		const id = this.#turn.id;
+		this.#turn = { phase: "stopping", id, held: [] };
+		void this.#abort(id);
+	}
+
+	async #abort(id: number): Promise<void> {
 		this.#results.cancelAll(new Error("stopped"));
 		this.#verdicts.cancelAll(new Error("stopped"));
 		this.#session.clearQueue();
 		await this.#session.abort();
 		await this.#settle.check();
 		// A turn that stopped before the agent started has no run to end.
-		if (this.#turnOpen) this.#settled();
-		this.#stopping = false;
-		for (const held of this.#heldSays.splice(0)) this.#say(held.text, held.when);
+		this.#settled(id);
 	}
 
 	#onEvent(event: AgentSessionEvent): void {
 		this.#settle.observe(event);
 		switch (event.type) {
+			case "agent_start":
+				this.#agentStarted = true;
+				return;
 			case "message_update":
 				if (event.assistantMessageEvent.type === "text_delta") {
-					sendFrame({ type: "piece", text: event.assistantMessageEvent.delta });
+					this.#send({ type: "piece", text: event.assistantMessageEvent.delta });
 				}
 				return;
 			case "message_end":
@@ -202,7 +233,7 @@ export class Engine {
 		this.#lastAnswer = message;
 		if (message.stopReason === "error" || message.stopReason === "aborted") return;
 		const { usage } = message;
-		sendFrame({
+		this.#send({
 			type: "usage",
 			model: message.model,
 			input: usage.input,
@@ -215,41 +246,47 @@ export class Engine {
 
 	#read(tool: string, args: unknown): void {
 		const source = (args as { path?: unknown } | undefined)?.path;
-		if (typeof source === "string") sendFrame({ type: "read", tool, source });
+		if (typeof source === "string") this.#send({ type: "read", tool, source });
 	}
 
-	#settled(): void {
-		if (!this.#turnOpen) return;
-		this.#turnOpen = false;
-		const says = this.#takeSays();
+	/** The watcher saw the session go quiet: that ends the open turn, if its own run has begun. */
+	#agentSettled(): void {
+		if (this.#turn.phase !== "idle" && this.#agentStarted) this.#settled(this.#turn.id);
+	}
+
+	/** Ends turn `id` with its one `settled`; a continuation of an earlier turn finds it over and does nothing. */
+	#settled(id: number): void {
+		const turn = this.#turn;
+		if (turn.phase === "idle" || turn.id !== id) return;
+		this.#turn = { phase: "idle" };
+		const says = this.#says;
+		this.#says = 0;
 		const answer = this.#lastAnswer;
-		if (this.#stopRequested || answer?.stopReason === "aborted") {
-			sendFrame({ type: "settled", says, outcome: "stopped" });
+		if (turn.phase === "stopping" || answer?.stopReason === "aborted") {
+			this.#send({ type: "settled", says, outcome: "stopped" });
 		} else if (answer?.stopReason === "error") {
 			const message = answer.errorMessage ?? "the model call failed";
 			const error: SettledError = { message };
 			if (answer.errorStatus !== undefined) error.status = answer.errorStatus;
 			const retryAfter = extractRetryHint(undefined, message);
 			if (retryAfter !== undefined) error.retry_after_ms = retryAfter;
-			sendFrame({ type: "settled", says, outcome: "failed", error });
+			this.#send({ type: "settled", says, outcome: "failed", error });
 		} else {
-			sendFrame({ type: "settled", says, outcome: "completed" });
+			this.#send({ type: "settled", says, outcome: "completed" });
 		}
-	}
-
-	#takeSays(): number {
-		const says = this.#says;
-		this.#says = 0;
-		return says;
+		if (turn.phase === "stopping") for (const held of turn.held) this.#say(held);
 	}
 
 	/** A turn that could not start or go on, with no model answer to read the failure from. */
-	#failed(error: unknown): void {
-		if (!this.#turnOpen) return;
-		this.#turnOpen = false;
-		sendFrame({
+	#failed(id: number, error: unknown): void {
+		// A stopping turn ends as stopped, whatever its call threw on the way down.
+		if (this.#turn.phase !== "running" || this.#turn.id !== id) return;
+		this.#turn = { phase: "idle" };
+		const says = this.#says;
+		this.#says = 0;
+		this.#send({
 			type: "settled",
-			says: this.#takeSays(),
+			says,
 			outcome: "failed",
 			error: { message: error instanceof Error ? error.message : String(error) },
 		});
