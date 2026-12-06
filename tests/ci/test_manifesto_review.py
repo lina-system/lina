@@ -136,3 +136,16 @@ def test_changes_to_the_manifesto_itself_are_not_reviewed() -> None:
 
     own = "diff --git a/MANIFESTO.md b/MANIFESTO.md\n--- a/MANIFESTO.md\n+++ b/MANIFESTO.md\n@@ -1 +1 @@\n+x\n"
     assert mr.review("diff", own, MANIFESTO_EN, MANIFESTO_KO, never).passed
+
+
+def test_a_file_whose_path_git_quotes_is_still_reviewed() -> None:
+    seen: list[str] = []
+
+    def spy(system: str, user: str) -> str:
+        seen.append(user)
+        return '{"conflicts": []}'
+
+    quoted = ('diff --git "a/\\354\\212\\271.py" "b/\\354\\212\\271.py"\nnew file mode 100644\n'
+              '--- /dev/null\n+++ "b/\\354\\212\\271.py"\n@@ -0,0 +1 @@\n+ask_owner_before_every_step()\n')
+    mr.review("diff", quoted, MANIFESTO_EN, MANIFESTO_KO, spy)
+    assert seen and "ask_owner_before_every_step" in seen[0]

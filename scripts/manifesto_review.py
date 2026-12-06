@@ -224,7 +224,9 @@ def parse_conflicts(reply: str, manifesto_en: str, manifesto_ko: str) -> list[Co
 
 # --- subject chunks -----------------------------------------------------------------------------
 
-_DIFF_HEADER = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.MULTILINE)
+_DIFF_START = re.compile(r"^diff --git ", re.MULTILINE)
+# Git quotes a path with non-ASCII or special characters: diff --git "a/\354\212\271.py" "b/..."
+_NEW_PATH = re.compile(r'^diff --git (?:"a/(?:[^"\\]|\\.)*"|a/\S+) (?:"b/((?:[^"\\]|\\.)*)"|b/(.+))$')
 
 
 def _ignored(path: str, section: str) -> bool:
@@ -235,13 +237,19 @@ def _ignored(path: str, section: str) -> bool:
 
 
 def _split_diff(diff: str) -> list[str]:
-    starts = [m.start() for m in _DIFF_HEADER.finditer(diff)]
+    """The file sections of ``diff`` that are reviewed. A section whose path cannot be read is kept,
+    and so is text with no file header at all: what is not understood is reviewed, never skipped."""
+    starts = [m.start() for m in _DIFF_START.finditer(diff)]
+    if not starts:
+        return [diff] if diff.strip() else []
     sections = [diff[a:b] for a, b in zip(starts, [*starts[1:], len(diff)])]
+    if diff[:starts[0]].strip():
+        sections.insert(0, diff[:starts[0]])
     kept = []
     for section in sections:
-        header = _DIFF_HEADER.match(section)
-        assert header is not None
-        if not _ignored(header.group(2), section):
+        header = _NEW_PATH.match(section.split("\n", 1)[0])
+        path = (header.group(1) or header.group(2)) if header else None
+        if path is None or not _ignored(path, section):
             kept.append(section)
     return kept
 
