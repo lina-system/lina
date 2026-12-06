@@ -55,6 +55,16 @@ fn joined(request: &Request) -> String {
         .join("\n")
 }
 
+/// The tool results the request carries: those of its own turn, which is all a goal's request holds.
+fn tool_results(request: &Request) -> usize {
+    request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .count()
+}
+
 fn call(name: &str, arguments: Value) -> Reply {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = format!("owner-{}", NEXT.fetch_add(1, Ordering::Relaxed));
@@ -288,6 +298,35 @@ async fn a_person_s_entry_cites_their_message_and_opens_no_to_do() {
     drop(core);
 }
 
+/// A goal's turn reads only itself, so a session woken again may record the person's sentence again: the goal holds
+/// it once (lina#2003).
+#[tokio::test]
+async fn a_person_s_sentence_recorded_on_two_wakes_is_held_once() {
+    let opened = open_goal("goal_owner_once").await;
+    let entry = json!([{"said": OAK, "tier": 3, "by": "person", "message": opened.said}]);
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("goal", planned(entry.clone())),
+            ("goal", text("Planned.")),
+            ("goal", planned(entry)),
+            ("goal", text("Planned.")),
+        ],
+    );
+    let core = Core::start_with_args(&opened.database, &magpie, GOAL_DRIVER_ON);
+    // The fourth request carries the second plan's result, so both plans have committed.
+    until("the goal was not woken twice", async || {
+        asked(&magpie, "goal").len() >= 4
+    })
+    .await;
+
+    assert_eq!(
+        decisions(&opened.store, opened.goal).await,
+        [(OAK.to_owned(), "person".to_owned(), Some(opened.said))]
+    );
+    drop(core);
+}
+
 #[tokio::test]
 async fn an_agent_s_tier_2_entry_writes_one_notice_and_a_tier_1_none() {
     let opened = open_goal("goal_owner_notice").await;
@@ -454,12 +493,7 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
         ("Make the shelf", "Cut the pine.", SHELF),
     ];
     let magpie = Magpie::answering(move |request| {
-        let tools = request.body["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|message| message["role"] == "tool")
-            .count();
+        let tools = tool_results(request);
         if session(request) == "app" {
             return match goals.get(tools) {
                 Some((title, direction, _)) => call(
@@ -498,8 +532,15 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
             .unwrap()
             .contains("event: run.completed")
     );
+    // A request that carries a plan's result follows that plan's commit. The driver wakes a goal with no task again,
+    // so a count of requests would take one goal's second wake for the other's plan.
     until("a goal was not planned", async || {
-        asked(&magpie, "goal").len() >= 4
+        let asked = asked(&magpie, "goal");
+        goals.iter().all(|(title, ..)| {
+            asked.iter().any(|request| {
+                tool_results(request) > 0 && joined(request).contains(&format!("Goal: {title}"))
+            })
+        })
     })
     .await;
 
