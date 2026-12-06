@@ -32,6 +32,11 @@ export interface Recorder {
 	readonly connections: () => number;
 	/** Queues replies for the next chat completions; once they run out the default reply is "pong". */
 	script(...replies: ScriptedReply[]): void;
+	/**
+	 * Hands queued replies only to requests whose system prompt is `prompt`; any other request, such as a
+	 * subagent's, gets the default reply, so the order in which sessions ask cannot change who is told what.
+	 */
+	scriptOnlyFor(prompt: string): void;
 	/** Forgets recorded requests and queued replies. */
 	reset(): void;
 	close(): Promise<void>;
@@ -86,6 +91,7 @@ export async function startRecorder(): Promise<Recorder> {
 	const requests: RecordedRequest[] = [];
 	const chatBodies: ChatBody[] = [];
 	const scripted: ScriptedReply[] = [];
+	let scriptedPrompt: string | undefined;
 	let connections = 0;
 	const server = http.createServer((req, res) => {
 		requests.push({ method: req.method ?? "", url: req.url ?? "", host: req.headers.host });
@@ -93,8 +99,9 @@ export async function startRecorder(): Promise<Recorder> {
 			const body: Buffer[] = [];
 			req.on("data", part => body.push(part));
 			req.on("end", () => {
-				chatBodies.push(JSON.parse(Buffer.concat(body).toString("utf8")) as ChatBody);
-				const reply = scripted.shift();
+				const parsed = JSON.parse(Buffer.concat(body).toString("utf8")) as ChatBody;
+				chatBodies.push(parsed);
+				const reply = scriptedPrompt === undefined || parsed.messages[0]?.content === scriptedPrompt ? scripted.shift() : undefined;
 				if (reply && "status" in reply) {
 					res.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
 					res.end(reply.body);
@@ -130,7 +137,11 @@ export async function startRecorder(): Promise<Recorder> {
 		script: (...replies) => {
 			scripted.push(...replies);
 		},
+		scriptOnlyFor: prompt => {
+			scriptedPrompt = prompt;
+		},
 		reset: () => {
+			scriptedPrompt = undefined;
 			requests.length = 0;
 			chatBodies.length = 0;
 			scripted.length = 0;

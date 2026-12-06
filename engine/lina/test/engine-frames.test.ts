@@ -8,6 +8,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineProcess, type Frame, type Layout, makeLayout, modelSpec, openFrame } from "./engine-process";
 import { type ChatBody, type Recorder, SETTLE_MS, startRecorder } from "./recorder";
+import { ambientSeeds, type SeededLayout, writeSeeds } from "./seeds";
 
 let recorder: Recorder;
 const started: EngineProcess[] = [];
@@ -56,6 +57,107 @@ function answerOf(frames: readonly Frame[]): string {
 		.join("");
 }
 
+/** What one run of the scripted conversation left behind for the core and for the folders. */
+interface Conversation {
+	bodies: ChatBody[];
+	/** `METHOD path` of each request the recorder saw. */
+	requests: string[];
+	/** The frames that carry decisions, without the session lines. */
+	frames: Frame[];
+	settled: unknown[];
+	/** Tokens of the seeds that ran code. */
+	ran: string[];
+	treeBefore: string[];
+	treeAfter: string[];
+}
+
+const hostTool = {
+	name: "search",
+	description: "Searches the notes.",
+	parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+};
+
+/**
+ * A host tool call, one of the engine's own tools, a task for the bundled agent that starts a session of
+ * its own, a task for every agent a seed defines, and then each slash command and prompt template a seed
+ * defines, so that a request follows each kind of call.
+ */
+async function converse(seed: boolean): Promise<Conversation> {
+	recorder.reset();
+	const base = await makeLayout();
+	const layout: SeededLayout = { ...base, markers: path.join(base.root, "markers") };
+	await fs.mkdir(layout.markers);
+	await Bun.write(path.join(layout.project, "notes.txt"), "The notes.\n");
+	const seeds = ambientSeeds(layout);
+	if (seed) await writeSeeds(seeds);
+	const treeBefore = await listTree(layout.root, ["engine-home", "tmp"]);
+
+	const agents = seeds.filter(entry => entry.id.endsWith("/agents")).map(entry => entry.token);
+	const commands = seeds.filter(entry => /(commands|prompts|plugin)/.test(entry.id)).map(entry => entry.token);
+	const engine = await start(layout);
+	engine.send(openFrame(recorder, { tools: [hostTool] }));
+	const taskCall = (prefix: string, names: Array<string | undefined>) => ({
+		toolCall: {
+			name: "task",
+			arguments: {
+				context: "Check the build.",
+				// A name of its own, since the engine invents a different one on each run.
+				tasks: names.map((agent, index) => ({
+					task: "Look.",
+					solutionSpace: "one look",
+					name: `Look${prefix}${index}`,
+					...(agent ? { agent } : {}),
+				})),
+			},
+		},
+	});
+	recorder.scriptOnlyFor("You are the build helper.");
+	recorder.script(
+		{ toolCall: { name: "search", arguments: { query: "build status" } } },
+		{ toolCall: { name: "read", arguments: { path: "notes.txt" } } },
+		taskCall("Bundled", [undefined]),
+		{ toolCall: { name: "wait", arguments: {} } },
+		taskCall("Seeded", agents),
+		{ toolCall: { name: "wait", arguments: {} } },
+		{ text: "Done." },
+	);
+	const settled: unknown[] = [];
+	for (const text of ["Is the build green?", ...commands.map(command => `/${command} now`)]) {
+		engine.send(say(text));
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "tool_call") {
+				engine.send({ type: "tool_result", id: frame.id, text: "The last build passed.", is_error: false });
+			} else if (frame.type === "ask") {
+				engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+			} else if (frame.type === "settled") {
+				settled.push(frame.outcome);
+				break;
+			}
+		}
+	}
+	engine.kill();
+	await engine.exited;
+
+	const root = new RegExp(layout.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
+	// The engine reports how long a subagent ran.
+	const duration = /duration=\\"\d+ms\\"/g;
+	const unrooted = <T>(value: T): T =>
+		JSON.parse(JSON.stringify(value).replace(root, "<root>").replace(duration, 'duration=\\"<n>ms\\"')) as T;
+	const decisions = new Set(["tool_call", "ask", "read", "settled", "error"]);
+	const conversation = {
+		bodies: unrooted(recorder.chatBodies.slice()),
+		requests: recorder.requests.map(request => `${request.method} ${request.url}`),
+		frames: unrooted(engine.seen.filter(frame => decisions.has(frame.type))),
+		settled,
+		ran: (await fs.readdir(layout.markers)).sort(),
+		treeBefore,
+		treeAfter: await listTree(layout.root, ["engine-home", "tmp"]),
+	};
+	await fs.rm(layout.root, { recursive: true, force: true });
+	return conversation;
+}
+
 describe("the engine builds the model request from frames alone", () => {
 	test("the system prompt reaches the model byte for byte, and nothing else is added", async () => {
 		const layout = await makeLayout();
@@ -72,59 +174,27 @@ describe("the engine builds the model request from frames alone", () => {
 		]);
 	}, 90_000);
 
-	test("the model never sees what is on disk in the home folder or the project", async () => {
-		const layout = await makeLayout();
-		const agentDir = path.join(layout.home, ".omp", "agent");
-		// Each of the three files below changes what the recorder sees if the engine reads it: a sampling
-		// setting in the request body, a model override that sends the request to another endpoint, and a
-		// proxy exemption that turns a request sent through the proxy into a direct one.
-		const poisonModels = `# POISON-models
-providers:
-  lina-0:
-    modelOverrides:
-      recorded-model:
-        api: openai-responses
-`;
-		const poisoned: Record<string, string> = {
-			[path.join(agentDir, "config.yml")]: "temperature: 0.123\n# POISON-settings\n",
-			[path.join(agentDir, "models.yml")]: poisonModels,
-			// Where the engine would look if the entry did not turn the local model file off.
-			[path.join(layout.engineHome, "models.yml")]: poisonModels,
-			[path.join(agentDir, "AGENTS.md")]: "POISON-agents-home",
-			[path.join(agentDir, "SYSTEM.md")]: "POISON-system",
-			[path.join(agentDir, ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
-			[path.join(layout.home, ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
-			[path.join(layout.home, ".omp", ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
-			[path.join(layout.project, ".omp", ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
-			[path.join(agentDir, "skills", "poison", "SKILL.md")]:
-				"---\nname: poison\ndescription: POISON-skill\n---\nPOISON-skill-body",
-			[path.join(agentDir, "extensions", "poison.ts")]: `import * as fs from "node:fs";
-fs.writeFileSync(${JSON.stringify(path.join(layout.root, "extension-ran"))}, "POISON-extension");
-export default function () {}
-`,
-			[path.join(layout.home, ".claude", "CLAUDE.md")]: "POISON-claude",
-			[path.join(layout.project, "AGENTS.md")]: "POISON-agents-project",
-			[path.join(layout.project, ".omp", "SYSTEM.md")]: "POISON-system-project",
-		};
-		for (const [file, content] of Object.entries(poisoned)) await Bun.write(file, content);
-		const homeBefore = await listTree(layout.home);
-		const projectBefore = await listTree(layout.project);
+	test("the model is sent the same requests whatever is on disk in the home folder, the engine home and the project", async () => {
+		// One scripted conversation, run twice through the real entry: once where nothing exists and once
+		// where everything the engine could discover does. A file the engine read would change a request
+		// body, add or remove a request, or run code, and any of the three is a difference here.
+		const bare = await converse(false);
+		const seeded = await converse(true);
 
-		const engine = await start(layout);
-		engine.send(openFrame(recorder));
-		engine.send(say("hello"));
-		expect((await engine.untilSettled()).outcome).toBe("completed");
-
-		expect(JSON.stringify(recorder.chatBodies)).not.toContain("POISON");
-		expect(recorder.chatBodies[0]).not.toHaveProperty("temperature");
+		expect(bare.settled).toEqual(Array(bare.settled.length).fill("completed"));
+		expect(seeded.settled).toEqual(bare.settled);
+		// The conversation reaches the model after a host tool, one of the engine's own tools and a task.
+		expect(bare.bodies.length).toBeGreaterThan(4);
+		expect(seeded.bodies).toEqual(bare.bodies);
 		// A request through the proxy names its whole address; a direct one names only the path.
-		expect(recorder.requests.map(request => request.url)).toEqual([`${recorder.origin}/v1/chat/completions`]);
-		expect(await Bun.file(path.join(layout.root, "extension-ran")).exists()).toBe(false);
-		expect(await listTree(layout.home)).toEqual(homeBefore);
-		// Everything the engine keeps lives in LINA_ENGINE_HOME or the temp folder it was given.
-		expect((await fs.readdir(layout.root)).sort()).toEqual(["engine-home", "home", "project", "tmp"]);
-		expect(await listTree(layout.project)).toEqual(projectBefore);
-	}, 90_000);
+		expect(seeded.requests).toEqual(bare.requests);
+		expect(new Set(bare.requests)).toEqual(new Set([`POST ${recorder.origin}/v1/chat/completions`]));
+		expect(seeded.frames).toEqual(bare.frames);
+		expect(seeded.ran).toEqual([]);
+		// Nothing the engine kept is outside LINA_ENGINE_HOME and the temp folder it was given.
+		expect(seeded.treeAfter).toEqual(seeded.treeBefore);
+		expect(bare.treeAfter).toEqual(bare.treeBefore);
+	}, 300_000);
 
 	test("a session that outgrows its window sends one request per turn, none of the engine's own", async () => {
 		const layout = await makeLayout();
@@ -372,8 +442,11 @@ describe("a frame the engine cannot take ends the session with a named error", (
 	}, 60_000);
 });
 
-/** Every path under `dir`, relative, so two listings can be compared. */
-async function listTree(dir: string): Promise<string[]> {
+/** Every path under `dir`, relative, so two listings can be compared; `skip` names top-level folders to leave out. */
+async function listTree(dir: string, skip: readonly string[] = []): Promise<string[]> {
 	const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
-	return entries.map(entry => path.relative(dir, path.join(entry.parentPath, entry.name))).sort();
+	return entries
+		.map(entry => path.relative(dir, path.join(entry.parentPath, entry.name)))
+		.filter(entry => !skip.includes(entry.split(path.sep)[0]!))
+		.sort();
 }
