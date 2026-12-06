@@ -800,6 +800,8 @@ export interface CreateAgentSessionOptions {
 	/** Force read-only plan mode at start, auto-approve on the model's first resolve call, then switch to execute. */
 	planYolo?: PlanYolo;
 
+	/** Send no date/cwd reminder with the first user turn: the host owns every byte the model reads. */
+	noDateCwdReminder?: boolean;
 	/** Provider-facing system prompt override. Replaces the fully rendered default blocks. */
 	systemPrompt?: string | string[] | ((defaultPrompt: string[]) => string | string[]);
 	/** Raw template replacing the bundled default system prompt rendering. */
@@ -5167,6 +5169,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// Keep per-request volatility out of the system prompt: the date/cwd
 				// reminder rides on the first user turn so open-weight providers keep
 				// their tool-schema prefix cache (#7404).
+				if (options.noDateCwdReminder) return transformed;
 				return dateCwdReminder.transform(
 					transformed,
 					formatLocalCalendarDate(),
