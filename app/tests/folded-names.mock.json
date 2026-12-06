@@ -1,0 +1,10 @@
+[
+  {"call": [{"name": "clarify", "arguments": {"question": "어느 색으로 할까요?", "choices": ["빨강", "초록"]}}]},
+  {"say": ["빨강으로 할게요."]},
+  {"call": [{"name": "terminal", "arguments": {"command": "mkdir -p wide-demo && rm -r wide-demo"}}]},
+  {"say": ["지우지 않았어요."]},
+  {"call": [{"name": "clarify", "arguments": {"question": "어느 요일로 할까요?", "choices": ["화요일", "목요일"]}}]},
+  {"say": ["화요일로 할게요."]},
+  {"call": [{"name": "terminal", "arguments": {"command": "mkdir -p phone-demo && rm -r phone-demo"}}]},
+  {"say": ["지웠어요."]}
+]

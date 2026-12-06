@@ -1,0 +1,67 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// lina-app#202: a phone's head is a chat app's: 56-60 px above the safe area, the same on the conversation window and
+// on the screens the sidebar opens, so going between them moves nothing. The window's picture is 36-40 px
+// with room above and below it, its name one type step over the body. At 390 light and dark.
+test.use({ serviceWorkers: "block" });
+
+const screens = ["#/talk/ag-1", "#/todos", "#/desk", "#/settings"];
+
+async function open(page: Page, hash: string) {
+  await page.goto(`/app/?source=synthetic${hash}`);
+  await expect(page.getByTestId("freshness-line")).toHaveText("");
+  await expect(page.getByTestId("screen-title")).toHaveCount(1);
+}
+
+/** The bar's box, and its height above the safe area (the bar's top padding is the safe area). */
+async function bar(page: Page) {
+  return page.locator(".navbar").evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const safe = parseFloat(getComputedStyle(element).paddingTop);
+    return { top: box.top + safe, bottom: box.bottom, height: box.height - safe };
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(`at 390 ${colorScheme}`, () => {
+    test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
+    test.use({ colorScheme });
+
+    test("the conversation window and the screens the sidebar opens have one head height, 56-60 px", async ({ page }) => {
+      const heights: number[] = [];
+      for (const hash of screens) {
+        await open(page, hash);
+        heights.push((await bar(page)).height);
+      }
+      for (const height of heights) {
+        expect(height).toBeGreaterThanOrEqual(56);
+        expect(height).toBeLessThanOrEqual(60);
+      }
+      expect(new Set(heights).size).toBe(1);
+    });
+
+    test("the window's picture is 36-40 px with room above and below it, and the name is one step over the body", async ({ page }) => {
+      await open(page, "#/talk/ag-1");
+      const head = await bar(page);
+      const mark = (await page.locator(".navbar .talk-head > .mark").boundingBox())!;
+      expect(mark.height).toBeGreaterThanOrEqual(36);
+      expect(mark.height).toBeLessThanOrEqual(40);
+      expect(mark.width).toBe(mark.height);
+      expect(mark.y - head.top).toBeGreaterThanOrEqual(8);
+      expect(head.bottom - (mark.y + mark.height)).toBeGreaterThanOrEqual(8);
+      const sizes = await page.evaluate(() => ({
+        name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize),
+        body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize),
+      }));
+      expect(sizes.name).toBe(20);
+      expect(sizes.body).toBe(17);
+    });
+
+    test("the conversation is on screen and the card is absent", async ({ page }) => {
+      await open(page, "#/talk/ag-1");
+      await expect(page.getByTestId("agent-card")).toHaveCount(0);
+      await expect(page.getByTestId("agent-talk")).toBeVisible();
+      await expect(page.getByText("에이전트 · 목표")).toHaveCount(0);
+    });
+  });
+}

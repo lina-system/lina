@@ -28,18 +28,20 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("python", "scan", "deps", "uv_lock", "helper", "macos", "macos_python", "ci_scripts", "parity")
+LANES = ("python", "scan", "deps", "uv_lock", "helper", "macos", "macos_python", "ci_scripts", "core", "app",
+         "parity")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
+    """The lanes named, plus ``core``: the Rust tests on Linux run for every path outside app/."""
     assert set(on) <= set(LANES)
-    return {lane: lane in on for lane in LANES}
+    return {lane: lane in on or lane == "core" for lane in LANES}
 
 
 EVERY = _lanes(*LANES)
 # A .github/ file: its checks and the CI script tests run; the Python suite follows the path.
 # macos_python is main()'s to decide.
-GITHUB = ("scan", "deps", "uv_lock", "helper", "macos", "ci_scripts")
+GITHUB = ("scan", "deps", "uv_lock", "helper", "macos", "ci_scripts", "app")
 
 CASES = {
     "root JS tests → python": (["tests-js/product-builders.test.mjs"], _lanes("python")),
@@ -97,6 +99,9 @@ CASES = {
     "ci.yml → python": ([".github/workflows/ci.yml"], _lanes("python", *GITHUB)),
     "composite action → python": ([".github/actions/retry/action.yml"], _lanes("python", *GITHUB)),
     # Fail open: empty / blank diffs run everything.
+    # The app is its own: no core lane, whatever a path under it is called.
+    "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"], _lanes("app") | {"core": False}),
+    "API schema → app too": (["docs/api/work-client.yaml"], _lanes("app")),
     "empty diff → all": ([], EVERY),
     "blank lines → all": (["", "  "], EVERY),
 }
@@ -145,6 +150,29 @@ def test_main_starts_the_parity_tests_for_their_crates_and_for_a_diff_that_selec
 def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     """rust-toolchain.toml is the only place a compiler bump touches (#1552)."""
     assert "macos=true" in _main_output(monkeypatch, capsys, ["rust-toolchain.toml"])
+
+
+@pytest.mark.parametrize("paths,core,app", [
+    (["app/src/screens/talk.tsx", "app/native/app/src/macos.rs", "app/package-lock.json"], "false", "true"),
+    (["crates/lina-core/src/lib.rs"], "true", "false"),
+    (["README.md"], "true", "false"),
+    (["docs/api/work-client.yaml"], "true", "true"),
+    (["docs/api/cli-entry-record.schema.json"], "true", "false"),
+    (["crates/lina-core/src/lib.rs", "app/src/api/work.generated.ts"], "true", "true"),
+    ([], "true", "true"),
+], ids=["app-only", "core-only", "docs-only", "api-schema", "other-api-file", "both", "empty-diff"])
+def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
+    out = _main_output(monkeypatch, capsys, paths)
+    assert f"core={core}" in out
+    assert f"app={app}" in out
+
+
+def test_an_app_change_starts_no_core_suite(monkeypatch, capsys):
+    """A path under app/ is the app's alone, whatever its name: no Python suite, no Rust on macOS."""
+    out = _main_output(monkeypatch, capsys, ["app/native/app/src/macos.rs", "app/scripts/keychain.py"])
+    assert "python=false" in out
+    assert "macos=false" in out
+    assert "macos_python=false" in out
 
 
 def test_every_lane_reaches_the_composite_action():

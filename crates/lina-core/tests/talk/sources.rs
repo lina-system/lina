@@ -1,5 +1,5 @@
 //! What a turn reads outside the conversation is kept whole (lina#1899): three pages fetched through a local MCP
-//! endpoint and a file read with read_file, each a row of memory.sources, while the model reads what it
+//! endpoint and a file read with read_file, each a row of memory.sources a span can cite, while the model reads what it
 //! read before.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use crate::server::Core;
 use crate::support::{self, Database};
 
 use super::mcp::{call, content, core, home, post_raw, read_request, respond};
-use super::{alpha, owner, turns, workdir};
+use super::{AgentId, Store, alpha, owner, turns, workdir};
 
 const FETCH: &str = "mcp__exa__web_fetch_exa";
 
@@ -137,11 +137,12 @@ async fn rows(database: &Database) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn three_pages_and_a_file_are_kept_whole_and_the_model_reads_what_it_read_before() {
+async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
     let database = support::database("sources_whole");
     alpha(&database);
     let workdir = workdir(&database, "sources_whole");
-    // Longer than the result budget of an MCP tool, so its tool row is shortened.
+    // Longer than the result budget of an MCP tool, so its tool row is shortened, and it starts with a character of
+    // two bytes, so a span counts characters and not bytes.
     let long = format!("Café au lait. {}", "word ".repeat(30_000));
     let pages: BTreeMap<String, String> = [
         ("https://example.test/one", "The first page.".to_owned()),
@@ -238,6 +239,47 @@ async fn three_pages_and_a_file_are_kept_whole_and_the_model_reads_what_it_read_
         .collect();
     assert_eq!(read.len(), 4);
     assert!(read.iter().all(|content| !content.contains("\"source\"")));
+
+    // A span of the long page reads back with both digests checked.
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let (state, text, digest) = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let id: i64 = transaction
+                .query_one(
+                    "SELECT source_id FROM memory.sources WHERE origin = $1",
+                    &[&"https://example.test/two"],
+                )
+                .await?
+                .get(0);
+            let span: i64 = transaction
+                .query_one("SELECT memory.add_span($1, 2, 13)", &[&id])
+                .await?
+                .get(0);
+            let read = transaction
+                .query_one("SELECT state, text FROM memory.read_span($1)", &[&span])
+                .await?;
+            let digest: String = transaction
+                .query_one(
+                    "SELECT sha256 FROM memory.spans WHERE span_id = $1",
+                    &[&span],
+                )
+                .await?
+                .get(0);
+            Ok((
+                read.get::<_, String>(0),
+                read.get::<_, Option<String>>(1),
+                digest,
+            ))
+        })
+        .await
+        .unwrap();
+    let selected: String = long.chars().skip(2).take(11).collect();
+    assert_eq!(selected, "fé au lait.");
+    assert_eq!(
+        (state.as_str(), text.as_deref()),
+        ("ok", Some(selected.as_str()))
+    );
+    assert_eq!(digest, sha256(&selected));
 }
 
 #[tokio::test]

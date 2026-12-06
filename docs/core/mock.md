@@ -77,7 +77,7 @@ curl -N -X POST -H 'Content-Type: application/json' -H 'X-Hermes-Session-Token: 
 
 ## Point the web app at the mock core
 
-In a checkout of the web app (lina-system/lina-app), `vite.config.ts` makes the dev and preview servers pass
+In the web app (`app/`), `vite.config.ts` makes the dev and preview servers pass
 `/api/lina` on to `LINA_CORE_URL`, the events socket included. Start the dev server with the printed address:
 
 ```sh

@@ -610,6 +610,35 @@ async fn a_goal_in_an_area_whose_repository_is_not_created_yet_has_its_folder_th
 }
 
 #[tokio::test]
+async fn a_goals_start_is_the_second_it_opened_in_never_the_next() {
+    let database = support::database("desk_tree_started_floor");
+    let root = folder("tree-started-floor");
+    let forge = root.join("forge");
+    let url = repositories(&forge, &["inbox"]);
+    let (store, goal) = goal_in(&database, "album").await;
+    store
+        .shared(async |transaction| {
+            transaction
+                .execute(
+                    "UPDATE work.goals SET created_at = to_timestamp(1796512860.9) WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = launch(&database, &magpie, &root, &url);
+
+    let tree = ok_json(get(&core, "/desk/tree").await).await;
+    let folder = &tree["areas"][0]["repos"][0]["entries"][0];
+    assert_eq!(folder["path"], goal.0.to_string(), "{tree}");
+    assert_eq!(folder["goal"]["started_at"], 1_796_512_860);
+    assert_eq!(folder["changed_at"], 1_796_512_860);
+}
+
+#[tokio::test]
 async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_restored() {
     let database = support::database("desk_file");
     let root = folder("file");

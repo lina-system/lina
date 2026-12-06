@@ -9,6 +9,9 @@ name: CI
 # starts them all. No Linux slice builds a Rust binary: the tests that need one skip there, and one
 # job, Parity tests, builds the binaries once and runs them. The macOS-marked Python tests build the
 # lina entry for their own entry parity tests.
+# The app (app/) has its own jobs here. A change to app/ alone does not start the Rust tests on
+# Linux, and a change that touches neither app/ nor a schema file under docs/api/ does not start
+# the app's jobs. A skipped job passes its check.
 # No upstream organisation secrets, runners or apps.
 #
 # Runners (docs/ci.md, "Runners"). The Linux jobs can run on the project's own runners
@@ -56,6 +59,10 @@ jobs:
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
+      # Rust tests (Linux): any change outside app/.
+      core: ${{ steps.classify.outputs.core }}
+      # The app's jobs: app/ and the schema files its types are generated from.
+      app: ${{ steps.classify.outputs.app }}
       # Parity tests; false on a push to dev, like the Python test lanes.
       parity: ${{ github.event_name == 'push' && 'false' || steps.classify.outputs.parity }}
       # A pull request head's changed paths when its shards run only the tests they select.
@@ -115,8 +122,11 @@ jobs:
 
   rust:
     # Required check under this name once the ruleset changes (#1717): format, Clippy and
-    # `cargo test --workspace` on Linux, on every run.
+    # `cargo test --workspace` on Linux, on the `core` lane (any change outside app/) and when
+    # detect failed (fail open); skipped (which passes) for a change to app/ alone.
     name: Rust tests (Linux)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -533,6 +543,114 @@ jobs:
             exit 1
           fi
           echo "No critical supply chain patterns in HEAD^1..HEAD"
+
+  app:
+    # The web client in app/: its personal-data check, its API types against docs/api, its tests,
+    # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
+    # committed). Runs on the `app` lane and when detect failed (fail open); skipped (which passes)
+    # otherwise.
+    name: App (build, test and capture)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Check personal data
+        env:
+          # Names have no reliable shape, so the check takes them from a secret:
+          # variables are not masked in logs and this repository's logs are public.
+          # A pull request from a fork receives no secrets, so the value is empty
+          # there and the check reports that the name rule was skipped.
+          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+        run: npm run check:personal
+
+      - name: The committed API types match docs/api
+        # app/src/api/*.generated.ts are generated from the core's schema files in this checkout.
+        run: |
+          npm run generate
+          git diff --exit-code -- src/api || {
+            echo "::error::app/src/api differs from docs/api: run 'npm run generate' in app/ and commit the result"
+            exit 1
+          }
+
+      - name: Test
+        env:
+          # Same secret, same fork behaviour, for the fixture scan in the tests.
+          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Capture at 1280 and 390
+        run: npx playwright test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: captures
+          path: app/captures/
+          if-no-files-found: error
+
+  app-glasses:
+    # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
+    name: App glasses lens (simulator)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # The maker's simulator draws in WebKitGTK; the test reads its lens with OCR.
+      - name: Install WebKitGTK, Xvfb and tesseract
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
+
+      - name: Build the glasses client
+        run: npm run build:glasses
+
+      - name: Lens on the simulator
+        run: xvfb-run -a npm run test:glasses
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: glasses-lens
+          path: app/captures/glasses-lens.png
+          if-no-files-found: error
 
   uv-lockfile:
     # uv.lock agrees with pyproject.toml (upstream uv-lockfile-check.yml). Gated like upstream
