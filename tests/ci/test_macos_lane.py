@@ -27,6 +27,8 @@ _spec.loader.exec_module(_mod)
     "crates/lina-turn-host/src/lib.rs",
     "crates/lina-core/src/macos.rs",
     ".github/workflows/ci.yml",
+    ".github/actions/pinned-ripgrep/action.yml",
+    "scripts/ci/cargo_test_parallel.py",
     "rust-toolchain.toml",
     "crates/lina-core/src/darwin_path.rs",
     "crates/lina-cli/src/launchd_agent.rs",
@@ -40,6 +42,9 @@ def test_a_macos_specific_change_runs_the_lane(changed):
     "crates/lina-core/src/lib.rs",
     "README.md",
     "services/store/migrations/0001_memory_messages.sql",
+    # A workflow the macOS job is not part of cannot change its result.
+    ".github/workflows/codex-review-gate.yml",
+    ".github/blob-size-allowlist.txt",
     # The app is its own: its names do not start the Rust tests on macOS.
     "app/native/app/src/macos.rs",
 ])
