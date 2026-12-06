@@ -2,7 +2,7 @@
 //! the end of the engine's output and of the two deadlines, and answers each with what to do: a frame to send, an event
 //! for the caller, a deadline to run, or the end. It does no I/O and reads no clock, so the pump is a loop around it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use super::frame::{
@@ -81,21 +81,60 @@ enum Phase {
         open: Open,
         said: Vec<(String, When)>,
     },
-    Idle,
-    /// The engine has this many `say` frames that no `settled` has counted. The count, not the last `settled`, says
-    /// whether a turn runs: a `say` and a `settled` can pass each other in the pipes.
-    Turn(u32),
-    /// `stop` was sent, and the engine has not counted every `say` sent before it: until it has, the stop may still
-    /// be on its way or ignored, and the stop deadline runs. A `say` sent after the stop starts a turn of its own.
-    Stopping {
-        before: u32,
-        after: u32,
-    },
+    Open,
     Ended,
+}
+
+/// The `say` and `stop` frames the engine has not settled, in the order they were sent. A `say` and a `settled` can
+/// pass each other in the pipes, so the last `settled` does not say whether a turn runs: this count does. The engine
+/// reads the frames in this order and each `settled` counts the says it read, so settling takes from the front.
+#[derive(Default)]
+struct Unsettled {
+    /// For each `stop` that may still be on its way or ignored: how many says sent before it are not settled.
+    stops: VecDeque<u32>,
+    /// The says sent after the last `stop`.
+    says: u32,
+}
+
+impl Unsettled {
+    fn idle(&self) -> bool {
+        self.stops.is_empty() && self.says == 0
+    }
+
+    fn say(&mut self) {
+        self.says += 1;
+    }
+
+    /// Whether a `stop` has anything to end: a say sent since the last one.
+    fn stop(&mut self) -> bool {
+        if self.says == 0 {
+            return false;
+        }
+        self.stops.push_back(mem::take(&mut self.says));
+        true
+    }
+
+    /// Takes `says` from the front. True when that settled every say before a `stop`, which is then done with.
+    fn settle(&mut self, mut says: u32) -> bool {
+        let mut stopped = false;
+        while let Some(before) = self.stops.front_mut() {
+            let taken = says.min(*before);
+            *before -= taken;
+            says -= taken;
+            if *before > 0 {
+                return stopped;
+            }
+            self.stops.pop_front();
+            stopped = true;
+        }
+        self.says = self.says.saturating_sub(says);
+        stopped
+    }
 }
 
 pub struct Session {
     phase: Phase,
+    unsettled: Unsettled,
     /// The ids of the `tool_call` and `ask` frames that have no answer yet: nothing else is ever answered.
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
@@ -108,6 +147,7 @@ impl Session {
                 open,
                 said: Vec::new(),
             },
+            unsettled: Unsettled::default(),
             calls: BTreeSet::new(),
             asks: BTreeSet::new(),
         };
@@ -145,26 +185,14 @@ impl Session {
                 self.calls.clear();
                 self.asks.clear();
                 let mut acts = Vec::new();
-                let turn = |left| {
-                    if left == 0 {
-                        Phase::Idle
+                if self.unsettled.settle(says) {
+                    // The next stop, if one is still open, has its own time from here.
+                    acts.push(if self.unsettled.stops.is_empty() {
+                        Act::Disarm
                     } else {
-                        Phase::Turn(left)
-                    }
-                };
-                self.phase = match self.phase {
-                    Phase::Turn(said) => turn(said.saturating_sub(says)),
-                    // A settled the engine wrote before it read the stop counts only some of these.
-                    Phase::Stopping { before, after } if says < before => Phase::Stopping {
-                        before: before - says,
-                        after,
-                    },
-                    Phase::Stopping { before, after } => {
-                        acts.push(Act::Disarm);
-                        turn(after.saturating_sub(says - before))
-                    }
-                    _ => Phase::Idle,
-                };
+                        Act::Arm(Timer::Stop)
+                    });
+                }
                 acts.push(Act::Emit(Event::Settled(outcome)));
                 acts
             }
@@ -172,11 +200,8 @@ impl Session {
     }
 
     fn hello(&mut self, version: u32) -> Vec<Act> {
-        match mem::replace(&mut self.phase, Phase::Idle) {
+        match mem::replace(&mut self.phase, Phase::Open) {
             Phase::Starting { open, said } if version == VERSION => {
-                if let Ok(count @ 1..) = u32::try_from(said.len()) {
-                    self.phase = Phase::Turn(count);
-                }
                 let mut acts = vec![
                     Act::Disarm,
                     Act::Send(ToEngine::Open {
@@ -184,10 +209,10 @@ impl Session {
                         open,
                     }),
                 ];
-                acts.extend(
-                    said.into_iter()
-                        .map(|(text, when)| Act::Send(ToEngine::Say { text, when })),
-                );
+                for (text, when) in said {
+                    self.unsettled.say();
+                    acts.push(Act::Send(ToEngine::Say { text, when }));
+                }
                 acts
             }
             Phase::Starting { .. } => self.end(End::Version),
@@ -213,32 +238,30 @@ impl Session {
                 said.push((text, when));
                 Vec::new()
             }
-            Phase::Idle => {
-                self.phase = Phase::Turn(1);
-                vec![Act::Send(ToEngine::Say { text, when })]
-            }
-            Phase::Turn(said) | Phase::Stopping { after: said, .. } => {
-                *said += 1;
+            Phase::Open => {
+                self.unsettled.say();
                 vec![Act::Send(ToEngine::Say { text, when })]
             }
         }
     }
 
-    /// Ends the turn that runs. Before `hello` it takes back what was said, since no turn has started yet.
+    /// Ends the turn that runs. Before `hello` it takes back what was said, since no turn has started yet. A stop
+    /// with no say sent since the last one has nothing to end and sends nothing.
     pub fn stop(&mut self) -> Vec<Act> {
         match &mut self.phase {
             Phase::Starting { said, .. } => {
                 said.clear();
                 Vec::new()
             }
-            Phase::Turn(said) => {
-                self.phase = Phase::Stopping {
-                    before: *said,
-                    after: 0,
-                };
-                vec![Act::Send(ToEngine::Stop), Act::Arm(Timer::Stop)]
+            Phase::Open if self.unsettled.stop() => {
+                let mut acts = vec![Act::Send(ToEngine::Stop)];
+                // A stop that is already open keeps its time; this one gets its own once that one is done with.
+                if self.unsettled.stops.len() == 1 {
+                    acts.push(Act::Arm(Timer::Stop));
+                }
+                acts
             }
-            Phase::Idle | Phase::Stopping { .. } | Phase::Ended => Vec::new(),
+            Phase::Open | Phase::Ended => Vec::new(),
         }
     }
 
@@ -261,8 +284,8 @@ impl Session {
         match self.phase {
             Phase::Ended => Vec::new(),
             Phase::Starting { .. } => self.end(End::NoHello),
-            Phase::Idle => self.end(End::Closed),
-            Phase::Turn(_) | Phase::Stopping { .. } => self.end(End::Exited),
+            Phase::Open if self.unsettled.idle() => self.end(End::Closed),
+            Phase::Open => self.end(End::Exited),
         }
     }
 
@@ -274,11 +297,13 @@ impl Session {
         }
     }
 
-    /// The deadline ran out. One that no longer runs, because its phase passed, changes nothing.
+    /// The deadline ran out. One that no longer runs, because what it waited for came, changes nothing.
     pub fn expired(&mut self, timer: Timer) -> Vec<Act> {
         match (&self.phase, timer) {
             (Phase::Starting { .. }, Timer::Start) => self.end(End::NoHello),
-            (Phase::Stopping { .. }, Timer::Stop) => self.end(End::Unsettled),
+            (Phase::Open, Timer::Stop) if !self.unsettled.stops.is_empty() => {
+                self.end(End::Unsettled)
+            }
             _ => Vec::new(),
         }
     }
@@ -371,6 +396,20 @@ mod tests {
         assert!(acts.contains(&Act::Disarm));
         assert!(session.expired(Timer::Stop).is_empty());
         assert_eq!(session.stop().len(), 2, "the second say runs a turn");
+    }
+
+    #[test]
+    fn a_second_stop_reaches_the_say_sent_after_the_first_and_has_its_own_time() {
+        let (mut session, _) = Session::start(open());
+        session.frame(FromEngine::Hello { version: VERSION });
+        session.say("one".to_owned(), When::Now);
+        session.stop();
+        session.say("two".to_owned(), When::Now);
+        assert_eq!(session.stop(), vec![Act::Send(ToEngine::Stop)]);
+        assert!(session.stop().is_empty(), "nothing was said since");
+        let acts = session.frame(settled(1, Outcome::Stopped));
+        assert!(acts.contains(&Act::Arm(Timer::Stop)));
+        assert_eq!(session.expired(Timer::Stop), vec![Act::End(End::Unsettled)]);
     }
 
     #[test]
