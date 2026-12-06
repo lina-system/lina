@@ -1,11 +1,12 @@
 name: Merge gates
 
-# Sets three commit statuses on a pull request's head commit, all required by the dev ruleset
+# Sets four commit statuses on a pull request's head commit, all required by the dev ruleset
 # (docs/ci.md): "Codex review" (the Codex reviewer looked at this head and left no P0/P1
 # finding on it), "Linked issue" (the body closes an open issue of this repository, or the
 # pull request carries the `no-issue` label) and "dev green" (the latest dev push CI passed, or
 # this is a `dev-red-fix` pull request that removes dev's red and adds none, or the owner set
-# `dev-red-approved`).
+# `dev-red-approved`) and "Manifesto freeze" (the pull request leaves MANIFESTO.md and
+# MANIFESTO.ko.md alone, or carries the `manifesto-approved` label).
 # Judged by scripts/ci/codex_review_gate.py.
 #
 # Not pull_request: that event runs the workflow file from the pull request, so the pull
