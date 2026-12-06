@@ -122,6 +122,13 @@ def test_allowlist_exempts_exact_paths_only(repo):
     assert _offenders(repo, base, head, allow) == [("assets/icon-dark.icns", "binary", "A")]
 
 
+def test_the_upstream_engine_tree_is_exempt_and_only_it(repo):
+    base = _git(repo, "rev-parse", "HEAD")
+    head = _commit(repo, {"engine/crates/natives/data/model.bin.zst": _binary(LIMIT * 2, 3),
+                          "engines/model.bin": _binary(LIMIT * 2, 4)})
+    assert _offenders(repo, base, head) == [("engines/model.bin", "binary", "A")]
+
+
 def test_allowlist_file_ignores_comments_and_blanks(tmp_path):
     path = tmp_path / "allow.txt"
     path.write_text("# why\n\n  apps/a.icns  \n# b.png\n", encoding="utf-8")

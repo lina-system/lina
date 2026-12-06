@@ -59,6 +59,9 @@ CASES = {
     # The app is its own: no core lane, whatever a path under it is called.
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"], _lanes("app") | {"core": False}),
     "API schema → app too": (["docs/api/work-client.yaml"], _lanes("app")),
+    # The engine is its own (engine.yml): no lane here, whatever a path under it is called.
+    "engine → nothing": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
+                          "engine/Cargo.lock"], _lanes() | {"core": False}),
     # Fail open: empty / blank diffs run everything.
     "empty diff → all": ([], EVERY),
     "blank lines → all": (["", "  "], EVERY),
@@ -193,6 +196,20 @@ def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
 
     assert main() == 0
     out = capsys.readouterr().out.splitlines()
+    assert all(f"{lane}=true" in out for lane in LANES)
+
+
+def test_a_capped_compare_list_classifies_the_pull_request_files(monkeypatch, capsys):
+    """The compare API stops at 300 files: a core path past the cap must still start the core."""
+    engine = [f"engine/packages/f{i}.ts" for i in range(300)]
+    monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: [*engine, "crates/lina-core/src/lib.rs"])
+    assert "core=true" in _main_output(monkeypatch, capsys, engine)
+
+
+def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypatch, capsys):
+    engine = [f"engine/packages/f{i}.ts" for i in range(3000)]
+    monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: engine)
+    out = _main_output(monkeypatch, capsys, engine[:300])
     assert all(f"{lane}=true" in out for lane in LANES)
 
 
