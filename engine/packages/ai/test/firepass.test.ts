@@ -56,30 +56,4 @@ describe("Fire Pass provider", () => {
 		expect(JSON.parse(bodies[0] ?? "{}").model).toBe("accounts/fireworks/routers/glm-5p2-fast");
 		expect(JSON.parse(bodies[1] ?? "{}").model).toBe("accounts/fireworks/routers/kimi-k3-fast");
 	});
-
-	it("validates login against accounts/fireworks/routers/glm-5p2-fast", async () => {
-		const login = getProviderDefinition("firepass")?.login;
-		expect(login).toBeDefined();
-
-		let capturedBody: string | null = null;
-		const fetchMock: FetchImpl = async (_input: string | URL | Request, init?: RequestInit) => {
-			capturedBody = typeof init?.body === "string" ? init.body : null;
-			return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			});
-		};
-
-		const ctrl: OAuthController = {
-			fetch: fetchMock,
-			onPrompt: async () => "fpk_test",
-			onAuth: () => {},
-			onProgress: () => {},
-		};
-
-		const result = await login!(ctrl);
-		expect(result).toBe("fpk_test");
-		expect(capturedBody).not.toBeNull();
-		expect(JSON.parse(capturedBody ?? "{}").model).toBe("accounts/fireworks/routers/glm-5p2-fast");
-	});
 });

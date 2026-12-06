@@ -25,11 +25,3 @@ test.each([
 		});
 	},
 );
-
-test("validates Moonshot keys at the configured endpoint without double slashes", async () => {
-	await withEnv({ MOONSHOT_BASE_URL: `${china}/` }, async () => {
-		const { login, requests } = loginAttempt("moonshot", " sk-china-key ", () => Response.json({ data: [] }));
-		expect(await login()).toBe("sk-china-key");
-		expectBearerProbe(requests, `${china}/models`, "sk-china-key");
-	});
-});

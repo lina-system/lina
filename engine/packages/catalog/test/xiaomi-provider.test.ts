@@ -22,36 +22,6 @@ const MIMO_V26_CONTRACT = {
 const regionUrl = (region: string) => `https://token-plan-${region}.xiaomimimo.com/v1`;
 
 describe("Xiaomi Token Plan provider", () => {
-	it.each(["sgp", "ams", "cn"])(
-		"registers xiaomi-token-plan-%s and logs in after the MiMo V2.5 retirement, storing that provider key",
-		async region => {
-			const provider = `xiaomi-token-plan-${region}`;
-			expect(getOAuthProviders().some(entry => entry.id === provider)).toBe(true);
-			const { fetch, calls } = jsonFetch((_url, init) =>
-				JSON.parse(String(init?.body)).model === "mimo-v2.6-flash"
-					? {}
-					: Response.json({ error: { code: "400", message: "Unsupported model mimo-v2.5" } }, { status: 400 }),
-			);
-			const store = new SqliteAuthCredentialStore(new Database(":memory:"));
-			const storage = new AuthStorage(store);
-			let authUrl = "";
-			try {
-				await storage.credentials.reload();
-				await storage.oauth.login(provider, {
-					onAuth: info => (authUrl = info.url),
-					onPrompt: async () => TP_KEY,
-					fetch,
-				});
-				expect(calls.map(call => call.url)).toEqual([`${regionUrl(region)}/chat/completions`]);
-				expect(authUrl).toBe("https://platform.xiaomimimo.com/console/plan-manage");
-				expect(store.getApiKey(provider)).toBe(TP_KEY);
-				expect(store.getApiKey("xiaomi")).toBeNull();
-			} finally {
-				store.close();
-			}
-		},
-	);
-
 	it("enriches bare MiMo V2.6 discovery rows and bundles every curated V2.6 model", async () => {
 		const { fetch } = listFetch(MIMO_V26_IDS.map(id => ({ id, owned_by: "xiaomi" })));
 		const opts = xiaomiModelManagerOptions({

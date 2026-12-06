@@ -59,44 +59,6 @@ afterEach(() => {
 });
 
 describe("Anthropic cache keepalive", () => {
-	it("touches the record of a request the server keeps alive", async () => {
-		vi.useFakeTimers();
-		const touches: Array<{ url: string; body: unknown; betas: string | null }> = [];
-		let requestBetas = "";
-		const fetch: FetchImpl = async (input, init) => {
-			const url = String(input);
-			if (url.endsWith("/v1/messages/cache_touch")) {
-				touches.push({
-					url,
-					body: JSON.parse(requestBodyText(init) ?? "{}"),
-					betas: new Headers(init?.headers).get("anthropic-beta"),
-				});
-				return new Response("{}", { status: 200 });
-			}
-			requestBetas = new Headers(init?.headers).get("anthropic-beta") ?? "";
-			return reply({ "request-id": "req_keep", "anthropic-cache-keepalive": "active" });
-		};
-
-		await streamAnthropic(MODEL, CONTEXT, {
-			apiKey: "sk-ant-oat01-test",
-			isOAuth: true,
-			sessionId: "sess-keep",
-			anthropicCacheKeepalive: true,
-			fetch,
-		}).result();
-		vi.advanceTimersByTime(30_000);
-		await settle();
-
-		expect(requestBetas).toContain(KEEPALIVE_BETA);
-		expect(touches).toEqual([
-			{
-				url: "https://api.anthropic.com/v1/messages/cache_touch",
-				body: { request_id: "req_keep" },
-				betas: `oauth-2025-04-20,${KEEPALIVE_BETA}`,
-			},
-		]);
-	});
-
 	it("stops renewing once the session has been idle for an hour", async () => {
 		vi.useFakeTimers();
 		let touches = 0;

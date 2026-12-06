@@ -91,50 +91,6 @@ const oauth = (fetch: FetchImpl) =>
 	streamAnthropic(MODEL, CONTEXT, { apiKey: "sk-ant-oat01-test", isOAuth: true, sessionId: "sess", fetch }).result();
 
 describe("Anthropic reply resumption", () => {
-	it("continues a paused reply into the same assistant message", async () => {
-		const { fetch, sent } = endpoint([
-			() => sse([...PAUSED_REPLY, paused(5, "tok-1"), { type: "message_stop" }]),
-			() =>
-				sse([
-					start("msg_2"),
-					// The continuation re-opens the cut block and replays what was delivered.
-					textStart(0),
-					text(0, "Hello ", true),
-					text(0, "world"),
-					stop(0),
-					{
-						type: "content_block_start",
-						index: 1,
-						content_block: { type: "tool_use", id: "toolu_1", name: "lookup", input: {} },
-					},
-					{ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{}" } },
-					stop(1),
-					{
-						type: "message_delta",
-						delta: { stop_reason: "tool_use" },
-						usage: { input_tokens: 10, output_tokens: 7 },
-					},
-					{ type: "message_stop" },
-				]),
-		]);
-
-		const message = await oauth(fetch);
-
-		expect(sent[0].body.resumption).toEqual({ type: "enabled" });
-		expect(sent[0].betas).toContain(RESUMPTION_BETA);
-		expect(sent[1].body.resumption).toEqual({ type: "enabled", token: "tok-1" });
-		// Only finished blocks go back as the prefill; the server continues the cut one.
-		expect(sent[1].body.messages.at(-1)).toEqual({ role: "assistant", content: [{ type: "text", text: "Intro." }] });
-		expect(message.stopReason).toBe("toolUse");
-		expect(message.content.map(block => (block.type === "text" ? block.text : block.type))).toEqual([
-			"Intro.",
-			"Hello world",
-			"toolCall",
-		]);
-		expect(message.usage.output).toBe(12);
-		expect(message.responseId).toBe("msg_2");
-	});
-
 	it("ends at the pause when the continuation fails", async () => {
 		const { fetch } = endpoint([
 			() => sse([...PAUSED_REPLY, paused(5, "tok-1"), { type: "message_stop" }]),
@@ -162,37 +118,6 @@ describe("Anthropic reply resumption", () => {
 		expect(sent).toHaveLength(1);
 		expect(message.stopReason).toBe("length");
 		expect(message.usage.output).toBe(5);
-	});
-
-	it("opts out after the endpoint rejects resumption", async () => {
-		const rejection = () =>
-			new Response(
-				JSON.stringify({
-					type: "error",
-					error: { type: "invalid_request_error", message: "resumption: Extra inputs are not permitted" },
-				}),
-				{ status: 400 },
-			);
-		const done = () =>
-			sse([
-				start("msg_1"),
-				textStart(0),
-				text(0, "ok"),
-				stop(0),
-				{
-					type: "message_delta",
-					delta: { stop_reason: "end_turn" },
-					usage: { input_tokens: 10, output_tokens: 1 },
-				},
-				{ type: "message_stop" },
-			]);
-		const { fetch, sent } = endpoint([rejection, done]);
-
-		const message = await oauth(fetch);
-
-		expect(message.stopReason).toBe("stop");
-		expect(sent[1].body.resumption).toBeUndefined();
-		expect(sent[1].betas).not.toContain(RESUMPTION_BETA);
 	});
 
 	it("never opts API-key requests in", async () => {

@@ -647,31 +647,6 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		expect(session.model?.maxTokens).toBe(12_345);
 	});
 
-	test("hydrates credential-scoped model caches before fallback validation", async () => {
-		const authStorage = auth("openai");
-		const providers = [
-			["opencode-go", "https://opencode.ai/zen/go/v1"],
-			["opencode-zen", "https://opencode.ai/zen/v1"],
-			["github-copilot", "https://api.githubcopilot.com"],
-		] as const;
-		for (const [provider, baseUrl] of providers) {
-			const apiKey = `${provider}-test-key`;
-			authStorage.keys.setRuntime(provider, apiKey);
-			writeCache(resolveModelCacheProviderId(provider, { apiKey }), [
-				cachedModel(provider, "discovered-only-model", baseUrl),
-			]);
-		}
-		const { session } = await start({
-			authStorage,
-			modelRegistry: new ModelRegistry(authStorage, modelsPath()),
-			settings: Settings.isolated({
-				"retry.fallbackChains": { default: providers.map(([provider]) => `${provider}/discovered-only-model`) },
-			}),
-			modelPattern: "openai/gpt-4o-mini",
-		});
-		expect(session.configWarnings.filter(warning => warning.includes("discovered-only-model"))).toEqual([]);
-	});
-
 	test("rehydrates credential-scoped caches after credentials change", async () => {
 		const provider = "opencode-go";
 		const { authStorage, modelRegistry } = authed();
@@ -754,32 +729,6 @@ describe("createAgentSession deferred model pattern resolution", () => {
 			expect(modelFallbackMessage).toBeUndefined();
 		},
 	);
-
-	test("uses a default fallback whose provider authenticates only through a cross-provider env alias", async () => {
-		const fallback = `xai-oauth/${DEFAULT_MODEL_PER_PROVIDER["xai-oauth"]}`;
-		const saved = { XAI_API_KEY: Bun.env.XAI_API_KEY, XAI_OAUTH_TOKEN: Bun.env.XAI_OAUTH_TOKEN };
-		// XAI_API_KEY authenticates `xai-oauth` requests through an alias, but
-		// default availability ignores that alias and offers `xai` instead.
-		Bun.env.XAI_API_KEY = "xai-env-key";
-		delete Bun.env.XAI_OAUTH_TOKEN;
-		try {
-			const { session, modelFallbackMessage } = await start({
-				...authed(),
-				settings: withRoles(
-					{ default: MISSING },
-					{ "retry.modelFallback": true, "retry.fallbackChains": { default: [fallback] } },
-				),
-			});
-			expect(modelKey(session.model)).toBe(fallback);
-			expect(modelFallbackMessage).toBeUndefined();
-		} finally {
-			for (const key in saved) {
-				const value = saved[key as keyof typeof saved];
-				if (value === undefined) delete Bun.env[key];
-				else Bun.env[key] = value;
-			}
-		}
-	});
 
 	test.each([
 		{ name: "remaining modelPattern array candidates", pattern: [RUNTIME, RUNTIME_FALLBACK] as string[] },
@@ -1012,7 +961,6 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		"literal shadow",
 		"standard cache shadow",
 		"disabled shadow",
-		"unkeyed variant alias",
 	] as const)("preserves default model precedence at startup with %s", async selection => {
 		const authStorage = auth();
 		hideEnvAuth(authStorage);

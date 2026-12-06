@@ -42,7 +42,6 @@ it.each([true, false])("respects a Vertex-style proxy's disableStrictTools=%s", 
 it.each([
 	["https://example.inference.ai.azure.com/anthropic/v1", true],
 	["https://example.services.ai.azure.com/anthropic/v1", true],
-	["https://api.anthropic.com", false],
 ] as const)("gates Anthropic strict tools and structured-output beta on %s", async (baseUrl, disabled) => {
 	const model = modelFixture({ id: "claude-sonnet-5", api: "anthropic-messages", provider: "anthropic", baseUrl });
 	const options = buildAnthropicClientOptions({

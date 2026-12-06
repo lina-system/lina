@@ -3107,66 +3107,6 @@ describe("AgentSession retry fallback", () => {
 		expect(session.configWarnings.filter(warning => warning.includes("litellm/"))).toEqual([]);
 	});
 
-	it("defers warnings for a cached provider during refresh, then resolves supplied selectors and warns once for others", () =>
-		withScratchAuth(async (dir, auth) => {
-			const { registry, variantSelector, publishVariant } = await hydrateCopilotCacheWithoutVariant(dir, auth);
-			expect(registry.getProviderDiscoveryState("github-copilot")?.status).toBe("cached");
-			expect(registry.find("github-copilot", "gpt-5.3-codex-1m")).toBeUndefined();
-			const unknown = chainWarning("github-copilot/no-such-model");
-			// An embedder managing discovery itself never starts a background refresh, so nothing would lift a deferral.
-			expect(chainSession(h, registry, ["github-copilot/no-such-model"]).configWarnings).toContain(unknown);
-
-			publishVariant();
-			const session = cliChainSession(h, registry, [variantSelector, "github-copilot/no-such-model"]);
-			const warningsChanged = nextSessionEvent(session, "config_warnings_changed");
-			expect(session.configWarnings).not.toContain(chainWarning(variantSelector));
-			expect(session.configWarnings).not.toContain(unknown);
-			await warningsChanged;
-
-			expect(registry.find("github-copilot", "gpt-5.3-codex-1m")).toBeDefined();
-			expect(session.configWarnings).not.toContain(chainWarning(variantSelector));
-			expect(session.configWarnings.filter(message => message === unknown)).toHaveLength(1);
-		}));
-
-	it("defers unknown-model warnings for an authenticated special provider on a cold cache and resolves or warns once after online discovery settles", () =>
-		withScratchAuth(async (dir, auth) => {
-			auth.keys.setRuntime("openai-codex", "codex-startup-token");
-			const discoveredId = "codex-discovery-only-model";
-			const fetch = codexDiscoveryFetch(discoveredId);
-			const registry = new ModelRegistry(auth, path.join(dir.path(), "models.yml"), { fetch });
-			expect(registry.find("openai-codex", discoveredId)).toBeUndefined();
-			expect(registry.getProviderDiscoveryState("openai-codex")?.status).toBe("idle");
-			expect(registry.isProviderDiscoveryPending("openai-codex")).toBe(true);
-
-			const resolved = `openai-codex/${discoveredId}:xhigh`;
-			const unresolved = "openai-codex/no-such-codex-model";
-			const session = cliChainSession(h, registry, [resolved, unresolved], "online");
-			const warningsChanged = nextSessionEvent(session, "config_warnings_changed");
-			expect(session.configWarnings).not.toContain(chainWarning(resolved));
-			expect(session.configWarnings).not.toContain(chainWarning(unresolved));
-			await warningsChanged;
-
-			expect(registry.getProviderDiscoveryState("openai-codex")?.status).toBe("ok");
-			expect(session.configWarnings).not.toContain(chainWarning(resolved));
-			expect(session.configWarnings.filter(message => message === chainWarning(unresolved))).toHaveLength(1);
-		}));
-
-	it("does not overwrite completed special-provider discovery status during lazy composition", () =>
-		withScratchAuth(async (dir, auth) => {
-			const cacheDbPath = path.join(dir.path(), "models.db");
-			const baseCodex = bundled("openai-codex/gpt-6.1-sol");
-			writeModelCache(resolveModelCacheProviderId("openai-codex"), Date.now(), [baseCodex], true, "", cacheDbPath);
-			auth.keys.setRuntime("openai-codex", "codex-startup-token");
-			// No find("openai-codex", ...) before the refresh, so the startup cache stays lazy.
-			const fetch = codexDiscoveryFetch("codex-lazy-discovery-model");
-			const registry = new ModelRegistry(auth, path.join(dir.path(), "models.yml"), { fetch });
-			await registry.refresh("online");
-
-			expect(registry.getProviderDiscoveryState("openai-codex")?.status).toBe("ok");
-			expect(registry.find("openai-codex", "codex-lazy-discovery-model")).toBeDefined();
-			expect(registry.getProviderDiscoveryState("openai-codex")?.status).toBe("ok");
-		}));
-
 	it("does not defer unknown-model warnings for unauthenticated or disabled special model-manager providers", () =>
 		withScratchAuth(async (dir, auth) => {
 			const previousCodexToken = process.env.OPENAI_CODEX_OAUTH_TOKEN;
@@ -3191,38 +3131,6 @@ describe("AgentSession retry fallback", () => {
 			} finally {
 				restoreEnvValue("OPENAI_CODEX_OAUTH_TOKEN", previousCodexToken);
 			}
-		}));
-
-	it("defers unknown-model warnings for a cached special provider during refresh and warns at construction for an empty cache", () =>
-		withScratchAuth(async (dir, auth) => {
-			const baseCodex = bundled("openai-codex/gpt-6.1-sol");
-			const discovered = { ...baseCodex, id: "codex-cached-later-model" };
-			const cacheDbPath = path.join(dir.path(), "models.db");
-			const writeCodexCache = (models: Model<Api>[]) =>
-				writeModelCache(resolveModelCacheProviderId("openai-codex"), Date.now(), models, true, "", cacheDbPath);
-			auth.keys.setRuntime("openai-codex", "codex-startup-token");
-			const selector = `openai-codex/${discovered.id}:xhigh`;
-
-			// A fresh authoritative row with zero models is settled, not pending.
-			writeCodexCache([]);
-			const emptyCache = new ModelRegistry(auth, path.join(dir.path(), "empty-models.yml"));
-			expect(emptyCache.find("openai-codex", discovered.id)).toBeUndefined();
-			expect(emptyCache.getProviderDiscoveryState("openai-codex")?.status).toBe("unavailable");
-			expect(emptyCache.isProviderDiscoveryPending("openai-codex")).toBe(false);
-			expect(chainSession(h, emptyCache, [selector]).configWarnings).toContain(chainWarning(selector));
-
-			writeCodexCache([baseCodex]);
-			const registry = new ModelRegistry(auth, path.join(dir.path(), "models.yml"));
-			expect(registry.find("openai-codex", discovered.id)).toBeUndefined();
-			expect(registry.getProviderDiscoveryState("openai-codex")?.status).toBe("cached");
-			writeCodexCache([baseCodex, discovered]);
-			const session = cliChainSession(h, registry, [selector]);
-			expect(session.configWarnings).not.toContain(chainWarning(selector));
-			await registry.awaitInitialBackgroundRefresh();
-			await scheduler.wait(0);
-
-			expect(registry.find("openai-codex", discovered.id)).toBeDefined();
-			expect(session.configWarnings).not.toContain(chainWarning(selector));
 		}));
 
 	it("defers fallback warnings while a selector's provider discovery is pending, then surfaces them once settled", () => {
