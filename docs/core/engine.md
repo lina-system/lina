@@ -140,9 +140,12 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
 - The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
   still listed inside the engine, but no model in it has a key.
-- Nothing is read from the user's home folder: no settings file, models file, context file, skill, extension, MCP
-  configuration, sign-in or `.env` file. An engine the core started reads no `.env` file at all, not the project's
-  either. The engine's own state goes to `LINA_ENGINE_HOME`.
+- Nothing is read from the user's home folder, the engine's home or the project that could reach a request: no
+  settings file, models file, context file, skill, rule, command, hook, tool, extension, plugin, MCP configuration,
+  watchdog file, agent file, sign-in or `.env` file. The same holds for a subagent's session, and the task tool offers
+  only the agents built into the engine. The engine's own state goes to `LINA_ENGINE_HOME`.
+- The engine starts no helper process for the user (`launch.enabled` is off) and keeps its session leases in the
+  engine's home, under `state/`.
 - Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
   off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, describing
   an image with a second model, notices added to the person's words, and the request that keeps a cache warm.
@@ -150,9 +153,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
   the session in memory and writes none of it to disk.
-- The engine's session does not retry a failed model call: `settled` carries the failure, and the wait the gateway
-  named, to the core. The HTTP client under it still repeats a request that failed in passing, a few times with short
-  waits, before the failure counts.
+- The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
+  core. The HTTP client sends a request once (`retry.maxHttpAttempts` is 1). Only an answer that came back empty is
+  asked for again.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
 
 Two things are not yet as the contract wants them, and are stated here so that nobody relies on them:
@@ -163,8 +166,10 @@ Two things are not yet as the contract wants them, and are stated here so that n
   itself and of subagents that run inside its process.
 
 `engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
-the bytes of the request, one turn with a host tool, `ask` and `verdict`, `stop`, the named errors, a home folder
-seeded with files the engine must not read, and no request before the first model call.
+the bytes of the request, one turn with a host tool, `ask` and `verdict`, `stop`, the named errors, and no request
+before the first model call. One test runs the same conversation twice, once with empty folders and once with the home
+folder, the engine's home, the project and the folder above it seeded with every file the engine would otherwise
+discover, and compares the whole request bodies, the request lines and the folders afterwards.
 
 ## One engine process for each session
 
