@@ -1062,23 +1062,36 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
         })
         .await
     };
-    let pushed = async |run: RunId| {
+    // A run that ends otherwise shows its log.txt, which says whether its set-up failed or its tool was ended: the
+    // scratch folder that holds it is gone once the test fails.
+    let pushed = async |run: RunId, folder: &str| {
         let (cause, exit_code, _, head) = reaches(&store, run, "checking").await;
-        assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+        let log = scratch
+            .0
+            .join(folder)
+            .join("tasks")
+            .join(task.0.to_string())
+            .join("log.txt");
+        assert_eq!(
+            (cause.as_str(), exit_code),
+            ("exit", Some(0)),
+            "log.txt of the run:\n{}",
+            fs::read_to_string(log).unwrap_or_default()
+        );
         head.unwrap()
     };
 
     let here = start("here", &here_token);
-    let first_head = pushed(first).await;
+    let first_head = pushed(first, "here").await;
     drop(here);
     let second = again(first).await;
     let there = start("there", &there_token);
-    let second_head = pushed(second).await;
+    let second_head = pushed(second, "there").await;
     drop(there);
     let third = again(second).await;
     // The folder of the first run is one commit behind origin now.
     let _here = start("here", &here_token);
-    let third_head = pushed(third).await;
+    let third_head = pushed(third, "here").await;
 
     let parent = |head: &str| git(&origin, &["rev-parse", &format!("{head}^")]);
     assert_eq!(parent(&second_head), first_head);
