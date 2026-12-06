@@ -72,9 +72,12 @@ fn size(path: &Path) -> io::Result<u64> {
     }
 }
 
-/// Whether a run is driven in this task folder: its process holds the lock on log.txt.
+/// Whether a run is driven in this task folder: its process holds the lock on log.txt. The probe's own lock is let go
+/// at once, not by dropping the file: a process another thread is starting holds a copy of the handle until it runs,
+/// and the lock with it, so the sweep would take its own probe for a run and keep the folder.
 fn running(task: &Path) -> bool {
-    File::open(task.join(LOG)).is_ok_and(|log| log.try_lock().is_err())
+    File::open(task.join(LOG))
+        .is_ok_and(|log| log.try_lock().map_or(true, |()| log.unlock().is_err()))
 }
 
 /// The names the links at or under `path` point to.
@@ -189,6 +192,8 @@ mod tests {
     use std::env;
     use std::os::unix::fs::symlink;
     use std::process;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::thread;
 
@@ -330,5 +335,35 @@ mod tests {
         machine.file(&format!("tasks/{id}/work/made"), 100, 0);
         assert!(!sweep(&machine.0, 0, 0, true).unwrap());
         assert!(task.join("work/made").exists());
+    }
+
+    /// A process another thread starts holds a copy of every open file until it runs its program, and with it any lock
+    /// on one: a sweep's check of a task folder must not leave its lock behind for that copy (lina#2001).
+    #[test]
+    fn the_order_holds_while_other_threads_start_processes() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let starting: Vec<_> = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        process::Command::new("true").status().unwrap();
+                    }
+                })
+            })
+            .collect();
+        let wrong = (0..200)
+            .filter(|round| {
+                let machine = Machine::new(&format!("starting-{round}"));
+                let (recent, stale) = (machine.task("recent", 3), machine.task("stale", 9));
+                assert!(sweep(&machine.0, 100, 0, true).unwrap());
+                stale.exists() || !recent.exists()
+            })
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        starting
+            .into_iter()
+            .for_each(|thread| thread.join().unwrap());
+        assert_eq!(wrong, 0, "the newer folder went in {wrong} of 200 sweeps");
     }
 }
