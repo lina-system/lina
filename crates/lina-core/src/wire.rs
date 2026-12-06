@@ -2,3 +2,4 @@
 //! session, and the pump that starts the engine and moves frames between its pipes and the machine.
 
 pub mod frame;
+pub mod session;
