@@ -53,7 +53,7 @@ Inspect the authoritative record and source evidence. Use [work-ledger](../work-
 - Do not retire neighboring tools, cancel unrelated goals, or broaden a correction without evidence that the owner requested it.
 - Do not duplicate policy decisions across a script, skill, and issue; name the authoritative source.
 - Do not present worker claims as verified facts. Check artifacts, commands, and live state before reporting progress.
-- Do not hide an unresolved decision inside technical logs. Use plain outcome language and [writing-review](../../../skills/productivity/writing-review/SKILL.md) for owner-facing text.
+- Do not hide an unresolved decision inside technical logs. Use plain outcome language and the writing-review skill for owner-facing text.
 - When the owner stops work, stop the affected sessions, runs, commands, supervisors, and watchers; verify they remain stopped. Preserve records and artifacts rather than deleting them.
 
 ## Verification

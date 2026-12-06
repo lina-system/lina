@@ -49,7 +49,7 @@ Record: goal, task, owner, original request and source, measurable end condition
 
 - Do not copy secrets into requests, notes, checks, or evidence; check output may become visible to others.
 - Do not infer deadlines, fabricate approval, or mark a goal complete from a summary alone.
-- Do not duplicate the writing checker or its word lists. Use [writing-review](../../../skills/productivity/writing-review/SKILL.md) for titles, labels, briefs, and owner-facing reports; keep technical identifiers in links and evidence fields.
+- Do not duplicate the writing checker or its word lists. Use the writing-review skill for titles, labels, briefs, and owner-facing reports; keep technical identifiers in links and evidence fields.
 - If a write is refused, read the error, correct the named field, and verify the saved result before continuing.
 
 ## Verification

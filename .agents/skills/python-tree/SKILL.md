@@ -20,8 +20,7 @@ Each folder's `AGENTS.md` applies on top of this.
 
 Before changing a Python file. A root-level file goes with a folder: `run_agent.py` with
 `agent/`, `cli.py` with `hermes_cli/`, `toolsets.py` and `model_tools.py` with `tools/`,
-`pyproject.toml` with `pm/`, kanban with `cron/`. A new platform adapter follows
-`gateway/platforms/ADDING_A_PLATFORM.md`.
+`pyproject.toml` with `pm/`, kanban with `cron/`.
 
 ## Two invariants
 
