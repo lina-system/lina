@@ -35,7 +35,9 @@ function findSourceCheckout(): VcsGitRepo | null {
 	// A git repository found above a node_modules install belongs to some other project.
 	if (isCompiledBinary() || import.meta.dir.split(/[\\/]/).includes("node_modules")) return null;
 	const repo = vcs.git(import.meta.dir);
-	return repo?.prefixOf(import.meta.dir)?.startsWith(SOURCE_PACKAGE_PREFIX) ? repo : null;
+	// LINA keeps the engine under engine/, so its checkout prefix is engine/packages/coding-agent/.
+	const prefix = repo?.prefixOf(import.meta.dir)?.replace(/^engine\//, "");
+	return prefix?.startsWith(SOURCE_PACKAGE_PREFIX) ? repo : null;
 }
 
 /** Resolve the build stamp on first use so commands that write no session skip VCS reads. */
