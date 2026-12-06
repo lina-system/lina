@@ -3,6 +3,7 @@
 How a change reaches `dev`. GitHub enforces the required checks; the rest is the rule.
 
 1. **Issue.** `## Summary`, `## Done when` (observable checks, as `- [ ]` boxes), `## Context` with `Depends on: #n` (or `none`), `Size: S|M|L`, and an optional `Tool: <claude|claude-fable|agy|cursor> — <reason>` line. Waits between issues are recorded as GitHub issue dependencies (Blocked by). The forms are in [lina-system/.github](https://github.com/lina-system/.github/tree/main/ISSUE_TEMPLATE).
+2. **Approve each step.** Before every step of an issue, the worker posts its plan of that step to the owner and waits for his reply; it does not start the step until he answers "ok".
 2. **Start** an issue only when its Blocked by list (GitHub issue dependencies) has no open issue and it is in the current sprint. A chained issue starts after the one before it merged into `dev`.
 3. **Size and tool** follow the `issue_labels` rules of [lina-system/.github](https://github.com/lina-system/.github/blob/main/scripts/issue_labels.py). Every issue that is not a parent or the Roadmap carries one of four tool labels:
    - `claude`: Claude Code on its Opus-led seat, the default (size M, no size, risky scopes, and small issues with an open design decision, a migration or a security mark).
