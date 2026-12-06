@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Instant;
 
 use eventsource_stream::{EventStreamError, Eventsource as _};
 use futures_util::StreamExt as _;
@@ -117,17 +118,20 @@ struct FunctionDelta {
 /// title and line so far, and those frames are not part of the reply's text.
 /// A failure may be retried only when nothing reached the client. A report card already did, so that failure is
 /// final: a retry would leave the card with nothing to clear it. A reply of tool calls alone is an answer.
-/// The order of what the chunks held is logged under `label` once the stream ends, as [`Order`] shows it.
+/// The order of what the chunks held is logged under `label` once the stream ends, as [`Order`] shows it. `first` is
+/// when the first of text or a tool call came, whether the stream ends well or not.
 pub(super) async fn read(
     response: Response,
     channel: &Sender<Out>,
     key: &str,
     label: &str,
+    first: &mut Option<Instant>,
 ) -> Result<Completion, ModelError> {
     let mut sent = String::new();
     let mut card = false;
     let mut order = Order::default();
     let result = events(response, channel, key, &mut order, &mut sent, &mut card).await;
+    *first = order.first;
     if !order.runs.is_empty() {
         eprintln!("lina-core: stream {label}: {order}");
     }
@@ -339,12 +343,17 @@ enum Kind {
 #[derive(Default)]
 struct Order {
     runs: Vec<(Kind, usize)>,
+    /// When the first chunk of text or of a tool call came: reasoning is not a token the person or the turn reads.
+    first: Option<Instant>,
     /// The last character of the text so far.
     last: Option<char>,
 }
 
 impl Order {
     fn note(&mut self, kind: Kind) {
+        if kind != Kind::Reasoning {
+            self.first.get_or_insert_with(Instant::now);
+        }
         match self.runs.last_mut() {
             Some((last, count)) if *last == kind => *count += 1,
             _ => self.runs.push((kind, 1)),

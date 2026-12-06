@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::model::{Model, ModelError};
+use crate::model::{Model, ModelError, Purpose};
 use crate::redact;
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -288,13 +288,15 @@ impl Refiner for Person {
     /// A failed call that is not this batch's fault leaves it for the next wake. One the model refuses as too long is
     /// read from the first part of the person's text, or passed when that part is still too long, so the turns after
     /// it are read. An answer that cannot be read gives no conclusion and the mark moves.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Outcome> {
-        match drawn(model, batch).await {
+    async fn refine(&self, model: &impl Model, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
+        match drawn(model, agent, batch).await {
             Draw::Stop => None,
-            Draw::Lines(lines) => Some(Outcome::Drew(kept(model, batch, lines).await?)),
+            Draw::Lines(lines) => Some(Outcome::Drew(kept(model, agent, batch, lines).await?)),
             Draw::TooLong => match shortened(batch) {
-                Some(shorter) => match drawn(model, &shorter).await {
-                    Draw::Lines(lines) => Some(Outcome::Cut(kept(model, &shorter, lines).await?)),
+                Some(shorter) => match drawn(model, agent, &shorter).await {
+                    Draw::Lines(lines) => {
+                        Some(Outcome::Cut(kept(model, agent, &shorter, lines).await?))
+                    }
                     Draw::TooLong => Some(Outcome::Passed),
                     Draw::Stop => None,
                 },
@@ -355,11 +357,12 @@ impl Refiner for Person {
 /// The lines of a second draw when the first used the wrong script. A failed second draw leaves the batch.
 async fn kept(
     model: &impl Model,
+    agent: &AgentId,
     batch: &Batch,
     mut lines: Vec<Conclusion>,
 ) -> Option<Vec<Conclusion>> {
     if lines.iter().any(|line| !in_script(batch, line)) {
-        lines = match drawn(model, batch).await {
+        lines = match drawn(model, agent, batch).await {
             Draw::Lines(lines) => lines,
             Draw::TooLong | Draw::Stop => return None,
         };
@@ -491,10 +494,17 @@ fn delay(seconds: f64) -> Duration {
 }
 
 /// One call of the refiner. A refusal as too long is the batch's own; any other failure is reported and stops the pass.
-async fn ask(model: &impl Model, batch: &Batch, system: &str, input: &str) -> Call {
+async fn ask(
+    model: &impl Model,
+    agent: &AgentId,
+    batch: &Batch,
+    system: &str,
+    input: &str,
+) -> Call {
     let conversation = batch.conversation.to_string();
     match refine::ask(
         model,
+        Purpose::Person { agent },
         &batch.model,
         &batch.effort,
         &conversation,
@@ -521,9 +531,9 @@ const LANGUAGE: &str = "Write every conclusion text in the language of the <pers
 of <agent> or of the instructions.";
 
 /// One draw: extract, then verify. The caller's script check decides whether to draw again.
-async fn drawn(model: &impl Model, batch: &Batch) -> Draw {
+async fn drawn(model: &impl Model, agent: &AgentId, batch: &Batch) -> Draw {
     let messages = format!("{}\n\n{LANGUAGE}", shown(&batch.said));
-    let answer = match ask(model, batch, EXTRACT, &messages).await {
+    let answer = match ask(model, agent, batch, EXTRACT, &messages).await {
         Call::Text(text) => text,
         Call::TooLong => return Draw::TooLong,
         Call::Stop => return Draw::Stop,
@@ -540,7 +550,7 @@ async fn drawn(model: &impl Model, batch: &Batch) -> Draw {
     for (n, drawn) in drawn.iter().enumerate() {
         let _ = write!(listed, "\n{}. {}", n + 1, drawn.text.trim());
     }
-    let answer = match ask(model, batch, VERIFY, &listed).await {
+    let answer = match ask(model, agent, batch, VERIFY, &listed).await {
         Call::Text(text) => text,
         Call::TooLong => return Draw::TooLong,
         Call::Stop => return Draw::Stop,

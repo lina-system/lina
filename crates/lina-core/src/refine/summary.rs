@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::model::{Call, Model};
+use crate::model::{Call, Model, Purpose};
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::turn;
@@ -164,7 +164,7 @@ impl Refiner for Summary {
     }
 
     /// One call, one attempt, no tools; a short input needs none.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<String> {
+    async fn refine(&self, model: &impl Model, agent: &AgentId, batch: &Batch) -> Option<String> {
         let input = &batch.due.input;
         if input.chars().count() < AS_IS {
             return Some(input.clone());
@@ -178,6 +178,7 @@ impl Refiner for Summary {
         );
         let answer = match refine::ask(
             model,
+            Purpose::Summary { agent },
             &batch.model,
             &batch.effort,
             &conversation,

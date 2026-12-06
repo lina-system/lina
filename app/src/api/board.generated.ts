@@ -208,8 +208,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The tokens each agent spent today, this week and this month (lina#1902).
-         * @description Tokens of the complete turns recorded in `memory.turns.usage`, counted by the time each turn ended. A turn counts its `total_tokens` when that is a number, and otherwise its input plus its output. Today, this week (from Monday) and this month are those of the person's time zone, up to now. The week and the month are not nested, so a turn of last month that is in this week counts in the week only. Every served agent is listed, with zeros when it spent nothing, and `total` is their sum. A refiner's calls are included only when their usage was stored; `refinersIncluded` says whether it was.
+         * The tokens each agent spent today, this week and this month, and what the calls were for (lina#1902, lina#1930).
+         * @description Tokens of every chat request the core sent to the gateway, one row of `memory.model_calls` each, counted by the time the request started. A call counts the `total_tokens` of its usage when that is a number, and otherwise its input plus its output. A call that failed before the gateway sent usage counts nothing. A complete turn from before that table, which has no call row, counts the usage stored in `memory.turns.usage` by the time it ended, as a `turn` or a `goal_turn` by its conversation. Today, this week (from Monday) and this month are those of the person's time zone, up to now. The week and the month are not nested, so a call of last month that is in this week counts in the week only. Every served agent is listed, with zeros when it spent nothing. `purposes` gives the same sums by what the calls were for, every purpose that spent something, and `noAgent` those of the calls that belong to no agent. `total` is the sum of the agents and `noAgent`.
          */
         get: operations["getAgentUsage"];
         put?: never;
@@ -270,7 +270,11 @@ export interface components {
         AgentUsageView: {
             agents: components["schemas"]["AgentUsage"][];
             at: number;
-            /** @description Whether a refiner's calls are in the sums. They are when their usage was stored. */
+            /** @description The calls that belong to no agent, as the voice check's comparing model does. */
+            noAgent: components["schemas"]["UsageSums"];
+            /** @description The sums of every agent and of no agent by what the calls were for, by name, for each purpose that spent tokens. */
+            purposes: components["schemas"]["PurposeUsage"][];
+            /** @description Whether a refiner's calls are in the sums. They are, because every call is a row of `memory.model_calls`. */
             refinersIncluded: boolean;
             total: components["schemas"]["UsageSums"];
             version: number;
@@ -830,6 +834,10 @@ export interface components {
              * @enum {string|null}
              */
             why: "stopped" | "cloud" | null;
+        };
+        PurposeUsage: components["schemas"]["UsageSums"] & {
+            /** @enum {string} */
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison";
         };
         QuotaAccount: {
             /** @description Always false from the core. */

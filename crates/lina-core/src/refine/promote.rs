@@ -12,7 +12,7 @@
 use serde_json::Value;
 use tokio_postgres::error::SqlState;
 
-use crate::model::Model;
+use crate::model::{Model, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::refine::{self, Admit, Night, Refiner, extract};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -193,9 +193,15 @@ impl Refiner for Promote {
     }
 
     /// A failed call leaves the page for a later night.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Option<Vec<Confirm>>> {
+    async fn refine(
+        &self,
+        model: &impl Model,
+        agent: &AgentId,
+        batch: &Batch,
+    ) -> Option<Option<Vec<Confirm>>> {
         let answer = refine::ask(
             model,
+            Purpose::Promotion { agent },
             &batch.model,
             &batch.effort,
             &batch.subject,

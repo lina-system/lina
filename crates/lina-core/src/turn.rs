@@ -30,7 +30,8 @@ use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
 use crate::model::{
-    self, Call, Embedding, Magpie, Message, Model, ModelError, Out, Part, Request, with_images,
+    self, Call, Embedding, Magpie, Message, Model, ModelError, Out, Part, Purpose, Request,
+    with_images,
 };
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
@@ -1298,7 +1299,18 @@ async fn call(
     frames: &UnboundedSender<Frame>,
 ) -> Result<Reply, ModelError> {
     let conversation = turn.conversation.to_string();
+    let purpose = match context.kind {
+        Kind::App => Purpose::Turn {
+            agent: &turn.agent,
+            turn: turn.id,
+        },
+        Kind::Goal => Purpose::GoalTurn {
+            agent: &turn.agent,
+            turn: turn.id,
+        },
+    };
     let request = Request {
+        purpose,
         model: &context.model,
         effort: &context.effort,
         conversation: &conversation,

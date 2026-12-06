@@ -17,7 +17,7 @@ use chrono::{Datelike as _, NaiveDate};
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::model::{Model, ModelError};
+use crate::model::{Model, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -203,12 +203,12 @@ impl Refiner for Extract {
 
     /// A call that is not this message's fault leaves it for a later pass. One the model refuses as too long is read
     /// from the message's first part, or passed when that part is still too long.
-    async fn refine(&self, model: &impl Model, batch: &Batch) -> Option<Outcome> {
-        match attempts(model, batch, &batch.text, false).await {
+    async fn refine(&self, model: &impl Model, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
+        match attempts(model, agent, batch, &batch.text, false).await {
             Attempt::Done(outcome) => outcome,
             Attempt::Again => {
                 let cut = prefix(&batch.text);
-                match attempts(model, batch, &cut, true).await {
+                match attempts(model, agent, batch, &cut, true).await {
                     Attempt::Done(outcome) => outcome,
                     Attempt::Again => Some(Outcome::Passed(TOO_LONG)),
                 }
@@ -253,7 +253,13 @@ impl Refiner for Extract {
 
 /// Up to [`ATTEMPTS`] reads of `text`. `cut` is the message's first part, so a refusal as too long passes the row
 /// instead of cutting again.
-async fn attempts(model: &impl Model, batch: &Batch, text: &str, cut: bool) -> Attempt {
+async fn attempts(
+    model: &impl Model,
+    agent: &AgentId,
+    batch: &Batch,
+    text: &str,
+    cut: bool,
+) -> Attempt {
     let system = format!("{RULES}\n\n{SHAPE}");
     let input = quoted::block(&[Quoted {
         source: &batch.reference,
@@ -264,6 +270,7 @@ async fn attempts(model: &impl Model, batch: &Batch, text: &str, cut: bool) -> A
     for _ in 0..ATTEMPTS {
         match refine::ask(
             model,
+            Purpose::Extraction { agent },
             &batch.model,
             &batch.effort,
             &batch.reference,

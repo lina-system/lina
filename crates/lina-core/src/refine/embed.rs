@@ -6,7 +6,7 @@
 use crate::failure::Cause;
 use crate::model::{self, Embed as _, Embedding, MAX_TEXT, Model, ModelError};
 use crate::refine::Refiner;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 
 /// The most rows of one call.
 const ROWS: i64 = 32;
@@ -96,7 +96,7 @@ impl Refiner for Vectors<'_> {
     /// One call for the whole batch. A refusal as too long is asked one row at a time, and a row that is still too
     /// long is passed over so the rows after it are embedded. A model the gateway refuses as unknown is reported
     /// once and not asked again. Any other failure leaves the batch for a later pass.
-    async fn refine(&self, _: &impl Model, batch: &Vec<Row>) -> Option<Stored> {
+    async fn refine(&self, _: &impl Model, _: &AgentId, batch: &Vec<Row>) -> Option<Stored> {
         let texts: Vec<String> = batch.iter().map(|row| row.text.clone()).collect();
         match self.0.embed(&texts).await {
             Ok(vectors) => Some(Stored {

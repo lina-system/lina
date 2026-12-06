@@ -100,6 +100,41 @@ fn input(refine: &Request) -> &str {
 }
 
 #[tokio::test]
+async fn a_summary_call_has_one_row_with_its_purpose_and_no_turn() {
+    let database = support::database("talk_refine_summary_row");
+    alpha(&database);
+    let mut replies: Vec<Reply> = (1..=5).map(long).collect();
+    replies.push(Reply::Stream(
+        vec![SUMMARY.into()],
+        Some(json!({"total_tokens": 41})),
+    ));
+    let magpie = Magpie::start(replies);
+    let core = Core::start(&database, &magpie);
+    tell(&core, 1..=5).await;
+    summaries(&database, 1).await;
+
+    let rows = owner(&database)
+        .await
+        .query(
+            "SELECT agent_id, turn_id, run_id, usage, failed FROM memory.model_calls WHERE purpose = 'summary'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let [row] = &rows[..] else {
+        panic!("{} summary rows", rows.len());
+    };
+    assert_eq!(row.get::<_, Option<String>>(0).as_deref(), Some("alpha"));
+    assert_eq!(row.get::<_, Option<uuid::Uuid>>(1), None);
+    assert_eq!(row.get::<_, Option<uuid::Uuid>>(2), None);
+    assert_eq!(
+        row.get::<_, Option<Value>>(3),
+        Some(json!({"total_tokens": 41}))
+    );
+    assert!(!row.get::<_, bool>(4));
+}
+
+#[tokio::test]
 async fn older_turns_get_a_summary_that_search_finds_and_open_pages_back_to_their_messages() {
     let database = support::database("talk_refine_summary");
     alpha(&database);

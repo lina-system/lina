@@ -206,7 +206,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             forge: core.forge.map(Arc::new),
             home: core.home,
             hooks: core.hooks,
-            model: core.model,
+            model: core.model.recording(core.store.clone()),
             questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
             running: Running::default(),

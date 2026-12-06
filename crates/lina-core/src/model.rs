@@ -10,8 +10,10 @@ pub use parts::{Image, Part, summary, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::failure::{Cause, Failure};
+use crate::store::AgentId;
 
 /// One tool call of an assistant message, as the model sent it.
 /// Serialized in the OpenAI shape, the one the request body and `memory.messages.tool_calls` share.
@@ -91,8 +93,113 @@ pub enum Message {
 /// How long the provider keeps a request's cached start. A request names no cache life, so it is the default one.
 pub const CACHE_LIFE: Duration = Duration::from_secs(5 * 60);
 
+/// What a model call is for, and the ids the call has: each variant holds exactly its caller's, so a call that needs a
+/// turn id cannot be built without one. The call's row in `memory.model_calls` stores them.
+#[derive(Clone, Copy)]
+pub enum Purpose<'a> {
+    /// A turn of the app chat.
+    Turn {
+        agent: &'a AgentId,
+        turn: Uuid,
+    },
+    /// A turn of a goal's chat.
+    GoalTurn {
+        agent: &'a AgentId,
+        turn: Uuid,
+    },
+    Summary {
+        agent: &'a AgentId,
+    },
+    Extraction {
+        agent: &'a AgentId,
+    },
+    Promotion {
+        agent: &'a AgentId,
+    },
+    Consolidation {
+        agent: &'a AgentId,
+    },
+    Person {
+        agent: &'a AgentId,
+    },
+    /// The one sentence of a to-do or a notice.
+    Sentence {
+        agent: &'a AgentId,
+    },
+    /// A run of the plain subagent; `run` is the claimed run's id.
+    Subagent {
+        agent: &'a AgentId,
+        run: Uuid,
+    },
+    /// The voice check's comparing model, which belongs to no agent.
+    Comparison,
+}
+
+impl Purpose<'_> {
+    /// The name `memory.model_calls.purpose` stores.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Turn { .. } => "turn",
+            Self::GoalTurn { .. } => "goal_turn",
+            Self::Summary { .. } => "summary",
+            Self::Extraction { .. } => "extraction",
+            Self::Promotion { .. } => "promotion",
+            Self::Consolidation { .. } => "consolidation",
+            Self::Person { .. } => "person",
+            Self::Sentence { .. } => "sentence",
+            Self::Subagent { .. } => "subagent",
+            Self::Comparison => "comparison",
+        }
+    }
+
+    pub fn agent(&self) -> Option<&AgentId> {
+        match self {
+            Self::Turn { agent, .. }
+            | Self::GoalTurn { agent, .. }
+            | Self::Summary { agent }
+            | Self::Extraction { agent }
+            | Self::Promotion { agent }
+            | Self::Consolidation { agent }
+            | Self::Person { agent }
+            | Self::Sentence { agent }
+            | Self::Subagent { agent, .. } => Some(agent),
+            Self::Comparison => None,
+        }
+    }
+
+    pub fn turn(&self) -> Option<Uuid> {
+        match self {
+            Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } => Some(*turn),
+            Self::Summary { .. }
+            | Self::Extraction { .. }
+            | Self::Promotion { .. }
+            | Self::Consolidation { .. }
+            | Self::Person { .. }
+            | Self::Sentence { .. }
+            | Self::Subagent { .. }
+            | Self::Comparison => None,
+        }
+    }
+
+    pub fn run(&self) -> Option<Uuid> {
+        match self {
+            Self::Subagent { run, .. } => Some(*run),
+            Self::Turn { .. }
+            | Self::GoalTurn { .. }
+            | Self::Summary { .. }
+            | Self::Extraction { .. }
+            | Self::Promotion { .. }
+            | Self::Consolidation { .. }
+            | Self::Person { .. }
+            | Self::Sentence { .. }
+            | Self::Comparison => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
+    pub purpose: Purpose<'a>,
     pub model: &'a str,
     /// The turn's `reasoning_effort` column; the table's CHECK already validated it.
     pub effort: &'a str,

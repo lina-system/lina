@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
-use crate::model::{Call, Message, Model, Request};
+use crate::model::{Call, Message, Model, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::turn::{self, Services};
 use crate::verify;
@@ -137,6 +137,10 @@ async fn converse(
     }];
     for _ in 0..REPLIES {
         let request = Request {
+            purpose: Purpose::Subagent {
+                agent: &agent,
+                run: claimed.run.0,
+            },
             model: &model,
             effort: &effort,
             conversation: &session,
