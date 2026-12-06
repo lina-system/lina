@@ -2320,6 +2320,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// Handle a single command
 	const handleCommandImpl = async (command: RpcCommand): Promise<RpcResponse> => {
 		const id = command.id;
+		// LINA has no provider sign-in (#98): `login` and `logout` answer as unknown commands.
+		if (command.type === "login" || command.type === "logout") {
+			return error(id, command.type, `Unknown command: ${command.type}`);
+		}
 
 		switch (command.type) {
 			case "negotiate_protocol": {

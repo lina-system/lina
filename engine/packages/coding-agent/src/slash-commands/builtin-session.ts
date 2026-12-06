@@ -811,4 +811,6 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		handle: handleMcpAcp,
 		handleTui: clearThen((ctx, command) => ctx.handleMCPCommand(command.text)),
 	},
-];
+	// LINA has no provider sign-in (#98): no /logout. /login only reaches the MCP OAuth callback, since no
+	// built-in provider offers a login.
+].filter(command => command.name !== "logout");

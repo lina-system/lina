@@ -43,11 +43,6 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.authHelp,
 	},
 	{
-		name: "auth-broker",
-		load: () => import("./commands/auth-broker").then(m => m.default),
-		help: commandHelp.authBrokerHelp,
-	},
-	{
 		name: "auth-gateway",
 		load: () => import("./commands/auth-gateway").then(m => m.default),
 		help: commandHelp.authGatewayHelp,
@@ -174,11 +169,6 @@ export const commands: CommandEntry[] = [
 		name: "join",
 		load: () => import("./commands/join").then(m => m.default),
 		help: commandHelp.joinHelp,
-	},
-	{
-		name: "login",
-		load: () => import("./commands/login").then(m => m.default),
-		help: commandHelp.loginHelp,
 	},
 	{
 		name: "models",
