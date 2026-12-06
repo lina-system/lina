@@ -50,11 +50,14 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 
 ## Models come only through the gateway
 
-The engine reaches models only through the model gateway the install attaches to. It has no model-provider sign-in
-path: no subscription login, no OAuth or device-code flow to a model provider, no login that imitates another program,
-and it stores no provider token. `engine/lina/checks/provider-login.ts` fails the engine lane when such a path or token
-store comes back, for example from an upstream merge; `engine/lina/test/provider-login.test.ts` shows it failing on an
-invented login module.
+The engine reaches models only through the model gateway the install attaches to: keys come from the environment or the models config LINA passes in, never from a prompt. It offers no model-provider sign-in path: no subscription login, no OAuth or device-code flow to a model provider, no login that imitates another program, and it stores no provider token.
+
+The cut is made at the seams, so upstream merges stay small. The files that only served a sign-in are deleted. In files upstream keeps changing, only the point where a sign-in is offered or a token is written is cut: the provider registry builds no login or token refresh, the CLI, slash commands and RPC have no `login` or `logout`, `auth import` rejects credentials, the credential store refuses a provider OAuth token (MCP OAuth tokens still store), the subscription-only providers are not registered, and the Anthropic request path never takes the branch that imitates Claude Code. Code behind those seams stays in the tree, unreachable.
+
+Two tests hold this in the engine lane:
+
+- `engine/lina/checks/provider-login.ts` fails when a deleted sign-in file or its wiring comes back, for example from an upstream merge. `engine/lina/test/provider-login.test.ts` shows it failing on an invented login module, and passing on the tree.
+- `engine/lina/test/no-provider-login.test.ts` drives the real engine: no provider is listed for sign-in, even after an extension registers a login; `login` reaches nothing from the CLI or RPC; `auth import` stores nothing; the store refuses a provider OAuth token; a request with an OAuth-shaped key carries none of the headers that imitate Claude Code.
 
 ## A headless start sends nothing out
 
