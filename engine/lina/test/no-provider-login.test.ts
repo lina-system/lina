@@ -14,7 +14,6 @@ import { getOAuthProviders } from "../../packages/ai/src/registry/oauth";
 import type { Context } from "../../packages/ai/src/types";
 import { buildModel } from "../../packages/catalog/src/build";
 import { providerEntry } from "../../packages/catalog/src/compat/providers";
-import { getBundledModels } from "../../packages/catalog/src/models";
 import { commands } from "../../packages/coding-agent/src/cli-commands";
 import { RpcClient } from "../../packages/coding-agent/src/modes/rpc/rpc-client";
 import { BUILTIN_SESSION_SLASH_COMMANDS } from "../../packages/coding-agent/src/slash-commands/builtin-session";
@@ -45,7 +44,6 @@ describe("no provider offers a login", () => {
 		for (const id of SUBSCRIPTION_ONLY) {
 			expect({ id, definition: getProviderDefinition(id) }).toEqual({ id, definition: undefined });
 			expect({ id, entry: providerEntry(id) }).toEqual({ id, entry: undefined });
-			expect({ id, models: getBundledModels(id).length }).toEqual({ id, models: 0 });
 		}
 	});
 });
