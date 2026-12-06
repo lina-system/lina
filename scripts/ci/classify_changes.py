@@ -44,7 +44,7 @@ _SCAN_EXTS = (".py", ".pth")
 _SCAN_FILES = {"setup.cfg"}
 
 # What tests/ci/ asserts about.
-_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", "scripts/engine-upstream-pr.sh", ".github/")
 
 # A pull request with this label runs the macOS tests, whatever it touches: a fix for a red dev
 # must prove itself on macOS before it merges, not after (#86).
