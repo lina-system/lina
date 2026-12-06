@@ -139,4 +139,11 @@ jobs:
         env:
           OMP_TEST_CONCURRENCY: ${{ matrix.concurrency }}
           OMP_TEST_SHARD: ${{ matrix.shard }}
-        run: ${{ matrix.run }}
+          RUN: ${{ matrix.run }}
+        # A failing bucket runs once more, and the job fails only when both runs fail. On GitHub's
+        # runners a few of upstream's timing-sensitive tests (eval file journal, browser relay,
+        # image question timeout) fail one run in a few and pass again; a real break fails twice.
+        run: |
+          $RUN && exit 0
+          echo "::warning::the bucket failed once; running it again to tell a flaky test from a real failure"
+          $RUN

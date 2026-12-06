@@ -220,8 +220,11 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   then `lina-engine`, and starts it once. An add-on built from the same Rust sources, lockfile, toolchain and build
   scripts is restored from the cache instead of being built again.
 - **Engine checks**: the provider sign-in check (below) and the type-check, `bun run check:ts`.
-- **Engine tests**: `bun test lina/test` and the engine's own suites, `bun run ci:test:ts`, on Linux x64 with the add-on
-  from the first job.
+- **Engine tests**: on Linux x64 with the add-on from the first job, one job for `bun test lina/test` and one for each of
+  upstream's test buckets (`engine/scripts/ci-test-ts.ts`): the fast workspace packages, the native packages, and the
+  coding-agent singleton, UI, runtime and native buckets, the last in three shards. Run as one job, the buckets go one
+  after another and stop at the first failing chunk. A failing bucket runs once more, and the job fails only when both runs fail:
+  a few of upstream's timing-sensitive tests fail one run in a few on GitHub's runners.
 
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
