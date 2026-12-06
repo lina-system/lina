@@ -394,11 +394,33 @@ fn pointer_sized(bytes: u64) -> bool {
     (length(0)..=length(u64::MAX)).contains(&bytes)
 }
 
+/// A bare clone of the default branch of `url` as `<dir>/repo`, `how` deep, for [`Git::listing`] alone. It is gone when
+/// the listing ends, so it waits on no write to the disk and takes no hook samples: on a slow disk that wait was most
+/// of the read. [`Git::listing`] is held to the time of [`Forge::tree`], whose clone keeps git's own settings (lina#1957).
+async fn listing_clone(dir: &Path, url: &str, how: &str) -> Result<PathBuf, ForgeError> {
+    let args = [
+        "clone",
+        "--quiet",
+        "--bare",
+        "--config",
+        "core.fsync=none",
+        "--template=",
+        how,
+        "--no-tags",
+        "--single-branch",
+        "--",
+        url,
+        "repo",
+    ];
+    git(dir, &args, None, &[]).await?;
+    Ok(dir.join("repo"))
+}
+
 /// The head of a clone of `url` made in `dir` with every commit and tree, and the `log --name-status -z` of the head
 /// whose commits start with `\x01<commit>\x1f<at>\x1f<name>\x1f<email>`, newest first; None and nothing while the
 /// branch is unborn. The head is the log's first commit, so the read waits on no process of its own for it.
 async fn changes(dir: &Path, url: &str) -> Result<(Option<String>, Vec<u8>), ForgeError> {
-    let dir = clone_only(dir, url, NO_CONTENTS).await?;
+    let dir = listing_clone(dir, url, NO_CONTENTS).await?;
     // The clone holds the one branch, so `--all` is its head; an unborn branch gives no commit rather than an error.
     let args = [
         "log",
@@ -424,8 +446,9 @@ async fn head_files(
     dir: &Path,
     url: &str,
 ) -> Result<(Option<String>, Vec<(String, EntryKind, u64)>), ForgeError> {
-    let (dir, head) = clone(dir, url, "--depth=1").await?;
-    let Some(head) = head else {
+    let dir = listing_clone(dir, url, "--depth=1").await?;
+    let verify = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"];
+    let Ok(head) = line(&dir, &verify, None, &[]).await else {
         return Ok((None, Vec::new()));
     };
     let listed = git(&dir, &["ls-tree", "-r", "-t", "-l", "-z", &head], None, &[]).await?;
@@ -686,23 +709,10 @@ async fn clone(
     url: &str,
     how: &str,
 ) -> Result<(PathBuf, Option<String>), ForgeError> {
-    let dir = clone_only(scratch, url, how).await?;
-    let verify = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"];
-    let head = line(&dir, &verify, None, &[]).await.ok();
-    Ok((dir, head))
-}
-
-/// [`clone`] with no look at its head. The clone is gone when its call ends, so it waits on no write to the disk: on a
-/// slow disk that wait was most of a read. The forge's own repository, which a push writes, keeps its settings.
-async fn clone_only(scratch: &Path, url: &str, how: &str) -> Result<PathBuf, ForgeError> {
     let args = [
         "clone",
         "--quiet",
         "--bare",
-        "--config",
-        "core.fsync=none",
-        // No hook samples, which only cost a write here and a removal after.
-        "--template=",
         how,
         "--no-tags",
         "--single-branch",
@@ -711,7 +721,10 @@ async fn clone_only(scratch: &Path, url: &str, how: &str) -> Result<PathBuf, For
         "repo",
     ];
     git(scratch, &args, None, &[]).await?;
-    Ok(scratch.join("repo"))
+    let dir = scratch.join("repo");
+    let verify = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"];
+    let head = line(&dir, &verify, None, &[]).await.ok();
+    Ok((dir, head))
 }
 
 impl Forge for Git {

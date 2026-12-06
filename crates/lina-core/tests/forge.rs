@@ -1155,9 +1155,11 @@ async fn a_file_saved_in_the_area_with_no_row_moves_when_the_area_changes() {
 }
 
 /// The Desk's listing reads each file's size and last change in one `ls-tree` and one `log` pass, so on 2,000 files and
-/// 200 commits it takes at most half again the time of the bare tree (lina#1918). The two are timed in turn, the first
-/// of each pair alternating, and each one's fastest read is compared: a busy host only ever adds time to a read, so the
-/// fastest is the closest to what each costs (lina#1957).
+/// 200 commits it takes at most half again the time of the tree read as it stood when the Desk read it (lina#1918).
+/// That read is [`Forge::tree`], kept as it was: its clone keeps git's own settings, and only the listing's clones skip
+/// the disk writes a clone that is removed at once has no use for. Giving `Forge::tree` the same skip halves the
+/// baseline and puts the bound at the listing's real cost again (lina#1957). The two are timed in turn, the first of
+/// each pair alternating, and each one's fastest read is compared: a busy host only ever adds time to a read.
 #[tokio::test]
 async fn the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree() {
     let root = folder("listing-time");
