@@ -182,7 +182,10 @@ is the one writer: it adds one row for a goal, marks the goal changed and append
 for a to-do of a goal that the person ended, as the person's, `<what> -> <answer>`, or that an agent ended, as `<what>
 -> <note>`, or `<what> -> <note> (the person: <words>)` when the person's words are stored too. An agent's close is the
 person's decision, citing their message, only with source `this_turn`, and else the agent's; a to-do the core ends is no
-decision. The `plan` tool calls it for each `decided` entry and for the done condition of a handed part. No writer gives
+decision. The `plan` tool calls it for each `decided` entry and for the done condition of a handed part. A sentence of
+the person from one message that answers no to-do is one decision of a goal (lina#2003): a goal's turn reads only
+itself, so a session woken again may record that sentence again, and `decision_add` then adds no row, leaves the goal
+unchanged and appends no event. No writer gives
 origin `default` yet. When `goal_set` ends a goal, each of its decisions with origin `agent`, tier 3 and a sentence
 becomes one judgement to-do that quotes that sentence (lina#1542). The to-do's `once_key` is `decision:<decision_id>`,
 so a later end opens no second to-do for it. It offers `keep` and `change`, with `keep` recommended. The person's
