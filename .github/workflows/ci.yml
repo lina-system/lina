@@ -15,8 +15,9 @@ name: CI
 # only for the project's own runs: a push, a merge queue run, a dispatch on dev, or a pull request
 # from a branch of this repository, by an actor listed in vars.LINA_CI_TRUSTED_ACTORS, and only
 # for a job whose key is listed in vars.LINA_CI_SELF_HOSTED_JOBS. Anything else, and everything
-# when the variables are unset, runs on ubuntu-24.04 (ubuntu-24.04-arm for an arm64 job). The runners themselves refuse any other job before a step runs; the
-# expression only keeps such a job from failing there. The macOS jobs stay on GitHub's runners.
+# when the variables are unset, runs on ubuntu-24.04 (ubuntu-24.04-arm for an arm64 job). The
+# runners themselves refuse any other job before a step runs; the expression only keeps such a job
+# from failing there. The macOS jobs stay on GitHub's runners.
 
 on:
   pull_request:
