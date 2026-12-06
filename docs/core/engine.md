@@ -141,7 +141,13 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
   still listed inside the engine, but no model in it has a key.
 - Nothing is read from the user's home folder: no settings file, models file, context file, skill, extension, MCP
-  configuration or sign-in. The engine's own state goes to `LINA_ENGINE_HOME`.
+  configuration, sign-in or `.env` file. An engine the core started reads no `.env` file at all, not the project's
+  either. The engine's own state goes to `LINA_ENGINE_HOME`.
+- Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
+  off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, describing
+  an image with a second model, notices added to the person's words, and the request that keeps a cache warm.
+- Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
+  entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
   the session in memory and writes none of it to disk.
 - The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
