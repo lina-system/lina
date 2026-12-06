@@ -52,8 +52,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.register(
         "remember",
         Entry {
-            description: "Keep one line about the person where a search in any later conversation finds it. The text \
-                is one plain declarative sentence of at most 300 characters, in the person's language; about: us is \
+            description: "Keep one line of what the person told you about themselves or their world, where a search in \
+                any later conversation finds it. It keeps what they said, never something they asked you to make, \
+                build or write: that is work for a goal or the tool that does it. The text is one plain declarative sentence of at most 300 characters, in the person's language; about: us is \
                 for what holds only between you and the person. Set replaces to the line: ref of a line a search or \
                 open showed that the new text supersedes. A line close to one already kept comes back unwritten: \
                 call again with replaces set to it if the new text supersedes it, or with keeps set to it if both \
