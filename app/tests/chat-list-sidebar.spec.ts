@@ -159,6 +159,7 @@ test.describe("the chat list", () => {
 
   test("Control+K opens the search, Escape and its close button close it", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
+    await expect(page.getByTestId("sidebar")).toBeVisible();
     await page.keyboard.press("Control+k");
     await expect(page.getByTestId("search-palette")).toBeVisible();
     await escapeUntilGone(page, page.getByTestId("search-palette"));

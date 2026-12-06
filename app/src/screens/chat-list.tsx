@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { KoreanInput } from "../korean-input";
 import { sidebarAgents, type Agent, type Model } from "../model";
 import type { AgentGoals } from "../model/items";
@@ -131,7 +131,8 @@ export function AppSidebar({ current }: { current?: Route }) {
   const { model, store, wide } = useApp();
   const side = useSideNav();
   const [searching, setSearching] = useState(false);
-  useEffect(() => {
+  // Heard from the moment the list is drawn: an effect would attach it only after the first paint.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       event.preventDefault();
