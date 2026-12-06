@@ -1,0 +1,10 @@
+[Unit]
+Description=Check open pull requests into dev against the LINA manifesto every two minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

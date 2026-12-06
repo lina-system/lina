@@ -1,0 +1,16 @@
+# Posts the "Manifesto spirit" commit status on pull requests into dev.
+# Runs on an always-on trusted host that has `gh` signed in and the model gateway on loopback.
+# One-time setup: git clone https://github.com/lina-system/lina ~/lina-manifesto-review
+# Each run reviews with the code of origin/dev, so a pull request cannot change its own reviewer.
+# Type=oneshot never starts a second run while one is active; flock also covers a manual run.
+[Unit]
+Description=Check open pull requests into dev against the LINA manifesto
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=MANIFESTO_REVIEW_BASE_URL=http://127.0.0.1:3426/v1
+Environment=GH_PROMPT_DISABLED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+TimeoutStartSec=1800
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 %h/lina-manifesto-review/.review.lock /bin/bash -c 'set -eu; cd %h/lina-manifesto-review; git fetch --quiet origin dev; git checkout --quiet --force --detach origin/dev; if [ ! -f scripts/manifesto_review.py ]; then echo "notice: scripts/manifesto_review.py is not on dev yet, nothing to do"; exit 0; fi; exec python3 scripts/manifesto_review.py watch --repo lina-system/lina --once'
