@@ -1,14 +1,19 @@
 //! The core's side of the engine boundary (docs/core/engine.md, lina#100): the frames of the contract, one turn across
 //! a real pipe to a stand-in engine, and every way a session ends.
 
+use std::collections::BTreeSet;
 use std::fs;
-
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
     FromEngine, Model, Open, Outcome, ToEngine, Tool, Verdict, When, decode,
 };
+use lina_core::wire::pump::{Handle, Launch, Report, start};
+use lina_core::wire::session::Event;
+use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 /// The lines of the two `json` blocks of the contract: the engine's, then the core's.
 fn doc_examples() -> (Vec<String>, Vec<String>) {
@@ -118,3 +123,249 @@ fn the_doc_examples_are_the_frames() {
     }
 }
 
+/// A hang fails the test instead of blocking the run.
+async fn bounded<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), work)
+        .await
+        .expect("the test hung")
+}
+
+fn open() -> Open {
+    let ToEngine::Open { open, .. } = core_frame("open") else {
+        unreachable!()
+    };
+    open
+}
+
+fn folder(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("engine-wire-{name}"));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A session with the stand-in, which starts as `mode` says. Its environment and pids are written under `dir`.
+fn engine(
+    dir: &Path,
+    mode: &str,
+    adjust: impl FnOnce(&mut Launch),
+) -> (Handle, UnboundedReceiver<Report>) {
+    let mut launch = Launch::new(
+        env!("CARGO_BIN_EXE_engine-stand-in").into(),
+        dir.to_path_buf(),
+        dir.join("home"),
+    );
+    launch.args = vec![dir.join("env").into(), dir.join("pids").into(), mode.into()];
+    adjust(&mut launch);
+    start(open(), launch).unwrap()
+}
+
+async fn report(reports: &mut UnboundedReceiver<Report>) -> Report {
+    reports.recv().await.expect("the session reports its end")
+}
+
+async fn event(reports: &mut UnboundedReceiver<Report>) -> Event {
+    match report(reports).await {
+        Report::Event(event) => event,
+        Report::End(end) => panic!("the session ended: {}", end.name()),
+    }
+}
+
+async fn end_of(reports: &mut UnboundedReceiver<Report>) -> lina_core::wire::session::End {
+    loop {
+        if let Report::End(end) = report(reports).await {
+            return end;
+        }
+    }
+}
+
+/// The turn the stand-in plays for any text: the tool call is answered with `answer`. Returns the events after the
+/// echoed text.
+async fn normal_turn(
+    handle: &Handle,
+    reports: &mut UnboundedReceiver<Report>,
+    answer: &str,
+) -> Vec<Event> {
+    handle.say("Is the build green?", When::Now);
+    assert_eq!(
+        event(reports).await,
+        Event::Line("Is the build green?".to_owned())
+    );
+    let Event::ToolCall(call) = event(reports).await else {
+        panic!("the engine calls a tool")
+    };
+    assert_eq!((call.id.as_str(), call.tool.as_str()), ("c1", "search"));
+    assert_eq!(call.arguments["query"], "build status");
+    handle.tool_result("c1", answer, false);
+    let mut events = Vec::new();
+    loop {
+        let next = event(reports).await;
+        let settled = matches!(next, Event::Settled(_));
+        events.push(next);
+        if settled {
+            return events;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_turn_crosses_and_the_session_serves_the_next() {
+    bounded(async {
+        let (handle, mut reports) = engine(&folder("turn"), "hello", |_| {});
+        // The stand-in echoes the frame it was opened with.
+        let Event::Line(opened) = event(&mut reports).await else {
+            panic!("the engine echoes its open")
+        };
+        let opened: Value = serde_json::from_str(&opened).unwrap();
+        assert_eq!(opened["type"], "open");
+        assert_eq!(opened["system_prompt"], "You are the build helper.");
+        assert_eq!(opened["tools"][0]["name"], "search");
+        assert_eq!(opened["models"][0]["base_url"], "http://127.0.0.1:4000/v1");
+        assert_eq!(opened["model"], "example-large");
+        for answer in ["passed", "still passes"] {
+            let events = normal_turn(&handle, &mut reports, answer).await;
+            assert_eq!(events[0], Event::Piece("The build is ".to_owned()));
+            assert_eq!(events[1], Event::Piece(answer.to_owned()));
+            assert!(matches!(&events[2], Event::Usage(usage) if usage.input == 12));
+            assert_eq!(events[3], Event::Settled(Outcome::Completed));
+        }
+        drop(handle);
+        assert_eq!(end_of(&mut reports).await.name(), "closed");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stop_settles_the_turn_and_the_session_goes_on() {
+    bounded(async {
+        let (handle, mut reports) = engine(&folder("stop"), "hello", |_| {});
+        event(&mut reports).await;
+        handle.say("stoppable", When::Now);
+        assert_eq!(
+            event(&mut reports).await,
+            Event::Piece("working".to_owned())
+        );
+        handle.stop();
+        assert_eq!(event(&mut reports).await, Event::Settled(Outcome::Stopped));
+        normal_turn(&handle, &mut reports, "passed").await;
+    })
+    .await;
+}
+
+fn gone(pid: i32) -> bool {
+    test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+}
+
+#[tokio::test]
+async fn a_stop_the_engine_ignores_ends_the_session_and_kills_what_it_started() {
+    bounded(async {
+        let dir = folder("ignore");
+        let (handle, mut reports) = engine(&dir, "hello", |launch| {
+            launch.stop_time = Duration::from_millis(500);
+        });
+        event(&mut reports).await;
+        handle.say("ignore-stop", When::Now);
+        assert_eq!(
+            event(&mut reports).await,
+            Event::Piece("started".to_owned())
+        );
+        let stopped = Instant::now();
+        handle.stop();
+        assert_eq!(end_of(&mut reports).await.name(), "unsettled");
+        assert!(stopped.elapsed() < Duration::from_secs(5));
+        let pids = fs::read_to_string(dir.join("pids")).unwrap();
+        let pids: Vec<i32> = pids.lines().map(|pid| pid.parse().unwrap()).collect();
+        assert_eq!(pids.len(), 2);
+        // An orphan is reaped by init, which may take a moment.
+        let by = Instant::now() + Duration::from_secs(5);
+        while !pids.iter().all(|&pid| gone(pid)) && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(pids.iter().all(|&pid| gone(pid)), "{pids:?} still run");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn each_way_to_break_the_contract_ends_the_session_with_its_name() {
+    // (how the stand-in starts, what it is told, the end it must cause)
+    let cases = [
+        ("hello", Some("garbage"), "malformed"),
+        ("hello", Some("invented"), "unknown_frame"),
+        ("hello", Some("vanish"), "exited"),
+        ("hello", Some("fail"), "engine"),
+        ("version2", None, "version"),
+        ("silent", None, "no_hello"),
+    ];
+    for (mode, say, name) in cases {
+        bounded(async {
+            let (handle, mut reports) = engine(&folder("breaks"), mode, |launch| {
+                launch.start_time = Duration::from_millis(300);
+            });
+            if let Some(text) = say {
+                event(&mut reports).await;
+                handle.say(text, When::Now);
+            }
+            let end = end_of(&mut reports).await;
+            assert_eq!(end.name(), name, "{mode} {say:?}");
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn the_engine_sees_only_the_inherited_six_and_its_home() {
+    bounded(async {
+        let dir = folder("env");
+        let allowed: BTreeSet<&str> = [
+            "PATH",
+            "HOME",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "LINA_ENGINE_HOME",
+        ]
+        .into();
+        assert!(
+            std::env::vars().any(|(name, _)| !allowed.contains(name.as_str())),
+            "the runner's own environment holds names the engine must not see"
+        );
+        let (_handle, mut reports) = engine(&dir, "hello", |_| {});
+        event(&mut reports).await;
+        let seen = fs::read_to_string(dir.join("env")).unwrap();
+        let names: BTreeSet<&str> = seen
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+            .collect();
+        assert!(names.is_subset(&allowed), "{names:?}");
+        assert!(seen.contains(&format!("LINA_ENGINE_HOME={}", dir.join("home").display())));
+        for secret in [
+            "LINA_STORE_DSN",
+            "LINA_STORE_OWNER_DSN",
+            "LINA_SECRETS_TOKEN",
+            "MAGPIE_API_KEY",
+        ] {
+            assert!(!names.contains(secret));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_429_is_a_rate_limit_and_the_session_stays_open() {
+    bounded(async {
+        let (handle, mut reports) = engine(&folder("limit"), "hello", |_| {});
+        event(&mut reports).await;
+        handle.say("limited", When::Now);
+        assert_eq!(
+            event(&mut reports).await,
+            Event::Settled(Outcome::RateLimited {
+                message: "429 slow down".to_owned(),
+                retry_after: Some(Duration::from_secs(120)),
+            })
+        );
+        normal_turn(&handle, &mut reports, "passed").await;
+    })
+    .await;
+}
