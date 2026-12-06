@@ -55,6 +55,16 @@ fn joined(request: &Request) -> String {
         .join("\n")
 }
 
+/// The tool results the request carries: those of its own turn, which is all a goal's request holds.
+fn tool_results(request: &Request) -> usize {
+    request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .count()
+}
+
 fn call(name: &str, arguments: Value) -> Reply {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = format!("owner-{}", NEXT.fetch_add(1, Ordering::Relaxed));
@@ -483,12 +493,7 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
         ("Make the shelf", "Cut the pine.", SHELF),
     ];
     let magpie = Magpie::answering(move |request| {
-        let tools = request.body["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|message| message["role"] == "tool")
-            .count();
+        let tools = tool_results(request);
         if session(request) == "app" {
             return match goals.get(tools) {
                 Some((title, direction, _)) => call(
@@ -527,8 +532,15 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
             .unwrap()
             .contains("event: run.completed")
     );
+    // A request that carries a plan's result follows that plan's commit. The driver wakes a goal with no task again,
+    // so a count of requests would take one goal's second wake for the other's plan.
     until("a goal was not planned", async || {
-        asked(&magpie, "goal").len() >= 4
+        let asked = asked(&magpie, "goal");
+        goals.iter().all(|(title, ..)| {
+            asked.iter().any(|request| {
+                tool_results(request) > 0 && joined(request).contains(&format!("Goal: {title}"))
+            })
+        })
     })
     .await;
 
