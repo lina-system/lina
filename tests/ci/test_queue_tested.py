@@ -24,12 +24,13 @@ def _api(*, parents=("dev", "head"), entry_tree="t-head", behind_by=0, runs=None
         "repos/o/r/git/commits/entry": {"parents": [{"sha": sha} for sha in parents], "tree": {"sha": entry_tree}},
         "repos/o/r/git/commits/head": {"parents": [], "tree": {"sha": "t-head"}},
         "repos/o/r/compare/dev...head": {"behind_by": behind_by},
-        "repos/o/r/commits/head/check-runs?per_page=100": {
-            "total_count": len(runs) if total is None else total,
-            "check_runs": [{"name": name, "conclusion": conclusion, "app": {"slug": app}}
-                           for name, conclusion, *rest in runs for app in [rest[0] if rest else "github-actions"]],
-        },
     }
+    listed = [{"name": name, "conclusion": conclusion, "app": {"slug": app}}
+              for name, conclusion, *rest in runs for app in [rest[0] if rest else "github-actions"]]
+    for page in range(1, len(listed) // 100 + 3):
+        answers[f"repos/o/r/commits/head/check-runs?per_page=100&page={page}"] = {
+            "total_count": len(listed) if total is None else total,
+            "check_runs": listed[(page - 1) * 100:page * 100]}
     return answers.__getitem__
 
 
@@ -46,7 +47,7 @@ def test_an_entry_with_the_tree_of_a_green_head_lists_what_passed_there():
     {"behind_by": 1},                         # same files, but the pull request run merged a dev the head lacks
     {"parents": ("dev", "head", "other")},
     {"parents": ("older-dev", "head")},       # an entry built on another entry, not on the dev head
-    {"total": 101},                           # more check runs than one page: the answer is partial
+    {"total": 3},                             # the list is shorter than its own count: the answer is partial
 ])
 def test_any_other_entry_runs_everything(kwargs):
     assert _tested(**kwargs) == []
@@ -57,6 +58,11 @@ def test_a_check_counts_only_when_every_run_of_it_passed_and_actions_reported_it
             ("Rust tests (macOS)", "skipped"), ("App (build, test and capture)", "success", "someone-else"),
             ("CI script tests", "success")]
     assert _tested(runs=runs) == ["CI script tests"]
+
+
+def test_a_failure_on_a_later_page_of_check_runs_still_counts():
+    runs = [("Lint", "success")] * 100 + [("Rust tests (macOS)", "success"), ("Rust tests (Linux)", "failure")]
+    assert _tested(runs=runs) == ["Lint", "Rust tests (macOS)"]
 
 
 def _started(tested: str, detect: str = "success") -> set[str]:
