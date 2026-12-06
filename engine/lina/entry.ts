@@ -9,7 +9,7 @@ import { setTransports } from "@oh-my-pi/pi-utils/logger";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
 import { moveFramesOffStdout } from "./channel";
 import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
-import type { Engine } from "./host";
+import { Engine } from "./host";
 
 /** Whatever else prints, in this thread or any other, goes to stderr, which is not read as frames. */
 function keepStdoutForFrames(): void {
@@ -35,13 +35,12 @@ export async function runLinaEngine(): Promise<void> {
 		setAgentDir(home);
 		// The logger's default folder is under the user's home; its records stay with the rest of the state.
 		setTransports({ file: path.join(home, "logs") });
-		const { Engine: EngineClass } = await import("./host");
 		let engine: Engine | undefined;
 		for await (const bytes of readLines(Bun.stdin.stream())) {
 			const frame = parseCoreFrame(new TextDecoder().decode(bytes));
 			if (frame.type === "open") {
 				if (engine) throw new FrameError("malformed", "a session is already open");
-				engine = await EngineClass.start(frame, home);
+				engine = await Engine.start(frame, home);
 			} else if (engine) {
 				engine.handle(frame);
 			} else {

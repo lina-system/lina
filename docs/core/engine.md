@@ -150,8 +150,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
   the session in memory and writes none of it to disk.
-- The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
-  core.
+- The engine's session does not retry a failed model call: `settled` carries the failure, and the wait the gateway
+  named, to the core. The HTTP client under it still repeats a request that failed in passing, a few times with short
+  waits, before the failure counts.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
 
 Two things are not yet as the contract wants them, and are stated here so that nobody relies on them:
