@@ -1,4 +1,4 @@
-"""scripts/engine-upstream-pr.sh on real temp repositories: a weekly upstream merge into engine/.
+"""scripts/engine-upstream-pr.sh on real temp repositories: an upstream merge into engine/.
 
 The provider sign-in check is the engine's own (engine/lina/checks/provider-login.ts, tested by the
 engine lane); here a stand-in `bun` on PATH plays it, flagging any file that holds SIGN_IN_FLOW.
@@ -40,7 +40,7 @@ def _write(root: Path, files: dict[str, str]) -> None:
         (root / rel).write_text(text, encoding="utf-8")
 
 
-def test_a_weekly_merge_drops_sign_in_paths_and_lists_conflicts(tmp_path):
+def test_an_upstream_merge_drops_sign_in_paths_and_lists_conflicts(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "bun").write_text(FAKE_CHECK, encoding="utf-8")

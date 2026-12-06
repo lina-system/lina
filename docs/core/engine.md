@@ -69,8 +69,8 @@ the engine with every outbound address pointed at a local recorder and fails if 
 pull request into `dev` on a new branch `engine/upstream-<sha>`, labelled `no-issue`. It never pushes `dev` or `main`.
 Upstream changes to a file LINA deleted stay dropped, and a file the merge brings that the sign-in check flags is
 removed (or put back to LINA's version). The pull request body lists every dropped path, every conflict (committed
-with its markers, so the lane fails until it is resolved) and the result of the engine tests it ran. It is meant to run
-once a week:
+with its markers, so the lane fails until it is resolved) and the result of the engine tests it ran. It exits without a pull request when upstream has not moved. It is a command run by hand;
+whether it also runs on a schedule is decided separately.
 
 ```
 scripts/engine-upstream-pr.sh            # merge, run the engine tests, push the branch, open the pull request

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Opens one pull request that merges oh-my-pi's main branch into engine/ (docs/core/engine.md,
-# "Upstream merges"). Meant to run once a week from a clone of this repository with gh signed in.
+# "Upstream merges"). Run it by hand from a clone of this repository with gh signed in; when it runs
+# on a schedule is decided separately. It exits without a pull request when upstream has not moved.
 #
 #   scripts/engine-upstream-pr.sh             merge, run the engine tests, push the branch, open the PR
 #   scripts/engine-upstream-pr.sh --no-test   the same without the tests (the engine lane still runs them)

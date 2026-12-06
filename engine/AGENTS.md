@@ -1,6 +1,6 @@
 # LINA's engine
 
-This folder is the oh-my-pi engine, brought in with git subtree at the commit `UPSTREAM` names and merged from upstream once a week (`docs/core/engine.md` at the repository root).
+This folder is the oh-my-pi engine, brought in with git subtree at the commit `UPSTREAM` names and merged from upstream with `scripts/engine-upstream-pr.sh` (`docs/core/engine.md` at the repository root).
 
 - LINA's own code lives in one folder, `lina/`: its entry, build, checks and tests. New LINA code goes there.
 - A change outside `lina/` needs a reason in its commit message: a bug LINA hits, a sign-in path removed, a startup request turned off. Every such line can conflict with the next upstream merge, so keep it small.
