@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the `omp grievances` command, the Auto QA push to the upstream collector and the `dev.autoqaPush.*` settings; the `report_issue` tool is no longer offered
+
 ## [19.4.6] - 2026-12-06
 
 ### Fixed

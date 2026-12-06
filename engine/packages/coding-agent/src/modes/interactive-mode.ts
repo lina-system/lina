@@ -6125,7 +6125,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				`Model: ${grievance.model} · omp ${grievance.version}`,
 			].join("\n");
 			const choice = await this.#extensionUiController.showCollabAwareSelector(
-				`${headline}\n${body}\n\n${payload}\n\nYes also sends later reports without asking; review them with \`omp grievances\`.`,
+				`${headline}\n${body}\n\n${payload}\n\n`,
 				preview === undefined ? ["Yes", "No"] : ["Yes", "No", AUTOQA_SHOW_FULL_REPORT],
 				undefined,
 				{ kind: "permission" },

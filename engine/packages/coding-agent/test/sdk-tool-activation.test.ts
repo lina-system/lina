@@ -1120,11 +1120,11 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(session.getActiveToolNames()).toEqual(["read", "sdk_custom_tool"]);
 	});
 
-	it("renders report-issue guidance only for unrestricted sessions", async () => {
+	it("never renders report-issue guidance, even with dev.autoqa on", async () => {
 		const settings = () => Settings.isolated({ "dev.autoqa": true });
 		const normal = await open({ settings: settings() });
 		const restricted = await open({ settings: settings(), toolNames: ["read"], restrictToolNames: true });
-		expect(promptText(normal)).toContain("report_issue");
+		expect(promptText(normal)).not.toContain("report_issue");
 		expect(promptText(restricted)).not.toContain("report_issue");
 	});
 

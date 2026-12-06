@@ -7,7 +7,7 @@ import { runConfig, runConfigJson, useTempAgentDir } from "./helpers/ucodingagen
 describe("credential settings", () => {
 	it("classifies credentials through one marker shared by the CLI and the settings panel", () => {
 		// Credentials with no panel entry stay out of the panel entirely.
-		for (const key of ["auth.broker.token", "searxng.token", "dev.autoqaPush.token"] as const) {
+		for (const key of ["auth.broker.token", "searxng.token"] as const) {
 			expect(lookup(key)?.isCredential).toBe(true);
 			expect(getSettingDef(createSettingsHost().entries, key)).toBeUndefined();
 		}

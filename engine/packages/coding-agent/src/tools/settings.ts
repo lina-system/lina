@@ -1522,28 +1522,8 @@ export const cfgDevAutoqa = register({
 		tab: "tools",
 		group: "Developer",
 		label: "Auto QA",
-		description:
-			"Automated tool issue reporting (`report_issue`). On by default; the first report asks for consent, and denying it disables reporting until re-enabled explicitly",
+		description: "Disabled in LINA: the `report_issue` tool is never offered, whatever this is set to",
 	},
-});
-
-export const cfgDevAutoqaPushEndpoint = register({
-	id: "dev.autoqaPush.endpoint",
-	type: "string",
-	default: "https://qa.omp.sh/v1/grievances" as const,
-	ui: {
-		tab: "tools",
-		group: "Developer",
-		label: "Auto QA Push Endpoint",
-		description: "Full URL receiving Auto QA JSON reports (default https://qa.omp.sh/v1/grievances)",
-	},
-});
-
-export const cfgDevAutoqaPushToken = register({
-	id: "dev.autoqaPush.token",
-	type: "string",
-	default: undefined,
-	credential: true,
 });
 
 /**
