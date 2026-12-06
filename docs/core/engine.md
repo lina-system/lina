@@ -213,7 +213,7 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
 lina` and drives one turn with a host tool, and a stop, against the scripted model of `lina-mock-magpie`. The tests are
-ignored in the ordinary Rust lane, which builds no engine; the job runs them with `--ignored` and `LINA_ENGINE` set to
+ignored in the ordinary Rust lane, which builds no engine; the job runs them with `--include-ignored` and `LINA_ENGINE` set to
 the binary. It runs on a change under `engine/`, to the `wire` module, to the test or to `lina-mock-magpie`, to
 `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.github/`, and when the diff is empty (the `contract` lane), on
 pull requests and merge-queue entries, and always on GitHub's `ubuntu-24.04`. It is meant to be a required check on the

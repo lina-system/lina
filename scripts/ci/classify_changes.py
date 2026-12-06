@@ -45,6 +45,7 @@ _CONTRACT_PREFIXES = (
     ".github/",
 )
 _CONTRACT_FILES = {
+    "crates/lina-core/Cargo.toml",
     "crates/lina-core/src/wire.rs",
     "crates/lina-core/tests/engine_contract.rs",
     "Cargo.lock",

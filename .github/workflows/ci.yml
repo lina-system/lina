@@ -187,7 +187,8 @@ jobs:
       - name: Run the contract test
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
-        run: cargo test --locked -p lina-core --test engine_contract -- --ignored
+        # Not --ignored: were the tests ever un-ignored, that flag would run nothing and still pass.
+        run: cargo test --locked -p lina-core --test engine_contract -- --include-ignored
 
   rust-arm64:
     # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so

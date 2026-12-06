@@ -49,6 +49,7 @@ CASES = {
     # What builds the engine and the core: the contract job runs again, whatever else does not.
     "workspace files → contract": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes("contract")),
     "wire module → core + contract": (["crates/lina-core/src/wire/pump.rs"], _lanes("contract")),
+    "core manifest → core + contract": (["crates/lina-core/Cargo.toml"], _lanes("contract")),
     "wire module file → core + contract": (["crates/lina-core/src/wire.rs"], _lanes("contract")),
     "contract test → core + contract": (["crates/lina-core/tests/engine_contract.rs"], _lanes("contract")),
     "mock model → core + contract": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("contract")),
