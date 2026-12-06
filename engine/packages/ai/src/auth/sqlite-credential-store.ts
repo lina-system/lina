@@ -185,6 +185,9 @@ function normalizeStoredIdentityKey(identityKey: string | null | undefined): str
 }
 
 export function serializeCredential(provider: string, credential: AuthCredential): SerializedCredentialRecord | null {
+	// Every credential write passes here. LINA stores no provider token (#98): models take the gateway
+	// key at runtime, and only MCP server OAuth rows (`mcp_oauth:*`, legacy `mcp_oauth_*`) persist.
+	if (!provider.startsWith("mcp_oauth")) throw new Error(`LINA stores no provider credential (${provider})`);
 	if (credential.type === "api_key") {
 		const data = credential.source === "login" ? { key: credential.key, source: "login" } : { key: credential.key };
 		return {
