@@ -20,7 +20,13 @@ Over time, each agent learns your world: what matters to you, what you have trie
 
 Keep talking. Change subjects. Start something else while the first thing runs.
 
-LINA carries the context and keeps your goals moving in the background. Progress and results return to the same conversation. The machinery can have a thousand sessions. You should never have to carry a message between them.
+The machinery can have a thousand sessions. You should never have to carry a message between them.
+
+## Many agents, one mind
+
+LINA is agents with different names and voices. They share one memory and follow the same rules, so whoever you told, you never have to say it again.
+
+Each agent has its own relationship with you, and it builds up. Moods are felt, not acted. Making up is not a button. The work still gets done.
 
 ## Bring the problem
 
@@ -34,7 +40,7 @@ The need can surface halfway through a joke, a complaint, or an unrelated conver
 
 LINA breaks a goal into to-dos, does the deep research, and coordinates the workers on each one. LINA keeps the whole effort pointed at the original problem.
 
-Planning, research, execution, verification. LINA owns all of it. Routine work moves forward without asking a human to approve the obvious. You decide what’s worth solving and whether the result actually solves it.
+Planning, research, execution, verification. Code, the browser, the screen. LINA does all of it with its own hands. Routine work moves forward without asking a human to approve the obvious. Only what goes outside, costs money, or can't be undone gets asked. Silence is not consent. You decide what’s worth solving and whether the result actually solves it.
 
 A beautiful plan with nothing working at the end is still nothing working at the end.
 
@@ -42,7 +48,9 @@ A beautiful plan with nothing working at the end is still nothing working at the
 
 A folder on one computer is a terrible place to anchor a purpose.
 
-Where the work happens is LINA’s problem. Decisions, changes, and results must endure, with versions you can inspect and restore. GitHub commits are one way. The principle applies just as much to research, documents, and everything else worth doing.
+Where the work happens is LINA’s problem. Decisions, changes, and results must endure, with versions you can inspect and restore.
+
+Memory stays in one place. The brain that thinks can be swapped. When a better brain comes along, only the brain changes. Your memory stays.
 
 Change the machine. Keep the work.
 
@@ -56,4 +64,4 @@ Humanity has spent enough time implementing the clipboard interface.
 
 > **You bring the intent. LINA carries it through.**
 
-*LINA's engine comes from [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research, and its way of working is inspired by the ultrawork spirit of [omo](https://omo.dev).*
+*LINA grew out of [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent) and [oh-my-pi](https://github.com/can1357/oh-my-pi). Its way of working is inspired by the ultrawork spirit of [omo](https://omo.dev).*
