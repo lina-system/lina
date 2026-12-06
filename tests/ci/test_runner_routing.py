@@ -19,8 +19,7 @@ OWN = ["self-hosted", "linux", "x64", "lina-ci"]
 HOSTED = "ubuntu-24.04"
 ACTORS = '["owner", "queue[bot]"]'
 ROUTED = {
-    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"],
-               "ci-scripts": ["ci-scripts"], "diff-checks": ["diff-checks"]},
+    "ci.yml": {"detect": ["detect"], "lint": ["lint"], "rust": ["rust"], "diff-checks": ["diff-checks"]},
 }
 ALL_KEYS = [key for jobs in ROUTED.values() for keys in jobs.values() for key in keys]
 
@@ -81,9 +80,10 @@ def test_the_variables_switch_routing_off(workflow, job, key):
 
 def test_every_other_job_names_a_github_runner_outright():
     # Every such job is a macOS job, except the app's two jobs, which install browser and
-    # simulator packages with apt.
+    # simulator packages with apt, and CI script tests, which build a venv.
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                expected = HOSTED if job in ("app", "app-glasses") else "macos-latest"
+                expected = HOSTED if job in ("app", "app-glasses", "ci-scripts") else "macos-latest"
                 assert body["runs-on"] == expected, f"{workflow}:{job}"
+
