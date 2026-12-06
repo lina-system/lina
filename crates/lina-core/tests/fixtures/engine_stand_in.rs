@@ -3,8 +3,8 @@
 //! file that gets the pids of the ignore-stop turn, and how it starts: `hello`, `version2` (a hello of version 2) or
 //! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped,
 //! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
-//! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that holds its output open. Any other
-//! text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
+//! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
+//! goes on writing to its output. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
 use std::fs;
 use std::io::{BufRead, Write, stdin, stdout};
@@ -79,9 +79,12 @@ fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
             "fail" => send(r#"{"type":"error","name":"failed","message":"boom"}"#),
             "vanish" => exit(0),
             "leave-a-child" => {
-                // The child keeps this process's output open after it is gone.
-                Command::new("sleep")
-                    .arg("300")
+                // The child keeps this process's output open after it is gone, and goes on writing frames to it.
+                Command::new("sh")
+                    .args([
+                        "-c",
+                        r#"while :; do echo '{"type":"piece","text":"x"}'; sleep 0.2; done"#,
+                    ])
                     .stdin(Stdio::null())
                     .spawn()
                     .unwrap();

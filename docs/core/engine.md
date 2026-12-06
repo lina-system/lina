@@ -52,7 +52,7 @@ One invented example of each:
 |---|---|---|
 | `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string) | Opens the session. Always the core's first frame, sent after `hello`. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. |
 | `say` | `text` (string), `when` (`now` or `after`) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. |
-| `stop` | none | Ends the running turn and drops what is queued after it. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. |
+| `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
 | `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
 
@@ -83,7 +83,7 @@ core waiting.
 | `out_of_order` | A frame other than `error` comes before `hello`, or `hello` comes twice. |
 | `no_hello` | The engine wrote no `hello` within the start time (60 seconds by default), or its output ended before one. |
 | `exited` | The engine exited, or its output ended, while a turn was running or after `stop` and before `settled`. An engine that exited is read for one more second, whatever still holds its output open. |
-| `unsettled` | After `stop`, the engine wrote no `settled` within the stop time (5 seconds by default). |
+| `unsettled` | After `stop`, the stop time (5 seconds by default) passed before the engine had settled every `say` sent before the `stop`. |
 | `engine` | The engine sent an `error` frame. The report carries its `name` and `message`. |
 
 A turn that fails is not a session error: `settled` with the outcome `failed` leaves the session open. A failure with

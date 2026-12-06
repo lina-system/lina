@@ -205,7 +205,8 @@ impl Pump {
         let group = child
             .id()
             .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?));
-        let mut exited = false;
+        // Set when the engine exits: its output is read until then and no longer, however often a line still comes.
+        let mut drained: Option<Instant> = None;
         let mut lines = Lines {
             reader: BufReader::new(stdout),
             limit: FRAME_LIMIT,
@@ -238,10 +239,9 @@ impl Pump {
             }
             acts = tokio::select! {
                 read = async {
-                    if exited {
-                        time::timeout(DRAIN, lines.next()).await.unwrap_or(Ok(false))
-                    } else {
-                        lines.next().await
+                    match drained {
+                        Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)),
+                        None => lines.next().await,
                     }
                 } => match read {
                     Ok(true) => match frame::decode(&lines.line) {
@@ -250,8 +250,8 @@ impl Pump {
                     },
                     Ok(false) | Err(_) => session.output_closed(),
                 },
-                _ = child.wait(), if !exited => {
-                    exited = true;
+                _ = child.wait(), if drained.is_none() => {
+                    drained = Some(Instant::now() + DRAIN);
                     Vec::new()
                 }
                 // Nobody reads the reports any more, so no ask or tool call would ever be answered.
