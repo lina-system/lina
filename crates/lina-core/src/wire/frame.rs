@@ -1,0 +1,218 @@
+//! The frames of the engine protocol and the decoder of the engine's lines. Pure: no I/O.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The protocol version. The two sides are built from one tree, so there is nothing to negotiate.
+pub const VERSION: u32 = 1;
+/// The longest line, in bytes, either side writes.
+pub const FRAME_LIMIT: usize = 64 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    Now,
+    After,
+}
+
+/// A host tool the engine may call, with the JSON Schema of its arguments.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Model {
+    pub id: String,
+    pub api: String,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub context_window: u64,
+    pub max_output: u64,
+    pub reasoning: bool,
+}
+
+/// What the core opens a session with. The version is the frame's own, so no caller can send a wrong one.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Open {
+    pub system_prompt: String,
+    pub tools: Vec<Tool>,
+    pub models: Vec<Model>,
+    pub model: String,
+}
+
+/// The answer to an `ask`. A block always says why.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Verdict {
+    Allow,
+    Block { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToEngine {
+    Open {
+        version: u32,
+        #[serde(flatten)]
+        open: Open,
+    },
+    Say {
+        text: String,
+        when: When,
+    },
+    Stop,
+    ToolResult {
+        id: String,
+        text: String,
+        is_error: bool,
+    },
+    Verdict {
+        id: String,
+        #[serde(flatten)]
+        verdict: Verdict,
+    },
+}
+
+/// A `tool_call` or an `ask`: the engine wants a host tool.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Call {
+    pub id: String,
+    pub tool: String,
+    pub arguments: Map<String, Value>,
+}
+
+/// What one model call cost.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Usage {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Read {
+    pub tool: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    pub message: String,
+    pub status: Option<u16>,
+}
+
+/// How a turn ended. A failure with the status 429 is its own variant, with the wait the gateway named.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "Settled")]
+pub enum Outcome {
+    Completed,
+    Stopped,
+    Failed(Failed),
+    RateLimited {
+        message: String,
+        retry_after: Option<Duration>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Completed,
+    Stopped,
+    Failed,
+}
+
+#[derive(Deserialize)]
+struct Cause {
+    message: String,
+    status: Option<u16>,
+    retry_after_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Settled {
+    outcome: Kind,
+    error: Option<Cause>,
+}
+
+impl TryFrom<Settled> for Outcome {
+    type Error = &'static str;
+
+    fn try_from(settled: Settled) -> Result<Self, Self::Error> {
+        Ok(match (settled.outcome, settled.error) {
+            (Kind::Completed, _) => Self::Completed,
+            (Kind::Stopped, _) => Self::Stopped,
+            (Kind::Failed, None) => return Err("a failed outcome has no error"),
+            (Kind::Failed, Some(cause)) if cause.status == Some(429) => Self::RateLimited {
+                message: cause.message,
+                retry_after: cause.retry_after_ms.map(Duration::from_millis),
+            },
+            (Kind::Failed, Some(cause)) => Self::Failed(Failed {
+                message: cause.message,
+                status: cause.status,
+            }),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromEngine {
+    Hello { version: u32 },
+    Line { line: String },
+    ToolCall(Call),
+    Ask(Call),
+    Piece { text: String },
+    Usage(Usage),
+    Read(Read),
+    Settled(Outcome),
+    Error { name: String, message: String },
+}
+
+/// Why a line of the engine is not a frame.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Broken {
+    #[error("a line of the engine is not a frame: {0}")]
+    Malformed(String),
+    #[error("the engine wrote a frame of the unknown type {0:?}")]
+    UnknownFrame(String),
+    #[error("a line of the engine is over the limit of {FRAME_LIMIT} bytes")]
+    Oversize,
+}
+
+/// The frame in one line of the engine, without its newline. The type is read first so that an unknown one is told
+/// from a known one that is wrong.
+pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
+    const KNOWN: [&str; 9] = [
+        "hello",
+        "line",
+        "tool_call",
+        "ask",
+        "piece",
+        "usage",
+        "read",
+        "settled",
+        "error",
+    ];
+    if line.len() > FRAME_LIMIT {
+        return Err(Broken::Oversize);
+    }
+    let value: Value =
+        serde_json::from_slice(line).map_err(|error| Broken::Malformed(error.to_string()))?;
+    let Some(kind) = value.get("type").and_then(Value::as_str) else {
+        return Err(Broken::Malformed("it has no string type".to_owned()));
+    };
+    if !KNOWN.contains(&kind) {
+        return Err(Broken::UnknownFrame(kind.to_owned()));
+    }
+    serde_json::from_value(value).map_err(|error| Broken::Malformed(error.to_string()))
+}

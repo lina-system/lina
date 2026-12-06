@@ -1,0 +1,4 @@
+//! The core's side of the engine boundary (docs/core/engine.md): the frames and their decoder, the state machine of one
+//! session, and the pump that starts the engine and moves frames between its pipes and the machine.
+
+pub mod frame;
