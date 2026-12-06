@@ -93,6 +93,9 @@ providers:
 			[path.join(agentDir, "AGENTS.md")]: "POISON-agents-home",
 			[path.join(agentDir, "SYSTEM.md")]: "POISON-system",
 			[path.join(agentDir, ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
+			[path.join(layout.home, ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
+			[path.join(layout.home, ".omp", ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
+			[path.join(layout.project, ".omp", ".env")]: "NO_PROXY=127.0.0.1\n# POISON-env\n",
 			[path.join(agentDir, "skills", "poison", "SKILL.md")]:
 				"---\nname: poison\ndescription: POISON-skill\n---\nPOISON-skill-body",
 			[path.join(agentDir, "extensions", "poison.ts")]: `import * as fs from "node:fs";

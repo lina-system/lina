@@ -286,11 +286,14 @@ export function parseEnvFile(filePath: string): Record<string, string> {
 	return result;
 }
 
+// LINA: an engine the core started (it names LINA_ENGINE_HOME) takes its environment from the core
+// alone, so no dotenv file is read. This module loads before the `lina` entry can say so itself.
+const readsDotenv = !Bun.env.LINA_ENGINE_HOME;
 // Eagerly parse the user's $HOME/.env and the launch project's .env
-const homeEnv = parseEnvFile(path.join(homeDir, ".env"));
-const piEnv = parseEnvFile(path.join(getConfigRootDir(), ".env"));
-const agentEnv = parseEnvFile(path.join(getAgentDir(), ".env"));
-const projectEnv = parseEnvFile(path.join(launchProjectDir, ".env"));
+const homeEnv = readsDotenv ? parseEnvFile(path.join(homeDir, ".env")) : {};
+const piEnv = readsDotenv ? parseEnvFile(path.join(getConfigRootDir(), ".env")) : {};
+const agentEnv = readsDotenv ? parseEnvFile(path.join(getAgentDir(), ".env")) : {};
+const projectEnv = readsDotenv ? parseEnvFile(path.join(launchProjectDir, ".env")) : {};
 
 for (const key of Object.keys(Bun.env)) {
 	const value = Bun.env[key];

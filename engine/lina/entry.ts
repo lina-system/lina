@@ -2,9 +2,6 @@
  * `lina-engine lina`: the engine as one process of the core's session (docs/core/engine.md).
  * Frames come in on stdin and go out on stdout; settings, prompt, tools and models all arrive in
  * the `open` frame, so nothing is read from the user's home folder.
- *
- * The engine's modules are imported only after the agent directory points at LINA_ENGINE_HOME:
- * some of them read a `.env` from the agent directory when they load.
  */
 import * as path from "node:path";
 import { setAgentDir } from "@oh-my-pi/pi-utils/dirs";
