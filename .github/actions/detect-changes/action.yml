@@ -11,27 +11,15 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
-  python:
-    description: Run the Linux Python tests and Python checks.
-    value: ${{ steps.classify.outputs.python }}
   scan:
     description: Run the supply-chain critical-pattern scanner.
     value: ${{ steps.classify.outputs.scan }}
-  deps:
-    description: Check pyproject.toml dependency upper bounds.
-    value: ${{ steps.classify.outputs.deps }}
-  uv_lock:
-    description: Run the PM project-lock check (pyproject.toml / uv.lock changes).
-    value: ${{ steps.classify.outputs.uv_lock }}
   helper:
     description: Run the LINA Helper macOS job (helper/ changes).
     value: ${{ steps.classify.outputs.helper }}
   macos:
     description: Run the Rust tests on macOS.
     value: ${{ steps.classify.outputs.macos }}
-  macos_python:
-    description: Run the macOS-marked Python tests.
-    value: ${{ steps.classify.outputs.macos_python }}
   ci_scripts:
     description: Run CI's own script tests (tests/ci).
     value: ${{ steps.classify.outputs.ci_scripts }}
@@ -41,12 +29,6 @@ outputs:
   app:
     description: Run the app's jobs (app/ or docs/api/ schema changes).
     value: ${{ steps.classify.outputs.app }}
-  parity:
-    description: Run the parity tests against the built Rust binaries.
-    value: ${{ steps.classify.outputs.parity }}
-  head_diff:
-    description: Changed paths when a pull request head runs only the Linux tests they select; empty for the full suite.
-    value: ${{ steps.classify.outputs.head_diff }}
 
 runs:
   using: composite

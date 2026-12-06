@@ -1,7 +1,6 @@
 """Merge-queue runs of CI (scripts/ci/classify_changes.py, .github/workflows/ci.yml merge_group).
 
-A queue entry follows its diff, like a pull request, and runs the full suite when the Python
-lane is on.
+A queue entry follows its diff, like a pull request.
 """
 
 from __future__ import annotations
@@ -27,28 +26,16 @@ def _lanes(lines: list[str]) -> dict[str, bool]:
     return {k: v == "true" for k, v in (line.split("=", 1) for line in lines if "=" in line)}
 
 
-def test_a_docs_entry_skips_the_python_suite():
+def test_a_docs_entry_runs_only_the_rust_tests_on_linux():
     lanes = _lanes(_output(["README.md"]))
     # The Rust tests on Linux run for every change outside app/; nothing else starts.
     assert [lane for lane, on in lanes.items() if on] == ["core"]
 
 
-def test_a_python_entry_runs_the_full_suite():
-    lines = _output(["gateway/run.py"])
-    assert _lanes(lines)["python"]
-    # An empty head_diff makes every shard run the full suite.
-    assert lines[lines.index("head_diff<<HEAD_DIFF_END") + 1] == "HEAD_DIFF_END"
-
-
-def test_a_queue_entry_starts_the_parity_tests_only_for_a_diff_that_selects_them():
-    assert _lanes(_output(["tui_gateway/server.py"]))["parity"]
-    assert not _lanes(_output(["cron/jobs.py"]))["parity"]
-
-
 def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
     lanes = _lanes(_output(["helper/macos/Makefile"]))
-    assert lanes["helper"] and lanes["macos"] and lanes["macos_python"]
-    assert not lanes["uv_lock"] and not lanes["ci_scripts"]
+    assert lanes["helper"] and lanes["macos"]
+    assert not lanes["ci_scripts"] and not lanes["app"]
 
 
 def test_empty_queue_diff_fails_open():

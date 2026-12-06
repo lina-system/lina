@@ -64,7 +64,6 @@ def _run(cwd: Path, env: dict, mode: str, tmp_path: Path):
     return result.returncode, result.stdout, summary
 
 
-@pytest.mark.platforms("posix")
 def test_clean_checkout_passes_and_ignored_files_do_not_count(repo, tmp_path):
     work, env = repo
     (work / "ignored").mkdir()
@@ -74,7 +73,6 @@ def test_clean_checkout_passes_and_ignored_files_do_not_count(repo, tmp_path):
     assert "clean" in out and "::error" not in out
 
 
-@pytest.mark.platforms("posix")
 def test_blocking_fails_and_names_untracked_and_modified_files(repo, tmp_path):
     work, env = repo
     (work / "log.txt").write_text("stray", encoding="utf-8")
@@ -87,7 +85,6 @@ def test_blocking_fails_and_names_untracked_and_modified_files(repo, tmp_path):
     assert "log.txt" in summary.read_text(encoding="utf-8")
 
 
-@pytest.mark.platforms("posix")
 def test_warning_mode_reports_without_failing(repo, tmp_path):
     work, env = repo
     (work / "default.tar.gz.part").write_text("stray", encoding="utf-8")
@@ -97,7 +94,6 @@ def test_warning_mode_reports_without_failing(repo, tmp_path):
     assert "::error" not in out
 
 
-@pytest.mark.platforms("posix")
 def test_off_skips_and_unknown_mode_fails_closed(repo, tmp_path):
     work, env = repo
     (work / "stray").write_text("x", encoding="utf-8")
@@ -106,7 +102,6 @@ def test_off_skips_and_unknown_mode_fails_closed(repo, tmp_path):
     assert code == 1 and "::error" in out
 
 
-@pytest.mark.platforms("posix")
 def test_annotations_cap_at_ten_with_the_full_list_in_the_log(repo, tmp_path):
     work, env = repo
     for i in range(25):
@@ -118,7 +113,6 @@ def test_annotations_cap_at_ten_with_the_full_list_in_the_log(repo, tmp_path):
     assert all(f"?? stray{i:02}" in out for i in range(25))
 
 
-@pytest.mark.platforms("posix")
 def test_missing_checkout_is_reported(tmp_path):
     bare = tmp_path / "nogit"
     bare.mkdir()
