@@ -6,14 +6,10 @@
 import type { CompiledAuthProvider } from "@oh-my-pi/pi-catalog/compat/types";
 import { $pickenv } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
-import { createApiKeyLogin } from "./engine/api-key";
-import { loadLoginHook, loadSignOutHook } from "./engine/common";
-import { createDeviceCodeLogin } from "./engine/device-code";
-import { createOAuthCodeLogin } from "./engine/oauth-code";
-import { createRefresh } from "./engine/refresh";
+import { loadSignOutHook } from "./engine/common";
 import { HOOKS } from "./hooks";
 import type { SignOutOptions } from "./hooks/types";
-import type { OAuthController, OAuthCredentials } from "./oauth/types";
+import type { OAuthCredentials } from "./oauth/types";
 import type { KeyResolver, ProviderDefinition } from "./types";
 
 /** Request/model shaping a provider implements in TypeScript beside its KDL auth policy. */
@@ -32,31 +28,15 @@ function envResolver(env: CompiledAuthProvider["env"]): KeyResolver | undefined 
 	return env.vars.length === 1 ? env.vars[0] : () => $pickenv(...env.vars);
 }
 
-function loginFor(policy: CompiledAuthProvider): ProviderDefinition["login"] {
-	const rule = policy.login;
-	if (!rule) return undefined;
-	switch (rule.kind) {
-		case "api-key":
-			return createApiKeyLogin(rule, policy.name);
-		case "oauth-code": {
-			const login = createOAuthCodeLogin(rule, policy);
-			return policy.result === "api-key" ? async (ctrl: OAuthController) => (await login(ctrl)).access : login;
-		}
-		case "device-code":
-			return createDeviceCodeLogin(rule, policy.id);
-		case "custom":
-			return async (callbacks: OAuthController) => (await loadLoginHook(rule.hook))(callbacks);
-	}
-}
-
-/** Materializes the registry definition for one compiled policy. */
+/**
+ * Materializes the registry definition for one compiled policy. LINA reaches models only
+ * through its gateway, so no definition carries a login or a token refresh (#98).
+ */
 export function buildProviderDefinition(
 	policy: CompiledAuthProvider,
 	transport?: ProviderTransport,
 ): ProviderDefinition {
 	const envKeys = envResolver(policy.env);
-	const login = loginFor(policy);
-	const refreshToken = createRefresh(policy);
 	const signOutHook = policy.signOut?.hook;
 	return {
 		id: policy.id,
@@ -70,8 +50,6 @@ export function buildProviderDefinition(
 		...(policy.storeAs !== undefined ? { storeCredentialsAs: policy.storeAs } : {}),
 		...(policy.callbackPort !== undefined ? { callbackPort: policy.callbackPort } : {}),
 		...(policy.pasteCode ? { pasteCodeFlow: true } : {}),
-		...(login ? { login } : {}),
-		...(refreshToken ? { refreshToken } : {}),
 		...(signOutHook
 			? {
 					signOut: async (credentials: OAuthCredentials, options: SignOutOptions) =>
