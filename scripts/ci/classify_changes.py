@@ -14,11 +14,14 @@ Lanes:
   ``engine/``.
 * ``app``        - the app's jobs (:func:`app_lane`): ``app/``, or a schema file under ``docs/api/`` its
   types are generated from.
+* ``contract``   - the Engine contract job (:func:`contract_lane`): the real core pump against the
+  real engine, so a change to either side or to what builds them.
 
-A ``.github/`` change also turns ``scan``, ``helper``, ``macos``, ``ci_scripts`` and ``app`` on.
+A ``.github/`` change also turns ``scan``, ``helper``, ``macos``, ``ci_scripts``, ``app`` and
+``contract`` on.
 
-``engine/`` (the vendored agent engine) starts none of these: its own workflow, ``engine.yml``,
-runs on its paths alone (docs/core/engine.md).
+``engine/`` (the vendored agent engine) starts none of these but ``contract``: its own workflow,
+``engine.yml``, builds and tests it on its paths alone (docs/core/engine.md).
 """
 
 from __future__ import annotations
@@ -32,6 +35,22 @@ import sys
 _APP = "app/"
 # The engine (TypeScript and Rust, its own workspaces): engine.yml alone builds and tests it.
 _ENGINE = "engine/"
+
+# What the Engine contract job builds or runs: both sides of the wire, the scripted model, and the
+# files that decide how they build.
+_CONTRACT_PREFIXES = (
+    _ENGINE,
+    "crates/lina-core/src/wire/",
+    "crates/lina-mock-magpie/",
+    ".github/",
+)
+_CONTRACT_FILES = {
+    "crates/lina-core/src/wire.rs",
+    "crates/lina-core/tests/engine_contract.rs",
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+}
 
 # The compare API lists at most 300 files and the pull request files endpoint at most 3,000. A list
 # that long may be cut, and a cut list could hide the one path that needs a lane.
@@ -72,6 +91,7 @@ def classify(files: list[str]) -> dict[str, bool]:
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
         "core": core_lane(files),
         "app": app_lane(files),
+        "contract": contract_lane(files),
     }
 
 
@@ -98,6 +118,13 @@ def app_lane(files: list[str]) -> bool:
     return not files or any(
         f.startswith((_APP, ".github/")) or (f.startswith("docs/api/") and f.endswith(".yaml"))
         for f in files)
+
+
+def contract_lane(files: list[str]) -> bool:
+    """Whether the diff runs the Engine contract job: a path under ``_CONTRACT_PREFIXES`` or one of
+    ``_CONTRACT_FILES``, or an empty diff."""
+    files = [f.strip() for f in files if f.strip()]
+    return not files or any(f.startswith(_CONTRACT_PREFIXES) or f in _CONTRACT_FILES for f in files)
 
 
 def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:
