@@ -6,19 +6,23 @@
  * each entry's `bundle` policy.
  */
 import rules from "./rules.json";
+import { UNREGISTERED_PROVIDERS } from "./unregistered-providers";
 import type { Api, ModelSpec } from "../types";
 import type { CompiledProvider, EndpointKind } from "./types";
 
 const EMPTY: readonly ModelSpec<Api>[] = [];
+const entries: Readonly<Record<string, CompiledProvider>> = Object.fromEntries(
+	Object.entries(rules.providers).filter(([id]) => !UNREGISTERED_PROVIDERS.has(id)),
+);
 
 /** Every catalog provider entry keyed by id (sorted). */
 export function providerEntries(): Readonly<Record<string, CompiledProvider>> {
-	return rules.providers;
+	return entries;
 }
 
 /** One provider's catalog entry, or `undefined` for ids without one. */
 export function providerEntry(provider: string): CompiledProvider | undefined {
-	return rules.providers[provider];
+	return entries[provider];
 }
 
 /**

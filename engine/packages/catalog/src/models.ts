@@ -13,6 +13,7 @@ import type {
 	TokenCost,
 	Usage,
 } from "./types";
+import { UNREGISTERED_PROVIDERS } from "./compat/unregistered-providers";
 
 /**
  * Static bundled model registry loaded from `models.json`.
@@ -35,6 +36,7 @@ const modelRegistry = new Map<string, Map<string, Model<Api>>>();
 
 /** Return one provider's bundled models, materialized by the generator. */
 function getProviderModels(provider: string): Map<string, Model<Api>> | undefined {
+	if (UNREGISTERED_PROVIDERS.has(provider)) return undefined;
 	const cachedModels = modelRegistry.get(provider);
 	if (cachedModels !== undefined) return cachedModels;
 	const rawModels = getCatalogProvider(catalog, provider);

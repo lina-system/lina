@@ -5,8 +5,11 @@
  */
 import rules from "./rules.json";
 import type { CompiledAuthProvider } from "./types";
+import { UNREGISTERED_PROVIDERS } from "./unregistered-providers";
 
-const providers = rules.auth.providers as readonly CompiledAuthProvider[];
+const providers = (rules.auth.providers as readonly CompiledAuthProvider[]).filter(
+	p => !UNREGISTERED_PROVIDERS.has(p.id),
+);
 const byId: Record<string, CompiledAuthProvider> = Object.fromEntries(providers.map(p => [p.id, p]));
 /** Instants at which a scheduled `disabled … from=` takes effect, ascending. */
 const scheduledDisables = providers
