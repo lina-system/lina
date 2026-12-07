@@ -5,10 +5,12 @@
 //! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
-//! writes them and then aborts in the middle of the turn, and `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames. A fourth argument is a file that gets the lines the core sent
-//! before `open`, as a JSON list; with it the stand-in does not echo `open`. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
+//! writes them and then aborts in the middle of the turn, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
+//! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
+//! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
+//! from `open` on is added, one to a line, to the same path with `.sent` after it. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
 use std::process::{Command, Stdio, exit};
 
@@ -50,17 +52,35 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             _ => break frame,
         }
     };
+    let sent = record.map(|record| format!("{record}.sent"));
     if let Some(record) = record {
         fs::write(record, Value::Array(before).to_string()).unwrap();
     } else {
         // What the core opened the session with goes back as a line, to be read byte for byte.
         send(&json!({"type": "line", "line": open}).to_string());
     }
+    let keep = |line: &String| {
+        if let Some(sent) = &sent {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(sent)
+                .unwrap();
+            writeln!(file, "{line}").unwrap();
+        }
+    };
+    keep(&open);
+    let lines = &mut lines.inspect(keep);
     while let Some(frame) = next_frame(lines) {
         if frame["type"] != "say" {
             continue;
         }
-        let text = frame["text"].as_str().unwrap_or_default().to_owned();
+        let said = frame["text"].as_str().unwrap_or_default();
+        let text = match said.split_once("\n\n") {
+            Some((first, words)) if first.starts_with("[LINA ") => words,
+            _ => said,
+        }
+        .to_owned();
         match text.as_str() {
             "stoppable" => {
                 send(r#"{"type":"piece","text":"working"}"#);
@@ -101,6 +121,26 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 for frame in frames {
                     send(&frame.to_string());
                 }
+            }
+            awaited if awaited.starts_with("await:") => {
+                let frames: Vec<Value> = serde_json::from_str(&awaited["await:".len()..]).unwrap();
+                let mut waiting: Vec<Value> = frames
+                    .iter()
+                    .filter(|frame| frame["type"] == "tool_call" || frame["type"] == "ask")
+                    .map(|frame| frame["id"].clone())
+                    .collect();
+                for frame in &frames {
+                    send(&frame.to_string());
+                }
+                while !waiting.is_empty() {
+                    let Some(frame) = next_frame(lines) else {
+                        return;
+                    };
+                    if frame["type"] == "tool_result" || frame["type"] == "verdict" {
+                        waiting.retain(|id| *id != frame["id"]);
+                    }
+                }
+                send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
             }
             sent if sent.starts_with("send") => {
                 let (mode, frames) = sent.split_once(':').unwrap();

@@ -230,8 +230,8 @@ the core reads:
 
 A message row's `uid` is `agent:<agent>:<conversation>:<the line's id>:<index>`, where the index counts the rows of
 one line from 0, so a line that comes again in a `rewrite` adds no second row. The lines follow the engine; the
-message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is empty for now, because the caller
-that knows the turn comes with the change that moves the chat to the engine.
+message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
+session ([A turn on the engine](#a-turn-on-the-engine)); the lines `lina-core data lines` writes derive no row.
 
 **Opening a session again.** The core reads the rows in `seq` order and sends them as `line` frames before `open`.
 The new engine process builds the session from them and the next `say` continues the conversation. A turn the old
@@ -274,6 +274,56 @@ through the same three writes; `crates/lina-core/tests/engine_contract.rs` kills
 middle of a turn and opens the session again. `crates/lina-core/tests/session_backfill.rs` writes the lines of
 conversations from before the engine; `engine_contract.rs` reads them back through the real engine and runs a whole
 turn on one.
+
+## A turn on the engine
+
+`lina-core serve --engine <lina-engine>` runs each turn of an app conversation on the engine (`talk::run`); a goal's
+turn, and every turn of a core started without the flag, runs on the core's own loop. The flag is temporary: it goes
+when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
+its home when the agent has none.
+
+One engine process runs one turn. The core starts it on the conversation's stored lines and opens it with the
+conversation's stored prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's model
+gateway. It sends one `say` with the turn's opening message exactly as the stored user row holds it, answers the
+engine's requests, and closes the engine's input when the turn settles. The turn row goes `running`, then `complete`
+when it settles completed, `failed` with the engine's message when it settles failed or the session ends, and
+`interrupted` after a stop, which the core passes on as `stop`. The talk stream carries `run.started`, then, when the
+turn settles, each assistant message of the turn that has text, whole, and the turn's end. Not yet on this path: the
+notes of a step, a message that steers a running turn (it opens the next turn instead), usage rows, images, hooks, MCP
+tools and compression.
+
+### What the core answers
+
+The host tools are the record tools of an app conversation and nothing else: `clarify`, `goal_open`, `goal_tell`,
+`open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `todo_close`, `todo_open` and `work_list`
+(`Tools::host`). A `tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
+is whether it has a top-level `error`. A name the table does not hold gets the refusal the core's own loop gives it.
+
+An `ask` is answered by a table on the engine's tool name and arguments (`policy::rule`), never on what the call means:
+
+| Tool | Argument read | Verdict |
+|---|---|---|
+| `bash` | `command` | The terminal's command rules on the text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card, any other runs. |
+| `read` | `path` | An `http` or `https` address is allowed and any other address blocked. A path, with or without the selector after it, goes through the read rules, and a refusal blocks with the rule's sentence. |
+| `grep`, `glob`, `find` | `path`, and the `pattern` of `glob` and `find` | The folder before the first wildcard goes through the read rules. |
+| `write` | `path` | The write rules: a refusal blocks with its sentence, a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card, any other is allowed. |
+| `edit` | `path` and each `rename`, or the file headers of `input` | The write rules on every file the edit names. An edit whose files cannot be read from its arguments is blocked, and the reason names the forms to use. |
+| `task`, `wait`, `todo`, `web_search` | none | Allowed. |
+| any other | none | Blocked: the tool is not available here. |
+
+### The card
+
+A call that needs the person never waits. Its question becomes the person's to-do at once, as a question nobody
+answered does ([questions.md](questions.md#when-nobody-answers)): the same call asked twice in a conversation is one
+open to-do. An approval, of a host tool or of an `ask`, is answered with one sentence: the call did not run because it
+needs the person's yes, a card now asks them, their answer comes as a new message, and the model is not to ask again
+or try another way to the same end, but to end the turn. A `clarify` call gets a result that says the question is a
+card and its answer comes as a new message.
+
+`approve` on an approval's to-do writes a row of `memory.call_grants` (migration `0199_call_grants.sql`) in the same
+commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
+while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
+restart too. No row is deleted.
 
 ## One engine process for each session
 
