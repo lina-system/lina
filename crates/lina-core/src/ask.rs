@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::frames::Frame;
 use crate::redact;
-use crate::turn::{Turn, send};
+use crate::talk::{Turn, send};
 
 const WITHDRAWN: &str =
     "only its own wait withdraws a question, and an answer is sent as its question is taken";

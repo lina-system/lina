@@ -9,8 +9,8 @@ use uuid::Uuid;
 use crate::drive::PENDING;
 use crate::events;
 use crate::goal::{bullets, section};
-use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn::{self, Opener, Turn};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::{self, Opener, Turn};
 
 /// The ends to tell. A linked goal's end is told by the first goal's own session, and the person needs no word of the
 /// end they marked themself. The day's bound keeps the first deploy from telling every goal that ended before it, and
@@ -56,7 +56,7 @@ pub(crate) async fn admit(store: &Store) -> Vec<Turn> {
     let ends = match ends {
         Ok(ends) => ends,
         Err(error) => {
-            turn::report(&error);
+            store::report(&error);
             return Vec::new();
         }
     };
@@ -70,7 +70,7 @@ pub(crate) async fn admit(store: &Store) -> Vec<Turn> {
             .await;
         match told {
             Ok(turn) => turns.extend(turn),
-            Err(error) => turn::report(&error),
+            Err(error) => store::report(&error),
         }
     }
     turns
@@ -84,7 +84,7 @@ async fn tell(
     end: &Row,
 ) -> Result<Option<Turn>, StoreError> {
     transaction.execute(events::LOCK, &[]).await?;
-    let Some(row) = turn::agent(transaction, agent).await? else {
+    let Some(row) = talk::agent(transaction, agent).await? else {
         return Ok(None);
     };
     let session: Uuid = end.get("conversation_id");
@@ -95,10 +95,10 @@ async fn tell(
         return Ok(None);
     }
     let material = material(transaction, end).await?;
-    let conversation = turn::app_conversation(transaction, agent, &row).await?;
-    let mut turn = turn::queue_turn(transaction, agent, &row, conversation, id).await?;
+    let conversation = talk::app_conversation(transaction, agent, &row).await?;
+    let mut turn = talk::queue_turn(transaction, agent, &row, conversation, id).await?;
     let goal: Uuid = end.get("goal_id");
-    turn.content = turn::insert_message(
+    turn.content = talk::insert_message(
         transaction,
         &turn,
         &turn.message,

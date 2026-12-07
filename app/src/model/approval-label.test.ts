@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { approvalLabel } from "./todos";
 
 // lina-app#369. The codes the core's terminal danger rules send: the `code` enum of `Approval` in lina's
-// docs/api/approval-client.yaml, the last field of each rule in crates/lina-core/src/tools/terminal/danger/patterns.rs.
+// docs/api/approval-client.yaml, the last field of each rule in crates/lina-core/src/policy/command/patterns.rs.
 const CORE_CODES = [
   "delete_in_root",
   "recursive_delete",

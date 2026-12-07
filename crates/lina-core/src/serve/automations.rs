@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::{App, Refusal, talk};
 use crate::store::AgentId;
-use crate::turn::{self, Opener};
+use crate::talk::Opener;
 use crate::work::{self, Automation, Move, RoutineId};
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -151,7 +151,7 @@ async fn run(
         .services
         .store
         .scoped(&agent, async |transaction| {
-            let Some(row) = turn::agent(transaction, &agent).await? else {
+            let Some(row) = crate::talk::agent(transaction, &agent).await? else {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
             let Some((conversation, prompt)) =
@@ -163,7 +163,7 @@ async fn run(
             let line = work::automation(transaction, &agent, id)
                 .await?
                 .expect("a routine that fired is listed");
-            let turn = turn::queue(
+            let turn = crate::talk::queue(
                 transaction,
                 &agent,
                 &row,

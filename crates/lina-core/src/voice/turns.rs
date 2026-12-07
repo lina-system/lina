@@ -1,4 +1,4 @@
-//! The agents a check makes and the turns it asks them. A turn goes the real path, `turn::admit` then `turn::run`, so
+//! The agents a check makes and the turns it asks them. A turn goes the real path, `talk::admit` then `turn::run`, so
 //! its request is built from the stored conversation as every turn's is, and a change there reaches the check.
 
 use std::collections::HashMap;
@@ -12,8 +12,9 @@ use uuid::Uuid;
 use super::set::{Agent, CardLine};
 use crate::frames::Frame;
 use crate::point::{Pointer, PointerKind};
-use crate::store::AgentId;
-use crate::turn::{self, Admission, Services, Target};
+use crate::store::{self, AgentId};
+use crate::talk::{self, Admission, Target};
+use crate::turn::{self, Services};
 
 const AGENT: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
@@ -121,9 +122,9 @@ pub async fn ask(
         conversation: None,
         item: None,
     };
-    let admitted = turn::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
+    let admitted = talk::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
         .await
-        .map_err(turn::stored)?;
+        .map_err(store::stored)?;
     let Admission::Admitted(admitted) = admitted else {
         return Err("the store does not serve the agent the check made".to_owned());
     };
@@ -227,7 +228,7 @@ async fn card(services: &Services, id: &str) -> Result<Option<Shown>, String> {
         .store
         .shared(async |transaction| Ok(transaction.query_opt(ITEM, &[&id]).await?))
         .await
-        .map_err(turn::stored)?;
+        .map_err(store::stored)?;
     let Some(row) = row else {
         return Ok(None);
     };

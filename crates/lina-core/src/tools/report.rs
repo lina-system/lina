@@ -10,8 +10,8 @@ use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::frames::Frame;
 use crate::goal;
 use crate::point::{self, NewReport, Pointer, PointerKind};
-use crate::store::{AgentId, Store};
-use crate::turn;
+use crate::store::{self, AgentId, Store};
+use crate::talk;
 
 const TITLE_MAX: usize = 200;
 /// The summary is one line in a chat.
@@ -134,14 +134,14 @@ async fn write(
     let saved = match saved {
         Ok(saved) => saved,
         Err(error) => {
-            turn::report(&error);
-            return json!({"error": turn::STORE_FAILED});
+            store::report(&error);
+            return json!({"error": store::STORE_FAILED});
         }
     };
     let pointer = Pointer {
         kind: PointerKind::Report,
         id: saved.report.clone(),
     };
-    turn::pointed(frames, saved.message, pointer, line, Some(call.to_owned()));
+    talk::pointed(frames, saved.message, pointer, line, Some(call.to_owned()));
     json!({"report_id": saved.report})
 }

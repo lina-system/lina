@@ -1,6 +1,6 @@
 //! Conversations as the core wrote them before the engine, for the tests of `lina-core data lines` and `data read-back`.
 //! The rows have the shape the core gives its own: a turn row per turn, and message rows named `agent:<agent>:<uuid>`
-//! with `session_id` and `conversation_id` the conversation's text, as `turn.rs` and `round.rs` insert them.
+//! with `session_id` and `conversation_id` the conversation's text, as `talk.rs` and `round.rs` insert them.
 
 use serde_json::{Value, json};
 use tokio_postgres::Client;

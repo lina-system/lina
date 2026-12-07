@@ -10,8 +10,9 @@ use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
 use crate::model::{Call, Message, Model, Purpose, Request};
-use crate::store::{AgentId, Store, StoreError};
-use crate::turn::{self, Services};
+use crate::store::{self, AgentId, Store, StoreError};
+use crate::talk;
+use crate::turn::Services;
 use crate::verify;
 use crate::work::{self, Claimed, End};
 
@@ -62,7 +63,7 @@ pub async fn claim(store: &Store, lease: Duration) -> Vec<Claimed> {
         })
         .await;
     claimed.unwrap_or_else(|error| {
-        turn::report(&error);
+        store::report(&error);
         Vec::new()
     })
 }
@@ -74,7 +75,7 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     let result = match converse(services, &claimed, lease).await {
         Ok(Some(result)) => result,
         Ok(None) => return,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     let end = End {
         cause: "exit",
@@ -89,11 +90,11 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     match ended {
         Ok(true) => {
             if let Err(error) = verify::one(&services.store, run).await {
-                turn::report(&error);
+                store::report(&error);
             }
         }
         Ok(false) => {}
-        Err(error) => turn::report(&error),
+        Err(error) => store::report(&error),
     }
 }
 
@@ -118,7 +119,7 @@ async fn converse(
     let Some((model, effort)) = services
         .store
         .scoped(&agent, async |transaction| {
-            Ok(turn::agent(transaction, &agent).await?.map(|row| {
+            Ok(talk::agent(transaction, &agent).await?.map(|row| {
                 (
                     row.get::<_, String>("model"),
                     row.get::<_, String>("reasoning_effort"),

@@ -173,7 +173,7 @@ message.
 
 ## The run
 
-The check drives the real turn path, `turn::admit` then `turn::run`, so each request is built from the stored
+The check drives the real turn path, `talk::admit` then `turn::run`, so each request is built from the stored
 conversation as every turn's is. One conversation is one agent row, so each fresh conversation is an agent of its own.
 The fixed checks read the text of every message the turn said, joined by a blank line. The comparing model gets the
 list of those messages. The model calls come one at a time, in this order:

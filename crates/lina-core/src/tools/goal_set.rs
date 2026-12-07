@@ -12,8 +12,7 @@ use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::todo::{CHANGE, KEEP};
 use crate::goal::{self, Goal};
 use crate::point;
-use crate::store::{StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, StoreError, Transaction};
 use crate::work::{self, GoalId};
 
 /// Every result is the goal's state or a refusal that lists what is left.
@@ -145,7 +144,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             set(transaction, conversation, &arguments).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },

@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::routine::{RoutineError, next_slot};
-use crate::store::{Store, StoreError};
-use crate::turn::{self, Opener, Turn};
+use crate::store::{self, Store, StoreError};
+use crate::talk::{self, Opener, Turn};
 use crate::work::{self, Due, Fire, Job, JobDue};
 
 /// Fires every routine due at `now` and returns the admitted turns, for the caller to run in their conversations'
@@ -18,7 +18,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     {
         Ok(due) => due,
         Err(error) => {
-            turn::report(&error);
+            store::report(&error);
             return Vec::new();
         }
     };
@@ -34,7 +34,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
         match fire_once(store, due, fire).await {
             Ok(Some(turn)) => turns.push(turn),
             Ok(None) => {}
-            Err(error) => turn::report(&error),
+            Err(error) => store::report(&error),
         }
     }
     turns
@@ -49,7 +49,7 @@ pub async fn jobs(store: &Store, now: DateTime<Utc>) -> Vec<Job> {
     {
         Ok(due) => due,
         Err(error) => {
-            turn::report(&error);
+            store::report(&error);
             return Vec::new();
         }
     };
@@ -59,7 +59,7 @@ pub async fn jobs(store: &Store, now: DateTime<Utc>) -> Vec<Job> {
             Ok(fire) => match fire_job(store, due, fire).await {
                 Ok(true) => jobs.push(due.job),
                 Ok(false) => {}
-                Err(error) => turn::report(&error),
+                Err(error) => store::report(&error),
             },
             Err(error) => eprintln!("lina-core: routine {}: {error}", due.routine.0),
         }
@@ -101,13 +101,13 @@ fn latest(
 async fn fire_once(store: &Store, due: &Due, fire: Fire) -> Result<Option<Turn>, StoreError> {
     store
         .scoped(&due.keeper, async |transaction| {
-            let Some(row) = turn::agent(transaction, &due.keeper).await? else {
+            let Some(row) = talk::agent(transaction, &due.keeper).await? else {
                 return Ok(None);
             };
             if !work::routine_fire(transaction, due, fire).await? {
                 return Ok(None);
             }
-            let turn = turn::queue(
+            let turn = talk::queue(
                 transaction,
                 &due.keeper,
                 &row,

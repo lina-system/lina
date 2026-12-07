@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::failure::Failure;
 use crate::frames::Frame;
 use crate::store::AgentId;
-use crate::turn::{Opener, Services, Target, Turn, insert_message, opening, pointing, send};
+use crate::talk::{Opener, Target, Turn, insert_message, opening, pointing, send};
+use crate::turn::Services;
 
 /// A message that waits for a step of its conversation's turn.
 pub struct Steer {
@@ -21,7 +22,7 @@ pub struct Steer {
     /// Where it opens its turn when no turn takes it, and the item its row points at either way.
     pub target: Target,
     /// The run id of its stream, and the id of the turn it opens when no turn takes it. Its row is stored under the
-    /// uid of that turn's opening message (crate::turn::opening), the one its `talk.started` names.
+    /// uid of that turn's opening message (crate::talk::opening), the one its `talk.started` names.
     pub id: Uuid,
     pub words: String,
     /// The images sent with it, as data URLs.

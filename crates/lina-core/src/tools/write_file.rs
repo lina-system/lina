@@ -8,8 +8,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::checkpoint::Checkpoint;
-use super::{Entry, Needs, Sharing, Step, Tools, file_policy, write_policy};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::Question;
+use crate::policy;
 use crate::redact;
 
 /// write_file in the table. It writes, so it runs alone against any call that touches its path.
@@ -46,7 +47,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
         sharing: Box::new(move |args| Sharing {
             paths: args["path"]
                 .as_str()
-                .and_then(|raw| file_policy::resolve(raw, scope.as_deref()))
+                .and_then(|raw| policy::read::resolve(raw, scope.as_deref()))
                 .map(|path| fs::canonicalize(&path).unwrap_or(path))
                 .into_iter()
                 .collect(),
@@ -55,12 +56,12 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
         budget: Some(100_000),
         ask: Box::new(move |args| {
             let raw = args["path"].as_str()?;
-            if !write_policy::asks(raw, asked_in.as_deref()) {
+            if !policy::write::asks(raw, asked_in.as_deref()) {
                 return None;
             }
             let target = redact::file_content(raw, false);
             let bytes = args["content"].as_str().map_or(0, str::len);
-            let verb = match file_policy::resolve(raw, asked_in.as_deref()) {
+            let verb = match policy::read::resolve(raw, asked_in.as_deref()) {
                 Some(path) if path.exists() => "overwrite",
                 _ => "create",
             };
@@ -90,14 +91,14 @@ async fn write(
     let Some(content) = args["content"].as_str() else {
         return json!({"error": "write_file: 'content' must be a string. Re-emit the tool call with the full content."});
     };
-    let target = match write_policy::authorize(raw, workdir.as_deref(), &home) {
+    let target = match policy::write::authorize(raw, workdir.as_deref(), &home) {
         Ok(target) => target,
         Err(refusal) => return refusal,
     };
     checkpoint.before_write().await;
     let content = content.to_owned();
     let written = tokio::task::spawn_blocking(move || {
-        write_policy::commit(&target, &content).map(|()| (target, content.len()))
+        policy::write::commit(&target, &content).map(|()| (target, content.len()))
     })
     .await;
     match written {

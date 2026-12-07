@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::model::{Call, Model, Purpose};
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn;
+use crate::talk;
 
 /// The newest turns, which stay out of every leaf.
 const TAIL: i64 = 72_000;
@@ -149,7 +149,7 @@ impl Refiner for Summary {
     /// Leaves first, then nodes a depth up; an agent the core does not serve has none.
     async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
         let agent = AgentId::new(transaction.query_one(AGENT, &[]).await?.get::<_, String>(0));
-        let Some(row) = turn::agent(transaction, &agent).await? else {
+        let Some(row) = talk::agent(transaction, &agent).await? else {
             return Ok(None);
         };
         let due = match leaf(self, transaction).await? {

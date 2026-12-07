@@ -21,7 +21,7 @@ Where dev stands:
   command. The variables a command exports carry to the next command of the conversation, those of `secrets` aside.
   The output is masked for the values of `secrets` before it is cut, and by pattern after
   (`crates/lina-core/src/redact.rs`). The mask of exact values is `exact` there, and the MCP servers use it too.
-- The file tools refuse the credential stores of the LINA home (`file_policy.rs`, `write_policy.rs`).
+- The file tools refuse the credential stores of the LINA home (`policy/read.rs`, `policy/write.rs`).
 - A work machine's runner starts the tool with the runner's whole environment and the variables of the run's
   secrets, and names each item in the brief. It writes the tool's output to `tasks/<task id>/log.txt`, through its
   mask of the values for a run with secrets, and never removes that file. It pushes the tool's commits while the run
@@ -323,7 +323,7 @@ service can be used, and a run on a work machine has the same gap whatever the c
 
 Built (lina#1668): `secrets` on `terminal` ([terminal.md](../core/tools/terminal.md)), the vault the core holds as
 `Vault` in `crates/lina-core/src/work/secrets.rs`, the mask `exact` and `Exact` in `crates/lina-core/src/redact.rs`,
-and the declared names in `verdict` (`crates/lina-core/src/tools/terminal/danger.rs`). The vault is the `op` backend
+and the declared names in `verdict` (`crates/lina-core/src/policy/command.rs`). The vault is the `op` backend
 on an install started with `--secrets <vault>` and `LINA_SECRETS_TOKEN`, and the stand-in in tests.
 
 ## Writes

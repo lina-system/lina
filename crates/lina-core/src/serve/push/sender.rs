@@ -11,8 +11,7 @@ use url::Url;
 
 use super::{Vapid, message};
 use crate::serve::App;
-use crate::store::StoreError;
-use crate::turn;
+use crate::store::{self, StoreError};
 use crate::work;
 
 /// Other processes write the record too and do not wake this one, so the sender also reads the events this often.
@@ -64,7 +63,7 @@ pub(in crate::serve) async fn sender(app: Arc<App>, vapid: Vapid) {
 
 /// A store error goes to stderr.
 fn read<T>(result: Result<T, StoreError>) -> Option<T> {
-    result.map_err(|error| turn::report(&error)).ok()
+    result.map_err(|error| store::report(&error)).ok()
 }
 
 /// What a log line names of an endpoint: its host only, since the path is the device's capability.

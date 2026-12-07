@@ -55,7 +55,7 @@ block when it has one, plus the stored messages of the turns after the conversat
 message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
 stored result is left
 out of the request, and so is a row that then holds neither text nor a call. A tool result of a turn that has ended
-goes out cut when it is longer than 3,000 characters (`ENDED_RESULT` in `crates/lina-core/src/turn.rs`): its first
+goes out cut when it is longer than 3,000 characters (`ENDED_RESULT` in `crates/lina-core/src/wire/before.rs`): its first
 3,000 characters, then a line that says how many were left out and that running the tool again reads them. The
 results of the running turn go out whole. The stored row keeps the whole text, and the cut depends on that text
 alone, so every request after the turn's end sends the same bytes and the cached start of the conversation stays. The

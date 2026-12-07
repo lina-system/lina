@@ -6,8 +6,7 @@
 use tokio_postgres::Row;
 
 use crate::run_result::{Outcome, RunResult};
-use crate::store::{Store, StoreError};
-use crate::turn;
+use crate::store::{self, Store, StoreError};
 use crate::work::{self, Check, RunId, TaskKind};
 
 /// What `one` reads of a run that is `checking`.
@@ -143,10 +142,10 @@ pub async fn drive(store: &Store) {
         Ok(runs) => {
             for run in runs {
                 if let Err(error) = one(store, run).await {
-                    turn::report(&error);
+                    store::report(&error);
                 }
             }
         }
-        Err(error) => turn::report(&error),
+        Err(error) => store::report(&error),
     }
 }
