@@ -244,7 +244,8 @@ rows of one answer from 0; the stream names each bubble by the same uid before i
 the pieces. A line whose message has no numeric `timestamp` uses the line's id in its place. The timestamp is the
 millisecond the model call began, and the calls of one session follow each other, so two answers of a conversation
 do not share one; were two to, the second would add no row. A tool row's `uid` is
-`agent:<agent>:<conversation>:<the line's id>:0`. A line that comes again in a `rewrite` adds no second row. The
+`agent:<agent>:<conversation>:<the line's id>:0`. A goal's turn is a new session whose lines may repeat an id of an
+earlier wake, so in its rows, assistant and tool alike, `<turn>:` stands before that id. A line that comes again in a `rewrite` adds no second row. The
 lines follow the engine; the message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
 session ([A turn on the engine](#a-turn-on-the-engine)); the lines `lina-core data lines` or a compaction writes
 derive no row.

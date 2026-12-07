@@ -24,6 +24,24 @@ pub struct Rows {
     /// The person opened the turn in their conversation with the agent, so a blank line between two blocks of an
     /// answer ends a bubble (crate::split), as it does on the stream.
     pub blank: bool,
+    /// The session keeps no lines (crate::wire::kept::start_fresh), so the next turn of the conversation is a new
+    /// session whose lines may repeat an id: the rows are named within the turn ([`named`]).
+    pub fresh: bool,
+}
+
+impl Rows {
+    /// The turn the row names are within, when the session keeps no lines.
+    pub fn scope(&self) -> Option<Uuid> {
+        self.fresh.then_some(self.turn)
+    }
+}
+
+/// The id [`uid`] takes for the id [`derive`] gave, within `scope` when there is one.
+pub fn named(scope: Option<Uuid>, id: &str) -> String {
+    match scope {
+        Some(turn) => format!("{}:{id}", turn.simple()),
+        None => id.to_owned(),
+    }
 }
 
 /// A message row a line says. With the conversation, `id` and `bubble` name the row (see [`uid`]), so a line sent
@@ -213,6 +231,7 @@ pub(crate) async fn derived(
     let agent = session.agent.as_str();
     let turn = rows.map(|rows| rows.turn);
     let blank = rows.map(|rows| rows.blank);
+    let scope = rows.and_then(|rows| rows.scope());
     for row in lines.iter().flat_map(|line| derive(line, blank)) {
         match row {
             Derived::Assistant {
@@ -226,7 +245,7 @@ pub(crate) async fn derived(
                     .execute(
                         ASSISTANT,
                         &[
-                            &uid(&session.agent, session.id, &id, bubble),
+                            &uid(&session.agent, session.id, &named(scope, &id), bubble),
                             &agent,
                             &conversation,
                             &content,
@@ -247,7 +266,7 @@ pub(crate) async fn derived(
                     .execute(
                         TOOL,
                         &[
-                            &uid(&session.agent, session.id, &id, 0),
+                            &uid(&session.agent, session.id, &named(scope, &id), 0),
                             &agent,
                             &conversation,
                             &content,

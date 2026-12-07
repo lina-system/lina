@@ -21,6 +21,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use super::{Kind, Turn, send};
 use crate::events;
@@ -193,6 +194,8 @@ struct Stream<'a> {
     frames: &'a UnboundedSender<Frame>,
     turn: &'a Turn,
     talk: bool,
+    /// What the rows' names are within (crate::wire::lines::named).
+    scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
     /// The tool calls started on the stream that have no result yet, by call id.
@@ -319,6 +322,7 @@ impl Stream<'_> {
 
     /// Sends the pieces of the answer `answer`, of which `bubbles` have started.
     fn send(&mut self, answer: &str, bubbles: &mut usize, pieces: Vec<Piece>) {
+        let answer = &lines::named(self.scope, answer);
         for piece in pieces {
             let frame = match piece {
                 Piece::Start => {
@@ -369,6 +373,7 @@ pub async fn run(
         frames: &frames,
         turn: &turn,
         talk: false,
+        scope: None,
         answer: None,
         started: HashSet::new(),
         calls: HashMap::new(),
@@ -387,6 +392,7 @@ pub async fn run(
         })) => {
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
+            stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
             let host = Host {
                 store: &services.store,
                 agent: &turn.agent,
@@ -517,6 +523,7 @@ async fn start(
     let rows = Rows {
         turn: turn.id,
         blank: setup.talk,
+        fresh: setup.kind == Kind::Goal,
     };
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,

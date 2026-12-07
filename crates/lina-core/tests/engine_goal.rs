@@ -441,3 +441,26 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
         rows[..2].join("\n\n").as_str()
     );
 }
+
+#[tokio::test]
+async fn two_wakes_whose_lines_repeat_an_id_each_keep_their_rows() {
+    let fixture = fixture("repeat").await;
+    let result = json!({"type": "message", "id": "5eed5eed", "message": {
+        "role": "toolResult", "toolCallId": "c1", "toolName": "search",
+        "content": [{"type": "text", "text": "found"}], "isError": false,
+    }});
+    let frames = json!([
+        {"type": "line", "line": result.to_string()},
+        answered("a1", 1_767_225_600_000, "Looked."),
+    ]);
+    let every = format!("{}.every", fixture.record.display());
+    fs::write(every, frames.to_string()).unwrap();
+    let _core = fixture.core(GOAL_DRIVER_ON);
+
+    let turns = fixture.ended(2).await;
+
+    for (turn, _) in &turns[..2] {
+        assert_eq!(fixture.rows(*turn, "tool").await, ["found"]);
+        assert_eq!(fixture.rows(*turn, "assistant").await, ["Looked."]);
+    }
+}

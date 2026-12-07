@@ -10,7 +10,8 @@
 //! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
-//! file is removed and read as `await:<frames>`. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
+//! file is removed and read as `await:<frames>`; the same path with `.every` after it is read so at every `say` and stays.
+//! `script:<lists>` writes the first of a JSON list of frame lists, and each later one at the next `retry`. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -85,15 +86,16 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             _ => said,
         }
         .to_owned();
-        let text = match record
+        let next = record
             .map(|record| format!("{record}.next"))
-            .and_then(|next| Some((fs::read_to_string(&next).ok()?, next)))
-        {
+            .and_then(|next| Some((fs::read_to_string(&next).ok()?, next)));
+        let every = record.and_then(|record| fs::read_to_string(format!("{record}.every")).ok());
+        let text = match next {
             Some((frames, next)) => {
                 fs::remove_file(next).unwrap();
                 format!("await:{frames}")
             }
-            None => text,
+            None => every.map_or(text, |frames| format!("await:{frames}")),
         };
         match text.as_str() {
             "stoppable" => {
