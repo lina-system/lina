@@ -171,9 +171,9 @@ impl Reader<'_> {
         Ok(passed)
     }
 
-    /// Starts the real engine on the stored lines and sends one `say`. The engine must change no stored line, its first
-    /// line must follow the last stored entry, which it can only name when it loaded the whole chain, and its one
-    /// request must carry the newest message and either the summary block or the oldest message.
+    /// The stored entries must form one chain. Then the real engine starts on them and gets one `say`: it must change
+    /// no stored line, its first line must follow the last stored entry, and its one request must carry the newest
+    /// message and either the summary block or the oldest message.
     async fn opened(
         &self,
         owner: &mut ClientWrapper,
@@ -194,6 +194,19 @@ impl Reader<'_> {
             return Ok(false);
         }
         let entry = |line: &str| serde_json::from_str::<Value>(line).unwrap_or_default();
+        // The engine reads the history back from the leaf through each parent and does not say when one is missing,
+        // so a broken link would cut the history without an error.
+        let broken = stored
+            .iter()
+            .skip(2)
+            .scan(Value::Null, |parent, line| {
+                let entry = entry(line);
+                let linked = entry["parentId"] == *parent;
+                *parent = entry["id"].clone();
+                Some(linked)
+            })
+            .filter(|linked| !linked)
+            .count();
         let last = (stored.len() > 2).then(|| entry(&stored[stored.len() - 1])["id"].clone());
         let summary = stored
             .get(2)
@@ -255,6 +268,16 @@ impl Reader<'_> {
             println!("{agent}: engine: {}{line}", if ok { "" } else { "FAIL: " });
             passed &= ok;
         };
+        check(
+            broken == 0,
+            match broken {
+                0 => format!(
+                    "the {} stored entries form one chain",
+                    stored.len().saturating_sub(2)
+                ),
+                n => format!("{n} stored entries do not follow the one before them"),
+            },
+        );
         let touched = rewrote.is_some_and(|from| from < stored.len() as u64);
         check(
             !touched,

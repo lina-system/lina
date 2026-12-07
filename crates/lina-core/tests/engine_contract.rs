@@ -495,14 +495,14 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
     bounded(async {
         let database = support::database("contract_backfilled_turn");
         let seeded = conversations::seed(&database).await;
-        database.lina_core(&["data", "lines"]);
         let owner = &seeded.owner;
-        let seeded_lines = conversations::lines(owner, seeded.long).await;
         let last: i64 = owner
             .query_one("SELECT max(message_id) FROM memory.messages", &[])
             .await
             .unwrap()
             .get(0);
+        database.lina_core(&["data", "lines"]);
+        let seeded_lines = conversations::lines(owner, seeded.long).await;
         let store = Store::connect(&database.app_dsn(), 4).await.unwrap();
         let magpie = Magpie::start(vec![Reply::Stream(
             vec!["Friday it is.".to_owned()],
