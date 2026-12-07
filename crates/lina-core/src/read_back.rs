@@ -99,7 +99,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
 
 /// Every request the engine sends is kept and refused: 400 is not retried, so the turn settles as failed at once.
 async fn heard(State(bodies): State<Bodies>, body: String) -> StatusCode {
-    let body = serde_json::from_str(&body).unwrap_or(Value::String(body));
+    let body = serde_json::from_str(&body).unwrap_or_default();
     bodies
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -340,7 +340,6 @@ impl Reader<'_> {
     }
 }
 
-/// The text of every message of a chat request, one after another.
 fn request_text(body: &Value) -> String {
     let mut text = String::new();
     for message in body["messages"].as_array().into_iter().flatten() {

@@ -239,10 +239,39 @@ process was killed in is closed first: for each tool call that has no result the
 the call was interrupted, then one line that ends the turn as aborted. Those leave as ordinary `line` frames. The
 call is not run again and the model is not called until the next `say`.
 
+**Conversations from before the engine.** A conversation the core held before the engine has message rows and no
+lines. `lina-core data lines` writes, in one transaction for each conversation that has no line, the lines the engine
+would open it from (`wire::before`): the engine's image of the request the core builds for the conversation's next
+turn.
+
+- The title slot, as the engine writes it for a new session with no title, and the header: version 3, the
+  conversation's id, its creation time, and an empty folder, so the engine stays in the folder it was started in.
+- For a goal's conversation, nothing more: a goal's turn carries only its own rows.
+- For an app conversation with a summary block that is not stale, one summary entry with the block's text and no
+  parent, then the rows after the cut. Without a block, or with a stale one, which can hold what the store has since
+  forgotten, every row from the start. The rows are the ones a turn's request carries: user rows, the rows of complete
+  and interrupted turns, and of each assistant row only the calls whose results follow it.
+- An entry's id is its row's id in hex and its times are the row's, so the same rows give the same bytes. Each line is
+  what the engine writes back after it has read it, usage included, so its first whole write changes none of them. A
+  tool call whose stored arguments are not a JSON object goes with `{}`, and the command counts them.
+
+These lines are written with `lines::seed`, which derives no message row: the rows are already there, and a row
+derived again would be a second copy under a new uid. A conversation that has a line is not touched, so a second run
+writes nothing.
+
+`lina-core data read-back --engine <lina-engine> [--agent <id>]...` writes nothing. For each served agent with an app
+conversation, it finds the oldest and the newest message by search as that agent, checks that the stored entries form
+one chain, and starts the real engine on the stored lines, without the store behind it, against a listener of its own
+on 127.0.0.1 that refuses every request. One `say` must leave the stored lines as they are, the engine's first new line
+must follow the last stored entry, and the one request must carry the newest message and the summary block or the
+oldest message. It exits with 1 when a check fails.
+
 `crates/lina-core/tests/session_lines.rs` holds the rows, the three whole writes and the size error against a
 throwaway store; `engine/lina/test/session-lines.test.ts` drives the storage with the engine's own session code
 through the same three writes; `crates/lina-core/tests/engine_contract.rs` kills the real engine with SIGKILL in the
-middle of a turn and opens the session again.
+middle of a turn and opens the session again. `crates/lina-core/tests/session_backfill.rs` writes the lines of
+conversations from before the engine; `engine_contract.rs` reads them back through the real engine and runs a whole
+turn on one.
 
 ## One engine process for each session
 
