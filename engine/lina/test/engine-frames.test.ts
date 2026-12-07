@@ -522,6 +522,13 @@ describe("a turn crosses the wire", () => {
 			engine.send(say("hello"));
 			const settled = await engine.untilSettled(70_000);
 			expect(settled.outcome).toBe("failed");
+			expect(settled.error?.message ?? "").toContain(
+				api === "openai-responses"
+					? "terminal response event"
+					: api === "anthropic-messages"
+						? "message_stop"
+						: "finish_reason",
+			);
 			expect(engine.seen.filter(frame => frame.type === "settled")).toHaveLength(1);
 			const sent = recorder.requests.slice(before).filter(request => request.method === "POST");
 			expect(sent).toHaveLength(1);

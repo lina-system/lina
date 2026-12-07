@@ -20,7 +20,7 @@ export type ScriptedReply =
 	| { toolCall: { name: string; arguments: Record<string, unknown> } }
 	/** Streams the start of an answer and then nothing, until the client gives up. */
 	| { neverEnds: string }
-	/** HTTP 200, then the socket closes before a terminal event. */
+	/** HTTP 200 and a started SSE stream that ends with no terminal event. */
 	| { cut: true }
 	| { status: number; body: string; headers?: Record<string, string> };
 
@@ -72,6 +72,25 @@ function chunk(delta: object, finish: string | null, usage?: object): string {
 	})}\n\n`;
 }
 
+/** A finished HTTP body: the stream has begun, and no terminal event is in it. */
+function cutStream(url: string): string {
+	if (url.endsWith("/responses")) {
+		return `data: ${JSON.stringify({
+			type: "response.created",
+			response: { id: "resp_cut", status: "in_progress" },
+		})}\n\n`;
+	}
+	if (url.endsWith("/v1/messages")) {
+		return `event: message_start\ndata: ${JSON.stringify({
+			type: "message_start",
+			message: { id: "msg_cut", usage: { input_tokens: 1, output_tokens: 0 } },
+		})}\n\n`;
+	}
+	return `data: ${JSON.stringify({
+		choices: [{ index: 0, delta: { content: "x" }, finish_reason: null }],
+	})}\n\n`;
+}
+
 /** The stream for a reply that ends; `neverEnds` and `status` replies are written by the server. */
 function completionStream(reply: ScriptedReply | undefined): string {
 	const usage =
@@ -120,8 +139,7 @@ export async function startRecorder(): Promise<Recorder> {
 				}
 				res.writeHead(200, { "content-type": "text/event-stream" });
 				if (reply && "cut" in reply) {
-					res.write("data: {");
-					res.destroy();
+					res.end(cutStream(url));
 					return;
 				}
 				if (reply && "neverEnds" in reply) {
