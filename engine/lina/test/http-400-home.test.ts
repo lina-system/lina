@@ -60,7 +60,7 @@ describe("a gateway 400 under the lina entry", () => {
 		const kept = await filesUnder(layout.engineHome, layout.engineHome);
 		const dumps = kept.filter(relative => relative.includes(`${path.sep}http-400-requests${path.sep}`));
 		expect(dumps.length).toBeGreaterThan(0);
-		const bodies = await Promise.all(dumps.map(relative => fs.readFile(path.join(layout.engineHome, relative), "utf8")));
+		const bodies = await Promise.all(dumps.map(relative => Bun.file(path.join(layout.engineHome, relative)).text()));
 		expect(bodies.some(body => body.includes(CANARY))).toBe(true);
 	}, 90_000);
 });
