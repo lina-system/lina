@@ -88,6 +88,7 @@ import { approvalDirectoryKey } from "./approval-cache";
 import { approvalTargetKey, approvalTargetNamesFile, isApprovalPublicUrl } from "./approval-targets";
 import { resolveArtifactSpillThreshold, resolveInlineByteCapBudget, resolveOutputMaxColumns } from "./output-meta";
 import {
+	delimitedPathParts,
 	expandPath,
 	formatPathRelativeToCwd,
 	probeLiteralPathExists,
@@ -1179,6 +1180,23 @@ function acceptsLineSelector(path: string): boolean {
 	return scheme !== undefined && router.spec(scheme)?.selectors === "lines";
 }
 
+const LIST_SPLIT_MODES = ["semicolon", "comma", "whitespace", "mixed"] as const;
+
+/**
+ * `readPath` and every part a list split of it may read, at any depth. Execution splits a list
+ * ({@link splitDelimitedPathEntry}, {@link splitQueryPathList}) only once the whole path is found missing and
+ * reads each part as a read of its own, so which parts it reads depends on what exists when it runs: approval
+ * keys them all, through the same splitting.
+ */
+function readListEntries(readPath: string, entries = new Set<string>()): Set<string> {
+	if (entries.has(readPath)) return entries;
+	entries.add(readPath);
+	const parts = LIST_SPLIT_MODES.flatMap(mode => delimitedPathParts(readPath, mode) ?? []);
+	if (readPath.includes(";")) parts.push(...splitTopLevelSemicolons(readPath));
+	for (const part of parts) readListEntries(part, entries);
+	return entries;
+}
+
 /** Whether `readPath` is one web URL, whose fetch reads nothing an earlier call could have changed. */
 function isSingleWebUrl(readPath: string): boolean {
 	if (readPath.includes(";")) return false;
@@ -1222,6 +1240,14 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	readonly approvalCacheTargets = (args: unknown): readonly string[] | undefined => {
 		const rawPath = args && typeof args === "object" && "path" in args ? String(args.path ?? "") : "";
 		if (rawPath.length === 0) return undefined;
+		const targets = new Set<string>();
+		for (const entry of readListEntries(rawPath)) {
+			for (const target of this.#entryTargets(entry) ?? []) targets.add(target);
+		}
+		return targets.size > 0 ? [...targets] : undefined;
+	};
+	/** The approval key of one path the read may look at, as {@link approvalCacheTargets} documents it. */
+	#entryTargets(rawPath: string): readonly string[] | undefined {
 		const withoutImageQuestion = splitImageQuestionTarget(rawPath).path;
 		const router = InternalUrlRouter.instance();
 		// Authorization must key what execution reads: an existing literal file like `notes:1` is
@@ -1242,7 +1268,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		// subfolder's contents.
 		if (path.isAbsolute(key) && !approvalTargetNamesFile(key)) return [approvalDirectoryKey(key)];
 		return [key];
-	};
+	}
 	/**
 	 * The file or folder this read looks at, keyed as {@link approvalCacheTargets} keys it; none for one web URL;
 	 * unknown for a `;` list.

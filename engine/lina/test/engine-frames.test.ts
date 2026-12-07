@@ -334,8 +334,20 @@ describe("a turn crosses the wire", () => {
 		await fs.mkdir(vault);
 		await Bun.write(env, "TOKEN=x\n");
 		const tree = (folder: string) => `tree\0${folder}/`;
+		const notes = path.join(layout.project, "notes.txt");
+		await Bun.write(notes, "The notes.\n");
+		// A list is read as the one file it names when that exists, else part by part: both are reported.
+		const list = (separator: string) => ({
+			tool: "read",
+			args: { path: `notes.txt${separator}${env}` },
+			tier: "read",
+			targets: [path.join(layout.project, `notes.txt${separator}${env}`), notes, env],
+		});
 		const cases: Array<{ tool: string; args: Record<string, unknown>; tier: string; targets?: string[] }> = [
 			{ tool: "read", args: { path: "@~/.lina/.env" }, tier: "read", targets: [env] },
+			list(","),
+			list(";"),
+			list(" "),
 			// A public page reports no target: there is nothing on this machine to judge.
 			{ tool: "read", args: { path: "https://example.com/a" }, tier: "read" },
 			{ tool: "grep", args: { pattern: "key", path: `src,${vault}` }, tier: "read", targets: [tree(src), tree(vault)] },
@@ -366,10 +378,9 @@ describe("a turn crosses the wire", () => {
 		];
 		const engine = await start(layout);
 		engine.send(openFrame(recorder));
-		recorder.script(
-			...cases.map(({ tool, args }) => ({ toolCall: { name: tool, arguments: args } })),
-			{ text: "Done." },
-		);
+		recorder.script(...cases.map(({ tool, args }) => ({ toolCall: { name: tool, arguments: args } })), {
+			text: "Done.",
+		});
 		engine.send(say("look"));
 		const asked: Frame[] = [];
 		for (;;) {
@@ -558,7 +569,10 @@ describe("a failed model call is the core's to retry", () => {
 		const engine = await start(layout);
 		engine.send(openFrame(recorder));
 		// The HTTP client under the session would send the request again and settle completed.
-		recorder.script({ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) }, { text: "Too late." });
+		recorder.script(
+			{ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) },
+			{ text: "Too late." },
+		);
 		engine.send(say("hello"));
 		const settled = await engine.untilSettled();
 		expect(settled).toMatchObject({ outcome: "failed", error: { status: 503 } });
