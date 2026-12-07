@@ -35,9 +35,9 @@ import puppeteer, { type Browser, type Page, type Protocol } from "puppeteer-cor
 import { type FixtureRelayExtension, prepareRelayExtension } from "./browser-relay-fixture";
 import { chromiumAvailable } from "./chromium-probe";
 
-// LINA: tests written `test(` are skipped on GitHub's hosted runners only, where each fails one run in a few and
-// passes on a rerun; they still run everywhere else.
-const test = process.env.GITHUB_ACTIONS === "true" ? it.skip : it;
+// LINA: tests written `test(` are skipped on GitHub's hosted runners only (the engine lane sets
+// LINA_HOSTED_RUNNER), where each fails one run in a few and passes on a rerun; they still run everywhere else.
+const test = process.env.LINA_HOSTED_RUNNER === "1" ? it.skip : it;
 
 const CHROMIUM_AVAILABLE = await chromiumAvailable();
 const tempDirs: string[] = [];

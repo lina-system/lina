@@ -28,6 +28,8 @@ on:
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
   # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
   # entry's diff, as on a pull request. A skip passes a check.
+  # An entry with the tree of its pull request head skips the jobs that head already passed
+  # (scripts/ci/queue_tested.py).
   merge_group:
     types: [checks_requested]
     branches: [dev]
@@ -46,7 +48,12 @@ jobs:
     name: Detect affected areas
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'detect') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
+    permissions:
+      contents: read
+      checks: read # the check runs of a queued pull request head (scripts/ci/queue_tested.py)
     outputs:
+      # Merge queue: the checks this entry need not run again, a JSON list of check names.
+      tested: ${{ steps.tested.outputs.tested }}
       scan: ${{ steps.classify.outputs.scan }}
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
@@ -64,11 +71,22 @@ jobs:
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
+            scripts/ci/queue_tested.py
           sparse-checkout-cone-mode: false
 
       - name: Detect affected areas
         id: classify
         uses: ./.github/actions/detect-changes
+
+      - name: List what a queue entry already passed
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: python3 scripts/ci/queue_tested.py
 
   lint:
     # Required check. The migration numbers, the agent-facing text, the action pins and ruff over
@@ -116,7 +134,7 @@ jobs:
     # detect failed (fail open); skipped (which passes) for a change to app/ alone.
     name: Rust tests (Linux)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     env:
@@ -136,7 +154,9 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        run: cargo test --locked --workspace
+        # Four test binaries at a time on the project's runners: they wait on their own Postgres more than
+        # they compute. One at a time on a GitHub runner, where four made timing-bound tests fail (#219).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs ${{ runner.environment == 'self-hosted' && 4 || 1 }} --workspace
 
   engine_contract:
     # The real core pump drives the real lina-engine, built from engine/, through a turn against a
@@ -198,7 +218,7 @@ jobs:
     # multi-arch) and from a local initdb with pgvector on the project's runner.
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'rust-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     env:
@@ -213,7 +233,9 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        run: cargo test --locked --workspace
+        # Four test binaries at a time on the project's runners: they wait on their own Postgres more than
+        # they compute. One at a time on a GitHub runner, where four made timing-bound tests fail (#219).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs ${{ runner.environment == 'self-hosted' && 4 || 1 }} --workspace
 
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),
@@ -221,7 +243,7 @@ jobs:
     # Runs when those paths or .github/ change, and when detect failed (fail open); skipped otherwise.
     name: CI script tests
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
     # Never routed: it builds a venv, and the project's runners have no venv or pip.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -246,7 +268,7 @@ jobs:
     # manual run, and on a pull request or merge-queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -294,7 +316,7 @@ jobs:
     # otherwise.
     name: LINA Helper (macOS)
     needs: detect
-    if: needs.detect.outputs.helper == 'true'
+    if: ${{ !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && needs.detect.outputs.helper == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -370,7 +392,7 @@ jobs:
     # otherwise.
     name: App (build, test and capture)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -436,7 +458,7 @@ jobs:
     # have, so the captures stay in the `app` job.
     name: App build (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App build (Linux arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'app-arm64') && fromJSON('["self-hosted","linux","arm64","lina-ci"]') || 'ubuntu-24.04-arm' }}
     timeout-minutes: 30
     defaults:
@@ -466,7 +488,7 @@ jobs:
     # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
     name: App glasses lens (simulator)
     needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:

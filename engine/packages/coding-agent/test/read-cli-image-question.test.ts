@@ -6,9 +6,9 @@ import { expect, it } from "bun:test";
 import * as path from "node:path";
 import { withReadProject } from "./helpers/Ucodingagen24";
 
-// LINA: tests written `test(` are skipped on GitHub's hosted runners only, where each fails one run in a few and
-// passes on a rerun; they still run everywhere else.
-const test = process.env.GITHUB_ACTIONS === "true" ? it.skip : it;
+// LINA: tests written `test(` are skipped on GitHub's hosted runners only (the engine lane sets
+// LINA_HOSTED_RUNNER), where each fails one run in a few and passes on a rerun; they still run everywhere else.
+const test = process.env.LINA_HOSTED_RUNNER === "1" ? it.skip : it;
 
 // 1x1 PNG so the read tool's image loader accepts the file.
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";

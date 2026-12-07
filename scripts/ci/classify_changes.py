@@ -17,8 +17,7 @@ Lanes:
 * ``contract``   - the Engine contract job (:func:`contract_lane`): the real core pump against the
   real engine, so a change to either side or to what builds them.
 
-A ``.github/`` change also turns ``scan``, ``helper``, ``macos``, ``ci_scripts``, ``app`` and
-``contract`` on.
+A ``.github/`` change also turns ``scan``, ``helper``, ``ci_scripts``, ``app`` and ``contract`` on.
 
 ``engine/`` (the vendored agent engine) starts none of these but ``contract``: its own workflow,
 ``engine.yml``, builds and tests it on its paths alone (docs/core/engine.md).
@@ -70,7 +69,9 @@ _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", "scripts/engine-upstream-pr.sh",
 # must prove itself on macOS before it merges, not after (#86).
 DEV_RED_FIX_LABEL = "dev-red-fix"
 
-_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/", "rust-toolchain.toml")
+# Of .github/, only what the macOS job reads: its workflow and the actions it uses.
+_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/workflows/ci.yml", ".github/actions/",
+                   "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 
