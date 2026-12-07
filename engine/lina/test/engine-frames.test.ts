@@ -797,6 +797,32 @@ function answersOf(frames: readonly Frame[]): Array<{ timestamp: number; text: s
 		}));
 }
 
+describe("retry", () => {
+	test("runs a failed turn again with no second user message", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		recorder.script({ status: 503, body: '{"error":{"message":"busy"}}' }, { text: "Done." });
+		engine.send(openFrame(recorder));
+		engine.send(say("what is up"));
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send({ type: "retry" });
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
+
+		expect(recorder.chatBodies).toHaveLength(2);
+		expect(recorder.chatBodies[1]!.messages).toEqual(recorder.chatBodies[0]!.messages);
+	}, 90_000);
+
+	test("is answered at once when nothing failed", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		engine.send({ type: "retry" });
+		const settled = await engine.untilSettled();
+		expect([settled.says, settled.outcome]).toEqual([1, "failed"]);
+		expect(recorder.chatBodies).toHaveLength(0);
+	}, 90_000);
+});
+
 describe("the core can name a turn's rows from the frames", () => {
 	test("the notes of a say lead its user message, and a say without notes carries none", async () => {
 		// What the core would observe if it broke: the calendar and setup missing from the turn they open, or

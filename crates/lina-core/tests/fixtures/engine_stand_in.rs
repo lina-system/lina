@@ -123,6 +123,21 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             "limited" => send(
                 r#"{"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}"#,
             ),
+            refused if refused.starts_with("refused:") => {
+                // Fails with this status and a named wait, and completes the turn once told to run it again.
+                let status: u16 = refused["refused:".len()..].parse().unwrap();
+                send(
+                    &json!({"type": "settled", "says": 1, "outcome": "failed",
+                        "error": {"message": "refused", "status": status, "retry_after_ms": 3000}})
+                    .to_string(),
+                );
+                while let Some(frame) = next_frame(lines) {
+                    if frame["type"] == "retry" {
+                        send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
+                        break;
+                    }
+                }
+            }
             "hold" => {
                 // Waits for the next say, then settles the first turn before running it, as an engine whose
                 // `settled` crossed a steer in the pipes.

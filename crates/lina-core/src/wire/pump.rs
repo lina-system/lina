@@ -70,6 +70,7 @@ pub enum Report {
 enum Order {
     Say(String, When, Option<String>),
     Stop,
+    Retry,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
     End(End),
@@ -87,6 +88,10 @@ impl Handle {
     /// `notes` go before `text` in the user message the engine makes of it.
     pub fn say(&self, text: impl Into<String>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(text.into(), when, notes));
+    }
+
+    pub fn retry(&self) {
+        let _ = self.commands.send(Order::Retry);
     }
 
     pub fn stop(&self) {
@@ -372,6 +377,7 @@ impl Pump {
                 command = commands.recv() => match command {
                     Some(Order::Say(text, when, notes)) => session.say(text, when, notes),
                     Some(Order::Stop) => session.stop(),
+                    Some(Order::Retry) => session.retry(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)
                     }

@@ -68,7 +68,7 @@ kept: the pump with the store behind it.
 | `piece` | `answer` (string), `text` (string) | A piece of the answer, in the order it was written. `answer` is the `timestamp` of the assistant message the piece belongs to, in decimal: its line carries the same number as `message.timestamp`, so the core can name the message before the line comes. Before the text of a message's second text part the engine sends a piece `"\n"`, so the pieces of a message joined are exactly its text parts joined with a newline. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
-| `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional) | The turn is over. `says` is how many `say` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. |
+| `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional) | The turn is over. `says` is how many `say` and `retry` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
 
 One invented example of each:
@@ -94,6 +94,7 @@ One invented example of each:
 | `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string), `effort` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. |
 | `say` | `text` (string), `when` (`now` or `after`), `notes` (string, optional) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. With `notes`, the user message the engine makes is `notes`, a blank line, then `text`; without, it is `text`. The core sends `notes` only on the `say` that opens its turn. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
+| `retry` | none | After a `settled` with the outcome `failed`: runs that turn again, without a new user message. The failed answer leaves the request and stays in the session's lines, and no tool call is run again. `settled.says` counts it as it counts a `say`, so every `retry` is answered: with no failed turn to run, by a `settled` with the outcome `failed` at once, and during a turn by that turn's own. A `stop` ends a retried turn as any other. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
 | `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
 
@@ -104,6 +105,7 @@ One invented example of each:
 {"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true}],"model":"example-large","effort":"medium"}
 {"type":"say","text":"Is the build green?","when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
+{"type":"retry"}
 {"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false}
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
 ```
@@ -176,8 +178,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   It keeps the session in memory and writes none of it to disk ([The session's lines](#the-sessions-lines)).
 - A subagent's session stays in memory too and is gone when the subagent ends. The core keeps what the subagent
   answered, as the tool result line of the session that started it, and not the lines inside the subagent.
-- The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
-  core. For `openai-completions`, `openai-responses` and `anthropic-messages` the HTTP client sends a request once
+- The engine does not retry a failed model call on its own: `settled` carries the failure, and the wait the gateway
+  named, to the core, which sends `retry` ([A turn on the engine](#a-turn-on-the-engine)). For `openai-completions`, `openai-responses` and `anthropic-messages` the HTTP client sends a request once
   (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
 - A read of a path that does not exist answers not found. The engine's `read` would otherwise read another file in
@@ -334,6 +336,12 @@ prompt, kept as the old loop keeps it, the host tools, and the turn's model at t
   tool's step and preview are the host table's; the engine's own tools are named by one table in `talk::run`: `bash`
   is running a command and shows the command, `read`, `ls`, `grep`, `glob` and `find` are reading a file and `edit`
   and `write` writing one, each showing its path or pattern; any other tool is `other` with no preview.
+- **Retry.** The core retries a failed model call by the rules of its own loop. A call that settled `failed` with the
+  status 429, 408 or 5xx, or with none (no answer from the gateway, or an empty one), is sent `retry`, up to three
+  attempts in all: after 2 s, then 4 s, or after the wait the gateway named when that is at most 4 s. A longer named
+  wait fails the turn at once, and so does any other status. A call that had written text is not retried, and a steer
+  takes the retry's place. A `stop` during the wait ends the turn as interrupted. Each attempt is its own row of
+  `memory.model_calls`. A subagent's run on the engine retries the same way.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, once, when

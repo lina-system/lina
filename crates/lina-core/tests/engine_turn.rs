@@ -654,6 +654,76 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
 }
 
 #[tokio::test]
+async fn a_busy_gateway_is_sent_retry_after_the_named_wait_and_a_refusal_is_not() {
+    let database = support::database("engine_turn_retry");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("retry");
+    let core = engine.core(&database, &magpie);
+    let owner = owner(&database).await;
+    let retries = || {
+        let sent = engine.sent();
+        sent.iter().filter(|frame| frame["type"] == "retry").count()
+    };
+
+    let asked = Instant::now();
+    post(&core, "refused:503").await;
+    assert!(asked.elapsed() >= Duration::from_secs(3), "the named wait");
+    assert_eq!(retries(), 1);
+
+    let stream = post(&core, "refused:400").await;
+    assert!(events(&stream).contains(&"error"), "{stream:?}");
+    assert_eq!(retries(), 1, "a refusal is final");
+    let states: Vec<String> = settled(&owner, 2)
+        .await
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect();
+    assert_eq!(states, ["complete", "failed"]);
+}
+
+#[tokio::test]
+async fn a_stop_while_a_retry_waits_ends_the_turn_as_interrupted() {
+    let database = support::database("engine_turn_retry_stop");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("retry-stop");
+    let core = engine.core(&database, &magpie);
+    let owner = owner(&database).await;
+    let talking = post(&core, "refused:503");
+    tokio::pin!(talking);
+    let deadline = Instant::now() + WAIT;
+    while !engine.sent().iter().any(|frame| frame["type"] == "say") {
+        assert!(
+            Instant::now() < deadline,
+            "the turn never reached the engine"
+        );
+        tokio::select! {
+            _ = &mut talking => panic!("the turn ended without waiting"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+    // The stand-in settles at once; the core then waits three seconds.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(stopped.status(), 204);
+    let stream = talking.await;
+    assert_eq!(
+        events(&stream)[events(&stream).len() - 2..],
+        ["run.cancelled", "done"]
+    );
+    assert_eq!(settled(&owner, 1).await[0].1, "interrupted");
+    assert!(engine.sent().iter().all(|frame| frame["type"] != "retry"));
+}
+
+#[tokio::test]
 async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_only() {
     let database = support::database("engine_turn_stderr");
     alpha(&database);

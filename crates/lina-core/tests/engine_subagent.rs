@@ -235,7 +235,7 @@ async fn a_run_on_the_engine_keeps_its_artifact_and_ends_with_the_reply() {
 async fn a_failed_session_ends_the_run_without_a_result() {
     let frames = json!([
         answer(RESULT),
-        {"type": "settled", "says": 1, "outcome": "failed", "error": {"message": "the model is gone"}},
+        {"type": "settled", "says": 1, "outcome": "failed", "error": {"message": "the model is gone", "status": 400}},
     ]);
     let run = started("failed", &format!("send:{frames}")).await;
     assert_eq!(run.judged().await, ("unverified".to_owned(), Some(1), None));

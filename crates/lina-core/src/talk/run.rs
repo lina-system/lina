@@ -20,6 +20,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
 
 use super::{Kind, Turn, send};
 use crate::events;
@@ -34,7 +35,7 @@ use crate::split::{Piece, Splitter};
 use crate::steer;
 use crate::store::{StoreError, Transaction};
 use crate::tools::{Needs, Tools, terminal};
-use crate::turn::{AppTools, Services};
+use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -94,6 +95,57 @@ enum Ended {
     Completed,
     Failed(Failure),
     Stopped,
+}
+
+/// The core's retries of a failed model call in one engine session, by the rules of the old loop's (crate::turn):
+/// the engine does not retry. A `settled` carries no more than a status, so no status stands for a call that got no
+/// answer.
+#[derive(Default)]
+pub(crate) struct Retries {
+    /// The retries of the call that fails now.
+    tried: usize,
+    /// The answer the last piece with text belonged to.
+    spoke: Option<String>,
+    /// The last model call had written text when it ended.
+    heard: bool,
+}
+
+impl Retries {
+    pub(crate) fn piece(&mut self, answer: &str, text: &str) {
+        if !text.is_empty() {
+            self.spoke = Some(answer.to_owned());
+        }
+    }
+
+    pub(crate) fn usage(&mut self, usage: &Usage) {
+        self.heard = self.spoke.as_deref() == Some(usage.started_at.to_string().as_str());
+        if !usage.failed {
+            self.tried = 0;
+        }
+    }
+
+    /// A run the person's next words start has all its attempts.
+    fn reset(&mut self) {
+        self.tried = 0;
+    }
+
+    /// How long to wait before sending `retry` for a turn that settled with `outcome`; None when it ends as it is. A
+    /// call whose text already went out is not asked again.
+    pub(crate) fn wait(&mut self, outcome: &Outcome) -> Option<Duration> {
+        let after = match outcome {
+            Outcome::RateLimited { retry_after, .. } => *retry_after,
+            Outcome::Failed(failed) if matches!(failed.status, None | Some(408 | 500..=599)) => {
+                failed.retry_after
+            }
+            Outcome::Failed(_) | Outcome::Completed | Outcome::Stopped => return None,
+        };
+        if self.heard {
+            return None;
+        }
+        let wait = backoff(self.tried, after)?;
+        self.tried += 1;
+        Some(wait)
+    }
 }
 
 /// The core's answer to one request of the engine.
@@ -573,16 +625,34 @@ impl Conversing<'_, '_> {
             Ok(said) => pending += said,
             Err(failure) => return Ended::Failed(failure),
         }
+        let mut retries = Retries::default();
+        // When to send the `retry` of a failed turn; no turn runs until then.
+        let mut again: Option<Instant> = None;
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
+                    // Between attempts the engine has no turn to settle.
+                    if again.is_some() {
+                        return Ended::Stopped;
+                    }
                     self.handle.stop();
                     course = Course::Stopping;
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
-                    Ok(said) => pending += said,
+                    Ok(said) => {
+                        pending += said;
+                        // The steer runs the model itself.
+                        if said > 0 && again.take().is_some() {
+                            retries.reset();
+                        }
+                    }
                     Err(failure) => return Ended::Failed(failure),
                 },
+                () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
+                    again = None;
+                    self.handle.retry();
+                    pending += 1;
+                }
                 Some(answer) = answers.next() => match answer {
                     Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
                     Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
@@ -602,13 +672,23 @@ impl Conversing<'_, '_> {
                             Answer::Verdict { id: ask.id, verdict }
                         }));
                     }
-                    Some(Report::Event(Event::Piece { answer, text })) => self.stream.piece(answer, &text),
+                    Some(Report::Event(Event::Piece { answer, text })) => {
+                        retries.piece(&answer, &text);
+                        self.stream.piece(answer, &text);
+                    }
                     // The lines are stored before they are reported.
                     Some(Report::Event(Event::Line(line))) => self.stream.line(&line, &host.tools),
-                    Some(Report::Event(Event::Usage(usage))) => self.usage(&usage).await,
+                    Some(Report::Event(Event::Usage(usage))) => {
+                        retries.usage(&usage);
+                        self.usage(&usage).await;
+                    }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);
-                        if course == Course::Stopping || pending == 0 {
+                        if course == Course::Running && pending == 0
+                            && let Some(wait) = retries.wait(&outcome)
+                        {
+                            again = Some(Instant::now() + wait);
+                        } else if course == Course::Stopping || pending == 0 {
                             if let Outcome::Failed(failed) = &outcome
                                 && too_long(failed)
                             {

@@ -286,7 +286,9 @@ async fn on_engine(
         Err(error) => return failed(format!("the engine did not start: {error}")),
     };
     handle.say(claimed.brief.clone(), When::Now, None);
-    // The text of the last answer, and the model calls that gave one. A call that failed is the engine's to retry.
+    // The text of the last answer, and the model calls that gave one.
+    let mut retries = talk::run::Retries::default();
+    let mut again: Option<Instant> = None;
     let mut result = None;
     let mut replies = 0;
     let third = lease / 3;
@@ -298,6 +300,11 @@ async fn on_engine(
                 if !renew(services, claimed, lease).await? {
                     return Ok(None);
                 }
+                continue;
+            }
+            () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
+                again = None;
+                handle.retry();
                 continue;
             }
         };
@@ -323,14 +330,23 @@ async fn on_engine(
             }
             Some(Report::Event(Event::Usage(usage))) => {
                 record(services, worker, claimed, &usage).await;
+                retries.usage(&usage);
                 replies += usize::from(!usage.failed);
                 if replies > REPLIES {
                     handle.stop();
                 }
                 continue;
             }
-            Some(Report::Event(Event::Piece { .. } | Event::Read(_))) => continue,
+            Some(Report::Event(Event::Piece { answer, text })) => {
+                retries.piece(&answer, &text);
+                continue;
+            }
+            Some(Report::Event(Event::Read(_))) => continue,
             Some(Report::Event(Event::Settled { outcome, .. })) => {
+                if let Some(wait) = retries.wait(&outcome) {
+                    again = Some(Instant::now() + wait);
+                    continue;
+                }
                 return match outcome {
                     Outcome::Completed if replies <= REPLIES => Ok(Some(result)),
                     Outcome::Completed | Outcome::Stopped => Ok(Some(None)),

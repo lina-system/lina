@@ -122,6 +122,8 @@ pub enum ToEngine {
         notes: Option<String>,
     },
     Stop,
+    /// Run the turn that settled failed again, without a new user message. Counted by `settled.says` as a `say` is.
+    Retry,
     ToolResult {
         id: String,
         text: String,
@@ -193,6 +195,7 @@ pub struct Read {
 pub struct Failed {
     pub message: String,
     pub status: Option<u16>,
+    pub retry_after: Option<Duration>,
 }
 
 /// How a turn ended. A failure with the status 429 is its own variant, with the wait the gateway named.
@@ -253,6 +256,7 @@ impl TryFrom<RawSettled> for Settled {
             (Kind::Failed, Some(cause)) => Outcome::Failed(Failed {
                 message: cause.message,
                 status: cause.status,
+                retry_after: cause.retry_after_ms.map(Duration::from_millis),
             }),
         };
         Ok(Self {

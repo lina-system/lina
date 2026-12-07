@@ -1388,3 +1388,63 @@ async fn a_woken_goals_turn_plans_through_the_real_engine() {
     })
     .await;
 }
+
+/// The (state of the turn, `failed` of each of its model calls) once the one turn ended.
+async fn attempts(database: &Database) -> (String, Vec<bool>) {
+    let owner = owner_of(database).await;
+    let (turn, state) = ended_turns(&owner, 1).await.remove(0);
+    let calls = owner
+        .query(
+            "SELECT failed FROM memory.model_calls WHERE turn_id = $1 ORDER BY started_at",
+            &[&turn],
+        )
+        .await
+        .unwrap();
+    (state, calls.iter().map(|row| row.get(0)).collect())
+}
+
+/// One message to a core on the real engine whose gateway answers with `replies`.
+async fn answered_by(name: &str, replies: Vec<Reply>) -> (Vec<magpie::Request>, String, Vec<bool>) {
+    let database = support::database(name);
+    let magpie = Magpie::start(replies);
+    let core = served(&database, &magpie);
+    let stream = say(&core, "Hello.").await;
+    assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+    let (state, failed) = attempts(&database).await;
+    (magpie.requests(), state, failed)
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_busy_gateway_is_asked_again_with_the_one_user_message() {
+    bounded(async {
+        let busy = Reply::Status(503, json!({"error": {"message": "busy"}}).to_string());
+        let answer = Reply::Stream(vec!["Hi.".to_owned()], Some(usage()));
+        let (requests, state, failed) = answered_by("contract_retry", vec![busy, answer]).await;
+        assert_eq!((state.as_str(), failed), ("complete", vec![true, false]));
+        assert_eq!(requests.len(), 2);
+        assert_eq!(messages(&requests[1]), messages(&requests[0]));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn three_busy_answers_fail_the_turn_and_a_refusal_or_a_long_wait_fails_it_at_once() {
+    bounded(async {
+        let busy = vec![Reply::Busy(0), Reply::Busy(0), Reply::Busy(0)];
+        let (requests, state, failed) = answered_by("contract_retry_spent", busy).await;
+        assert_eq!((state.as_str(), requests.len()), ("failed", 3));
+        assert_eq!(failed, [true, true, true]);
+
+        let refused = Reply::Status(400, json!({"error": {"message": "no"}}).to_string());
+        let (requests, state, _) = answered_by("contract_retry_refused", vec![refused]).await;
+        assert_eq!((state.as_str(), requests.len()), ("failed", 1));
+
+        // The wait is named in the `Retry-After` header alone.
+        let limited = vec![Reply::Limited(60)];
+        let (requests, state, _) = answered_by("contract_retry_limited", limited).await;
+        assert_eq!((state.as_str(), requests.len()), ("failed", 1));
+    })
+    .await;
+}
