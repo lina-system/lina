@@ -591,6 +591,55 @@ describe("a turn crosses the wire", () => {
 		expect(userTexts(recorder.chatBodies).some(body => body.includes("User interjection"))).toBe(false);
 	}, 90_000);
 
+	test.each(["openai-completions", "openai-responses", "anthropic-messages"])(
+		"%s sends the request once and reports one failure frame",
+		async api => {
+			const layout = await makeLayout();
+			const engine = await start(layout);
+			engine.send(openFrame(recorder, { models: [modelSpec(recorder, { api })] }));
+			recorder.script(
+				...Array.from({ length: 8 }, () => ({
+					status: 429,
+					body: JSON.stringify({ error: { message: "slow down" } }),
+					headers: { "retry-after": "0" },
+				})),
+			);
+			const before = recorder.requests.length;
+			engine.send(say("hello"));
+			const settled = await engine.untilSettled(70_000);
+			expect(settled).toMatchObject({ outcome: "failed", error: { status: 429 } });
+			expect(engine.seen.filter(frame => frame.type === "settled")).toHaveLength(1);
+			const sent = recorder.requests.slice(before).filter(request => request.method === "POST");
+			expect(sent).toHaveLength(1);
+		},
+		90_000,
+	);
+
+	test.each(["openai-completions", "openai-responses", "anthropic-messages"])(
+		"%s sends one request when the gateway cuts the stream and reports one failure frame",
+		async api => {
+			const layout = await makeLayout();
+			const engine = await start(layout);
+			engine.send(openFrame(recorder, { models: [modelSpec(recorder, { api })] }));
+			recorder.script(...Array.from({ length: 4 }, () => ({ cut: true as const })));
+			const before = recorder.requests.length;
+			engine.send(say("hello"));
+			const settled = await engine.untilSettled(70_000);
+			expect(settled.outcome).toBe("failed");
+			expect(settled.error?.message ?? "").toContain(
+				api === "openai-responses"
+					? "terminal response event"
+					: api === "anthropic-messages"
+						? "message_stop"
+						: "finish_reason",
+			);
+			expect(engine.seen.filter(frame => frame.type === "settled")).toHaveLength(1);
+			const sent = recorder.requests.slice(before).filter(request => request.method === "POST");
+			expect(sent).toHaveLength(1);
+		},
+		90_000,
+	);
+
 	test("a failed model call settles failed with the status and the wait the gateway named", async () => {
 		const layout = await makeLayout();
 		const engine = await start(layout);
