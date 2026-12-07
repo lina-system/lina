@@ -10,6 +10,7 @@ Hermes Agent upstream changes are not listed here; see the upstream history on t
 
 ### Fixed
 
+- A selected size chip on a new rule keeps its fill while the pointer is over it, so the white label stays readable (lina#184).
 - `lina web start` writes `LINA_APP_DIST` as an absolute expanded path, so the service can serve builds configured with a relative or `~/...` path (lina#1012).
 - Due-date reminders reach an agent at most once per item per owner day, read in `work.timezone` (lina#869): the morning digest leaves out items a partial check already sent, and an item that becomes due after the digest is sent at the next morning check.
 - `lina work run accept` and `submit` now exit with code 75 when a freeze prevents them from reacquiring the record lock. Retrying keeps one acceptance note and evidence entry and one submission link per run.
