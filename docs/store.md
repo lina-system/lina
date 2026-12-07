@@ -1222,6 +1222,45 @@ is never deleted; `restore` prints its name.
 To move the store to another machine, run `lina store install` there, copy a generation into its
 `store/backups/`, and run `lina store restore`.
 
+## Data report
+
+```sh
+lina-core data report <file>                     # record the store as it is now
+lina-core data report <file> --before <report>   # record it again and compare with an earlier report
+```
+
+The report proves that a change to the store, such as a move to a new design or a restore, deleted
+nothing. It records every ordinary table of every schema except the Postgres catalogs, `ltm` and the
+other schemas of earlier services included: the table's stored columns sorted by name, its row count,
+and a hash of its rows. The hash adds up the md5 of each row's text, so it does not depend on row
+order, and the hash of all rows is the hash of the old rows plus the hash of the new ones. All tables
+are read in one read-only transaction, so the report is one moment, with the text settings fixed so
+the same rows give the same hash on any server.
+
+The command connects with `LINA_STORE_OWNER_DSN`, like `lina-core migrate`. It refuses any role that
+is not a superuser and does not bypass row-level security: such a role would count only the rows its
+policies show. The report is JSON. The command writes it to `<file>.partial`, renames it when it is
+complete, and refuses to overwrite an existing file.
+
+Each report also records a boundary: the oldest transaction that was still running when it was taken.
+Every row version written below the boundary was already there. With `--before`, each row of a table
+is old when the transaction that wrote it is below the earlier report's boundary, and added
+otherwise. An update writes a new row version, so an updated row counts as added and is missing
+from the old rows. For each table of the earlier report:
+
+- **same**: the old rows have the earlier count and hash and nothing was added, or the old and
+  added rows together have them. The second case is a table written anew as a whole, as a restore
+  into another database writes it.
+- **added rows**: the old rows have the earlier count and hash, and rows were added.
+- **changed**: neither holds, so a row was updated or deleted.
+- **missing**: the table or one of its earlier columns is gone.
+
+New tables and new columns are listed as added. The verdict is "only additions" when nothing is
+missing or changed, and the command exits 0; otherwise the verdict is "changed" and it exits 1. The
+new report holds the comparison under `compared` and the full current state under `tables`, so it
+can be the earlier report of a later run. Take the earlier report while nothing writes to the store:
+a row written while it is taken may count as added later, and the table then reads as changed.
+
 ## Upgrading Honcho
 
 After taking a new Honcho release into `services/honcho`:
