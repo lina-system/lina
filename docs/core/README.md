@@ -125,6 +125,9 @@ started without one of the two flags says so in one line on standard error:
 `lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`. `--hold <seconds>`
 (1,800 by default) sets the shortest hold for a silent work machine's run ([runner.md](runner.md)).
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
+`--engine <lina-engine>` runs each turn of an app conversation on the engine, with its home in `LINA_HOME/engine`
+([engine.md](engine.md#a-turn-on-the-engine)); without it every turn runs on the core's own loop. The flag is
+temporary: it goes when that loop is deleted.
 `--spool <spool file>` names the collectors' spool that the keep job reads every 5 minutes ([keep.md](keep.md)). The
 job connects with `LINA_STORE_OWNER_DSN`, so a core with `--spool` needs it in its environment; the core starts
 without it, and each run of the job then fails. Without `--spool` the job stores nothing, and the core says so in one

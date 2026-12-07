@@ -19,7 +19,6 @@ pub mod tokenizer;
 pub mod types;
 
 use self::{
-	format::is_snapshot_tag,
 	input::{Patch, SplitOptions},
 	types::FileOp,
 };
@@ -27,7 +26,6 @@ use crate::{
 	engine::{EditMode, FileOpIntent, Inspection, ModeEngine, PreviewFile, StagedFile},
 	error::EditError,
 	files::FileSource,
-	scan,
 	store::EditStore,
 	stream_json::ArgSnapshot,
 };
@@ -92,66 +90,19 @@ impl ModeEngine for HashlineEngine {
 	}
 }
 
-/// Strip an `apply_patch` label such as `*** Update File:` from a path.
-fn strip_path_noise(value: &str) -> String {
-	let value = value.trim_start();
-	let path = value.strip_prefix("***").and_then(|rest| {
-		let rest = rest.trim_start();
-		let (action, target) = match rest.as_bytes().first()?.to_ascii_lowercase() {
-			b'a' => ("add", "file"),
-			b'u' => ("update", "file"),
-			b'd' => ("delete", "file"),
-			b'm' => ("move", "to"),
-			_ => return None,
-		};
-		let rest = scan::keyword(rest, action)?;
-		let rest = scan::keyword(scan::space(rest)?, target)?;
-		rest.trim_start().strip_prefix(':')
-	});
-	path.unwrap_or(value).trim().to_owned()
-}
-
-/// Find bracketed path rows and their full spans in a patch preview.
+/// Header rows with their paths and spans. The approval gate is shown these
+/// paths as the files the call writes, so a row counts and its path is read
+/// by the function execution uses ([`input::header_row_path`]), and the two
+/// cannot name different files.
 fn header_parts(input: &str) -> Vec<(String, usize, usize)> {
+	let body = input.strip_prefix('\u{feff}').unwrap_or(input);
+	let mut start = input.len() - body.len();
 	let mut headers = Vec::new();
-	let mut search = input;
-	while !search.is_empty() {
-		let row = search.trim_start();
-		let (line, next) = row.split_once('\n').unwrap_or((row, ""));
-		let Some((inner, _)) = line
-			.strip_prefix('[')
-			.and_then(|line| line.split_once(']'))
-			.filter(|(inner, after)| {
-				!inner.is_empty() && !inner.contains('\r') && after.trim_start().is_empty()
-			})
-		else {
-			search = next;
-			continue;
-		};
-		let start = input.len() - search.len();
-		let tail = &row[line.len()..];
-		let nonblank = tail.trim_start();
-		let end = if nonblank.is_empty() {
-			input.len()
-		} else {
-			// Trailing blank rows belong to the header only up to a row ending.
-			let whitespace = &tail[..tail.len() - nonblank.len()];
-			input.len() - tail.len() + whitespace.rfind('\n').expect("row break")
-		};
-		let inner = inner
-			.rsplit_once('#')
-			.filter(|(_, tag)| is_snapshot_tag(tag))
-			.map_or(inner, |(path, _)| path);
-		let path = strip_path_noise(inner);
-		if !path.is_empty() {
-			headers.push((path, start, end));
+	for row in body.split_inclusive('\n') {
+		if let Some(path) = input::header_row_path(row.trim_end()) {
+			headers.push((path, start, start + row.len()));
 		}
-		// After a blank row, the closing boundary can also start the next row.
-		search = if end == input.len() || input.as_bytes()[end - 1] == b'\n' {
-			&input[end..]
-		} else {
-			&input[end + 1..]
-		};
+		start += row.len();
 	}
 	headers
 }
@@ -192,7 +143,37 @@ fn inspect_input(input: &str) -> Inspection {
 
 #[cfg(test)]
 mod tests {
-	use super::inspect_input;
+	use super::{
+		input::{Patch, SplitOptions},
+		inspect_input,
+	};
+
+	/// The paths execution edits for `input`, as staging splits it.
+	fn executed_paths(input: &str) -> Vec<String> {
+		Patch::parse(input, &SplitOptions::default())
+			.expect("patch parses")
+			.sections
+			.into_iter()
+			.map(|section| section.path)
+			.collect()
+	}
+
+	#[test]
+	fn inspected_paths_are_the_files_execution_edits() {
+		for header in [
+			"[AGENTS.md#ABCD]",
+			"[AGENTS.md]",
+			"[\"AGENTS.md\"#ABCD]",
+			"[AGENTS.md#AUTO]",
+			"[Update File: AGENTS.md#1A2G]",
+			"[*** Update File: AGENTS.md#ABCD]",
+			"[*** Begin Patch] [AGENTS.md#ABCD]",
+		] {
+			let input = format!("{header}\nPUT 1.=1:\n+new");
+			assert_eq!(executed_paths(&input), ["AGENTS.md"], "{header}");
+			assert_eq!(inspect_input(&input).paths, ["AGENTS.md"], "{header}");
+		}
+	}
 
 	#[test]
 	fn inspect_extracts_paths_and_added_lines_from_partial_input() {

@@ -323,6 +323,90 @@ describe("a turn crosses the wire", () => {
 		]);
 	}, 90_000);
 
+	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
+		// What the core would observe if it broke: a call that touches a file under another name than the one in its
+		// targets, which are all the core judges.
+		const layout = await makeLayout();
+		const vault = path.join(layout.home, "vault");
+		const env = path.join(layout.home, ".lina", ".env");
+		const src = path.join(layout.project, "src");
+		await fs.mkdir(src);
+		await fs.mkdir(vault);
+		await Bun.write(env, "TOKEN=x\n");
+		const tree = (folder: string) => `tree\0${folder}/`;
+		const notes = path.join(layout.project, "notes.txt");
+		const agents = path.join(layout.project, "AGENTS.md");
+		await Bun.write(notes, "The notes.\n");
+		// A list is read as the one file it names when that exists, else part by part: both are reported.
+		const list = (separator: string) => ({
+			tool: "read",
+			args: { path: `notes.txt${separator}${env}` },
+			tier: "read",
+			targets: [path.join(layout.project, `notes.txt${separator}${env}`), notes, env],
+		});
+		const editing = (header: string) => ({
+			tool: "edit",
+			args: { input: `${header}\nPUT 1:\n+x` },
+			tier: "write",
+			targets: [agents],
+		});
+		const cases: Array<{ tool: string; args: Record<string, unknown>; tier: string; targets?: string[] }> = [
+			{ tool: "read", args: { path: "@~/.lina/.env" }, tier: "read", targets: [env] },
+			list(","),
+			list(";"),
+			list(" "),
+			// The engine's own gate leaves a public page ungated; the core is sent its address.
+			{ tool: "read", args: { path: "https://example.com/a" }, tier: "read", targets: ["https://example.com/a"] },
+			{ tool: "grep", args: { pattern: "key", path: `src,${vault}` }, tier: "read", targets: [tree(src), tree(vault)] },
+			{
+				tool: "grep",
+				args: { pattern: "key", path: JSON.stringify(["src", vault]) },
+				tier: "read",
+				targets: [tree(src), tree(vault)],
+			},
+			{ tool: "grep", args: { pattern: "key", path: "@~/vault" }, tier: "read", targets: [tree(vault)] },
+			{ tool: "grep", args: { pattern: "key" }, tier: "read", targets: [tree(layout.project)] },
+			{ tool: "glob", args: { path: `src ${vault}` }, tier: "read", targets: [tree(src), tree(vault)] },
+			{ tool: "glob", args: { path: `${vault}/**/*.json` }, tier: "read", targets: [tree(vault)] },
+			{
+				tool: "write",
+				args: { path: "[AGENTS.md]", content: "x" },
+				tier: "write",
+				targets: [path.join(layout.project, "AGENTS.md")],
+			},
+			{ tool: "write", args: { path: "@~/.lina/.env", content: "x" }, tier: "write", targets: [env] },
+			{
+				tool: "edit",
+				args: { input: "[notes.md#1A2B]\nPUT 1:\n+x\n[@~/.lina/.env]\nPUT 1:\n+x" },
+				tier: "write",
+				targets: [path.join(layout.project, "notes.md"), env],
+			},
+			// Headers execution reads as AGENTS.md: quoted, a placeholder tag, an apply_patch label.
+			editing('["AGENTS.md"#1A2B]'),
+			editing("[AGENTS.md#AUTO]"),
+			editing("[Update File: AGENTS.md#1A2G]"),
+			{ tool: "bash", args: { command: "ls" }, tier: "exec" },
+		];
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(...cases.map(({ tool, args }) => ({ toolCall: { name: tool, arguments: args } })), {
+			text: "Done.",
+		});
+		engine.send(say("look"));
+		const asked: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "ask") continue;
+			asked.push(frame);
+			engine.send({ type: "verdict", id: frame.id, verdict: "block", reason: "Not here." });
+		}
+
+		expect(asked.map(({ tool, tier, targets }) => ({ tool, tier, targets }))).toEqual(
+			cases.map(({ tool, tier, targets }) => ({ tool, tier, targets })),
+		);
+	}, 120_000);
+
 	test("the core's verdict decides whether a subagent's tool runs, however its task is run", async () => {
 		// What the core would observe if it broke: a subagent's request that carries the notes the core refused.
 		const root = "You are the build helper.";
@@ -377,6 +461,8 @@ describe("a turn crosses the wire", () => {
 				if (frame.type === "settled") return asked;
 				if (frame.type !== "ask") continue;
 				if (frame.tool === "read") {
+					// A subagent's ask names what its own tool reports, as the session's does.
+					expect(frame).toMatchObject({ tier: "read", targets: [path.join(layout.project, "notes.txt")] });
 					asked++;
 					engine.send({ ...verdict, id: frame.id });
 				} else {
@@ -513,7 +599,10 @@ describe("a failed model call is the core's to retry", () => {
 		const engine = await start(layout);
 		engine.send(openFrame(recorder));
 		// The HTTP client under the session would send the request again and settle completed.
-		recorder.script({ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) }, { text: "Too late." });
+		recorder.script(
+			{ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) },
+			{ text: "Too late." },
+		);
 		engine.send(say("hello"));
 		const settled = await engine.untilSettled();
 		expect(settled).toMatchObject({ outcome: "failed", error: { status: 503 } });

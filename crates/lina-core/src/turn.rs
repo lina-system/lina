@@ -23,32 +23,17 @@ use crate::frames::{Frame, ToolCall};
 use crate::goal;
 use crate::hooks::{At, Hooks};
 use crate::mcp::Servers;
-use crate::model::{
-    self, Call, Embedding, Magpie, Message, Model, ModelError, Out, Purpose, Request,
-};
+use crate::model::{Call, Embedding, Magpie, Message, Model, ModelError, Out, Purpose, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
 use crate::skills;
 use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
-use crate::talk::{Kind, Reply, Said, Turn, agent, insert_note, insert_reply, send, system, uid};
+use crate::talk::{self, Kind, Reply, Said, Turn, insert_note, insert_reply, send, uid};
 use crate::tools::{Needs, Shells, Tools};
 use crate::wire::before::{TRANSCRIPT, answered, message};
 use crate::work::secrets::Vault;
-
-/// The stored prompt of the conversation `$1` when none of its turns ended within the cache life of `$2` seconds. A
-/// turn ends right after its last answer, so its end bounds the conversation's last model request.
-const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
-    WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM memory.turns AS t
-        WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
-
-const RENDERED: &str =
-    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
-
-/// The conversation's task starts a turn when every earlier one has ended.
-const START_TURN: &str =
-    "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
 /// What every request of the turn shares, and the prompt tokens of the conversation's last answer before the turn.
 const REQUEST: &str =
@@ -69,29 +54,9 @@ const PROMPT: &str =
     "SELECT system_prompt, summary, stale, to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD'), coalesce(after_turn, 0)
     FROM memory.conversations WHERE conversation_id = $1";
 
-const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
-    WHERE turn_id = $1 AND state = 'running'";
-
-const STATE: &str = "SELECT state FROM memory.turns WHERE turn_id = $1";
-
-/// Also from `queued`: a turn whose start failed never became `running`.
-const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, cause = $3, resets_at = $4, ended_at = now()
-    WHERE turn_id = $1 AND state IN ('queued', 'running')";
-
 /// The most of a stopped reply's text a stop stores, in bytes. Storing grows with the text, and a stop ends its turn
 /// at once however much has streamed.
 const STOPPED_KEPT: usize = 256 << 10;
-
-/// Also from `queued`: a turn stopped while it waited never started.
-const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
-    WHERE turn_id = $1 AND state IN ('queued', 'running')";
-
-/// The turn's last message as the history shows it, so never a note or a goal turn's digest; a goal session's wake may
-/// have none.
-const LAST: &str = "SELECT uid FROM memory.messages
-    WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note']) IS NOT TRUE
-        AND (role = 'user' OR (role = 'assistant' AND content <> ''))
-    ORDER BY message_id DESC LIMIT 1";
 
 const NO_TEXT: &str = "the model answered with no text";
 const LOST: &str = "the turn ended before its reply was stored";
@@ -260,30 +225,6 @@ struct Answer {
     usage: Option<Value>,
 }
 
-/// After a pause longer than the cache life, the conversation's cached start is written again anyway, so the turn
-/// renders its stored prompt again and stores it when it differs. The summary block stays as it was.
-async fn keep_prompt(transaction: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    let Some(stored) = transaction
-        .query_opt(
-            PAUSED,
-            &[&turn.conversation, &model::CACHE_LIFE.as_secs_f64()],
-        )
-        .await?
-    else {
-        return Ok(());
-    };
-    let Some(row) = agent(transaction, &turn.agent).await? else {
-        return Ok(());
-    };
-    let system = system(transaction, &turn.agent, &row).await?;
-    if system != stored.get::<_, &str>(0) {
-        transaction
-            .execute(RENDERED, &[&turn.conversation, &system])
-            .await?;
-    }
-    Ok(())
-}
-
 /// Stores what a hook told the model as a note of `turn`, so a request never changes a message it already sent.
 async fn hook_note(
     transaction: &Transaction<'_>,
@@ -376,7 +317,7 @@ pub async fn run(
         failure.cause.name(),
         failure.text
     );
-    fail(&services.store, &turn, &failure).await;
+    talk::fail(&services.store, &turn, &failure).await;
     send(&frames, Frame::Error(failure));
     send(&frames, Frame::Done);
 }
@@ -386,7 +327,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
     services
         .store
         .scoped(&turn.agent, async |transaction| {
-            transaction.execute(START_TURN, &[&turn.id]).await?;
+            talk::begin(transaction, turn).await?;
             let row = transaction
                 .query_one(REQUEST, &[&turn.id, &turn.message])
                 .await?;
@@ -399,7 +340,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             // tell it to load them with skill_view, which it is not offered.
             match kind {
                 Kind::App => {
-                    keep_prompt(transaction, turn).await?;
+                    talk::keep_prompt(transaction, turn).await?;
                     skills::note(transaction, &services.home, turn, &role).await?;
                 }
                 Kind::Goal => goal::keep_rules(transaction, turn).await?,
@@ -815,13 +756,8 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
     let attempt = async || {
         store
             .scoped(&turn.agent, async |transaction| {
-                if transaction
-                    .execute(COMPLETE, &[&turn.id, &reply.usage])
-                    .await?
-                    == 0
-                {
-                    let state: String = transaction.query_one(STATE, &[&turn.id]).await?.get(0);
-                    return Ok(state == "complete");
+                if !talk::complete(transaction, turn, &reply.usage).await? {
+                    return Ok(talk::state(transaction, turn).await? == "complete");
                 }
                 insert_reply(transaction, turn, reply).await?;
                 events::append(transaction, &turn.agent).await?;
@@ -835,34 +771,6 @@ async fn commit(store: &Store, turn: &Turn, reply: &Reply) -> Result<bool, Store
             attempt().await
         }
         landed => landed,
-    }
-}
-
-/// Ends the turn as failed; the owner's message stays and the next request carries it.
-async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
-    let failed = store
-        .scoped(&turn.agent, async |transaction| {
-            transaction.execute(round::UNKNOWN, &[&turn.id]).await?;
-            // A turn that already ended gets no second event.
-            let ended = transaction
-                .execute(
-                    FAIL,
-                    &[
-                        &turn.id,
-                        &failure.text,
-                        &failure.cause.name(),
-                        &failure.cause.resets(),
-                    ],
-                )
-                .await?;
-            if ended == 1 {
-                events::append(transaction, &turn.agent).await?;
-            }
-            Ok(())
-        })
-        .await;
-    if let Err(error) = failed {
-        report(&error);
     }
 }
 
@@ -900,15 +808,12 @@ async fn interrupt(
     };
     let interrupted = store
         .scoped(&turn.agent, async |transaction| {
-            if transaction.execute(INTERRUPT, &[&turn.id]).await? == 1 {
+            if talk::interrupted(transaction, turn).await? {
                 round::interrupted(transaction, turn, open).await?;
                 insert_reply(transaction, turn, &partial).await?;
                 events::append(transaction, &turn.agent).await?;
             }
-            Ok(transaction
-                .query_opt(LAST, &[&turn.id])
-                .await?
-                .map(|row| row.get(0)))
+            talk::last(transaction, turn).await
         })
         .await;
     match interrupted {

@@ -6,7 +6,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use super::frame::{
-    Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict, When,
+    Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
+    When,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -28,7 +29,7 @@ pub enum Event {
         size: u64,
     },
     ToolCall(Call),
-    Ask(Call),
+    Ask(Ask),
     Piece(String),
     Usage(Usage),
     Read(Read),
@@ -196,9 +197,9 @@ impl Session {
                 self.calls.insert(call.id.clone());
                 vec![Act::Emit(Event::ToolCall(call))]
             }
-            FromEngine::Ask(call) => {
-                self.asks.insert(call.id.clone());
-                vec![Act::Emit(Event::Ask(call))]
+            FromEngine::Ask(ask) => {
+                self.asks.insert(ask.id.clone());
+                vec![Act::Emit(Event::Ask(ask))]
             }
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
@@ -467,7 +468,13 @@ mod tests {
                 .is_empty()
         );
         session.frame(FromEngine::ToolCall(call("c1")));
-        session.frame(FromEngine::Ask(call("a1")));
+        session.frame(FromEngine::Ask(Ask {
+            id: "a1".to_owned(),
+            tool: "t".to_owned(),
+            arguments: Default::default(),
+            tier: crate::wire::frame::Tier::Read,
+            targets: None,
+        }));
         assert_eq!(
             session
                 .tool_result("c1".to_owned(), "x".to_owned(), false)

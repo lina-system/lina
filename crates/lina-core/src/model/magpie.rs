@@ -51,6 +51,10 @@ struct Sent {
     began: Instant,
 }
 
+/// The most tokens the engine asks a model to write in one answer. The core's own requests name none and leave it to
+/// the gateway; the engine's model table needs a number.
+const ENGINE_MAX_OUTPUT: u64 = 16_384;
+
 /// What `memory.model_calls` keeps of one request's course.
 struct Course {
     started: SystemTime,
@@ -102,6 +106,25 @@ impl Magpie {
             refused: Mutex::default(),
             store: None,
         })
+    }
+
+    /// `model` as the engine reaches it through this gateway (docs/core/engine.md): the base URL and key this client
+    /// was made with. The address and key reach the engine only in the `open` frame.
+    pub fn engine_model(
+        &self,
+        model: &str,
+        context_window: u64,
+        reasoning: bool,
+    ) -> crate::wire::frame::Model {
+        crate::wire::frame::Model {
+            id: model.to_owned(),
+            api: "openai-completions".to_owned(),
+            base_url: self.below("").to_string(),
+            api_key: Some(self.key.clone()),
+            context_window,
+            max_output: ENGINE_MAX_OUTPUT,
+            reasoning,
+        }
     }
 
     /// The same client with `model` embedding in place of the default.

@@ -59,6 +59,7 @@ use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
 use crate::tools::Shells;
 use crate::work;
 
+use crate::talk::run::Engine;
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
 use crate::turn::{AppTools, Running, Services};
@@ -75,6 +76,9 @@ pub struct Core {
     /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
     /// home and indexes no page.
     pub forge: Option<Git>,
+    /// The engine program an app conversation's turn runs on; None runs every turn on the core's own loop. Temporary:
+    /// it goes when that loop is deleted (docs/core/engine.md).
+    pub engine: Option<PathBuf>,
     /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     /// How long a silent machine's run waits for it before another machine may take it.
@@ -109,6 +113,8 @@ pub struct Core {
 }
 
 struct App {
+    /// The engine an app conversation's turn runs on; None runs every turn on the core's own loop.
+    engine: Option<Engine>,
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
@@ -192,7 +198,17 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let cors = core.cors;
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
+    // The engine runs in its home when the agent has no working folder, so the folder is there before a turn.
+    let engine = match core.engine {
+        Some(program) => {
+            let home = core.home.join("engine");
+            std::fs::create_dir_all(&home)?;
+            Some(Engine { program, home })
+        }
+        None => None,
+    };
     let app = Arc::new(App {
+        engine,
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,

@@ -656,13 +656,12 @@ async function delimitedPathPartResolves(entry: string, cwd: string, splitter: P
  */
 type DelimitedResolveRequirement = "all" | "some" | "none";
 
-async function tryDelimitedPathSplit(
-	entry: string,
-	cwd: string,
-	splitter: PathEntrySplitter,
-	mode: DelimitedPathSplitMode,
-	requirement: DelimitedResolveRequirement,
-): Promise<string[] | null> {
+/**
+ * The parts a `mode` split of `entry` yields, before any of them is checked to exist; `null` when it does not
+ * split. Which split a read takes depends on what exists when it runs, so its approval targets report every
+ * split's parts (`ReadTool.approvalCacheTargets`).
+ */
+export function delimitedPathParts(entry: string, mode: DelimitedPathSplitMode): string[] | null {
 	const rawParts = splitTopLevelDelimitedPath(entry, mode);
 	if (rawParts.length < 2) return null;
 
@@ -680,7 +679,18 @@ async function tryDelimitedPathSplit(
 	) {
 		return null;
 	}
+	return parts;
+}
 
+async function tryDelimitedPathSplit(
+	entry: string,
+	cwd: string,
+	splitter: PathEntrySplitter,
+	mode: DelimitedPathSplitMode,
+	requirement: DelimitedResolveRequirement,
+): Promise<string[] | null> {
+	const parts = delimitedPathParts(entry, mode);
+	if (!parts) return null;
 	if (requirement !== "none") {
 		const resolved = await Promise.all(parts.map(part => delimitedPathPartResolves(part, cwd, splitter)));
 		const valid = requirement === "all" ? resolved.every(Boolean) : resolved.some(Boolean);

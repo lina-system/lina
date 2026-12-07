@@ -117,21 +117,20 @@ const SEED: &str = "INSERT INTO memory.session_lines (agent_id, conversation_id,
 
 const READ: &str = "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq";
 
-const ASSISTANT: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id,
+const ASSISTANT: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, scope, content, content_sha256, ts, tool_calls)
-    VALUES ($1, 'agent', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(),
+    VALUES ($1, 'agent', $2, $3, $3, $6, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(),
             $5)
     ON CONFLICT (uid) DO NOTHING";
 
-const TOOL: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id,
+const TOOL: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, scope, content, content_sha256, ts, tool_call_id, tool_name)
-    VALUES ($1, 'agent', $2, $3, $3, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(),
+    VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(),
             $5, $6)
     ON CONFLICT (uid) DO NOTHING";
 
 /// A message row is named as the core names its own, `agent:<agent>:...`, by the conversation, the line's own id and
-/// the row's place among the rows of that line, so a line can later stand behind several rows. The turn that made it
-/// is left unnamed here.
+/// the row's place among the rows of that line, so a line can later stand behind several rows.
 fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
     format!(
         "agent:{}:{}:{id}:{index}",
@@ -140,9 +139,11 @@ fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
     )
 }
 
+/// The rows carry `turn`, the turn the engine wrote the lines in, when the caller runs one.
 async fn derived(
     transaction: &Transaction<'_>,
     session: &Conversation,
+    turn: Option<Uuid>,
     lines: &[String],
 ) -> Result<(), StoreError> {
     // As the core's own rows write it: the hyphenated text, which every query on the conversation filters by.
@@ -164,6 +165,7 @@ async fn derived(
                             &conversation,
                             &content,
                             &calls,
+                            &turn,
                         ],
                     )
                     .await?;
@@ -184,6 +186,7 @@ async fn derived(
                             &content,
                             &call_id,
                             &name,
+                            &turn,
                         ],
                     )
                     .await?;
@@ -193,16 +196,23 @@ async fn derived(
     Ok(())
 }
 
-/// Keeps `line` after the last one, with the message rows it says.
+/// Keeps `line` after the last one, with the message rows it says, of `turn` when one runs.
 pub async fn append(
     transaction: &Transaction<'_>,
     session: &Conversation,
+    turn: Option<Uuid>,
     line: &str,
 ) -> Result<(), StoreError> {
     transaction
         .execute(APPEND, &[&session.agent.as_str(), &session.id, &line])
         .await?;
-    derived(transaction, session, std::slice::from_ref(&line.to_owned())).await
+    derived(
+        transaction,
+        session,
+        turn,
+        std::slice::from_ref(&line.to_owned()),
+    )
+    .await
 }
 
 /// Whether a `rewrite` was applied.
@@ -213,12 +223,14 @@ pub enum Fit {
     Size,
 }
 
-/// Replaces every line from `from` on with `lines`, and adds the message rows they say. A message row already there
+/// Replaces every line from `from` on with `lines`, and adds the message rows they say, of `turn` when one runs. A
+/// message row already there
 /// stays as it is: a rewrite never deletes or changes one. The size is checked before anything is written, which
 /// leaves the rows as they were without a rollback.
 pub async fn rewrite(
     transaction: &Transaction<'_>,
     session: &Conversation,
+    turn: Option<Uuid>,
     from: u64,
     lines: &[String],
     size: u64,
@@ -244,7 +256,7 @@ pub async fn rewrite(
             &[&session.agent.as_str(), &session.id, &from, &lines],
         )
         .await?;
-    derived(transaction, session, lines).await?;
+    derived(transaction, session, turn, lines).await?;
     Ok(Fit::Applied)
 }
 

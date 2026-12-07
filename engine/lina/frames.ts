@@ -4,6 +4,7 @@
  * works with typed values.
  */
 import * as fs from "node:fs";
+import type { ToolTier } from "@oh-my-pi/pi-agent-core";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -86,6 +87,19 @@ export interface UsageFrame {
 	cost?: number;
 }
 
+/**
+ * May the engine run one of its own tools? `tier` is what the tool declares for this call; `targets`,
+ * present only when the tool reports any, are the resolved files, folders or addresses it touches.
+ */
+export interface AskFrame {
+	type: "ask";
+	id: string;
+	tool: string;
+	arguments: Record<string, unknown>;
+	tier: ToolTier;
+	targets?: string[];
+}
+
 export interface SettledError {
 	message: string;
 	status?: number;
@@ -97,7 +111,7 @@ export type EngineFrame =
 	| LineFrame
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
-	| { type: "ask"; id: string; tool: string; arguments: Record<string, unknown> }
+	| AskFrame
 	| { type: "piece"; text: string }
 	| UsageFrame
 	| { type: "read"; tool: string; source: string }

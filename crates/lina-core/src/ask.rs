@@ -3,6 +3,7 @@
 //! (crate::serve::talk), the wait is dropped, or the question limit runs out, when the question becomes the person's
 //! to-do (todo). The pending questions of the whole core live in memory, in asked order.
 
+pub mod grant;
 pub mod todo;
 
 use std::collections::HashMap;

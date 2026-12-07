@@ -207,12 +207,7 @@ fn entry(
             let declared = secrets::declared(args).ok()?;
             let names: Vec<&str> = declared.iter().map(|entry| entry.env.as_str()).collect();
             match policy::command::verdict(command, &names) {
-                Verdict::Asks(hit) => Some(Question::Approval {
-                    target: command.to_owned(),
-                    summary: hit.why.to_owned(),
-                    code: Some(hit.code),
-                    data: None,
-                }),
+                Verdict::Asks(hit) => Some(policy::command_card(command, hit)),
                 Verdict::Runs
                     if !sandbox::available() && policy::command::leaves_scratch(command, &asked) =>
                 {

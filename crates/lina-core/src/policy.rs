@@ -1,8 +1,399 @@
 //! The rules that decide what a terminal command, a file read and a file write may do.
 //!
 //! No tool and no model live here: the tools ask, these rules answer. The write rules also hold the checked write
-//! itself, so the file that was judged is the file that is written.
+//! itself, so the file that was judged is the file that is written. [`rule`] answers the engine's "may I" for its own
+//! tools with the same rules, on what the engine's tool reports the call touches.
 
 pub(crate) mod command;
 pub(crate) mod read;
 pub(crate) mod write;
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::ask::Question;
+use crate::redact;
+use crate::wire::frame::{Ask, Tier};
+
+/// The answer to the engine's `ask` about one call of its own tools.
+pub enum Rule {
+    Allow,
+    /// Never runs; the text says why, and the model reads it.
+    Block(String),
+    /// Runs only with the person's yes, asked on a card.
+    Card(Question),
+}
+
+/// Where a call's paths lead: the folder the engine runs in, and the LINA home, whose credential stores no tool reads.
+pub struct Roots<'a> {
+    pub workdir: &'a Path,
+    pub home: &'a Path,
+}
+
+/// The engine's tools that touch no file of this machine: subagents ask for each of their own calls, and waiting, a
+/// list of steps and a web search reach nothing here.
+const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
+
+/// The tag the engine puts before a folder a search reads recursively (`approvalTreeSearchKey` in the engine's
+/// tools/approval-targets.ts).
+const TREE: &str = "tree\0";
+
+/// The verdict on one call of the engine's own tools. The engine's tool reports what the call touches (`tier` and
+/// `targets`), resolved as it will run it, so no path syntax of the engine is read here. A tool that reports nothing
+/// runs only when this table knows it touches no file.
+pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
+    if ask.tool == "bash" {
+        return match ask.arguments.get("command").and_then(Value::as_str) {
+            Some(text) => command_rule(text),
+            None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
+        };
+    }
+    if FREE.contains(&ask.tool.as_str()) {
+        return Rule::Allow;
+    }
+    let Some(targets) = &ask.targets else {
+        return Rule::Block(format!(
+            "The tool {} is not available here: it did not say which files this call touches.",
+            ask.tool
+        ));
+    };
+    match ask.tier {
+        Tier::Read => targets
+            .iter()
+            .find_map(|target| read_refusal(target, roots.home))
+            .map_or(Rule::Allow, Rule::Block),
+        Tier::Write => writable(&ask.tool, targets, roots),
+        // The engine's tools reach this tier with targets for a read that runs something: an `ssh://` address, or an
+        // image inside a PDF. Nothing here needs either.
+        Tier::Exec => Rule::Block(format!(
+            "The tool {} is not available here for a call that runs a program on a file.",
+            ask.tool
+        )),
+    }
+}
+
+/// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
+/// or cannot be undone, which is what those rules ask about; a write the command makes otherwise is no card.
+fn command_rule(text: &str) -> Rule {
+    match command::verdict(text, &[]) {
+        command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
+        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
+        command::Verdict::Runs => Rule::Allow,
+    }
+}
+
+/// The card of a command the danger rules ask about.
+pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
+    Question::Approval {
+        target: command.to_owned(),
+        summary: hit.why.to_owned(),
+        code: Some(hit.code),
+        data: None,
+    }
+}
+
+/// The card of a write the write rules ask about: `tool` creates or overwrites `raw`, with `bytes` bytes when known.
+pub(crate) fn write_card(
+    tool: &str,
+    raw: &str,
+    workdir: Option<&Path>,
+    bytes: Option<usize>,
+) -> Question {
+    let target = redact::file_content(raw, false);
+    let verb = match read::resolve(raw, workdir) {
+        Some(path) if path.exists() => "overwrite",
+        _ => "create",
+    };
+    let size = bytes
+        .map(|bytes| format!(" ({bytes} bytes)"))
+        .unwrap_or_default();
+    Question::Approval {
+        summary: format!("{tool}: {verb} {target}{size}"),
+        target,
+        code: None,
+        data: None,
+    }
+}
+
+/// The read rules' refusal of one target, or None when it may be read. A web address is read from the network, not
+/// from this machine. A tree target names a folder whose whole tree is read, and the rules judge the folder.
+fn read_refusal(target: &str, home: &Path) -> Option<String> {
+    if target.starts_with("http://") || target.starts_with("https://") {
+        return None;
+    }
+    let path = Path::new(target.strip_prefix(TREE).unwrap_or(target));
+    if !path.is_absolute() {
+        return Some(unknown(target));
+    }
+    let display = redact::file_content(target.strip_prefix(TREE).unwrap_or(target), false);
+    let written = read::normalize(path);
+    let led = fs::canonicalize(path).unwrap_or_else(|_| written.clone());
+    for path in [&written, &led] {
+        if let Some(block) = read::blocked(path, home) {
+            return Some(error(&block.refusal(&display)));
+        }
+        // The core's own read masks the values of such a file; nothing masks what the engine reads yet (#234).
+        if read::is_secret_file(path) {
+            return Some(format!(
+                "Access denied: {display} holds secrets in its assignments, and their values are not shown here."
+            ));
+        }
+    }
+    None
+}
+
+/// The write rules over every file the call writes: a refusal of any blocks the call, else one that asks makes the
+/// card.
+fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
+    let mut card = None;
+    for target in targets {
+        if !Path::new(target).is_absolute() {
+            return Rule::Block(unknown(target));
+        }
+        if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
+            return Rule::Block(error(&refusal));
+        }
+        if card.is_none() && write::asks(target, Some(roots.workdir)) {
+            card = Some(write_card(tool, target, Some(roots.workdir), None));
+        }
+    }
+    card.map_or(Rule::Allow, Rule::Card)
+}
+
+/// The refusal of a target in a form the rules do not know: an address of the engine's own, a path it could not
+/// resolve. What cannot be judged does not run.
+fn unknown(target: &str) -> String {
+    format!(
+        "This call was not run: {} is not a file path or web address the rules here can judge.",
+        redact::file_content(target, false)
+    )
+}
+
+/// The words of a refusal object.
+fn error(refusal: &Value) -> String {
+    refusal["error"]
+        .as_str()
+        .map_or_else(|| refusal.to_string(), str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::*;
+
+    struct Place {
+        workdir: PathBuf,
+        home: PathBuf,
+    }
+
+    fn place(name: &str) -> Place {
+        let root = std::env::temp_dir().join(format!(
+            "lina-core-rule-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let (workdir, home) = (root.join("work"), root.join("home"));
+        fs::create_dir_all(&workdir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        Place {
+            workdir: fs::canonicalize(workdir).unwrap(),
+            home: fs::canonicalize(home).unwrap(),
+        }
+    }
+
+    /// An `ask` as the engine sends it: the arguments, the tier and the targets its tool reports.
+    fn asked(tool: &str, arguments: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
+        Ask {
+            id: "a1".to_owned(),
+            tool: tool.to_owned(),
+            arguments: arguments.as_object().unwrap().clone(),
+            tier,
+            targets: targets.map(<[String]>::to_vec),
+        }
+    }
+
+    fn ruled(place: &Place, ask: &Ask) -> Rule {
+        rule(
+            ask,
+            &Roots {
+                workdir: &place.workdir,
+                home: &place.home,
+            },
+        )
+    }
+
+    fn command(place: &Place, text: &str) -> Rule {
+        ruled(
+            place,
+            &asked("bash", json!({"command": text}), Tier::Exec, None),
+        )
+    }
+
+    fn read(place: &Place, targets: &[String]) -> Rule {
+        ruled(place, &asked("read", json!({}), Tier::Read, Some(targets)))
+    }
+
+    fn write(place: &Place, tool: &str, targets: &[String]) -> Rule {
+        ruled(place, &asked(tool, json!({}), Tier::Write, Some(targets)))
+    }
+
+    fn at(path: &Path) -> String {
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn tree(path: &Path) -> String {
+        format!("{TREE}{}/", path.display())
+    }
+
+    fn blocked(rule: Rule) -> String {
+        match rule {
+            Rule::Block(why) => why,
+            Rule::Allow => panic!("allowed"),
+            Rule::Card(_) => panic!("asked"),
+        }
+    }
+
+    fn card(rule: Rule) -> String {
+        match rule {
+            Rule::Card(question) => question.asked().what,
+            Rule::Allow => panic!("allowed"),
+            Rule::Block(why) => panic!("blocked: {why}"),
+        }
+    }
+
+    #[test]
+    fn a_hardline_command_is_blocked_with_the_rules_reason() {
+        let place = place("hardline");
+        let why = blocked(command(&place, "rm -rf /"));
+        let command::Verdict::Refused(expected) = command::verdict("rm -rf /", &[]) else {
+            panic!("the floor refuses rm -rf /");
+        };
+        assert_eq!(why, expected);
+    }
+
+    #[test]
+    fn a_command_the_danger_rules_ask_about_is_a_card_and_a_plain_one_runs() {
+        let place = place("asking");
+        let text = "git push --force origin main";
+        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else {
+            panic!("a force push asks");
+        };
+        assert_eq!(card(command(&place, text)), hit.why);
+        assert!(matches!(command(&place, "ls -la"), Rule::Allow));
+        blocked(ruled(
+            &place,
+            &asked("bash", json!({"cmd": "ls"}), Tier::Exec, None),
+        ));
+    }
+
+    /// `{"path": "src,<home>/vault"}` for grep and glob: the engine splits the list and reports each folder it searches.
+    #[test]
+    fn a_search_that_names_a_credential_store_in_a_list_is_blocked() {
+        let place = place("search");
+        let store = place.home.join("vault");
+        fs::create_dir_all(&store).unwrap();
+        let src = place.workdir.join("src");
+        fs::create_dir_all(&src).unwrap();
+        for tool in ["grep", "glob"] {
+            let ask = asked(
+                tool,
+                json!({}),
+                Tier::Read,
+                Some(&[tree(&src), tree(&store)]),
+            );
+            let why = blocked(ruled(&place, &ask));
+            assert!(why.contains("credential store"), "{tool}: {why}");
+        }
+        assert!(matches!(read(&place, &[tree(&src)]), Rule::Allow));
+    }
+
+    /// `@~/.lina/.env`: the engine strips the `@` and reports the file it reads.
+    #[test]
+    fn a_read_of_an_environment_file_is_blocked() {
+        let place = place("env");
+        let env = place.home.join(".env");
+        fs::write(&env, "TOKEN=x\n").unwrap();
+        let why = blocked(read(&place, &[at(&env)]));
+        assert!(why.contains("environment file"), "{why}");
+        let notes = place.workdir.join("notes.md");
+        fs::write(&notes, "hello\n").unwrap();
+        assert!(matches!(read(&place, &[at(&notes)]), Rule::Allow));
+    }
+
+    #[test]
+    fn a_read_of_a_secret_rc_file_is_blocked_and_says_its_values_are_not_shown() {
+        let place = place("rc");
+        let rc = place.workdir.join(".bashrc");
+        fs::write(&rc, "export TOKEN=x\n").unwrap();
+        let why = blocked(read(&place, &[at(&rc)]));
+        assert!(why.contains("values are not shown here"), "{why}");
+    }
+
+    #[test]
+    fn a_web_address_is_read_and_a_target_the_rules_do_not_know_is_blocked() {
+        let place = place("forms");
+        // The address the lina entry sends for a read of a public page, whose tool reports no target.
+        assert!(matches!(
+            read(&place, &["https://example.com/a".to_owned()]),
+            Rule::Allow
+        ));
+        for target in [
+            "skill://notes",
+            "notes.md",
+            "ssh://host/etc/passwd",
+            "www.example.com/a",
+        ] {
+            let why = blocked(read(&place, &[target.to_owned()]));
+            assert!(why.contains("rules here can judge"), "{target}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_write_to_a_credential_file_is_blocked_with_the_rules_reason() {
+        let place = place("credential");
+        let raw = at(&place.home.join(".env"));
+        let Err(refusal) = write::authorize(&raw, Some(&place.workdir), &place.home) else {
+            panic!("the write rules refuse the home's .env");
+        };
+        assert_eq!(blocked(write(&place, "write", &[raw])), error(&refusal));
+    }
+
+    /// `[AGENTS.md]` for write and `[AGENTS.md#1A2B]` in an edit: the engine unwraps the header and reports the file.
+    #[test]
+    fn a_write_to_an_instruction_file_is_a_card_and_a_plain_write_is_allowed() {
+        let place = place("instruction");
+        let agents = at(&place.workdir.join("AGENTS.md"));
+        let notes = at(&place.workdir.join("notes.md"));
+        assert_eq!(
+            card(write(&place, "write", std::slice::from_ref(&agents))),
+            format!("write: create {agents}")
+        );
+        assert_eq!(
+            card(write(&place, "edit", &[notes.clone(), agents.clone()])),
+            format!("edit: create {agents}")
+        );
+        assert!(matches!(write(&place, "write", &[notes]), Rule::Allow));
+        let why = blocked(write(&place, "write", &["AGENTS.md".to_owned()]));
+        assert!(why.contains("rules here can judge"), "{why}");
+    }
+
+    #[test]
+    fn a_call_whose_tool_reports_no_targets_is_blocked_unless_it_touches_no_file() {
+        let place = place("untargeted");
+        for tool in FREE {
+            let ask = asked(tool, json!({}), Tier::Read, None);
+            assert!(matches!(ruled(&place, &ask), Rule::Allow), "{tool}");
+        }
+        let edit = asked("edit", json!({"input": "PUT 1:\n+x"}), Tier::Write, None);
+        assert_eq!(
+            blocked(ruled(&place, &edit)),
+            "The tool edit is not available here: it did not say which files this call touches."
+        );
+        let exec = asked("read", json!({}), Tier::Exec, Some(&[at(&place.workdir)]));
+        blocked(ruled(&place, &exec));
+    }
+}

@@ -95,12 +95,33 @@ pub enum ToEngine {
     },
 }
 
-/// A `tool_call` or an `ask`: the engine wants a host tool.
+/// A `tool_call`: the engine wants a host tool.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Call {
     pub id: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
+}
+
+/// What one of the engine's own tools declares a call may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    Read,
+    Write,
+    Exec,
+}
+
+/// An `ask`: may the engine run one of its own tools? The tool itself reports what the call touches, so the core
+/// judges that and never re-reads the tool's argument syntax.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Ask {
+    pub id: String,
+    pub tool: String,
+    pub arguments: Map<String, Value>,
+    pub tier: Tier,
+    /// The resolved files, folders and addresses the call touches, when the tool reports them.
+    pub targets: Option<Vec<String>>,
 }
 
 /// What one model call cost.
@@ -209,7 +230,7 @@ pub enum FromEngine {
         size: u64,
     },
     ToolCall(Call),
-    Ask(Call),
+    Ask(Ask),
     Piece {
         text: String,
     },
@@ -279,5 +300,16 @@ mod tests {
             reasoning: true,
         };
         assert!(!format!("{model:?}").contains("invented-key"));
+    }
+
+    #[test]
+    fn an_ask_needs_its_tier_and_may_go_without_targets() {
+        let bare = br#"{"type":"ask","id":"a1","tool":"task","arguments":{}}"#;
+        assert!(matches!(decode(bare), Err(Broken::Malformed(_))));
+        let untargeted = br#"{"type":"ask","id":"a1","tool":"task","arguments":{},"tier":"read"}"#;
+        let Ok(FromEngine::Ask(ask)) = decode(untargeted) else {
+            panic!("an ask with a tier decodes");
+        };
+        assert_eq!((ask.tier, ask.targets), (Tier::Read, None));
     }
 }
