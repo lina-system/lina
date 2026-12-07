@@ -11,11 +11,12 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::checkpoint::Checkpoint;
-use super::file_policy::Identity;
 use super::v4a::{self, Operation};
-use super::write_policy::{self, Target};
-use super::{Entry, Needs, Sharing, Step, Tools, file_policy, fuzzy};
+use super::{Entry, Needs, Sharing, Step, Tools, fuzzy};
 use crate::ask::Question;
+use crate::policy;
+use crate::policy::read::Identity;
+use crate::policy::write::Target;
 use crate::redact;
 
 /// patch in the table. One fixed schema carries both modes, so the offered tools never vary by model.
@@ -51,7 +52,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
         sharing: Box::new(move |args| Sharing {
             paths: paths(args)
                 .iter()
-                .filter_map(|raw| file_policy::resolve(raw, scope.as_deref()))
+                .filter_map(|raw| policy::read::resolve(raw, scope.as_deref()))
                 .map(|path| fs::canonicalize(&path).unwrap_or(path))
                 .collect(),
             writes: true,
@@ -59,7 +60,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
         budget: Some(100_000),
         ask: Box::new(move |args| {
             let named = paths(args);
-            if !named.iter().any(|raw| write_policy::asks(raw, asked_in.as_deref())) {
+            if !named.iter().any(|raw| policy::write::asks(raw, asked_in.as_deref())) {
                 return None;
             }
             let target = named
@@ -143,7 +144,7 @@ impl Plan {
             .partition(|(_, content)| content.is_some());
         for (target, content) in kept {
             let content = content.as_deref().unwrap_or_default();
-            if let Err(refusal) = write_policy::commit(target, content) {
+            if let Err(refusal) = policy::write::commit(target, content) {
                 return failed(&modified, &created, &deleted, &refusal);
             }
             let shown = target.resolved.display().to_string();
@@ -213,7 +214,7 @@ fn replace(
     let (Some(old), Some(new)) = (args["old_string"].as_str(), args["new_string"].as_str()) else {
         return Err(json!({"error": "old_string and new_string required"}));
     };
-    let target = write_policy::authorize(raw, workdir, home)?;
+    let target = policy::write::authorize(raw, workdir, home)?;
     let content = read(&target, home)?
         .ok_or_else(|| json!({"error": format!("File not found: {}", target.display)}))?;
     let replace_all = args["replace_all"].as_bool().unwrap_or(false);
@@ -228,7 +229,7 @@ fn replace(
 /// The text of the file, or None when it does not exist. A file read_file would refuse is refused here too: a
 /// failed match quotes its lines back to the model.
 fn read(target: &Target, home: &std::path::Path) -> Result<Option<String>, Value> {
-    if let Some(block) = file_policy::blocked(&target.resolved, home) {
+    if let Some(block) = policy::read::blocked(&target.resolved, home) {
         return Err(block.refusal(&target.display));
     }
     match fs::read(&target.resolved) {
@@ -242,7 +243,7 @@ fn read(target: &Target, home: &std::path::Path) -> Result<Option<String>, Value
 
 /// A diagnostic that quotes the file's lines, masked as read_file masks a page of it.
 fn quoted(diagnostic: &str, target: &Target) -> String {
-    redact::file_content(diagnostic, file_policy::is_secret_file(&target.resolved))
+    redact::file_content(diagnostic, policy::read::is_secret_file(&target.resolved))
 }
 
 /// Every operation of a V4A patch, checked against the files as the earlier operations leave them, so that a
@@ -263,7 +264,7 @@ fn v4a_plan(
     let mut files: Vec<(Target, Option<String>)> = Vec::new();
     let mut index: HashMap<PathBuf, usize> = HashMap::new();
     let mut open = |raw: &str, files: &mut Vec<(Target, Option<String>)>| -> Result<usize, Value> {
-        let target = write_policy::authorize(raw, workdir, home)?;
+        let target = policy::write::authorize(raw, workdir, home)?;
         if let Some(found) = index.get(&target.resolved) {
             return Ok(*found);
         }

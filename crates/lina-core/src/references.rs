@@ -11,8 +11,8 @@ use regex::Regex;
 use reqwest::Client;
 use url::Url;
 
+use crate::policy::read;
 use crate::redact;
-use crate::tools::file_policy;
 
 /// The syntax of agent/context_references.py without line ranges: a quoted value holds no newline.
 static REFERENCE: LazyLock<Regex> =
@@ -192,7 +192,7 @@ fn file(target: &str, scope: &Scope<'_>, most: usize) -> Result<String, Missed> 
             "this agent has no working folder, so it reads no file",
         ));
     };
-    let grant = file_policy::authorize(target, Some(workdir), scope.home)
+    let grant = read::authorize(target, Some(workdir), scope.home)
         .map_err(|refusal| refusal["error"].as_str().unwrap_or_default().to_owned())?;
     let folder = fs::canonicalize(workdir)
         .map_err(|error| format!("the working folder cannot be resolved: {error}"))?;
@@ -206,7 +206,7 @@ fn file(target: &str, scope: &Scope<'_>, most: usize) -> Result<String, Missed> 
     let text = String::from_utf8(bytes).map_err(|_| refused("the file is not text"))?;
     Ok(redact::file_content(
         &text,
-        file_policy::is_secret_file(&grant.resolved),
+        read::is_secret_file(&grant.resolved),
     ))
 }
 
