@@ -98,8 +98,7 @@ enum Ended {
 }
 
 /// The core's retries of a failed model call in one engine session, by the rules of the old loop's (crate::turn):
-/// the engine does not retry. A `settled` carries no more than a status, so no status stands for a call that got no
-/// answer.
+/// the engine does not retry. Of a model call's failure, no status stands for a call that got no answer.
 #[derive(Default)]
 pub(crate) struct Retries {
     /// The retries of the call that fails now.
@@ -133,11 +132,20 @@ impl Retries {
     /// call whose text already went out is not asked again.
     pub(crate) fn wait(&mut self, outcome: &Outcome) -> Option<Duration> {
         let after = match outcome {
-            Outcome::RateLimited { retry_after, .. } => *retry_after,
-            Outcome::Failed(failed) if matches!(failed.status, None | Some(408 | 500..=599)) => {
+            Outcome::RateLimited {
+                retry_after,
+                model_call: true,
+                ..
+            } => *retry_after,
+            Outcome::Failed(failed)
+                if failed.model_call && matches!(failed.status, None | Some(408 | 500..=599)) =>
+            {
                 failed.retry_after
             }
-            Outcome::Failed(_) | Outcome::Completed | Outcome::Stopped => return None,
+            Outcome::RateLimited { .. }
+            | Outcome::Failed(_)
+            | Outcome::Completed
+            | Outcome::Stopped => return None,
         };
         if self.heard {
             return None;
@@ -825,6 +833,7 @@ fn settled(course: Course, outcome: Outcome) -> Ended {
             Outcome::RateLimited {
                 message,
                 retry_after,
+                ..
             },
         ) => Ended::Failed(Failure {
             cause: Cause::Limit {

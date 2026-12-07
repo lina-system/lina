@@ -264,7 +264,7 @@ export class Engine {
 		if (this.#turn.phase !== "idle") return;
 		const failure = this.#failure;
 		const id = this.#start();
-		const nothing = () => this.#failed(id, failure?.message ?? "there is no failed turn to run again", failure);
+		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
 		if (!failure) {
 			nothing();
 			return;
@@ -274,7 +274,11 @@ export class Engine {
 			started => {
 				if (!started) nothing();
 			},
-			error => this.#failed(id, error),
+			// The failure to report stays the model call's, not what kept it from running again.
+			error => {
+				console.error("lina: the retry did not run:", error);
+				nothing();
+			},
 		);
 	}
 
@@ -405,7 +409,10 @@ export class Engine {
 		if (turn.phase === "stopping") for (const held of turn.held) this.handle(held);
 	}
 
-	/** A turn that could not start or go on, with no model answer to read the failure from. */
+	/**
+	 * A turn that could not start or go on, with no model answer to read the failure from. `again` is the failure a
+	 * retry did not run, which is reported in place of `error`.
+	 */
 	#failed(id: number, error: unknown, again?: SettledError): void {
 		// A stopping turn ends as stopped, whatever its call threw on the way down.
 		if (this.#turn.phase !== "running" || this.#turn.id !== id) return;
@@ -414,6 +421,6 @@ export class Engine {
 		this.#says = 0;
 		const failed = again ?? { message: error instanceof Error ? error.message : String(error) };
 		this.#failure = again;
-		this.#send({ type: "settled", says, outcome: "failed", error: failed });
+		this.#send({ type: "settled", says, outcome: "failed", error: { ...failed, model_call: false } });
 	}
 }

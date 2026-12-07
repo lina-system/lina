@@ -138,6 +138,7 @@ fn the_doc_examples_are_the_frames() {
                 Outcome::RateLimited {
                     message: "429 slow down".to_owned(),
                     retry_after: Some(Duration::from_secs(120)),
+                    model_call: true,
                 }
             );
         }
@@ -395,6 +396,7 @@ async fn a_429_is_a_rate_limit_and_the_session_stays_open() {
                 Outcome::RateLimited {
                     message: "429 slow down".to_owned(),
                     retry_after: Some(Duration::from_secs(120)),
+                    model_call: true,
                 }
             )
         );

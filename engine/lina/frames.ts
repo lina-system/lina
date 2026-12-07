@@ -123,6 +123,8 @@ export interface SettledError {
 	message: string;
 	status?: number;
 	retry_after_ms?: number;
+	/** Present when no model call ended the turn: there is nothing to run again. */
+	model_call?: false;
 }
 
 export type EngineFrame =

@@ -196,6 +196,8 @@ pub struct Failed {
     pub message: String,
     pub status: Option<u16>,
     pub retry_after: Option<Duration>,
+    /// False when no model call ended the turn: there is nothing to run again.
+    pub model_call: bool,
 }
 
 /// How a turn ended. A failure with the status 429 is its own variant, with the wait the gateway named.
@@ -207,6 +209,7 @@ pub enum Outcome {
     RateLimited {
         message: String,
         retry_after: Option<Duration>,
+        model_call: bool,
     },
 }
 
@@ -223,6 +226,7 @@ struct Cause {
     message: String,
     status: Option<u16>,
     retry_after_ms: Option<u64>,
+    model_call: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -252,8 +256,10 @@ impl TryFrom<RawSettled> for Settled {
             (Kind::Failed, Some(cause)) if cause.status == Some(429) => Outcome::RateLimited {
                 message: cause.message,
                 retry_after: cause.retry_after_ms.map(Duration::from_millis),
+                model_call: cause.model_call.unwrap_or(true),
             },
             (Kind::Failed, Some(cause)) => Outcome::Failed(Failed {
+                model_call: cause.model_call.unwrap_or(true),
                 message: cause.message,
                 status: cause.status,
                 retry_after: cause.retry_after_ms.map(Duration::from_millis),

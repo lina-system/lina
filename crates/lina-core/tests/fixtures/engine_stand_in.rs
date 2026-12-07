@@ -150,6 +150,27 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 };
                 send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
             }
+            script if script.starts_with("script:") => {
+                // A list of frame lists: the first answers the say, each later one the next `retry`.
+                let mut turns: Vec<Vec<Value>> =
+                    serde_json::from_str(&script["script:".len()..]).unwrap();
+                for frame in turns.remove(0) {
+                    send(&frame.to_string());
+                }
+                for turn in turns {
+                    loop {
+                        let Some(frame) = next_frame(lines) else {
+                            return;
+                        };
+                        if frame["type"] == "retry" {
+                            break;
+                        }
+                    }
+                    for frame in turn {
+                        send(&frame.to_string());
+                    }
+                }
+            }
             "garbage" => send("this is not json"),
             "invented" => send(r#"{"type":"pause"}"#),
             "fail" => send(r#"{"type":"error","name":"failed","message":"boom"}"#),
