@@ -6,7 +6,6 @@
  * tests and for these. A test scripts the replies, one per request in order, and reads back each
  * request's JSON body; without a scripted reply the model says "pong", so a prompt can finish.
  */
-import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
@@ -79,7 +78,7 @@ const MOCK =
 
 /** Starts the scripted model and returns its process and its origin, `http://127.0.0.1:<port>`. */
 async function startModel(): Promise<{ child: Bun.Subprocess; origin: string }> {
-	if (!fs.existsSync(MOCK)) {
+	if (!(await Bun.file(MOCK).exists())) {
 		throw new Error(`no scripted model at ${MOCK}: run \`cargo build -p lina-mock-magpie\` or set LINA_MOCK_MAGPIE`);
 	}
 	const child = Bun.spawn([MOCK, "--play"], { stdout: "pipe", stderr: "inherit" });

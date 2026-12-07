@@ -144,7 +144,9 @@ jobs:
         # lina-mock-magpie plays the model for engine/lina/test (docs/core/mock.md).
         if: matrix.bucket == 'lina'
         working-directory: .
-        run: rustup toolchain install && cargo build --locked -p lina-mock-magpie
+        run: |
+          rustup toolchain install
+          cargo build --locked -p lina-mock-magpie
       - name: Run the tests
         env:
           OMP_TEST_CONCURRENCY: ${{ matrix.concurrency }}
