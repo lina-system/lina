@@ -541,6 +541,51 @@ async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_r
 }
 
 #[tokio::test]
+async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
+    let database = support::database("engine_turn_stop");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("stop");
+    let core = engine.core(&database, &magpie);
+    let owner = owner(&database).await;
+    let talking = post(&core, "stoppable");
+    tokio::pin!(talking);
+    let deadline = Instant::now() + WAIT;
+    // The stop goes out once the turn runs on the engine, so it meets a turn the engine is in.
+    while !engine.sent().iter().any(|frame| frame["type"] == "say") {
+        assert!(
+            Instant::now() < deadline,
+            "the turn never reached the engine"
+        );
+        tokio::select! {
+            _ = &mut talking => panic!("the turn ended before the stop"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(stopped.status(), 204);
+    let stream = talking.await;
+    let events: Vec<&str> = stream.iter().map(|(event, _)| event.as_str()).collect();
+    assert_eq!(
+        events[events.len() - 2..],
+        ["run.cancelled", "done"],
+        "{events:?}"
+    );
+    assert_eq!(settled(&owner, 1).await[0].1, "interrupted");
+    assert!(
+        engine.sent().iter().any(|frame| frame["type"] == "stop"),
+        "the engine was told to stop"
+    );
+}
+
+#[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let database = support::database("engine_turn_clarify");
     alpha(&database);

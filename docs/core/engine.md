@@ -295,6 +295,12 @@ turn settles, each assistant message of the turn that has text, whole, and the t
 notes of a step, a message that steers a running turn (it opens the next turn instead), usage rows, images, hooks, MCP
 tools and compression.
 
+The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
+from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine
+([Conversations from before the engine](#conversations-from-before-the-engine)); without them the engine starts it as
+a new session and its history is not in the request. A turn the old loop adds after that is a message row and not a
+line, so the engine never sees it. The flag is not for switching one database back and forth between the two loops.
+
 ### What the core answers
 
 The host tools are the record tools of an app conversation and nothing else: `clarify`, `goal_open`, `goal_tell`,

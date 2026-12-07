@@ -540,7 +540,9 @@ async fn answer_todo(
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
                 {
-                    // The engine's turns read the stored grant, the old loop the one in memory.
+                    // The engine's turns read the stored grant, the old loop the one in memory. The keeper is the agent of
+                    // the key's conversation, as the grant's foreign key needs: only Todo::open writes a question's key,
+                    // with a turn's agent and conversation, and memory.turns ties the two.
                     grant::grant(transaction, keeper, *conversation, content_version, &told.what)
                         .await?;
                     grant = Some((
