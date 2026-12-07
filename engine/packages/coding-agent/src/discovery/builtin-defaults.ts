@@ -35,5 +35,6 @@ registerProvider<Rule>(ruleCapability.id, {
 	displayName: DISPLAY_NAME,
 	description: "Default rules shipped with the agent (disable via ttsr.builtinRules / ttsr.disabledRules)",
 	priority: PRIORITY,
+	readsDisk: false,
 	load: loadRules,
 });

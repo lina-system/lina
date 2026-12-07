@@ -29,6 +29,9 @@ outputs:
   app:
     description: Run the app's jobs (app/ or docs/api/ schema changes).
     value: ${{ steps.classify.outputs.app }}
+  contract:
+    description: Run the Engine contract job (the core's wire module, the engine, or what builds them).
+    value: ${{ steps.classify.outputs.contract }}
 
 runs:
   using: composite

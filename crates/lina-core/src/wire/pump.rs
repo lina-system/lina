@@ -31,7 +31,7 @@ pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub dir: PathBuf,
-    /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`.
+    /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`. Must be absolute.
     pub home: PathBuf,
     pub stderr: Stdio,
     /// How long the engine has to write `hello`.
@@ -106,6 +106,9 @@ pub fn start(open: Open, launch: Launch) -> io::Result<(Handle, mpsc::UnboundedR
                 .filter_map(|key| Some((key, std::env::var_os(key)?))),
         )
         .env("LINA_ENGINE_HOME", &launch.home)
+        // The engine's binary unpacks its native add-on before any of its own code runs, into the user's home
+        // folder unless this names another place.
+        .env("PI_NATIVES_DIR", launch.home.join("natives"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(launch.stderr)

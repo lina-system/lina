@@ -12,35 +12,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { RpcClient } from "../../packages/coding-agent/src/modes/rpc/rpc-client";
-import { type Recorder, startRecorder } from "./recorder";
+import { outboundAtRecorder, type Recorder, SETTLE_MS, startRecorder } from "./recorder";
 
 const CLI = path.join(import.meta.dir, "..", "..", "packages", "coding-agent", "src", "cli.ts");
-const SETTLE_MS = 10_000;
-
-/** Provider base URL variables the engine reads. Unknown ones are covered by the proxy variables. */
-const BASE_URL_VARIABLES = [
-	"OLLAMA_HOST",
-	"OLLAMA_BASE_URL",
-	"LLAMA_CPP_BASE_URL",
-	"LM_STUDIO_BASE_URL",
-	"LITELLM_BASE_URL",
-	"MODAL_BASE_URL",
-	"TYPESAFE_BASE_URL",
-	"SAKANA_BASE_URL",
-	"OTARI_BASE_URL",
-	"MOONSHOT_BASE_URL",
-	"FUGU_BASE_URL",
-	"BIFROST_BASE_URL",
-	"AIAND_BASE_URL",
-	"FIRECRAWL_BASE_URL",
-	"FIRECRAWL_API_URL",
-	"PI_GRAMMARS_URL",
-	"ANTHROPIC_BASE_URL",
-	"OPENAI_BASE_URL",
-	"GOOGLE_GEMINI_BASE_URL",
-	"OPENROUTER_BASE_URL",
-	"npm_config_registry",
-];
 
 let recorder: Recorder;
 let root: string;
@@ -82,16 +56,8 @@ async function freshEnvironment(): Promise<{ env: Record<string, string>; projec
 		XDG_DATA_HOME: path.join(root, "xdg-data"),
 		XDG_CACHE_HOME: path.join(root, "xdg-cache"),
 		PI_CODING_AGENT_DIR: agentDir,
-		HTTP_PROXY: recorder.origin,
-		HTTPS_PROXY: recorder.origin,
-		ALL_PROXY: recorder.origin,
-		http_proxy: recorder.origin,
-		https_proxy: recorder.origin,
-		all_proxy: recorder.origin,
-		NO_PROXY: "",
-		no_proxy: "",
+		...outboundAtRecorder(recorder),
 	};
-	for (const name of BASE_URL_VARIABLES) env[name] = recorder.origin;
 	return { env, project, agentDir };
 }
 
