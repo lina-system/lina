@@ -140,10 +140,11 @@ export class Engine {
 						name: spec.id,
 						reasoning: spec.reasoning,
 						// The core names the effort, so the model takes every level as the core names it, in
-						// `reasoning_effort`, and none when it is off. A model of unknown ladder or dialect is probed
-						// with requests to the gateway before the person's turn instead.
+						// `reasoning_effort`, and `none` when it is off, as the core's own requests send it. A
+						// model of unknown ladder or dialect is probed with requests to the gateway before the
+						// person's turn instead.
 						thinking: spec.reasoning ? { mode: "effort", efforts: THINKING_EFFORTS } : undefined,
-						compat: { thinkingFormat: "openai", reasoningDisableMode: "omit" },
+						compat: { thinkingFormat: "openai", reasoningDisableMode: "none-effort" },
 						input: ["text"],
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						contextWindow: spec.context_window,

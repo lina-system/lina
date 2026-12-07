@@ -226,7 +226,7 @@ describe("the engine builds the model request from frames alone", () => {
 		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
 	}, 90_000);
 
-	// The core names the turn's effort; a model that can reason is asked at that effort, and `none` asks for none.
+	// The core names the turn's effort; the model is asked at that effort, and `none` is sent as `none`, which turns reasoning off.
 	for (const effort of ["low", "medium", "none"]) {
 		test(`a session opened at ${effort} asks the model at ${effort}`, async () => {
 			const layout = await makeLayout();
@@ -236,7 +236,7 @@ describe("the engine builds the model request from frames alone", () => {
 			expect((await engine.untilSettled()).outcome).toBe("completed");
 
 			expect(recorder.chatBodies).toHaveLength(1);
-			expect(recorder.chatBodies[0]!.reasoning_effort).toBe(effort === "none" ? undefined : effort);
+			expect(recorder.chatBodies[0]!.reasoning_effort).toBe(effort);
 		}, 90_000);
 	}
 

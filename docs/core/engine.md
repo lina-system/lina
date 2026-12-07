@@ -88,7 +88,7 @@ One invented example of each:
 | Type | Fields | Meaning |
 |---|---|---|
 | `line` | `line` (string) | One stored line of a session that is opened again. The core sends the session's lines in order after `hello` and before `open`; a new session has none. A `line` after `open` is `malformed`. |
-| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string), `effort` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off. A model's `reasoning` says only whether it can reason at all. |
+| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string), `effort` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. |
 | `say` | `text` (string), `when` (`now` or `after`), `notes` (string, optional) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. With `notes`, the user message the engine makes is `notes`, a blank line, then `text`; without, it is `text`. The core sends `notes` only on the `say` that opens its turn. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
@@ -230,9 +230,11 @@ the core reads:
 
 An assistant row's `uid` is `agent:<agent>:<conversation>:<message.timestamp>:<bubble>`, where the bubble counts the
 rows of one answer from 0; the stream names each bubble by the same uid before its line comes, from the `answer` of
-the pieces. A line whose message has no numeric `timestamp` uses the line's id in its place. A tool row's `uid` is
-`agent:<agent>:<conversation>:<the line's id>:0`. A line that comes again in a `rewrite` adds no second row. The lines follow the engine; the
-message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
+the pieces. A line whose message has no numeric `timestamp` uses the line's id in its place. The timestamp is the
+millisecond the model call began, and the calls of one session follow each other, so two answers of a conversation
+do not share one; were two to, the second would add no row. A tool row's `uid` is
+`agent:<agent>:<conversation>:<the line's id>:0`. A line that comes again in a `rewrite` adds no second row. The
+lines follow the engine; the message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
 session ([A turn on the engine](#a-turn-on-the-engine)); the lines `lina-core data lines` writes derive no row.
 
 **Opening a session again.** The core reads the rows in `seq` order and sends them as `line` frames before `open`.
@@ -296,10 +298,14 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   one turn to the next.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
-  that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn.
+  that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn. A steer the
+  engine read and then dropped, because a `stop` followed it or the engine died, keeps its row and has no line: the
+  history shows it and the next turn's request does not carry it.
 - **The end.** The core counts the `say` frames it sent and the ones each `settled` counts. The turn ends on the
   `settled` that leaves none uncounted, with its outcome. A `settled` with a `say` still uncounted is passed over: a
-  steer crossed it, and its run is part of the turn. After a stop, the first `settled` ends the turn as interrupted.
+  steer crossed it, and its run is part of the turn, whatever outcome the passed `settled` had: a call that failed
+  before the steer's run is a `failed` row of `memory.model_calls` and nothing else. After a stop, the first `settled`
+  ends the turn as interrupted.
 - **Usage.** Each `usage` frame is one row of `memory.model_calls` with the purpose `turn`, the turn's id, `failed`,
   `started_at`, `duration_ms` and `first_token_ms`. Its `usage` object is in the gateway's shape: `prompt_tokens` is
   `input` + `cache_read` + `cache_write`, `completion_tokens` is `output`, `total_tokens` their sum,

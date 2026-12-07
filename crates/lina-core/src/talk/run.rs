@@ -128,13 +128,25 @@ impl Stream<'_> {
     fn piece(&mut self, answer: String, text: &str) {
         let mut open = match self.answer.take() {
             Some(open) if open.id == answer => open,
-            _ => Answering {
-                id: answer,
-                splitter: Splitter::new(self.talk),
-                bubbles: 0,
-            },
+            earlier => {
+                // An answer whose line never came, as one a rewrite carried: what its splitter holds still goes out.
+                if let Some(Answering {
+                    id,
+                    splitter,
+                    mut bubbles,
+                }) = earlier
+                {
+                    self.send(&id, &mut bubbles, splitter.finish(false));
+                }
+                Answering {
+                    id: answer,
+                    splitter: Splitter::new(self.talk),
+                    bubbles: 0,
+                }
+            }
         };
-        let pieces = open.splitter.push(text);
+        // No text column holds a NUL, so the row is cut without it (crate::wire::lines) and the stream is too.
+        let pieces = open.splitter.push(&text.replace('\0', ""));
         self.send(&open.id, &mut open.bubbles, pieces);
         self.answer = Some(open);
     }
@@ -318,7 +330,7 @@ async fn start(
         models: vec![services.model.engine_model(
             &setup.model,
             u64::try_from(setup.window).unwrap_or(0),
-            effort != Effort::None,
+            true,
         )],
         model: setup.model.clone(),
         effort,
