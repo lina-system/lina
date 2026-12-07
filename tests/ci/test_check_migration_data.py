@@ -86,6 +86,18 @@ def _add(repo: Path, sql: str) -> subprocess.CompletedProcess[str]:
 
 REMOVES_DATA = [
     (
+        "column named as an object kind",
+        "ALTER TABLE memory.notes DROP policy;\n",
+        1,
+        "DROP policy",
+    ),
+    (
+        "column named as a column rule",
+        "ALTER TABLE memory.notes DROP identity;\n",
+        1,
+        "DROP identity",
+    ),
+    (
         "do block as a string",
         "DO 'BEGIN DELETE FROM memory.notes; END';\n",
         1,
@@ -153,6 +165,11 @@ def test_an_added_migration_that_removes_data_fails_at_its_line(
 
 
 KEEPS_DATA = [
+    (
+        "rules dropped from a column and a domain",
+        "ALTER TABLE memory.notes ALTER COLUMN body DROP EXPRESSION, ALTER seq DROP IDENTITY;\n"
+        "ALTER DOMAIN memory.grade DROP CONSTRAINT grade_check;\n",
+    ),
     ("line comment", "-- DROP TABLE memory.notes;\nSELECT 1;\n"),
     ("block comment", "/* outer /* DELETE FROM t; */ TRUNCATE t; */ SELECT 1;\n"),
     ("string", "SELECT 'it''s; DROP TABLE t', E'\\'; DELETE FROM t';\n"),

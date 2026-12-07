@@ -5,7 +5,8 @@ Judged on the trees of two commits, like ``check_migration_numbers.py``: only th
 ``services/store/migrations`` that the head adds. A finding is, outside comments, string
 literals, quoted identifiers and function bodies:
 
-* ``DROP`` of anything not in ``HOLDS_NO_ROWS``, or any ``DROP`` statement with ``CASCADE``;
+* ``DROP`` of anything that holds rows (the tables below name what does not), or any ``DROP``
+  statement with ``CASCADE``;
 * ``DELETE FROM``, or the ``DELETE`` action of a ``MERGE``;
 * ``TRUNCATE``, except as a privilege in a ``GRANT`` or ``REVOKE``.
 
@@ -31,8 +32,9 @@ from pathlib import Path
 
 from check_migration_numbers import GitError, _commit, _git, migrations_at
 
-HOLDS_NO_ROWS = {
-    "CONSTRAINT": "a rule over rows",
+# What a DROP may name without removing rows, by where it stands. A word after DROP is not enough:
+# ``ALTER TABLE t DROP policy`` drops a column named policy.
+DROPPED_ALONE = {
     "INDEX": "rebuilt from the table",
     "POLICY": "a rule over rows",
     "FUNCTION": "code",
@@ -44,16 +46,26 @@ HOLDS_NO_ROWS = {
     "VIEW": "a query over tables",
     "MATERIALIZED VIEW": "a cache of a query over tables",
     "RULE": "a query rewrite",
+    "OPERATOR": "code",
+}
+DROPPED_FROM_A_COLUMN = {
     "DEFAULT": "a column default, the column stays",
     "NOT NULL": "a rule over rows",
     "EXPRESSION": "a generated column becomes a plain one, its values stay",
     "IDENTITY": "a column default, the column stays",
-    "OPERATOR": "code",
+}
+DROPPED_FROM_A_DOMAIN = {
+    "CONSTRAINT": "a rule over values",
+    "DEFAULT": "a default, the values stay",
+    "NOT NULL": "a rule over values",
 }
 
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _DO_HEAD = re.compile(r"\s*DO(?:\s+LANGUAGE\s+\w+)?\s*", re.IGNORECASE)
 _DROP = re.compile(r"\bDROP\s+(\w+)(?:\s+(\w+))?", re.IGNORECASE)
+_ALTER_TABLE = re.compile(r"\bALTER\s+(?:FOREIGN\s+)?TABLE\b", re.IGNORECASE)
+_ALTER_DOMAIN = re.compile(r"\bALTER\s+DOMAIN\b", re.IGNORECASE)
+_ALTER_COLUMN = re.compile(r"\bALTER\s+(?:COLUMN\s+)?\w+\s+$", re.IGNORECASE)
 _DROP_BEHAVIOUR = re.compile(r"\b(?:(DELETE|UPDATE)\s+)?CASCADE\b", re.IGNORECASE)
 _DELETE = re.compile(r"\b(?:DELETE\s+FROM|THEN\s+DELETE)\b", re.IGNORECASE)
 _TRUNCATE = re.compile(r"\bTRUNCATE\b", re.IGNORECASE)
@@ -160,6 +172,19 @@ def mask(sql: str) -> str:
     return "".join(out)
 
 
+def _holds_no_rows(before: str, first: str, second: str) -> bool:
+    """Whether ``DROP first second``, standing after ``before`` in its statement, removes no row."""
+    names = {first.upper(), f"{first} {second}".upper()}
+    if _ALTER_TABLE.search(before):
+        on_a_column = (
+            _ALTER_COLUMN.search(before) and names & DROPPED_FROM_A_COLUMN.keys()
+        )
+        return bool(on_a_column) or first.upper() == "CONSTRAINT"
+    if _ALTER_DOMAIN.search(before):
+        return bool(names & DROPPED_FROM_A_DOMAIN.keys())
+    return bool(names & DROPPED_ALONE.keys())
+
+
 def judge(path: str, sql: str) -> tuple[Finding, ...]:
     masked = mask(sql)
 
@@ -174,8 +199,7 @@ def judge(path: str, sql: str) -> tuple[Finding, ...]:
         )
         for drop in _DROP.finditer(text):
             first = drop.group(1)
-            two = f"{first} {drop.group(2) or ''}".upper()
-            if first.upper() not in HOLDS_NO_ROWS and two not in HOLDS_NO_ROWS:
+            if not _holds_no_rows(text[: drop.start()], first, drop.group(2) or ""):
                 found.append(Finding(path, line(start + drop.start()), f"DROP {first}"))
             elif cascade:
                 found.append(
