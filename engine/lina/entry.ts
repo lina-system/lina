@@ -42,11 +42,15 @@ export async function runLinaEngine(): Promise<void> {
 		// The logger's default folder is under the user's home; its records stay with the rest of the state.
 		setTransports({ file: path.join(home, "logs") });
 		let engine: Engine | undefined;
+		const stored: string[] = [];
 		for await (const bytes of readLines(Bun.stdin.stream())) {
 			const frame = parseCoreFrame(new TextDecoder().decode(bytes));
-			if (frame.type === "open") {
+			if (frame.type === "line") {
+				if (engine) throw new FrameError("malformed", "a line came after open");
+				stored.push(frame.line);
+			} else if (frame.type === "open") {
 				if (engine) throw new FrameError("malformed", "a session is already open");
-				engine = await Engine.start(frame, home);
+				engine = await Engine.start(frame, home, stored);
 			} else if (engine) {
 				engine.handle(frame);
 			} else {

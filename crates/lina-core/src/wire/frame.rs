@@ -69,6 +69,10 @@ pub enum Verdict {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToEngine {
+    /// One stored line of the session being reopened, sent after `hello` and before `open`.
+    Line {
+        line: String,
+    },
     Open {
         version: u32,
         #[serde(flatten)]
@@ -192,15 +196,30 @@ impl TryFrom<RawSettled> for Settled {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromEngine {
-    Hello { version: u32 },
-    Line { line: String },
+    Hello {
+        version: u32,
+    },
+    Line {
+        line: String,
+    },
+    /// Replace every line from index `from` on with `lines`. `size` is the byte size of the whole session after it.
+    Rewrite {
+        from: u64,
+        lines: Vec<String>,
+        size: u64,
+    },
     ToolCall(Call),
     Ask(Call),
-    Piece { text: String },
+    Piece {
+        text: String,
+    },
     Usage(Usage),
     Read(Read),
     Settled(Settled),
-    Error { name: String, message: String },
+    Error {
+        name: String,
+        message: String,
+    },
 }
 
 /// Why a line of the engine is not a frame.
@@ -217,9 +236,10 @@ pub enum Broken {
 /// The frame in one line of the engine, without its newline. The type is read first so that an unknown one is told
 /// from a known one that is wrong.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
-    const KNOWN: [&str; 9] = [
+    const KNOWN: [&str; 10] = [
         "hello",
         "line",
+        "rewrite",
         "tool_call",
         "ask",
         "piece",

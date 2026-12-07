@@ -5,16 +5,25 @@
 //! The ordinary Rust lane does not build the engine, so these tests are ignored there. The `Engine contract` job
 //! builds it and runs them with `--ignored`, with `LINA_ENGINE` set to the binary.
 
+mod support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use lina_core::store::{AgentId, Store};
 use lina_core::wire::frame::{Model, Open, Outcome, Tool, When};
+use lina_core::wire::kept;
+use lina_core::wire::lines::Conversation;
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
 use lina_mock_magpie::{Magpie, Reply};
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
+use support::Database;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
 
 /// Odd bytes on purpose: a tab, trailing spaces, non-ASCII and no final newline must reach the model unchanged.
 const PROMPT: &str = "Be brief.  \n\tIndented ünï ✓ line   \nNo final newline";
@@ -26,7 +35,7 @@ async fn bounded<T>(work: impl Future<Output = T>) -> T {
         .expect("the test hung")
 }
 
-fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {
+fn launch(name: &str) -> Launch {
     let engine = std::env::var_os("LINA_ENGINE")
         .expect("LINA_ENGINE names the lina-engine binary built from engine/");
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("engine-contract-{name}"));
@@ -34,8 +43,11 @@ fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, D
     fs::create_dir_all(&dir).unwrap();
     let mut launch = Launch::new(engine.into(), dir.clone(), dir.join("home"));
     launch.args = vec!["lina".into()];
-    let stop_time = launch.stop_time;
-    let open = Open {
+    launch
+}
+
+fn open(magpie: &Magpie) -> Open {
+    Open {
         system_prompt: PROMPT.to_owned(),
         tools: vec![Tool {
             name: "search".to_owned(),
@@ -56,8 +68,13 @@ fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, D
             reasoning: false,
         }],
         model: "scripted".to_owned(),
-    };
-    let (handle, reports) = start(open, launch).unwrap();
+    }
+}
+
+fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {
+    let launch = launch(name);
+    let stop_time = launch.stop_time;
+    let (handle, reports) = start(open(magpie), Vec::new(), launch).unwrap();
     (handle, reports, stop_time)
 }
 
@@ -192,6 +209,231 @@ async fn a_stop_ends_a_turn_that_does_not_end_and_the_next_say_runs() {
         let events = until_settled(&mut reports).await;
         assert!(events.contains(&Event::Piece("Done.".to_owned())));
         assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+    })
+    .await;
+}
+
+/// A throwaway database with one conversation, and the store the kept session writes to.
+struct Kept {
+    _database: Database,
+    owner: Client,
+    store: Store,
+    conversation: Conversation,
+}
+
+async fn kept_fixture(name: &str) -> Kept {
+    let database = support::database(name);
+    database.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let id = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'a', 'app', '')",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&database.app_dsn(), 4).await.unwrap();
+    Kept {
+        _database: database,
+        owner,
+        store,
+        conversation: Conversation {
+            agent: AgentId::new("a"),
+            id,
+        },
+    }
+}
+
+impl Kept {
+    async fn start(&self, name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>) {
+        kept::start(
+            &self.store,
+            self.conversation.clone(),
+            open(magpie),
+            launch(name),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn rows(&self) -> Vec<String> {
+        self.owner
+            .query(
+                "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq",
+                &[&self.conversation.id],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+}
+
+/// The lines a session holds after these reports: each `line` appends, each `rewrite` replaces the tail.
+fn replayed(events: &[Event]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for event in events {
+        match event {
+            Event::Line(line) => lines.push(line.clone()),
+            Event::Rewrite {
+                from, lines: new, ..
+            } => {
+                lines.truncate(usize::try_from(*from).unwrap());
+                lines.extend(new.iter().cloned());
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// The first turn of a conversation, cut off: the model asks for the host tool and the engine is killed while the call
+/// is open. Returns the lines the test was told of and the end of the session.
+async fn killed_mid_turn(kept: &Kept) -> (Vec<String>, String) {
+    let magpie = Magpie::start(vec![Reply::Asked(
+        vec![(
+            "call_1".to_owned(),
+            "search".to_owned(),
+            json!({"query": "build status"}),
+        )],
+        usage(),
+    )]);
+    let (handle, mut reports) = kept.start("kept-first", &magpie).await;
+    handle.say("Is the build green?", When::Now);
+    let mut events = Vec::new();
+    loop {
+        match event(&mut reports).await {
+            Event::ToolCall(call) => {
+                assert_eq!(call.tool, "search");
+                break;
+            }
+            other => events.push(other),
+        }
+    }
+    let pid = Pid::from_raw(i32::try_from(handle.pid().unwrap()).unwrap()).unwrap();
+    kill_process(pid, Signal::KILL).unwrap();
+    let end = loop {
+        match reports.recv().await.expect("the session reports its end") {
+            Report::Event(event) => events.push(event),
+            Report::End(end) => break end.name().to_owned(),
+        }
+    };
+    (replayed(&events), end)
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn an_engine_killed_mid_turn_loses_no_line_it_handed_over() {
+    bounded(async {
+        let kept = kept_fixture("contract_killed").await;
+        let (told, end) = killed_mid_turn(&kept).await;
+        assert_eq!(end, "exited");
+
+        let rows = kept.rows().await;
+        assert_eq!(rows, told);
+        // The engine also writes entries of its own between these (model, thinking level, digest, tool start).
+        let shape: Vec<&str> = rows
+            .iter()
+            .map(|line| {
+                if line.contains("\"type\":\"title\"") {
+                    "title"
+                } else if line.contains("\"type\":\"session\"") {
+                    "header"
+                } else if line.contains("\"role\":\"user\"") {
+                    "user"
+                } else if line.contains("\"role\":\"assistant\"") && line.contains("call_1") {
+                    "assistant call"
+                } else {
+                    "other"
+                }
+            })
+            .filter(|kind| *kind != "other")
+            .collect();
+        assert_eq!(
+            shape,
+            ["title", "header", "user", "assistant call"],
+            "the stored lines: {rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|line| line.contains("Is the build green?") && line.contains("\"user\"")),
+            "the person's message is stored"
+        );
+        assert!(
+            rows.iter()
+                .any(|line| line.contains("\"assistant\"") && line.contains("call_1")),
+            "the assistant line with the tool call is stored"
+        );
+        assert!(
+            !rows.iter().any(|line| line.contains("toolResult")),
+            "the open call has no result line"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_reopened_session_continues_from_the_stored_lines() {
+    bounded(async {
+        let kept = kept_fixture("contract_reopened").await;
+        let (_, end) = killed_mid_turn(&kept).await;
+        assert_eq!(end, "exited");
+        let before = kept.rows().await;
+
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec!["Still here.".to_owned()],
+            Some(usage()),
+        )]);
+        let (handle, mut reports) = kept.start("kept-second", &magpie).await;
+        handle.say("And now?", When::Now);
+        let events = until_settled(&mut reports).await;
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::ToolCall(_))),
+            "a call of the old turn is not replayed"
+        );
+        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 1);
+        let messages = requests[0].body["messages"].as_array().unwrap();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message["role"] == "user"
+                    && text_of(message) == "Is the build green?"),
+            "the model is sent the first turn"
+        );
+        let answered: Vec<&str> = messages
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .filter_map(|message| message["tool_call_id"].as_str())
+            .collect();
+        for message in messages {
+            for call in message["tool_calls"].as_array().into_iter().flatten() {
+                let id = call["id"].as_str().unwrap();
+                assert!(answered.contains(&id), "call {id} is sent with no result");
+            }
+        }
+
+        let after = kept.rows().await;
+        assert!(after.len() > before.len());
+        assert_eq!(after[..before.len()], before[..]);
+        assert!(
+            after[before.len()..]
+                .iter()
+                .any(|line| line.contains("And now?")),
+            "the new turn follows the old lines"
+        );
     })
     .await;
 }

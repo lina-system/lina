@@ -64,6 +64,9 @@ fn core_frame(kind: &str) -> ToEngine {
             text: "Is the build green?".to_owned(),
             when: When::Now,
         },
+        "line" => ToEngine::Line {
+            line: "{\"type\":\"message\"}".to_owned(),
+        },
         "stop" => ToEngine::Stop,
         "tool_result" => ToEngine::ToolResult {
             id: "c1".to_owned(),
@@ -84,6 +87,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
     match frame {
         FromEngine::Hello { .. } => "hello",
         FromEngine::Line { .. } => "line",
+        FromEngine::Rewrite { .. } => "rewrite",
         FromEngine::ToolCall(_) => "tool_call",
         FromEngine::Ask(_) => "ask",
         FromEngine::Piece { .. } => "piece",
@@ -97,7 +101,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 9);
+    assert_eq!(engine.len(), 10);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -116,7 +120,7 @@ fn the_doc_examples_are_the_frames() {
             );
         }
     }
-    assert_eq!(core.len(), 5);
+    assert_eq!(core.len(), 6);
     for line in &core {
         let wanted: Value = serde_json::from_str(line).unwrap();
         let built = serde_json::to_value(core_frame(wanted["type"].as_str().unwrap())).unwrap();
@@ -158,7 +162,7 @@ fn engine(
     );
     launch.args = vec![dir.join("env").into(), dir.join("pids").into(), mode.into()];
     adjust(&mut launch);
-    start(open(), launch).unwrap()
+    start(open(), Vec::new(), launch).unwrap()
 }
 
 async fn report(reports: &mut UnboundedReceiver<Report>) -> Report {

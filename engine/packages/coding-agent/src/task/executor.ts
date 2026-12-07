@@ -25,6 +25,7 @@ import {
 	sanitizeText,
 	untilAborted,
 } from "@oh-my-pi/pi-utils";
+import { discoversFromDisk } from "@oh-my-pi/pi-utils/env";
 import {
 	ASYNC_JOB_MANAGER_SHUTDOWN_REASON,
 	AsyncJobError,
@@ -5239,7 +5240,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 
 	// Set up artifact paths and write input file upfront if artifacts dir provided
 	let subtaskSessionFile: string | undefined;
-	if (options.artifactsDir) {
+	// LINA: under the core the session's lines belong to the core, so a subagent's session stays in memory.
+	if (options.artifactsDir && discoversFromDisk) {
 		subtaskSessionFile = path.join(options.artifactsDir, `${id}.jsonl`);
 	}
 

@@ -16,9 +16,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant};
 
-use super::frame::{self, FRAME_LIMIT, Open, Verdict, When};
+use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When};
 
-/// How long the output of an engine that exited is still read. What the engine started may hold the pipe open for
+/// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
 /// ever, so its end cannot be waited for.
 const DRAIN: Duration = Duration::from_secs(1);
 use super::session::{Act, End, Event, Session, Timer};
@@ -66,12 +66,14 @@ enum Order {
     Stop,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
+    End(End),
 }
 
 /// The caller's side of a session. Each call only queues for the pump, and a call after the end does nothing. Dropping
 /// the handle ends the session.
 pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
+    pid: Option<u32>,
 }
 
 impl Handle {
@@ -92,10 +94,37 @@ impl Handle {
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict) {
         let _ = self.commands.send(Order::Verdict(id.into(), verdict));
     }
+
+    /// The engine's process id, for a test that kills it.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// A way to end the session that does not keep it alive: dropping the handle still hangs up.
+    pub fn ender(&self) -> Ender {
+        Ender(self.commands.downgrade())
+    }
 }
 
-/// Starts the engine and its session. Must run inside a tokio runtime.
-pub fn start(open: Open, launch: Launch) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
+/// Ends a session with an error of the caller's own, as the one that keeps the lines does. It kills the engine as every
+/// end does. After the session is gone it does nothing.
+pub struct Ender(mpsc::WeakUnboundedSender<Order>);
+
+impl Ender {
+    pub fn end(&self, end: End) {
+        if let Some(commands) = self.0.upgrade() {
+            let _ = commands.send(Order::End(end));
+        }
+    }
+}
+
+/// Starts the engine and its session, which sends it `lines`, the stored lines of a session it reopens, before `open`.
+/// Must run inside a tokio runtime.
+pub fn start(
+    open: Open,
+    lines: Vec<String>,
+    launch: Launch,
+) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
     let mut child = Command::new(&launch.program)
         .args(&launch.args)
         .current_dir(&launch.dir)
@@ -118,6 +147,7 @@ pub fn start(open: Open, launch: Launch) -> io::Result<(Handle, mpsc::UnboundedR
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("the pipes of the engine are missing"));
     };
+    let pid = child.id();
     let (writes, written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, written));
     let (commands, received) = mpsc::unbounded_channel();
@@ -131,8 +161,8 @@ pub fn start(open: Open, launch: Launch) -> io::Result<(Handle, mpsc::UnboundedR
         start_time: launch.start_time,
         stop_time: launch.stop_time,
     };
-    tokio::spawn(pump.run(open));
-    Ok((Handle { commands }, heard))
+    tokio::spawn(pump.run(open, lines));
+    Ok((Handle { commands, pid }, heard))
 }
 
 /// Writes frames to the engine on a task of its own, so a full pipe never holds the pump from reading: the engine may be
@@ -193,7 +223,7 @@ struct Pump {
 }
 
 impl Pump {
-    async fn run(self, open: Open) {
+    async fn run(self, open: Open, lines: Vec<String>) {
         let Self {
             mut child,
             stdout,
@@ -203,7 +233,7 @@ impl Pump {
             start_time,
             stop_time,
         } = self;
-        let (mut session, mut acts) = Session::start(open);
+        let (mut session, mut acts) = Session::start(open, lines);
         // Read now: a child that was waited for has no id left.
         let group = child
             .id()
@@ -266,6 +296,7 @@ impl Pump {
                         session.tool_result(id, text, is_error)
                     }
                     Some(Order::Verdict(id, verdict)) => session.verdict(id, verdict),
+                    Some(Order::End(end)) => session.fail(end),
                     None => session.hang_up(),
                 },
                 timer = async {
@@ -283,6 +314,7 @@ impl Pump {
             };
         };
         reap(child, group, writes, &end, stop_time).await;
+        drain(&mut lines, &reports).await;
         let _ = reports.send(Report::End(end));
     }
 }
@@ -304,6 +336,28 @@ async fn reap(
         let _ = kill_process_group(group, Signal::KILL);
     }
     let _ = child.wait().await;
+}
+
+/// Reads what the engine had already written when the session ended. The core is the only store of the session's
+/// lines, so a `line` or `rewrite` in the pipe is still reported; anything else is dropped, since no one is left to
+/// answer it.
+async fn drain<R: AsyncBufRead + Unpin>(
+    lines: &mut Lines<R>,
+    reports: &mpsc::UnboundedSender<Report>,
+) {
+    let _ = time::timeout(DRAIN, async {
+        while let Ok(true) = lines.next().await {
+            let event = match frame::decode(&lines.line) {
+                Ok(FromEngine::Line { line }) => Event::Line(line),
+                Ok(FromEngine::Rewrite { from, lines, size }) => {
+                    Event::Rewrite { from, lines, size }
+                }
+                _ => continue,
+            };
+            let _ = reports.send(Report::Event(event));
+        }
+    })
+    .await;
 }
 
 #[cfg(test)]
