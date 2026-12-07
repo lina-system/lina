@@ -20,6 +20,8 @@ export type ScriptedReply =
 	| { toolCall: { name: string; arguments: Record<string, unknown> } }
 	/** Streams the start of an answer and then nothing, until the client gives up. */
 	| { neverEnds: string }
+	/** HTTP 200 and a started SSE stream that ends with no terminal event. */
+	| { cut: true }
 	| { status: number; body: string; headers?: Record<string, string> };
 
 export interface Recorder {
@@ -70,6 +72,25 @@ function chunk(delta: object, finish: string | null, usage?: object): string {
 	})}\n\n`;
 }
 
+/** A finished HTTP body: the stream has begun, and no terminal event is in it. */
+function cutStream(url: string): string {
+	if (url.endsWith("/responses")) {
+		return `data: ${JSON.stringify({
+			type: "response.created",
+			response: { id: "resp_cut", status: "in_progress" },
+		})}\n\n`;
+	}
+	if (url.endsWith("/v1/messages")) {
+		return `event: message_start\ndata: ${JSON.stringify({
+			type: "message_start",
+			message: { id: "msg_cut", usage: { input_tokens: 1, output_tokens: 0 } },
+		})}\n\n`;
+	}
+	return `data: ${JSON.stringify({
+		choices: [{ index: 0, delta: { content: "x" }, finish_reason: null }],
+	})}\n\n`;
+}
+
 /** The stream for a reply that ends; `neverEnds` and `status` replies are written by the server. */
 function completionStream(reply: ScriptedReply | undefined): string {
 	const usage =
@@ -98,7 +119,11 @@ export async function startRecorder(): Promise<Recorder> {
 	let connections = 0;
 	const server = http.createServer((req, res) => {
 		requests.push({ method: req.method ?? "", url: req.url ?? "", host: req.headers.host });
-		if (req.method === "POST" && (req.url ?? "").endsWith("/chat/completions")) {
+		const url = req.url ?? "";
+		const modelPost =
+			req.method === "POST" &&
+			(url.endsWith("/chat/completions") || url.endsWith("/v1/messages") || url.endsWith("/responses"));
+		if (modelPost) {
 			const body: Buffer[] = [];
 			req.on("data", part => body.push(part));
 			req.on("end", () => {
@@ -113,6 +138,10 @@ export async function startRecorder(): Promise<Recorder> {
 					return;
 				}
 				res.writeHead(200, { "content-type": "text/event-stream" });
+				if (reply && "cut" in reply) {
+					res.end(cutStream(url));
+					return;
+				}
 				if (reply && "neverEnds" in reply) {
 					res.write(chunk({ role: "assistant", content: reply.neverEnds }, null));
 					return;
