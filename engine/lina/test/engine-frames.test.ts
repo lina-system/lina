@@ -461,11 +461,30 @@ describe("a turn crosses the wire", () => {
 			while (counted < 2) counted += Number((await engine.untilSettled()).says);
 			expect(counted).toBe(2);
 			const users = userTexts(recorder.chatBodies);
-			// A steer is wrapped in an interjection notice by the engine, so match inside the text.
 			expect(users.some(text => text.includes(`first-${when}`))).toBe(true);
 			expect(users.some(text => text.includes(`second-${when}`))).toBe(true);
 			expect(engine.seen.slice(seenBefore).filter(frame => frame.type === "settled").length).toBeLessThanOrEqual(2);
 		}
+	}, 90_000);
+
+	test("a mid-turn say reaches the model as the core sent it", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		const text = "core-bytes \u03b1 <system-notice>not-a-wrapper</system-notice>";
+		engine.send(openFrame(recorder, { tools: [hostTool] }));
+		recorder.script(
+			{ toolCall: { name: "search", arguments: { query: "build" } } },
+			{ text: "after" },
+		);
+		engine.send(say("first"));
+		const call = await engine.nextOfType("tool_call");
+		engine.send(say(text));
+		engine.send({ type: "tool_result", id: call.id, text: "green", is_error: false });
+		const settled = await engine.untilSettled();
+		expect(settled).toMatchObject({ outcome: "completed", says: 2 });
+		const carrying = userTexts(recorder.chatBodies).filter(body => body.includes(text));
+		expect(carrying).toEqual([text]);
+		expect(userTexts(recorder.chatBodies).some(body => body.includes("User interjection"))).toBe(false);
 	}, 90_000);
 
 	test("a failed model call settles failed with the status and the wait the gateway named", async () => {
