@@ -26,7 +26,6 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
    | Linked issue | the body closes an open issue of this repository (the branch number among them), or `no-issue` |
    | dev green | the latest `dev` push CI passed; or this is a `dev-red-fix` pull request on whose head at least one check red on `dev` passes (skipped is not passing) and nothing new is red; or the owner approved (step 7). A dev push run that is being re-run is not green until that attempt ends, whatever its earlier attempt said, and a first attempt that is still running is skipped as before |
    | Manifesto freeze | the pull request leaves `MANIFESTO.md` and `MANIFESTO.ko.md` alone, or carries `manifesto-approved` ([ci.md](ci.md#manifesto)) |
-   | Manifesto spirit | the reviewer found no concrete conflict with the manifesto in this head's diff ([ci.md](ci.md#manifesto)) |
 
    Merge gates posts those statuses and `Manifesto freeze` on `pull_request_review` (submitted), `issue_comment` (created, edited), `workflow_run` of CI, `workflow_run` of Merge gate signal (pull request types `opened`, `synchronize`, `reopened`, `edited`, `labeled`, `unlabeled`, base `dev`), and `merge_group`. Details: [ci.md](ci.md). Codex follows `## Code Review Rules` in [AGENTS.md](../AGENTS.md).
 
