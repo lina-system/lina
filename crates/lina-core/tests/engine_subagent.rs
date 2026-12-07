@@ -242,16 +242,39 @@ async fn a_failed_session_ends_the_run_without_a_result() {
     assert!(run.sent().iter().any(|frame| frame["type"] == "say"));
 }
 
+fn artifact(id: &str) -> Value {
+    json!({"type": "tool_call", "id": id, "tool": "artifact",
+        "arguments": {"name": "notes.md", "text": "the look-up"}})
+}
+
 #[tokio::test]
-async fn a_run_over_its_replies_is_stopped_and_has_no_result() {
+async fn a_tool_call_of_the_last_reply_stops_the_run_with_no_result() {
     let mut frames = vec![answer(RESULT)];
-    frames.extend(std::iter::repeat_n(usage(), 9));
-    // The ninth reply asks for a tool: it does not run, and the stand-in, which gets no result, never settles.
-    frames.push(json!({"type": "tool_call", "id": "c9", "tool": "artifact",
-        "arguments": {"name": "notes.md", "text": "too late"}}));
+    frames.extend(std::iter::repeat_n(usage(), 7));
+    frames.push(artifact("c7"));
+    // The eighth reply is the last: its call does not run, and the stand-in, which gets no result, never settles.
+    frames.extend([usage(), artifact("c8")]);
     let run = started("capped", &format!("await:{}", Value::from(frames))).await;
     assert_eq!(run.judged().await, ("unverified".to_owned(), Some(1), None));
     let sent = run.sent();
     assert!(sent.iter().any(|frame| frame["type"] == "stop"), "{sent:?}");
-    assert!(!sent.iter().any(|frame| frame["type"] == "tool_result"));
+    let answered: Vec<&Value> = sent
+        .iter()
+        .filter(|frame| frame["type"] == "tool_result")
+        .map(|frame| &frame["id"])
+        .collect();
+    assert_eq!(answered, ["c7"]);
 }
+
+#[tokio::test]
+async fn an_answer_of_the_last_reply_is_the_runs_result() {
+    let mut frames = vec![artifact("c1")];
+    frames.extend(std::iter::repeat_n(usage(), 8));
+    frames.push(answer(RESULT));
+    let run = started("last", &format!("await:{}", Value::from(frames))).await;
+    assert_eq!(
+        run.judged().await,
+        ("proven".to_owned(), Some(0), Some(RESULT.to_owned()))
+    );
+}
+

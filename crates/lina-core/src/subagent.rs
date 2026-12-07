@@ -312,7 +312,10 @@ async fn on_engine(
             Some(Report::Event(Event::Line(line))) => vec![line],
             Some(Report::Event(Event::Rewrite { lines, .. })) => lines,
             Some(Report::Event(Event::ToolCall(call))) => {
-                if replies <= REPLIES {
+                // The result of a call of the last reply would only ask the model once more.
+                if replies >= REPLIES {
+                    handle.stop();
+                } else {
                     let call = Call {
                         id: call.id,
                         name: call.tool,
@@ -326,6 +329,9 @@ async fn on_engine(
             Some(Report::Event(Event::Ask(ask))) => {
                 let reason = NOT_HERE.to_owned();
                 handle.verdict(ask.id, Verdict::Block { reason });
+                if replies >= REPLIES {
+                    handle.stop();
+                }
                 continue;
             }
             Some(Report::Event(Event::Usage(usage))) => {
