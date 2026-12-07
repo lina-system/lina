@@ -11268,6 +11268,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			richText: expanded === text ? options?.richText : undefined,
 			rawText: text,
 			onPromptQueued: options?.onPromptQueued,
+			keepBytes: options?.keepBytes,
 		});
 		const tracked = preparing.then(
 			() => {},
@@ -11505,6 +11506,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			 * streams must not auto-continue as an autonomous turn.
 			 */
 			skipIdleDrain?: boolean;
+			keepBytes?: boolean;
 			/**
 			 * `#promptGeneration` captured when prompt() took this submission. abort() (or a
 			 * history rewrite) bumps it; if that lands while images are being prepared, the
@@ -11605,6 +11607,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			timestamp ?? Date.now(),
 			rawText,
 			richText,
+			options?.keepBytes,
 		);
 		options?.onPromptQueued?.(queued);
 		options?.onPromptAdmitted?.();
@@ -11629,13 +11632,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		timestamp: number,
 		rawText: string,
 		richText?: readonly RichTextPart[],
+		keepBytes?: boolean,
 	): AgentMessage[] {
 		this.#allowQueuedMessageDrainRetry();
 		const userMessage: AgentMessage = {
 			role: "user",
 			content,
 			...(richText && { richText }),
-			...(mode === "steer" && { steering: true }),
+			...(mode === "steer" && !keepBytes && { steering: true }),
 			attribution,
 			timestamp,
 		};
