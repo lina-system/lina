@@ -1,7 +1,7 @@
 //! Whether a command writes outside the conversation's scratch folder, builds or installs.
 //!
 //! Where Landlock cannot confine the terminal, this is the stand-in: the person is asked before such
-//! a command runs. Like the rest of `danger` it reads the command text, so it is a net under the
+//! a command runs. Like the rest of `command` it reads the command text, so it is a net under the
 //! model's mistakes, not a security boundary.
 
 use super::scan::{command_starts, read_word, skip_space, strip_word_syntax};

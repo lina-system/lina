@@ -4,7 +4,6 @@
 //! command's whole group, a core that starts after a crash ends a group that crash left running, and the shell
 //! writes only to its conversation's scratch folder.
 
-mod danger;
 pub(crate) mod env;
 pub(crate) mod group;
 mod output;
@@ -34,11 +33,12 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Sofar, Step, Tools};
 use crate::ask::Question;
+use crate::policy;
+use crate::policy::command::Verdict;
 use crate::redact;
 use crate::sources;
 use crate::store::{AgentId, Store};
 use crate::work::secrets::Vault;
-use danger::Verdict;
 use output::Collector;
 
 /// The script bash runs, the command its first argument. The command's stderr joins its stdout; the shell's own stderr
@@ -206,7 +206,7 @@ fn entry(
             // Entries the body refuses run nothing, so nobody is asked about them.
             let declared = secrets::declared(args).ok()?;
             let names: Vec<&str> = declared.iter().map(|entry| entry.env.as_str()).collect();
-            match danger::verdict(command, &names) {
+            match policy::command::verdict(command, &names) {
                 Verdict::Asks(hit) => Some(Question::Approval {
                     target: command.to_owned(),
                     summary: hit.why.to_owned(),
@@ -214,7 +214,7 @@ fn entry(
                     data: None,
                 }),
                 Verdict::Runs
-                    if !sandbox::available() && danger::leaves_scratch(command, &asked) =>
+                    if !sandbox::available() && policy::command::leaves_scratch(command, &asked) =>
                 {
                     Some(Question::Approval {
                         target: command.to_owned(),
@@ -283,7 +283,7 @@ async fn run(
         Err(error) => return json!({"error": error}),
     };
     let names: Vec<&str> = declared.iter().map(|entry| entry.env.as_str()).collect();
-    if let Verdict::Refused(why) = danger::verdict(command, &names) {
+    if let Verdict::Refused(why) = policy::command::verdict(command, &names) {
         return json!({"error": format!(
             "Refused ({why}): the core never runs this command, with or without the person's approval."
         )});

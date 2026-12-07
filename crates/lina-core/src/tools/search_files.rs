@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{ChildStderr, Command};
 
-use super::file_policy;
 use super::{Entry, Needs, Sharing, Step, Tools};
+use crate::policy;
 use crate::redact;
 use crate::sources;
 
@@ -71,7 +71,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, time: Duration) -> Entry {
             redact::file_content(args["pattern"].as_str().unwrap_or_default(), false)
         }),
         sharing: Box::new(move |args| Sharing {
-            paths: file_policy::resolve(root(args), scope.as_deref())
+            paths: policy::read::resolve(root(args), scope.as_deref())
                 .map(|path| fs::canonicalize(&path).unwrap_or(path))
                 .into_iter()
                 .collect(),
@@ -270,7 +270,7 @@ async fn search(
     time: Duration,
 ) -> Result<Value, Value> {
     let query = Query::parse(args)?;
-    let (resolved, display) = file_policy::admit(&query.root, workdir, home)?;
+    let (resolved, display) = policy::read::admit(&query.root, workdir, home)?;
     let root = Root::of(&query.root, &resolved, &display)?;
     if let Target::Files {
         order: Order::Modified,
@@ -686,7 +686,7 @@ fn render(
             let is_blocked = *blocked.entry(found.path()).or_insert_with(|| {
                 let path = root.dir.join(found.path());
                 let path = fs::canonicalize(&path).unwrap_or(path);
-                file_policy::blocked(&path, home).is_some()
+                policy::read::blocked(&path, home).is_some()
             });
             omitted += usize::from(is_blocked);
             !is_blocked
@@ -708,7 +708,7 @@ fn render(
                     last = Some(path);
                 }
                 let cut: String = text.chars().take(ROW_CHARS).collect();
-                let secret = file_policy::is_secret_file(Path::new(path));
+                let secret = policy::read::is_secret_file(Path::new(path));
                 let mark = if *context { '-' } else { ':' };
                 rows.push(format!(
                     "  {line}{mark} {}",

@@ -20,6 +20,7 @@ pub mod large_files;
 pub mod mcp;
 pub mod model;
 pub mod point;
+mod policy;
 mod prompt;
 mod quoted;
 pub mod redact;

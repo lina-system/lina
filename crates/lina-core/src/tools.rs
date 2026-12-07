@@ -4,7 +4,6 @@ mod budget;
 mod checklist;
 mod checkpoint;
 mod clarify;
-pub(crate) mod file_policy;
 mod fuzzy;
 mod goal_open;
 mod goal_set;
@@ -33,7 +32,6 @@ mod v4a;
 mod verify;
 mod work_list;
 mod write_file;
-mod write_policy;
 
 use std::collections::BTreeMap;
 use std::ops::Range;

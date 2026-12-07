@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::file_policy::{self, Grant, Identity};
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::large_files::POINTER_LIMIT;
+use crate::policy;
+use crate::policy::read::{Grant, Identity};
 use crate::redact::{self, KeyBlocks, KeyLine};
 use crate::sources::{Held, Kind, Original};
 #[cfg(target_os = "macos")]
@@ -68,7 +69,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf) -> Entry {
         sharing: Box::new(move |args| Sharing {
             paths: args["path"]
                 .as_str()
-                .and_then(|raw| file_policy::resolve(raw, scope.as_deref()))
+                .and_then(|raw| policy::read::resolve(raw, scope.as_deref()))
                 .map(|path| fs::canonicalize(&path).unwrap_or(path))
                 .into_iter()
                 .collect(),
@@ -113,7 +114,7 @@ impl ReadState {
         let Some(raw) = args["path"].as_str() else {
             return json!({"error":"read_file requires a path string."});
         };
-        let grant = match file_policy::authorize(raw, workdir, home) {
+        let grant = match policy::read::authorize(raw, workdir, home) {
             Ok(grant) => grant,
             Err(refusal) => return refusal,
         };
@@ -134,7 +135,7 @@ impl ReadState {
             };
         }
         let identity = grant.identity.clone();
-        let secret = file_policy::is_secret_file(&grant.resolved);
+        let secret = policy::read::is_secret_file(&grant.resolved);
         // The path the file was found at, not the one the model wrote, which may be relative to a folder no later
         // reader knows.
         let origin = redact::file_content(&grant.resolved.to_string_lossy(), false);
