@@ -49,6 +49,40 @@ impl fmt::Debug for Model {
     }
 }
 
+/// How hard the model reasons in a session: the words `memory.turns.reasoning_effort` holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a reasoning effort")]
+pub struct UnknownEffort(pub String);
+
+impl std::str::FromStr for Effort {
+    type Err = UnknownEffort;
+
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        Ok(match word {
+            "none" => Self::None,
+            "minimal" => Self::Minimal,
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            "xhigh" => Self::Xhigh,
+            "max" => Self::Max,
+            _ => return Err(UnknownEffort(word.to_owned())),
+        })
+    }
+}
+
 /// What the core opens a session with. The version is the frame's own, so no caller can send a wrong one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Open {
@@ -56,6 +90,7 @@ pub struct Open {
     pub tools: Vec<Tool>,
     pub models: Vec<Model>,
     pub model: String,
+    pub effort: Effort,
 }
 
 /// The answer to an `ask`. A block always says why.
@@ -81,6 +116,10 @@ pub enum ToEngine {
     Say {
         text: String,
         when: When,
+        /// What the engine puts before `text` in the user message, after a blank line. Only the say that opens a turn
+        /// of the core carries it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
     },
     Stop,
     ToolResult {
@@ -124,7 +163,8 @@ pub struct Ask {
     pub targets: Option<Vec<String>>,
 }
 
-/// What one model call cost.
+/// What one model call cost, and its course: the engine sends one for every assistant message that ends, also one
+/// that failed or was stopped.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Usage {
     pub model: String,
@@ -133,6 +173,14 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cost: Option<f64>,
+    /// The message's `timestamp`, in milliseconds since the epoch.
+    pub started_at: u64,
+    /// From `started_at` until the message ended.
+    pub duration_ms: u64,
+    /// From `started_at` until the first text or tool-call delta, when one came.
+    pub first_token_ms: Option<u64>,
+    /// The message ended in an error. A stopped one did not.
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -231,7 +279,10 @@ pub enum FromEngine {
     },
     ToolCall(Call),
     Ask(Ask),
+    /// Streamed text of the assistant message whose `timestamp` is `answer`, in decimal: the same number its line
+    /// carries as `message.timestamp`.
     Piece {
+        answer: String,
         text: String,
     },
     Usage(Usage),

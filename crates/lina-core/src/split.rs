@@ -477,6 +477,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_pushed_whole_has_the_bubbles_it_has_pushed_a_character_at_a_time() {
+        // A stored answer is split whole; its stream was split as the pieces came. The bubbles must be the same.
+        for reply in [
+            "One.\n\nTwo is longer.\n\n\nThree.",
+            "Run this:\n\n```sh\nmake\n\nmake test\n```\n\nThen tell me.",
+            "You need:\n\n- milk\n\n- eggs,\n  two dozen\n\n1. bread\n\nThat is all.",
+        ] {
+            let characters: Vec<String> = reply.chars().map(String::from).collect();
+            let characters: Vec<&str> = characters.iter().map(String::as_str).collect();
+            let whole = messages(true, &[reply]);
+            assert!(whole.len() > 1, "{reply:?} splits");
+            assert_eq!(messages(true, &characters), whole, "{reply:?}");
+        }
+    }
+
+    #[test]
     fn a_marker_split_across_two_deltas_ends_the_message() {
         assert_eq!(messages(false, &["One. [ne", "xt] Two."]), ["One.", "Two."]);
     }

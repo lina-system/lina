@@ -54,6 +54,7 @@ export function openFrame(recorder: Recorder, overrides: Record<string, unknown>
 		tools: [],
 		models: [modelSpec(recorder)],
 		model: "recorded-model",
+		effort: "none",
 		...overrides,
 	};
 }

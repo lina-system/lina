@@ -1,0 +1,19 @@
+// Deployment contract for the LINA gateway. Rules-only: the LINA engine
+// registers each model the core opens under `lina-<index>`, a name that
+// carries this endpoint type, so these rules apply to every such model.
+
+provider "lina" {
+	endpoint-type "gateway"
+	on-api "openai-completions" {
+		// The core names the effort of each turn and the gateway forwards it to
+		// the model as top-level `reasoning_effort`, every level included;
+		// "none" turns reasoning off. The ladder is the gateway's, not the
+		// model's, so it holds for any model id, a lineage ladder included.
+		models "*" {
+			thinking-mode "effort"
+			thinking-efforts "minimal" "low" "medium" "high" "xhigh" "max"
+			thinking-format "openai"
+			reasoning-disable-mode "none-effort"
+		}
+	}
+}

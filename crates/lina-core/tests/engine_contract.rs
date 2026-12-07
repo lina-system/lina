@@ -10,7 +10,10 @@
     reason = "these tests read the long conversation and the read-back's log only"
 )]
 mod conversations;
+mod server;
 mod support;
+
+use lina_mock_magpie as magpie;
 
 use std::fs;
 use std::path::PathBuf;
@@ -18,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::before;
-use lina_core::wire::frame::{Model, Open, Outcome, Tool, When};
+use lina_core::wire::frame::{Effort, Model, Open, Outcome, Tool, When};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
@@ -74,6 +77,7 @@ fn open(magpie: &Magpie) -> Open {
             reasoning: false,
         }],
         model: "scripted".to_owned(),
+        effort: Effort::None,
     }
 }
 
@@ -91,12 +95,17 @@ async fn event(reports: &mut UnboundedReceiver<Report>) -> Event {
     }
 }
 
+/// How the turn of the one `say` sent ended.
+fn settled(outcome: Outcome) -> Event {
+    Event::Settled { says: 1, outcome }
+}
+
 /// The events up to and including the next `Settled`.
 async fn until_settled(reports: &mut UnboundedReceiver<Report>) -> Vec<Event> {
     let mut events = Vec::new();
     loop {
         let next = event(reports).await;
-        let done = matches!(next, Event::Settled(_));
+        let done = matches!(next, Event::Settled { .. });
         events.push(next);
         if done {
             return events;
@@ -141,7 +150,7 @@ async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
         ]);
         let (handle, mut reports, _) = session("turn", &magpie);
 
-        handle.say("Is the build green?", When::Now);
+        handle.say("Is the build green?", When::Now, None);
         let mut events = Vec::new();
         let call = loop {
             match event(&mut reports).await {
@@ -158,13 +167,13 @@ async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
         let pieces: String = events
             .iter()
             .filter_map(|event| match event {
-                Event::Piece(text) => Some(text.as_str()),
+                Event::Piece { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
         assert_eq!(pieces, "The build passed.");
         assert!(events.iter().any(|event| matches!(event, Event::Usage(_))));
-        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+        assert_eq!(events.last(), Some(&settled(Outcome::Completed)));
 
         let requests = magpie.requests();
         assert_eq!(requests.len(), 2);
@@ -203,18 +212,22 @@ async fn a_stop_ends_a_turn_that_does_not_end_and_the_next_say_runs() {
         ]);
         let (handle, mut reports, stop_time) = session("stop", &magpie);
 
-        handle.say("take your time", When::Now);
-        while !matches!(event(&mut reports).await, Event::Piece(_)) {}
+        handle.say("take your time", When::Now, None);
+        while !matches!(event(&mut reports).await, Event::Piece { .. }) {}
         let stopped = Instant::now();
         handle.stop();
         let events = until_settled(&mut reports).await;
-        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Stopped)));
+        assert_eq!(events.last(), Some(&settled(Outcome::Stopped)));
         assert!(stopped.elapsed() < stop_time);
 
-        handle.say("again", When::Now);
+        handle.say("again", When::Now, None);
         let events = until_settled(&mut reports).await;
-        assert!(events.contains(&Event::Piece("Done.".to_owned())));
-        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Piece { text, .. } if text == "Done."))
+        );
+        assert_eq!(events.last(), Some(&settled(Outcome::Completed)));
     })
     .await;
 }
@@ -312,7 +325,7 @@ async fn killed_mid_turn(kept: &Kept) -> (Vec<String>, String) {
         usage(),
     )]);
     let (handle, mut reports) = kept.start("kept-first", &magpie).await;
-    handle.say("Is the build green?", When::Now);
+    handle.say("Is the build green?", When::Now, None);
     let mut events = Vec::new();
     loop {
         match event(&mut reports).await {
@@ -399,7 +412,7 @@ async fn a_reopened_session_continues_from_the_stored_lines() {
             Some(usage()),
         )]);
         let (handle, mut reports) = kept.start("kept-second", &magpie).await;
-        handle.say("And now?", When::Now);
+        handle.say("And now?", When::Now, None);
         let events = until_settled(&mut reports).await;
 
         assert!(
@@ -408,7 +421,7 @@ async fn a_reopened_session_continues_from_the_stored_lines() {
                 .any(|event| matches!(event, Event::ToolCall(_))),
             "a call of the old turn is not replayed"
         );
-        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+        assert_eq!(events.last(), Some(&settled(Outcome::Completed)));
 
         let requests = magpie.requests();
         assert_eq!(requests.len(), 1);
@@ -517,9 +530,9 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
             kept::start(&store, session, None, open(&magpie), launch("backfilled"))
                 .await
                 .unwrap();
-        handle.say("Is Friday still the date?", When::Now);
+        handle.say("Is Friday still the date?", When::Now, None);
         let events = until_settled(&mut reports).await;
-        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+        assert_eq!(events.last(), Some(&settled(Outcome::Completed)));
         drop(handle);
         while !matches!(reports.recv().await, Some(Report::End(_)) | None) {}
 
@@ -531,12 +544,13 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
         );
         let derived: Vec<String> = after[seeded_lines.len()..]
             .iter()
-            .flat_map(|line| lines::derive(line).into_iter().enumerate())
-            .map(|(index, row)| {
-                let id = match row {
-                    Derived::Assistant { id, .. } | Derived::Tool { id, .. } => id,
+            .flat_map(|line| lines::derive(line, None))
+            .map(|row| {
+                let (id, index) = match row {
+                    Derived::Assistant { id, bubble, .. } => (id, bubble),
+                    Derived::Tool { id, .. } => (id, 0),
                 };
-                format!("agent:long:{}:{id}:{index}", seeded.long.simple())
+                lines::uid(&AgentId::new("long"), seeded.long, &id, index)
             })
             .collect();
         let added: Vec<String> = owner
@@ -579,6 +593,329 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
             !sent.contains("Open item 1 is"),
             "a turn under the cut is sent raw:\n{sent}"
         );
+    })
+    .await;
+}
+
+/// `lina-core serve --engine` with the real engine, against the scripted model: the app's side of a turn on the engine.
+fn served(database: &Database, magpie: &Magpie) -> server::Core {
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let engine = std::env::var("LINA_ENGINE")
+        .expect("LINA_ENGINE names the lina-engine binary built from engine/");
+    server::Core::start_with_args(database, magpie, &["--engine", &engine])
+}
+
+/// Posts to alpha's conversation and reads its stream to the end: the (event, data) of each frame.
+async fn talk(agents: String, body: Value) -> Vec<(String, Value)> {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{agents}/alpha/talk"))
+        .header("x-hermes-session-token", server::TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response
+        .text()
+        .await
+        .unwrap()
+        .split("\n\n")
+        .filter(|block| !block.trim().is_empty() && !block.starts_with(':'))
+        .map(|block| {
+            let field = |name: &str| {
+                block
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name))
+                    .unwrap_or_else(|| panic!("no {name:?} in {block:?}"))
+                    .to_owned()
+            };
+            (
+                field("event: "),
+                serde_json::from_str(&field("data: ")).unwrap(),
+            )
+        })
+        .collect()
+}
+
+async fn say(core: &server::Core, message: &str) -> Vec<(String, Value)> {
+    talk(core.agents.clone(), json!({"message": message})).await
+}
+
+async fn owner_of(database: &Database) -> Client {
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+}
+
+/// alpha's turns in order, once there are `count` and none is queued or running.
+async fn ended_turns(owner: &Client, count: usize) -> Vec<(Uuid, String)> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let turns: Vec<(Uuid, String)> = owner
+            .query(
+                "SELECT turn_id, state FROM memory.turns WHERE agent_id = 'alpha' ORDER BY seq",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        if turns.len() == count
+            && turns
+                .iter()
+                .all(|(_, state)| state != "queued" && state != "running")
+        {
+            return turns;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the turns never ended: {turns:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The message rows of a turn with this role and text, without the notes, in order: (uid, content).
+async fn said(owner: &Client, turn: Uuid, role: &str) -> Vec<(String, String)> {
+    owner
+        .query(
+            "SELECT uid, content FROM memory.messages WHERE turn_id = $1 AND role = $2
+                 AND (native ?| array['skills', 'note']) IS NOT TRUE AND content <> '' ORDER BY message_id",
+            &[&turn, &role],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+fn messages(request: &magpie::Request) -> Vec<Value> {
+    request.body["messages"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn three_turns_keep_the_prompt_bytes_and_each_turns_notes_stay_in_its_message() {
+    bounded(async {
+        let database = support::database("contract_three_turns");
+        let magpie = Magpie::start(
+            ["First.", "Second.", "Third."]
+                .map(|text| Reply::Stream(vec![text.to_owned()], Some(usage())))
+                .into(),
+        );
+        let core = served(&database, &magpie);
+        for message in ["one", "two", "three"] {
+            let stream = say(&core, message).await;
+            assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+        }
+        let owner = owner_of(&database).await;
+        let turns = ended_turns(&owner, 3).await;
+        assert!(
+            turns.iter().all(|(_, state)| state == "complete"),
+            "{turns:?}"
+        );
+
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 3);
+        let stored: String = owner
+            .query_one(
+                "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'alpha'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        for (request, (turn, _)) in requests.iter().zip(&turns) {
+            let messages = messages(request);
+            assert_eq!(messages[0]["role"], "system");
+            assert_eq!(
+                text_of(&messages[0]),
+                stored,
+                "the prompt is the stored one, byte for byte"
+            );
+            let opening = said(&owner, *turn, "user").await.remove(0).1;
+            let asked = messages.last().unwrap();
+            assert_eq!(asked["role"], "user");
+            let asked = text_of(asked);
+            let notes = asked
+                .strip_suffix(&format!("\n\n{opening}"))
+                .unwrap_or_else(|| {
+                    panic!("the user message ends with the stored opening: {asked}")
+                });
+            assert!(notes.starts_with("Today is "), "{notes}");
+            assert!(notes.contains("Model: test-model."), "{notes}");
+        }
+        for pair in requests.windows(2) {
+            let (earlier, later) = (messages(&pair[0]), messages(&pair[1]));
+            assert_eq!(
+                later[..earlier.len()],
+                earlier[..],
+                "a later request changes no message an earlier one sent"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_steer_joins_the_running_turn_and_a_message_after_this_waits_for_its_end() {
+    bounded(async {
+        let database = support::database("contract_steer");
+        let (release, gate) = std::sync::mpsc::channel();
+        let magpie = Magpie::start(vec![
+            Reply::Gated(vec!["Working on it.".to_owned()], gate),
+            Reply::Stream(vec!["Steered.".to_owned()], Some(usage())),
+            Reply::Stream(vec!["Afterwards.".to_owned()], Some(usage())),
+        ]);
+        let core = served(&database, &magpie);
+        let owner = owner_of(&database).await;
+        let first = tokio::spawn(talk(
+            core.agents.clone(),
+            json!({"message": "Start the work."}),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while magpie.requests().is_empty() {
+            assert!(Instant::now() < deadline, "the turn never called the model");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let after = tokio::spawn(talk(
+            core.agents.clone(),
+            json!({"message": "Then tidy up.", "after_this": true}),
+        ));
+        loop {
+            let queued: i64 = owner
+                .query_one(
+                    "SELECT count(*) FROM memory.turns WHERE agent_id = 'alpha'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if queued == 2 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the message after this was not queued"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let steered = say(&core, "Use the blue folder.").await;
+        release.send(()).unwrap();
+        let first = first.await.unwrap();
+        let after = after.await.unwrap();
+
+        let events: Vec<&str> = steered.iter().map(|(event, _)| event.as_str()).collect();
+        assert_eq!(events, ["talk.started", "done"], "{steered:?}");
+        assert_eq!(steered[0].1["delivery"], "steered");
+        assert_eq!(after[0].1["delivery"], "queued");
+        let turns = ended_turns(&owner, 2).await;
+        assert!(
+            turns.iter().all(|(_, state)| state == "complete"),
+            "{turns:?}"
+        );
+        let users: Vec<String> = said(&owner, turns[0].0, "user")
+            .await
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect();
+        assert_eq!(users.len(), 2, "{users:?}");
+        assert!(users[1].ends_with("Use the blue folder."), "{users:?}");
+        let answers: Vec<String> = said(&owner, turns[0].0, "assistant")
+            .await
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect();
+        assert_eq!(answers, ["Working on it.", "Steered."]);
+        let completed = |stream: &[(String, Value)], text: &str| {
+            stream
+                .iter()
+                .any(|(event, data)| event == "assistant.completed" && data["content"] == text)
+        };
+        assert!(completed(&first, "Steered."), "{first:?}");
+        assert!(completed(&after, "Afterwards."), "{after:?}");
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 3);
+        let steer = messages(&requests[1]);
+        assert_eq!(
+            text_of(steer.last().unwrap()),
+            users[1],
+            "the steer reaches the model as stored, with no notes"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn an_answer_streams_in_bubbles_named_as_their_rows_and_its_call_is_a_usage_row() {
+    bounded(async {
+        let database = support::database("contract_bubbles");
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec!["One.\n\nT".to_owned(), "wo.".to_owned()],
+            Some(usage()),
+        )]);
+        let core = served(&database, &magpie);
+
+        let stream = say(&core, "Say two things.").await;
+
+        let owner = owner_of(&database).await;
+        let turns = ended_turns(&owner, 1).await;
+        assert_eq!(turns[0].1, "complete");
+        let rows = said(&owner, turns[0].0, "assistant").await;
+        let contents: Vec<&str> = rows.iter().map(|(_, content)| content.as_str()).collect();
+        assert_eq!(contents, ["One.", "Two."]);
+        let started: Vec<&str> = stream
+            .iter()
+            .filter(|(event, _)| event == "message.started")
+            .map(|(_, data)| data["message"]["id"].as_str().unwrap())
+            .collect();
+        let uids: Vec<&str> = rows.iter().map(|(uid, _)| uid.as_str()).collect();
+        assert_eq!(started, uids, "{stream:?}");
+        let first_delta = stream
+            .iter()
+            .position(|(event, _)| event == "assistant.delta")
+            .unwrap();
+        let first_completed = stream
+            .iter()
+            .position(|(event, _)| event == "assistant.completed")
+            .unwrap();
+        assert!(first_delta < first_completed, "{stream:?}");
+
+        let calls: Vec<(String, bool, Value)> = owner
+            .query(
+                "SELECT purpose, failed, usage FROM memory.model_calls WHERE turn_id = $1",
+                &[&turns[0].0],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let (purpose, failed, usage) = &calls[0];
+        assert_eq!((purpose.as_str(), *failed), ("turn", false));
+        assert_eq!(usage["prompt_tokens"], 11, "{usage}");
+        assert_eq!(usage["completion_tokens"], 3, "{usage}");
+        assert_eq!(usage["total_tokens"], 14, "{usage}");
+        let turn_usage: Value = owner
+            .query_one(
+                "SELECT usage FROM memory.turns WHERE turn_id = $1",
+                &[&turns[0].0],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(&turn_usage, usage);
     })
     .await;
 }

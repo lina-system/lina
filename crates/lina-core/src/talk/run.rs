@@ -1,33 +1,42 @@
 //! A turn of an app conversation on the engine (docs/core/engine.md), with `lina-core serve --engine`. The switch is
 //! temporary: it goes when the old loop (crate::turn) is deleted. One engine process runs the turn: it starts on the
-//! conversation's stored lines, hears the turn's opening message as one `say`, and ends when the turn settles. The core
-//! keeps the prompt and the lines, runs the host tools and answers every "may I" (crate::host); the turn row goes
-//! through the states the old loop gives it (crate::talk).
+//! conversation's stored lines, hears the turn's opening message as one `say` with the turn's notes, takes each
+//! message that steers the turn as another `say`, and ends when the session is idle. The core keeps the prompt and
+//! the lines, runs the host tools, answers every "may I" (crate::host) and writes a usage row for each model call; the
+//! turn row goes through the states the old loop gives it (crate::talk). The answer streams in bubbles named as their
+//! rows are.
 //!
-//! Not yet on this path: the per-turn notes, messages that steer a running turn (one that arrives opens the next
-//! turn), usage rows, images, hooks, MCP tools and compression. The app's stream gets the turn's messages when it
-//! settles, not while they are written.
+//! Not yet on this path: images, hooks, MCP tools and compression.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use chrono::NaiveDate;
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::{Kind, Turn, send};
 use crate::events;
 use crate::failure::{Cause, Failure};
 use crate::frames::Frame;
+use crate::goal;
 use crate::host::Host;
+use crate::model::{self, Purpose};
+use crate::prompt;
+use crate::skills;
+use crate::split::{Piece, Splitter};
+use crate::steer;
 use crate::store::{StoreError, Transaction};
 use crate::tools::{Needs, Tools};
 use crate::turn::Services;
-use crate::wire::frame::{self, Open, Outcome, When};
+use crate::wire::frame::{self, Effort, Open, Outcome, UnknownEffort, Usage, When};
 use crate::wire::kept;
-use crate::wire::lines::Conversation;
+use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::session::Event;
 
@@ -37,13 +46,20 @@ pub struct Engine {
     pub home: PathBuf,
 }
 
-/// What the turn reads of its rows when it starts, after its stored prompt is kept.
+/// What the turn reads of its rows when it starts, after its stored prompt is kept: as crate::turn's REQUEST and
+/// PROMPT read them, with the stored prompt alone.
 const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
-        conversations.system_prompt
+        conversations.system_prompt, agents.timezone,
+        to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM work.person),
+        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner')
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
+
+/// The notes of the turn, in the order they were stored.
+const NOTES: &str = "SELECT content FROM memory.messages
+    WHERE turn_id = $1 AND native ?| array['skills', 'note'] ORDER BY message_id";
 
 /// The turn's messages with text, in the order they were stored.
 const SAID: &str = "SELECT uid, content FROM memory.messages
@@ -84,6 +100,108 @@ struct Setup {
     window: i32,
     role: String,
     prompt: String,
+    /// The agent's time zone, for the first line of a steer the turn takes.
+    timezone: String,
+    /// The person opened the turn in their conversation with the agent, so a blank line between blocks ends a bubble.
+    talk: bool,
+    /// What the opening `say` puts before the person's message: the calendar, the setup and the turn's note rows.
+    notes: String,
+}
+
+/// What the app's stream has of the turn: the bubbles of the answer the engine writes now, and every bubble started.
+struct Stream<'a> {
+    frames: &'a UnboundedSender<Frame>,
+    turn: &'a Turn,
+    talk: bool,
+    answer: Option<Answering>,
+    started: HashSet<String>,
+}
+
+/// The answer the pieces stream, named by its `timestamp`, and how many bubbles of it have started.
+struct Answering {
+    id: String,
+    splitter: Splitter,
+    bubbles: usize,
+}
+
+impl Stream<'_> {
+    fn piece(&mut self, answer: String, text: &str) {
+        let mut open = match self.answer.take() {
+            Some(open) if open.id == answer => open,
+            earlier => {
+                // An answer whose line never came, as one a rewrite carried: what its splitter holds still goes out.
+                if let Some(Answering {
+                    id,
+                    splitter,
+                    mut bubbles,
+                }) = earlier
+                {
+                    self.send(&id, &mut bubbles, splitter.finish(false));
+                }
+                Answering {
+                    id: answer,
+                    splitter: Splitter::new(self.talk),
+                    bubbles: 0,
+                }
+            }
+        };
+        // No text column holds a NUL, so the row is cut without it (crate::wire::lines) and the stream is too.
+        let pieces = open.splitter.push(&text.replace('\0', ""));
+        self.send(&open.id, &mut open.bubbles, pieces);
+        self.answer = Some(open);
+    }
+
+    /// The answer's line is stored: what its splitter still holds goes out, and the next piece starts a new answer.
+    fn line(&mut self, line: &str) {
+        // Whether each assistant row of the line carries calls.
+        let rows: Vec<bool> = lines::derive(line, Some(self.talk))
+            .iter()
+            .filter_map(|row| match row {
+                Derived::Assistant { calls, .. } => Some(!calls.is_empty()),
+                Derived::Tool { .. } => None,
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let calls = rows.contains(&true);
+        if let Some(Answering {
+            id,
+            splitter,
+            mut bubbles,
+        }) = self.answer.take()
+        {
+            self.send(&id, &mut bubbles, splitter.finish(calls));
+        }
+    }
+
+    /// Sends the pieces of the answer `answer`, of which `bubbles` have started.
+    fn send(&mut self, answer: &str, bubbles: &mut usize, pieces: Vec<Piece>) {
+        for piece in pieces {
+            let frame = match piece {
+                Piece::Start => {
+                    let id = lines::uid(&self.turn.agent, self.turn.conversation, answer, *bubbles);
+                    *bubbles += 1;
+                    self.started.insert(id.clone());
+                    Frame::MessageStarted {
+                        id,
+                        pointer: None,
+                        call_id: None,
+                    }
+                }
+                Piece::Text(delta) => Frame::AssistantDelta {
+                    message_id: lines::uid(
+                        &self.turn.agent,
+                        self.turn.conversation,
+                        answer,
+                        bubbles.saturating_sub(1),
+                    ),
+                    delta,
+                },
+            };
+            send(self.frames, frame);
+        }
+    }
 }
 
 /// Runs an admitted turn of an app conversation on the engine, sending its frames from `run.started` to `done`. When
@@ -105,6 +223,14 @@ pub async fn run(
             start(services, engine, &turn, &frames).await
         } => Some(started),
     };
+    let mut stream = Stream {
+        frames: &frames,
+        turn: &turn,
+        talk: false,
+        answer: None,
+        started: HashSet::new(),
+    };
+    let mut usage = None;
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -114,7 +240,8 @@ pub async fn run(
             handle,
             mut reports,
         })) => {
-            handle.say(turn.content.clone(), When::Now);
+            handle.say(turn.content.clone(), When::Now, Some(setup.notes.clone()));
+            stream.talk = setup.talk;
             let host = Host {
                 store: &services.store,
                 agent: &turn.agent,
@@ -123,12 +250,21 @@ pub async fn run(
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
             };
-            converse(&host, &handle, &mut reports, stop).await
+            let mut conversing = Conversing {
+                services,
+                turn: &turn,
+                timezone: &setup.timezone,
+                handle: &handle,
+                stream: &mut stream,
+                usage: &mut usage,
+            };
+            conversing.converse(&host, &mut reports, stop).await
             // The handle drops here: the engine's input closes and the process ends, its last lines still stored.
         }
     };
+    let started = stream.started;
     match ended {
-        Ended::Completed => completed(services, &turn, &frames).await,
+        Ended::Completed => completed(services, &turn, &frames, &started, usage).await,
         Ended::Failed(failure) => {
             eprintln!(
                 "lina-core: turn {} failed on the engine ({}): {}",
@@ -156,8 +292,8 @@ struct Started {
     reports: UnboundedReceiver<Report>,
 }
 
-/// Marks the turn running, keeps its stored prompt, and starts the engine on the conversation's lines with that prompt,
-/// the host tools and the turn's model.
+/// Marks the turn running, keeps its stored prompt, stores its notes, and starts the engine on the conversation's
+/// lines with that prompt, the host tools and the turn's model.
 async fn start(
     services: &Services,
     engine: &Engine,
@@ -167,7 +303,7 @@ async fn start(
     let setup = services
         .store
         .scoped(&turn.agent, async |transaction| {
-            setup(transaction, turn).await
+            setup(transaction, services, turn).await
         })
         .await
         .map_err(Failure::store)?;
@@ -181,15 +317,23 @@ async fn start(
         turn,
         workdir: setup.workdir.clone(),
     });
+    let effort: Effort = setup
+        .effort
+        .parse()
+        .map_err(|error: UnknownEffort| Failure {
+            cause: Cause::Store,
+            text: format!("the turn's stored effort: {error}"),
+        })?;
     let open = Open {
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(),
         models: vec![services.model.engine_model(
             &setup.model,
             u64::try_from(setup.window).unwrap_or(0),
-            setup.effort != "none",
+            true,
         )],
         model: setup.model.clone(),
+        effort,
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -201,7 +345,11 @@ async fn start(
         agent: turn.agent.clone(),
         id: turn.conversation,
     };
-    let (handle, reports) = kept::start(&services.store, session, Some(turn.id), open, launch)
+    let rows = Rows {
+        turn: turn.id,
+        blank: setup.talk,
+    };
+    let (handle, reports) = kept::start(&services.store, session, Some(rows), open, launch)
         .await
         .map_err(|error| Failure {
             cause: Cause::Unreachable,
@@ -215,17 +363,49 @@ async fn start(
     })
 }
 
-async fn setup(transaction: &Transaction<'_>, turn: &Turn) -> Result<Setup, StoreError> {
+/// Starts the turn and stores its notes as the old loop does, the skills the conversation was not told of and the
+/// goals that changed: those rows are how the next turn knows what was told.
+async fn setup(
+    transaction: &Transaction<'_>,
+    services: &Services,
+    turn: &Turn,
+) -> Result<Setup, StoreError> {
     super::begin(transaction, turn).await?;
     super::keep_prompt(transaction, turn).await?;
-    let row = transaction.query_one(SETUP, &[&turn.id]).await?;
+    let row = transaction
+        .query_one(SETUP, &[&turn.id, &turn.message])
+        .await?;
+    let model: String = row.get(0);
+    let effort: String = row.get(1);
+    let role: String = row.get(4);
+    let timezone: String = row.get(6);
+    let today =
+        NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
+    let person: Option<String> = row.get(8);
+    skills::note(transaction, &services.home, turn, &role).await?;
+    goal::note(transaction, turn, Kind::App, &timezone).await?;
+    let mut notes = vec![format!(
+        "{}\n{}",
+        prompt::calendar(today, &timezone),
+        prompt::setup(&model, &effort, person.as_deref())
+    )];
+    notes.extend(
+        transaction
+            .query(NOTES, &[&turn.id])
+            .await?
+            .iter()
+            .map(|row| row.get::<_, String>(0)),
+    );
     Ok(Setup {
-        model: row.get(0),
-        effort: row.get(1),
+        model,
+        effort,
         workdir: row.get::<_, Option<String>>(2).map(PathBuf::from),
         window: row.get(3),
-        role: row.get(4),
+        role,
         prompt: row.get(5),
+        timezone,
+        talk: row.get(9),
+        notes: notes.join("\n\n"),
     })
 }
 
@@ -234,55 +414,140 @@ fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
     setup.workdir.clone().unwrap_or_else(|| engine.home.clone())
 }
 
-/// Answers the engine until the turn settles or the session ends. The answers run beside each other and beside the
-/// reading, so a slow tool holds neither the engine's other requests nor a stop.
-async fn converse(
-    host: &Host<'_>,
-    handle: &Handle,
-    reports: &mut UnboundedReceiver<Report>,
-    mut stop: impl Future<Output = ()> + Unpin,
-) -> Ended {
-    let mut course = Course::Running;
-    let mut answers: FuturesUnordered<BoxFuture<'_, Answer>> = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            () = &mut stop, if course == Course::Running => {
-                handle.stop();
-                course = Course::Stopping;
-            }
-            Some(answer) = answers.next() => match answer {
-                Answer::Result { id, text, is_error } => handle.tool_result(id, text, is_error),
-                Answer::Verdict { id, verdict } => handle.verdict(id, verdict),
-            },
-            report = reports.recv() => match report {
-                Some(Report::Event(Event::ToolCall(call))) => answers.push(Box::pin(async move {
-                    let (text, is_error) = host.tool_call(&call).await;
-                    Answer::Result { id: call.id, text, is_error }
-                })),
-                Some(Report::Event(Event::Ask(ask))) => answers.push(Box::pin(async move {
-                    let verdict = host.ask(&ask).await;
-                    Answer::Verdict { id: ask.id, verdict }
-                })),
-                Some(Report::Event(Event::Settled(outcome))) => return settled(course, outcome),
-                // The lines are stored before they are reported; pieces, usage and reads are not used yet.
-                Some(Report::Event(_)) => {}
-                Some(Report::End(end)) => {
-                    return match course {
-                        Course::Stopping => Ended::Stopped,
-                        Course::Running => Ended::Failed(Failure {
-                            cause: Cause::EndedEarly,
-                            text: format!("the engine session ended: {}", end.name()),
-                        }),
-                    };
+/// What the turn keeps while the engine runs it.
+struct Conversing<'a, 's> {
+    services: &'a Services,
+    turn: &'a Turn,
+    timezone: &'a str,
+    handle: &'a Handle,
+    stream: &'a mut Stream<'s>,
+    /// The usage object of the last model call.
+    usage: &'a mut Option<Value>,
+}
+
+impl Conversing<'_, '_> {
+    /// Answers the engine until the session is idle or ends. The answers run beside each other and beside the
+    /// reading, so a slow tool holds neither the engine's other requests nor a stop. A steer joins the turn as a `say`
+    /// while it runs; a `settled` that a steer crossed is passed over, since that steer's run is part of the turn.
+    async fn converse(
+        &mut self,
+        host: &Host<'_>,
+        reports: &mut UnboundedReceiver<Report>,
+        mut stop: impl Future<Output = ()> + Unpin,
+    ) -> Ended {
+        let mut course = Course::Running;
+        // The says sent that no `settled` has counted yet: the opening one so far.
+        let mut pending: u32 = 1;
+        let mut pushes = self.services.steers.pushes();
+        let mut answers: FuturesUnordered<BoxFuture<'_, Answer>> = FuturesUnordered::new();
+        match self.steers().await {
+            Ok(said) => pending += said,
+            Err(failure) => return Ended::Failed(failure),
+        }
+        loop {
+            tokio::select! {
+                () = &mut stop, if course == Course::Running => {
+                    self.handle.stop();
+                    course = Course::Stopping;
                 }
-                // The pump always reports its end before it drops the channel.
-                None => return Ended::Failed(Failure {
-                    cause: Cause::EndedEarly,
-                    text: "the engine session ended".to_owned(),
-                }),
-            },
+                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
+                    Ok(said) => pending += said,
+                    Err(failure) => return Ended::Failed(failure),
+                },
+                Some(answer) = answers.next() => match answer {
+                    Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
+                    Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
+                },
+                report = reports.recv() => match report {
+                    Some(Report::Event(Event::ToolCall(call))) => answers.push(Box::pin(async move {
+                        let (text, is_error) = host.tool_call(&call).await;
+                        Answer::Result { id: call.id, text, is_error }
+                    })),
+                    Some(Report::Event(Event::Ask(ask))) => answers.push(Box::pin(async move {
+                        let verdict = host.ask(&ask).await;
+                        Answer::Verdict { id: ask.id, verdict }
+                    })),
+                    Some(Report::Event(Event::Piece { answer, text })) => self.stream.piece(answer, &text),
+                    // The lines are stored before they are reported.
+                    Some(Report::Event(Event::Line(line))) => self.stream.line(&line),
+                    Some(Report::Event(Event::Usage(usage))) => self.usage(&usage).await,
+                    Some(Report::Event(Event::Settled { says, outcome })) => {
+                        pending = pending.saturating_sub(says);
+                        if course == Course::Stopping || pending == 0 {
+                            return settled(course, outcome);
+                        }
+                    }
+                    Some(Report::Event(Event::Rewrite { .. } | Event::Read(_))) => {}
+                    Some(Report::End(end)) => {
+                        return match course {
+                            Course::Stopping => Ended::Stopped,
+                            Course::Running => Ended::Failed(Failure {
+                                cause: Cause::EndedEarly,
+                                text: format!("the engine session ended: {}", end.name()),
+                            }),
+                        };
+                    }
+                    // The pump always reports its end before it drops the channel.
+                    None => return Ended::Failed(Failure {
+                        cause: Cause::EndedEarly,
+                        text: "the engine session ended".to_owned(),
+                    }),
+                },
+            }
         }
     }
+
+    /// Stores the steers that wait as user rows of the turn and says each to the engine. Returns how many it said.
+    async fn steers(&self) -> Result<u32, Failure> {
+        let stored = steer::take(self.services, self.turn, self.timezone).await?;
+        for content in &stored {
+            self.handle.say(content.clone(), When::Now, None);
+        }
+        Ok(u32::try_from(stored.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Writes the call's row of `memory.model_calls` and keeps its usage as the turn's last. A row that cannot be
+    /// written is reported and never fails the turn, as for the core's own calls.
+    async fn usage(&mut self, usage: &Usage) {
+        let object = gateway(usage);
+        let course = model::Course {
+            started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
+            duration: Duration::from_millis(usage.duration_ms),
+            first_token: usage.first_token_ms.map(Duration::from_millis),
+            usage: Some(object.clone()),
+            failed: usage.failed,
+        };
+        let purpose = Purpose::Turn {
+            agent: &self.turn.agent,
+            turn: self.turn.id,
+        };
+        let written = self
+            .services
+            .store
+            .scoped(&self.turn.agent, async |transaction| {
+                model::record(transaction, purpose, &usage.model, &course).await
+            })
+            .await;
+        if let Err(error) = written {
+            eprintln!("lina-core: a model call's row is not written: {error}");
+        }
+        *self.usage = Some(object);
+    }
+}
+
+/// A `usage` frame in the gateway's shape, which the usage routes and `turns.usage ->> 'prompt_tokens'` read.
+fn gateway(usage: &Usage) -> Value {
+    let prompt = usage.input + usage.cache_read + usage.cache_write;
+    let mut object = json!({
+        "prompt_tokens": prompt,
+        "completion_tokens": usage.output,
+        "total_tokens": prompt + usage.output,
+        "prompt_tokens_details": {"cached_tokens": usage.cache_read},
+    });
+    if let Some(cost) = usage.cost {
+        object["cost"] = json!(cost);
+    }
+    object
 }
 
 /// A stop the core sent ends the turn as interrupted whatever the engine settled it as: the person asked for the stop.
@@ -312,13 +577,20 @@ fn settled(course: Course, outcome: Outcome) -> Ended {
     }
 }
 
-/// Completes the turn and streams each of its messages with text, then the turn's end. Its rows were stored as the
-/// engine wrote its lines.
-async fn completed(services: &Services, turn: &Turn, frames: &UnboundedSender<Frame>) {
+/// Completes the turn with the last call's usage and ends each of its messages with text on the stream, then the
+/// turn. A message the stream never started, because no piece named it, is sent whole first. Its rows were stored as
+/// the engine wrote its lines.
+async fn completed(
+    services: &Services,
+    turn: &Turn,
+    frames: &UnboundedSender<Frame>,
+    started: &HashSet<String>,
+    usage: Option<Value>,
+) {
     let committed = services
         .store
         .scoped(&turn.agent, async |transaction| {
-            if super::complete(transaction, turn, &None).await? {
+            if super::complete(transaction, turn, &usage).await? {
                 events::append(transaction, &turn.agent).await?;
             }
             let said: Vec<(String, String)> = transaction
@@ -342,21 +614,23 @@ async fn completed(services: &Services, turn: &Turn, frames: &UnboundedSender<Fr
         }
     };
     for (uid, content) in said {
-        send(
-            frames,
-            Frame::MessageStarted {
-                id: uid.clone(),
-                pointer: None,
-                call_id: None,
-            },
-        );
-        send(
-            frames,
-            Frame::AssistantDelta {
-                message_id: uid.clone(),
-                delta: content.clone(),
-            },
-        );
+        if !started.contains(&uid) {
+            send(
+                frames,
+                Frame::MessageStarted {
+                    id: uid.clone(),
+                    pointer: None,
+                    call_id: None,
+                },
+            );
+            send(
+                frames,
+                Frame::AssistantDelta {
+                    message_id: uid.clone(),
+                    delta: content.clone(),
+                },
+            );
+        }
         send(
             frames,
             Frame::AssistantCompleted {
@@ -369,7 +643,7 @@ async fn completed(services: &Services, turn: &Turn, frames: &UnboundedSender<Fr
         frames,
         Frame::RunCompleted {
             message_id: last.unwrap_or_else(|| turn.message.clone()),
-            usage: None,
+            usage,
         },
     );
     send(frames, Frame::Done);

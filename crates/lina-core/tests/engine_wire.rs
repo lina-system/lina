@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    FromEngine, Model, Open, Outcome, Tier, ToEngine, Tool, Verdict, When, decode,
+    Effort, FromEngine, Model, Open, Outcome, Tier, ToEngine, Tool, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -58,11 +58,13 @@ fn core_frame(kind: &str) -> ToEngine {
                     reasoning: true,
                 }],
                 model: "example-large".to_owned(),
+                effort: Effort::Medium,
             },
         },
         "say" => ToEngine::Say {
             text: "Is the build green?".to_owned(),
             when: When::Now,
+            notes: Some("Today: Thu 2026-01-01.".to_owned()),
         },
         "line" => ToEngine::Line {
             line: "{\"type\":\"message\"}".to_owned(),
@@ -81,6 +83,18 @@ fn core_frame(kind: &str) -> ToEngine {
         },
         other => panic!("the doc has a core frame {other} the test does not build"),
     }
+}
+
+/// A piece of the stand-in's one answer.
+fn piece(text: &str) -> Event {
+    Event::Piece {
+        answer: "1".to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+fn settled(says: u32, outcome: Outcome) -> Event {
+    Event::Settled { says, outcome }
 }
 
 fn kind_of(frame: &FromEngine) -> &'static str {
@@ -198,7 +212,7 @@ async fn normal_turn(
     reports: &mut UnboundedReceiver<Report>,
     answer: &str,
 ) -> Vec<Event> {
-    handle.say("Is the build green?", When::Now);
+    handle.say("Is the build green?", When::Now, None);
     assert_eq!(
         event(reports).await,
         Event::Line("Is the build green?".to_owned())
@@ -212,7 +226,7 @@ async fn normal_turn(
     let mut events = Vec::new();
     loop {
         let next = event(reports).await;
-        let settled = matches!(next, Event::Settled(_));
+        let settled = matches!(next, Event::Settled { .. });
         events.push(next);
         if settled {
             return events;
@@ -236,10 +250,10 @@ async fn a_turn_crosses_and_the_session_serves_the_next() {
         assert_eq!(opened["model"], "example-large");
         for answer in ["passed", "still passes"] {
             let events = normal_turn(&handle, &mut reports, answer).await;
-            assert_eq!(events[0], Event::Piece("The build is ".to_owned()));
-            assert_eq!(events[1], Event::Piece(answer.to_owned()));
+            assert_eq!(events[0], piece("The build is "));
+            assert_eq!(events[1], piece(answer));
             assert!(matches!(&events[2], Event::Usage(usage) if usage.input == 12));
-            assert_eq!(events[3], Event::Settled(Outcome::Completed));
+            assert_eq!(events[3], settled(1, Outcome::Completed));
         }
         drop(handle);
         assert_eq!(end_of(&mut reports).await.name(), "closed");
@@ -252,16 +266,13 @@ async fn a_stop_settles_the_turn_and_the_session_goes_on() {
     bounded(async {
         let (handle, mut reports) = engine(&folder("stop"), "hello", |_| {});
         event(&mut reports).await;
-        handle.say("stoppable", When::Now);
-        assert_eq!(
-            event(&mut reports).await,
-            Event::Piece("working".to_owned())
-        );
+        handle.say("stoppable", When::Now, None);
+        assert_eq!(event(&mut reports).await, piece("working"));
         // A say the stop drops is counted by its settled: the session is idle after it, so it serves the next turn
         // and ends as a closed one, not as one whose turn the engine left.
-        handle.say("never run", When::After);
+        handle.say("never run", When::After, None);
         handle.stop();
-        assert_eq!(event(&mut reports).await, Event::Settled(Outcome::Stopped));
+        assert_eq!(event(&mut reports).await, settled(2, Outcome::Stopped));
         normal_turn(&handle, &mut reports, "passed").await;
         drop(handle);
         assert_eq!(end_of(&mut reports).await.name(), "closed");
@@ -287,11 +298,8 @@ async fn a_stop_the_engine_ignores_ends_the_session_and_kills_what_it_started() 
             launch.stop_time = Duration::from_millis(500);
         });
         event(&mut reports).await;
-        handle.say("ignore-stop", When::Now);
-        assert_eq!(
-            event(&mut reports).await,
-            Event::Piece("started".to_owned())
-        );
+        handle.say("ignore-stop", When::Now, None);
+        assert_eq!(event(&mut reports).await, piece("started"));
         let stopped = Instant::now();
         handle.stop();
         assert_eq!(end_of(&mut reports).await.name(), "unsettled");
@@ -328,7 +336,7 @@ async fn each_way_to_break_the_contract_ends_the_session_with_its_name() {
             });
             if let Some(text) = say {
                 event(&mut reports).await;
-                handle.say(text, When::Now);
+                handle.say(text, When::Now, None);
             }
             let end = end_of(&mut reports).await;
             assert_eq!(end.name(), name, "{mode} {say:?}");
@@ -378,13 +386,16 @@ async fn a_429_is_a_rate_limit_and_the_session_stays_open() {
     bounded(async {
         let (handle, mut reports) = engine(&folder("limit"), "hello", |_| {});
         event(&mut reports).await;
-        handle.say("limited", When::Now);
+        handle.say("limited", When::Now, None);
         assert_eq!(
             event(&mut reports).await,
-            Event::Settled(Outcome::RateLimited {
-                message: "429 slow down".to_owned(),
-                retry_after: Some(Duration::from_secs(120)),
-            })
+            settled(
+                1,
+                Outcome::RateLimited {
+                    message: "429 slow down".to_owned(),
+                    retry_after: Some(Duration::from_secs(120)),
+                }
+            )
         );
         normal_turn(&handle, &mut reports, "passed").await;
     })

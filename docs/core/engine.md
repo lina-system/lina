@@ -62,8 +62,8 @@ kept: the pump with the store behind it.
 | `rewrite` | `from` (number), `lines` (list of strings), `size` (number) | The engine wrote the session as a whole. Every line from index `from` on (the first line is 0) is replaced by `lines`; the lines before `from` stay. `size` is the size of the whole session afterwards in bytes, each line counted with its newline. |
 | `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
 | `ask` | `id` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional) | May the engine use this tool with these arguments? `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
-| `piece` | `text` (string) | A piece of the answer, in the order it was written. |
-| `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional) | What one model call cost. |
+| `piece` | `answer` (string), `text` (string) | A piece of the answer, in the order it was written. `answer` is the `timestamp` of the assistant message the piece belongs to, in decimal: its line carries the same number as `message.timestamp`, so the core can name the message before the line comes. Before the text of a message's second text part the engine sends a piece `"\n"`, so the pieces of a message joined are exactly its text parts joined with a newline. |
+| `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
 | `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional) | The turn is over. `says` is how many `say` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
@@ -76,8 +76,8 @@ One invented example of each:
 {"type":"rewrite","from":0,"lines":["{\"type\":\"message\"}"],"size":19}
 {"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
 {"type":"ask","id":"a1","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
-{"type":"piece","text":"The build is "}
-{"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049}
+{"type":"piece","answer":"1767225600000","text":"The build is "}
+{"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049,"started_at":1767225600000,"duration_ms":2300,"first_token_ms":410,"failed":false}
 {"type":"read","tool":"read","source":"notes/plan.md"}
 {"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
@@ -88,8 +88,8 @@ One invented example of each:
 | Type | Fields | Meaning |
 |---|---|---|
 | `line` | `line` (string) | One stored line of a session that is opened again. The core sends the session's lines in order after `hello` and before `open`; a new session has none. A `line` after `open` is `malformed`. |
-| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. |
-| `say` | `text` (string), `when` (`now` or `after`) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. |
+| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string), `effort` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. |
+| `say` | `text` (string), `when` (`now` or `after`), `notes` (string, optional) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. With `notes`, the user message the engine makes is `notes`, a blank line, then `text`; without, it is `text`. The core sends `notes` only on the `say` that opens its turn. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
 | `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
@@ -98,8 +98,8 @@ One invented example of each:
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
-{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true}],"model":"example-large"}
-{"type":"say","text":"Is the build green?","when":"now"}
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true}],"model":"example-large","effort":"medium"}
+{"type":"say","text":"Is the build green?","when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
 {"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false}
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
@@ -223,13 +223,17 @@ the core reads:
 
 | Line | Message row |
 |---|---|
-| An answer of the model with text or tool calls | One row with the role `assistant`: `content` is its text, `tool_calls` its calls. |
+| An answer of the model with text or tool calls | One row with the role `assistant` for each bubble of its text: `content` is the bubble, and the last carries its calls as `tool_calls`. An answer with calls and no text is one row with empty `content`. In a turn the person opened in their conversation with the agent, the text is cut where the stream cuts it, at a `[next]` outside code and at a blank line between two blocks (`split`); in any other turn only at `[next]`. Without a turn, it is one row. |
 | A tool result | One row with the role `tool`: `tool_call_id`, `tool_name`, and its text as `content`. |
 | Every other line, the person's message among them | None. The core stores the person's words itself when it sends them. |
 
-A message row's `uid` is `agent:<agent>:<conversation>:<the line's id>:<index>`, where the index counts the rows of
-one line from 0, so a line that comes again in a `rewrite` adds no second row. The lines follow the engine; the
-message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
+An assistant row's `uid` is `agent:<agent>:<conversation>:<message.timestamp>:<bubble>`, where the bubble counts the
+rows of one answer from 0; the stream names each bubble by the same uid before its line comes, from the `answer` of
+the pieces. A line whose message has no numeric `timestamp` uses the line's id in its place. The timestamp is the
+millisecond the model call began, and the calls of one session follow each other, so two answers of a conversation
+do not share one; were two to, the second would add no row. A tool row's `uid` is
+`agent:<agent>:<conversation>:<the line's id>:0`. A line that comes again in a `rewrite` adds no second row. The
+lines follow the engine; the message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
 session ([A turn on the engine](#a-turn-on-the-engine)); the lines `lina-core data lines` writes derive no row.
 
 **Opening a session again.** The core reads the rows in `seq` order and sends them as `line` frames before `open`.
@@ -281,15 +285,40 @@ turn, and every turn of a core started without the flag, runs on the core's own 
 when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
 its home when the agent has none.
 
-One engine process runs one turn. The core starts it on the conversation's stored lines and opens it with the
-conversation's stored prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's model
-gateway. It sends one `say` with the turn's opening message exactly as the stored user row holds it, answers the
-engine's requests, and closes the engine's input when the turn settles. The turn row goes `running`, then `complete`
-when it settles completed, `failed` with the engine's message when it settles failed or the session ends, and
-`interrupted` after a stop, which the core passes on as `stop`. The talk stream carries `run.started`, then, when the
-turn settles, each assistant message of the turn that has text, whole, and the turn's end. Not yet on this path: the
-notes of a step, a message that steers a running turn (it opens the next turn instead), usage rows, images, hooks, MCP
-tools and compression.
+One engine process runs one turn of the core. The core starts it on the conversation's stored lines and opens it with
+the conversation's stored prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's
+model gateway. It answers the engine's requests and closes the engine's input when the session is idle.
+
+- **Notes.** When the turn starts the core stores its notes as the old loop does, in the same transaction: the skills
+  the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
+  The opening `say` carries the turn's opening message exactly as the stored user row holds it, and as `notes`
+  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
+  the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
+  one turn to the next.
+- **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
+  `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
+  that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn. A steer the
+  engine read and then dropped, because a `stop` followed it or the engine died, keeps its row and has no line: the
+  history shows it and the next turn's request does not carry it.
+- **The end.** The core counts the `say` frames it sent and the ones each `settled` counts. The turn ends on the
+  `settled` that leaves none uncounted, with its outcome. A `settled` with a `say` still uncounted is passed over: a
+  steer crossed it, and its run is part of the turn, whatever outcome the passed `settled` had: a call that failed
+  before the steer's run is a `failed` row of `memory.model_calls` and nothing else. After a stop, the first `settled`
+  ends the turn as interrupted.
+- **Usage.** Each `usage` frame is one row of `memory.model_calls` with the purpose `turn`, the turn's id, `failed`,
+  `started_at`, `duration_ms` and `first_token_ms`. Its `usage` object is in the gateway's shape: `prompt_tokens` is
+  `input` + `cache_read` + `cache_write`, `completion_tokens` is `output`, `total_tokens` their sum,
+  `prompt_tokens_details.cached_tokens` is `cache_read`, and `cost` is there when the frame has one. The last one is
+  the turn's `usage` and goes on `run.completed`.
+- **The stream.** The talk stream carries `run.started`, then the answer as it is written: the pieces of each answer
+  go through the splitter, each bubble starts with `message.started` under the uid its row gets, and its text follows
+  as `assistant.delta`. When the answer's line comes, what the splitter holds goes out. When the turn completes, each
+  assistant row with text gets `assistant.completed`, after a `message.started` and one `assistant.delta` for a row the
+  stream never started, then `run.completed`.
+
+The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
+settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this
+path: images, hooks, MCP tools and compression.
 
 The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
 from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine
@@ -331,10 +360,11 @@ commit that ends the to-do. The next time the same call, same name and same argu
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
 
-## One engine process for each session
+## One engine process for each turn
 
-The core starts one engine process for each session, stops the process of a session that has been idle, and starts a
-new one when the person speaks in it again. One process does not hold several sessions.
+The core starts one engine process for each turn it runs on the engine, on the session's stored lines, and closes it
+when the turn ends. No process is kept between turns: the next turn starts a new one. One process does not hold
+several sessions.
 
 The cost of that shape, measured with the release build on the engine's headless RPC mode, before the `lina` entry
 existed. A process is "ready" when it answers its first command, and "idle" five seconds later, when its memory no

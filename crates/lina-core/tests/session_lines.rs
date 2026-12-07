@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lina_core::store::{AgentId, Store, StoreError};
-use lina_core::wire::frame::Open;
+use lina_core::wire::frame::{Effort, Open};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Fit};
 use lina_core::wire::pump::{Launch, Report};
@@ -326,6 +326,7 @@ fn engine_open() -> Open {
         tools: Vec::new(),
         models: Vec::new(),
         model: "example-large".to_owned(),
+        effort: Effort::None,
     }
 }
 
@@ -380,7 +381,11 @@ async fn a_rewrite_of_the_wrong_size_ends_the_session_and_changes_nothing() {
     .await
     .unwrap();
     let wrong = json!([{"type": "rewrite", "from": 1, "lines": ["changed", "more"], "size": 1}]);
-    handle.say(format!("send:{wrong}"), lina_core::wire::frame::When::Now);
+    handle.say(
+        format!("send:{wrong}"),
+        lina_core::wire::frame::When::Now,
+        None,
+    );
     let (_, end) = ended(&mut reports).await;
     assert_eq!(end, "size");
     let (rows, _) = fixture.rows().await;
@@ -409,7 +414,11 @@ async fn a_rewrite_from_beyond_the_stored_lines_changes_nothing() {
     .await
     .unwrap();
     let beyond = json!([{"type": "rewrite", "from": 3, "lines": ["entry"], "size": size}]);
-    handle.say(format!("send:{beyond}"), lina_core::wire::frame::When::Now);
+    handle.say(
+        format!("send:{beyond}"),
+        lina_core::wire::frame::When::Now,
+        None,
+    );
     let (_, end) = ended(&mut reports).await;
     assert_eq!(end, "size");
     assert_eq!(fixture.rows().await.0, ["title", "header"]);
@@ -440,7 +449,7 @@ async fn lines_in_the_pipe_are_kept_when_the_caller_is_gone() {
     .unwrap();
     // Nobody reads the reports, and the engine writes its lines only once its input is closed.
     drop(reports);
-    handle.say(say, lina_core::wire::frame::When::Now);
+    handle.say(say, lina_core::wire::frame::When::Now, None);
     let rows = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let (rows, _) = fixture.rows().await;
@@ -482,10 +491,14 @@ async fn every_line_an_engine_wrote_before_it_died_is_kept_and_sent_to_the_next_
     handle.say(
         format!("send-and-die:{}", Value::Array(frames)),
         lina_core::wire::frame::When::Now,
+        None,
     );
     let (events, end) = ended(&mut reports).await;
     assert_eq!(end, "exited", "the engine died in the middle of its turn");
-    assert!(events.contains(&Event::Piece("mid-turn".to_owned())));
+    assert!(events.contains(&Event::Piece {
+        answer: "1".to_owned(),
+        text: "mid-turn".to_owned()
+    }));
     assert_eq!(
         fixture.rows().await.0,
         written,

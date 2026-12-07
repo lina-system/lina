@@ -36,6 +36,10 @@ export interface ModelSpec {
 	reasoning: boolean;
 }
 
+/** How hard the model reasons in the session; `none` turns reasoning off. */
+export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
 export interface OpenFrame {
 	type: "open";
 	version: number;
@@ -43,12 +47,15 @@ export interface OpenFrame {
 	tools: HostToolSpec[];
 	models: ModelSpec[];
 	model: string;
+	effort: Effort;
 }
 
 export interface SayFrame {
 	type: "say";
 	text: string;
 	when: "now" | "after";
+	/** What the core tells the model this turn; the user message is `notes`, a blank line, then `text`. */
+	notes?: string;
 }
 
 export interface StopFrame {
@@ -85,6 +92,14 @@ export interface UsageFrame {
 	cache_read: number;
 	cache_write: number;
 	cost?: number;
+	/** The message's `timestamp`, in ms since the epoch. */
+	started_at: number;
+	/** From `started_at` until the message ended. */
+	duration_ms: number;
+	/** From `started_at` until the first text or tool-call delta; absent when none came. */
+	first_token_ms?: number;
+	/** The call ended in an error; an aborted one is not failed. */
+	failed: boolean;
 }
 
 /**
@@ -112,7 +127,8 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
-	| { type: "piece"; text: string }
+	/** `answer` is the decimal `timestamp` of the assistant message the text belongs to. */
+	| { type: "piece"; answer: string; text: string }
 	| UsageFrame
 	| { type: "read"; tool: string; source: string }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
@@ -178,6 +194,10 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		max_output: numberField(model, "max_output"),
 		reasoning: booleanField(model, "reasoning"),
 	}));
+	const effort = stringField(frame, "effort");
+	if (!(EFFORTS as readonly string[]).includes(effort)) {
+		throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
+	}
 	return {
 		type: "open",
 		version,
@@ -185,6 +205,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		tools,
 		models,
 		model: stringField(frame, "model"),
+		effort: effort as Effort,
 	};
 }
 
@@ -207,7 +228,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 		case "say": {
 			const when = stringField(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
-			return { type: "say", text: stringField(frame, "text"), when };
+			const notes = frame.notes === undefined ? undefined : stringField(frame, "notes");
+			return { type: "say", text: stringField(frame, "text"), when, notes };
 		}
 		case "stop":
 			return { type: "stop" };
