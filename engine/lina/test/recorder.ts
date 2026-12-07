@@ -20,6 +20,8 @@ export type ScriptedReply =
 	| { toolCall: { name: string; arguments: Record<string, unknown> } }
 	/** Streams the start of an answer and then nothing, until the client gives up. */
 	| { neverEnds: string }
+	/** HTTP 200, then the socket closes before a terminal event. */
+	| { cut: true }
 	| { status: number; body: string; headers?: Record<string, string> };
 
 export interface Recorder {
@@ -117,6 +119,11 @@ export async function startRecorder(): Promise<Recorder> {
 					return;
 				}
 				res.writeHead(200, { "content-type": "text/event-stream" });
+				if (reply && "cut" in reply) {
+					res.write("data: {");
+					res.destroy();
+					return;
+				}
 				if (reply && "neverEnds" in reply) {
 					res.write(chunk({ role: "assistant", content: reply.neverEnds }, null));
 					return;
