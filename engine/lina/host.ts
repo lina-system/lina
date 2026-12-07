@@ -5,7 +5,7 @@
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
-import { extractRetryHint } from "@oh-my-pi/pi-utils";
+import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
@@ -279,7 +279,7 @@ export class Engine {
 			})
 			// The failure to report stays the model call's, not what kept it from running again.
 			.catch(error => {
-				console.error("lina: the retry did not run:", error);
+				logger.error("lina: the retry did not run", { error: String(error) });
 				nothing();
 			});
 	}

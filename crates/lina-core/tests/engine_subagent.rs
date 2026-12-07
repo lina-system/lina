@@ -283,6 +283,27 @@ async fn a_tool_call_of_the_last_reply_runs_and_the_run_stops_with_no_result() {
 }
 
 #[tokio::test]
+async fn an_empty_final_reply_is_the_result_and_not_the_text_of_an_earlier_reply() {
+    let empty = json!({
+        "type": "message",
+        "id": "e2",
+        "message": {"role": "assistant", "content": []},
+    });
+    // The first reply says a whole result beside its call; the final reply says nothing.
+    let frames = json!([
+        answer(RESULT),
+        artifact("c1"),
+        usage(),
+        {"type": "line", "line": empty.to_string()},
+        usage(),
+    ]);
+    let run = started("empty", &format!("await:{frames}")).await;
+    let (state, _, result) = run.judged().await;
+    assert_eq!(result.as_deref(), Some(""));
+    assert_ne!(state, "proven");
+}
+
+#[tokio::test]
 async fn an_answer_of_the_last_reply_is_the_runs_result() {
     let mut frames = vec![artifact("c1")];
     frames.extend(std::iter::repeat_n(usage(), 8));

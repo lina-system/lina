@@ -371,12 +371,24 @@ async fn on_engine(
             // The pump always reports its end before it drops the channel.
             None => return failed("the engine session ended".to_owned()),
         };
-        for row in said.iter().flat_map(|line| lines::derive(line, None)) {
-            if let Derived::Assistant { content, .. } = row {
-                result = Some(content);
+        // The result is the text of the last answer, an empty one too: an answer with no text makes no row, and the
+        // text of an earlier reply is not the run's result.
+        for line in &said {
+            if answers(line) {
+                result = Some(String::new());
+            }
+            for row in lines::derive(line, None) {
+                if let Derived::Assistant { content, .. } = row {
+                    result = Some(content);
+                }
             }
         }
     }
+}
+
+/// Whether a session line is an answer of the model.
+fn answers(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|entry| entry["message"]["role"] == "assistant")
 }
 
 /// Writes the row of one model call the engine made for the run. A row that cannot be written is reported and never
