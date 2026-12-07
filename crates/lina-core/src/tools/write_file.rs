@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::checkpoint::Checkpoint;
 use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::ask::Question;
 use crate::policy;
 use crate::redact;
 
@@ -59,18 +58,13 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
             if !policy::write::asks(raw, asked_in.as_deref()) {
                 return None;
             }
-            let target = redact::file_content(raw, false);
             let bytes = args["content"].as_str().map_or(0, str::len);
-            let verb = match policy::read::resolve(raw, asked_in.as_deref()) {
-                Some(path) if path.exists() => "overwrite",
-                _ => "create",
-            };
-            Some(Question::Approval {
-                summary: format!("write_file: {verb} {target} ({bytes} bytes)"),
-                target,
-                code: None,
-                data: None,
-            })
+            Some(policy::write_card(
+                "write_file",
+                raw,
+                asked_in.as_deref(),
+                bytes,
+            ))
         }),
         body: Box::new(move |args, _, _, _| {
             let (workdir, home, checkpoint) = (workdir.clone(), home.clone(), checkpoint.clone());
