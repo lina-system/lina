@@ -166,17 +166,7 @@ impl Tools {
                 // goal or a to-do and its card, and the tools that search the store and open a hit. No terminal,
                 // file write, or MCP server. It offers secrets only when the check was given a vault and its token,
                 // since `--secrets <vault>` is the switch that names one for it to write to.
-                AppTools::Cards => {
-                    clarify::register(&mut tools);
-                    goal_open::register(&mut tools, needs);
-                    open::register(&mut tools, needs);
-                    remember::register(&mut tools, needs);
-                    search::register(&mut tools, needs);
-                    if needs.services.secrets.is_some() {
-                        secrets::register(&mut tools, needs);
-                    }
-                    todo_open::register(&mut tools, needs);
-                }
+                AppTools::Cards => tools.cards(needs),
                 AppTools::All => {
                     // patch and write_file share one checkpoint: it is taken before the first write of the turn, by either.
                     let checkpoint = Arc::new(Checkpoint::new(
@@ -210,41 +200,65 @@ impl Tools {
                 }
             },
             Kind::Goal => {
-                goal_set::register(&mut tools, needs);
-                notice::register(&mut tools, needs);
-                open::register(&mut tools, needs);
-                plan::register(&mut tools, needs);
-                report::register(&mut tools, needs);
-                run_note::register(&mut tools, needs);
-                search::register(&mut tools, needs);
-                secrets::register(&mut tools, needs);
+                tools.goal(needs);
                 skills_list::register(&mut tools, needs);
-                todo_close::register(&mut tools, needs);
-                todo_open::register(&mut tools, needs);
-                verify::register(&mut tools, needs);
-                work_list::register(&mut tools, needs);
             }
         }
         tools
     }
 
-    /// The host tools of a turn on the engine in an app conversation: the record tools alone. The engine runs its own
-    /// file, terminal and search tools, and asks before each call (crate::policy::rule); no skill, checklist or MCP tool
-    /// is offered there yet.
+    /// The voice check's table, on either loop (see [`Tools::offered`]).
+    fn cards(&mut self, needs: &Needs<'_>) {
+        clarify::register(self);
+        goal_open::register(self, needs);
+        open::register(self, needs);
+        remember::register(self, needs);
+        search::register(self, needs);
+        if needs.services.secrets.is_some() {
+            secrets::register(self, needs);
+        }
+        todo_open::register(self, needs);
+    }
+
+    /// A goal turn's table on either loop; the core's own adds `skills_list`.
+    fn goal(&mut self, needs: &Needs<'_>) {
+        goal_set::register(self, needs);
+        notice::register(self, needs);
+        open::register(self, needs);
+        plan::register(self, needs);
+        report::register(self, needs);
+        run_note::register(self, needs);
+        search::register(self, needs);
+        secrets::register(self, needs);
+        todo_close::register(self, needs);
+        todo_open::register(self, needs);
+        verify::register(self, needs);
+        work_list::register(self, needs);
+    }
+
+    /// The host tools of a turn on the engine, by the same kind and [`AppTools`] as [`Tools::offered`]. An app
+    /// conversation gets the record tools alone: the engine runs its own file, terminal and search tools, and asks
+    /// before each call (crate::policy::rule). No skill, checklist or MCP tool is offered there yet.
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        clarify::register(&mut tools);
-        goal_open::register(&mut tools, needs);
-        goal_tell::register(&mut tools, needs);
-        open::register(&mut tools, needs);
-        remember::register(&mut tools, needs);
-        report::register(&mut tools, needs);
-        routine_set::register(&mut tools, needs);
-        search::register(&mut tools, needs);
-        secrets::register(&mut tools, needs);
-        todo_close::register(&mut tools, needs);
-        todo_open::register(&mut tools, needs);
-        work_list::register(&mut tools, needs);
+        match (needs.kind, needs.services.app_tools) {
+            (Kind::Goal, _) => tools.goal(needs),
+            (Kind::App, AppTools::Cards) => tools.cards(needs),
+            (Kind::App, AppTools::All) => {
+                clarify::register(&mut tools);
+                goal_open::register(&mut tools, needs);
+                goal_tell::register(&mut tools, needs);
+                open::register(&mut tools, needs);
+                remember::register(&mut tools, needs);
+                report::register(&mut tools, needs);
+                routine_set::register(&mut tools, needs);
+                search::register(&mut tools, needs);
+                secrets::register(&mut tools, needs);
+                todo_close::register(&mut tools, needs);
+                todo_open::register(&mut tools, needs);
+                work_list::register(&mut tools, needs);
+            }
+        }
         tools
     }
 

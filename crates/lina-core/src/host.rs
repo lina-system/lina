@@ -1,4 +1,4 @@
-//! What the core answers one engine session of an app conversation (docs/core/engine.md): the result of each host
+//! What the core answers one engine session of a conversation's turn (docs/core/engine.md): the result of each host
 //! tool it runs, and the verdict on each call of the engine's own tools. A call that needs the person never waits: its
 //! question becomes a card, the person's to-do (crate::ask::todo), and their answer comes as a new turn
 //! (crate::serve::items). An approval given there is a stored grant (crate::ask::grant) that lets the call through

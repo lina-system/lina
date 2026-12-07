@@ -59,10 +59,7 @@ fn list(home: &Path, agent: &AgentId, role: &str, one_line: bool) -> Value {
     let skills: Vec<Value> = if one_line {
         skills::worker_index(home, role)
             .into_iter()
-            .map(|(name, description)| {
-                let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
-                json!({"name": name, "description": description})
-            })
+            .map(|(name, description)| json!({"name": name, "description": description}))
             .collect()
     } else {
         skills::resolve(home, agent, role)

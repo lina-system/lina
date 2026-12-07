@@ -5,6 +5,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { onTestFinished } from "bun:test";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
 import { outboundAtRecorder, type Recorder } from "./recorder";
 
@@ -22,6 +23,8 @@ export interface Layout {
 
 export async function makeLayout(): Promise<Layout> {
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lina-frames-")));
+	// Left behind, these filled a temp disk.
+	onTestFinished(() => fs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
 	const layout = {
 		root,
 		home: path.join(root, "home"),

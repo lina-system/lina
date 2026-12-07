@@ -528,3 +528,25 @@ async fn every_line_an_engine_wrote_before_it_died_is_kept_and_sent_to_the_next_
     let sent: Vec<String> = serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
     assert_eq!(sent, written, "the same lines, in order, before open");
 }
+
+#[test]
+fn an_answer_that_ended_in_an_error_says_its_text_and_none_of_its_calls() {
+    let line = |content: serde_json::Value| {
+        serde_json::json!({"type": "message", "id": "e1", "message": {
+            "role": "assistant", "timestamp": 1, "stopReason": "error", "content": content,
+        }})
+        .to_string()
+    };
+    let call =
+        serde_json::json!({"type": "toolCall", "id": "c1", "name": "search", "arguments": {}});
+    let said = serde_json::json!({"type": "text", "text": "Looking."});
+    assert_eq!(
+        lines::derive(&line(serde_json::json!([said, call])), None),
+        [lines::Derived::Assistant {
+            id: "1".to_owned(),
+            bubble: 0,
+            content: "Looking.".to_owned(),
+            calls: Vec::new(),
+        }]
+    );
+}

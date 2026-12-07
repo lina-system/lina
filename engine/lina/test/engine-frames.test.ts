@@ -256,6 +256,22 @@ describe("the engine builds the model request from frames alone", () => {
 });
 
 describe("a turn crosses the wire", () => {
+	// A tool the engine only lets the model discover is named by the engine's own system prompt, which the core's
+	// replaces: a host tool the request does not hold is one the model never hears of.
+	test("the model request offers every host tool of the open", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		const names = ["artifact", "clarify", "open", "plan", "remember", "search", "todo_open"];
+		engine.send(openFrame(recorder, { tools: names.map(name => ({ ...hostTool, name })) }));
+		engine.send(say("what is up"));
+		await engine.untilSettled();
+
+		const offered = (recorder.chatBodies[0]!.tools as Array<{ function: { name: string } }>).map(
+			tool => tool.function.name,
+		);
+		expect(offered).toEqual(expect.arrayContaining(names));
+	}, 90_000);
+
 	test("a host tool call is answered by the core, and the answer reaches the model", async () => {
 		const layout = await makeLayout();
 		const engine = await start(layout);
@@ -780,6 +796,58 @@ function answersOf(frames: readonly Frame[]): Array<{ timestamp: number; text: s
 			stopReason: message.stopReason,
 		}));
 }
+
+describe("retry", () => {
+	test("runs a failed turn again with no second user message", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		recorder.script({ status: 503, body: '{"error":{"message":"busy"}}' }, { text: "Done." });
+		engine.send(openFrame(recorder));
+		engine.send(say("what is up"));
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send({ type: "retry" });
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
+
+		expect(recorder.chatBodies).toHaveLength(2);
+		expect(recorder.chatBodies[1]!.messages).toEqual(recorder.chatBodies[0]!.messages);
+	}, 90_000);
+
+	test("does not run again a tool call that already ran, even one that failed", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		recorder.script(
+			{ toolCall: { name: "search", arguments: {} } },
+			{ status: 503, body: '{"error":{"message":"busy"}}' },
+			{ text: "Done." },
+		);
+		engine.send(
+			openFrame(recorder, {
+				tools: [{ name: "search", description: "Searches.", parameters: { type: "object", properties: {} } }],
+			}),
+		);
+		engine.send(say("look it up"));
+		const call = await engine.nextOfType("tool_call");
+		// The core counts the call that asked for a tool before it runs it.
+		expect(engine.seen.filter(frame => frame.type === "usage")).toHaveLength(1);
+		engine.send({ type: "tool_result", id: call.id, text: "no such index", is_error: true });
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send({ type: "retry" });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		expect(engine.seen.filter(frame => frame.type === "tool_call")).toHaveLength(1);
+		expect(recorder.chatBodies).toHaveLength(3);
+	}, 90_000);
+
+	test("is answered at once when nothing failed", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		engine.send({ type: "retry" });
+		const settled = await engine.untilSettled();
+		expect([settled.says, settled.outcome]).toEqual([1, "failed"]);
+		expect(recorder.chatBodies).toHaveLength(0);
+	}, 90_000);
+});
 
 describe("the core can name a turn's rows from the frames", () => {
 	test("the notes of a say lead its user message, and a say without notes carries none", async () => {
