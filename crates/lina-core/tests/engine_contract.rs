@@ -232,6 +232,35 @@ async fn a_stop_ends_a_turn_that_does_not_end_and_the_next_say_runs() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn an_answer_that_repeats_itself_is_one_request_and_completes() {
+    bounded(async {
+        // The engine's loop guard would cut such an answer and ask again by itself, which takes the reply meant for
+        // whoever asks next. Here that is the second one.
+        let repeated = "The same line again, ok. ".repeat(1_000);
+        let magpie = Magpie::start(vec![
+            Reply::Stream(vec![repeated.clone()], Some(usage())),
+            Reply::Stream(vec!["Unasked.".to_owned()], Some(usage())),
+        ]);
+        let (handle, mut reports, _) = session("repeats", &magpie);
+
+        handle.say("repeat after me", When::Now, None);
+        let events = until_settled(&mut reports).await;
+        assert_eq!(magpie.requests().len(), 1);
+        assert_eq!(events.last(), Some(&settled(Outcome::Completed)));
+        let said: String = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Piece { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, repeated);
+    })
+    .await;
+}
+
 /// A throwaway database with one conversation, and the store the kept session writes to.
 struct Kept {
     _database: Database,

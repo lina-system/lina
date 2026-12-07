@@ -112,12 +112,14 @@ export class Engine {
 			"read.recoverMissingPath": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
-			// stale reads, a stream interrupted to inject a rule and sent again, a model describing an image,
-			// and notices added to what the person said.
+			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself
+			// cut and asked again (a second repeat fails the turn), a model describing an image, and notices
+			// added to what the person said.
 			"compaction.enabled": false,
 			"compaction.supersedeReads": false,
 			"compaction.dropUseless": false,
 			"ttsr.enabled": false,
+			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
 		});
