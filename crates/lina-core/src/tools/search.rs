@@ -14,8 +14,7 @@ use tokio_postgres::Row;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::model::{self, Embed as _, Embedding};
 use crate::quoted::{self, Quoted};
-use crate::store::{AgentId, Store};
-use crate::turn::stored;
+use crate::store::{AgentId, Store, stored};
 
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;

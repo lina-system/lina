@@ -9,8 +9,7 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::redact;
-use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, AgentId, StoreError, Transaction};
 
 /// Every result is a line ref, or a similar line with one short instruction.
 const BUDGET: usize = 2_000;
@@ -94,7 +93,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             remember(transaction, &agent, turn_id, &checked).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },

@@ -10,8 +10,7 @@ use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::drive::{self, LIMITS, Rejected};
 use crate::events;
 use crate::goal::{self, Goal};
-use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
 
 /// Every result is the task's number or one short refusal.
@@ -96,7 +95,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             verify(transaction, &agent, conversation, &arguments).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },

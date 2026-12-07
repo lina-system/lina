@@ -21,7 +21,7 @@ use crate::model::{Model, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::refine::{self, Refiner};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn;
+use crate::talk;
 
 /// The most characters of `who` and of `what`.
 const WHO_CHARS: usize = 80;
@@ -176,7 +176,7 @@ impl Refiner for Extract {
     /// An agent the core does not serve has none.
     async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
         let agent = AgentId::new(transaction.query_one(AGENT, &[]).await?.get::<_, String>(0));
-        let Some(agent) = turn::agent(transaction, &agent).await? else {
+        let Some(agent) = talk::agent(transaction, &agent).await? else {
             return Ok(None);
         };
         let timezone: String = agent.get("timezone");

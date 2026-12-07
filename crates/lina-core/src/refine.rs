@@ -23,8 +23,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, mpsc};
 
 use crate::model::{Message, Model, ModelError, Purpose, Request};
-use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn::{self, Services};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::turn::Services;
 
 const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
 
@@ -110,7 +110,7 @@ async fn served(services: &Services) -> Vec<AgentId> {
         })
         .await;
     agents.unwrap_or_else(|error| {
-        turn::report(&error);
+        store::report(&error);
         Vec::new()
     })
 }
@@ -170,7 +170,7 @@ async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
                     R::NAME,
                     agent.as_str()
                 );
-                turn::report(&error);
+                store::report(&error);
                 break;
             }
         }

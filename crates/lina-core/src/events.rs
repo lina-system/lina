@@ -7,8 +7,7 @@ use axum::extract::ws::{Message, WebSocket};
 use serde::Serialize;
 use tokio::time::{self, Instant};
 
-use crate::store::{AgentId, EventRow, Store, StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, AgentId, EventRow, Store, StoreError, Transaction};
 
 /// Appends wait for each other until commit, so `seq` order is commit order and a reader never skips a row.
 pub(crate) const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.events', 0))";
@@ -103,7 +102,7 @@ async fn send_after(socket: &mut WebSocket, store: &Store, cursor: i64) -> Optio
 
 /// A store error goes to stderr and ends the socket.
 fn read<T>(result: Result<T, StoreError>) -> Option<T> {
-    result.map_err(|error| turn::report(&error)).ok()
+    result.map_err(|error| store::report(&error)).ok()
 }
 
 async fn send(socket: &mut WebSocket, message: &ChangeMessage<'_>) -> Option<()> {

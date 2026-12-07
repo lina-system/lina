@@ -15,8 +15,7 @@ use uuid::Uuid;
 use super::{Entry, Needs, Sharing, Step, Tools, terminal};
 use crate::ask::Question;
 use crate::goal;
-use crate::store::{AgentId, Store};
-use crate::turn;
+use crate::store::{self, AgentId, Store};
 use crate::work::secrets::{Field, Secret, Secrets, SecretsError, Vault};
 use crate::work::{self, Content, Decision, Notice, Origin, SecretAction, SecretBy, SecretUse};
 
@@ -320,7 +319,7 @@ async fn run(scope: &Scope, args: Value, call: &str) -> Value {
     let recorded = record(scope, vault, &title, &id, uses, call, Some(&data)).await;
     match recorded {
         Ok(()) => data,
-        Err(error) => json!({"error": turn::stored(error)}),
+        Err(error) => json!({"error": store::stored(error)}),
     }
 }
 
@@ -333,7 +332,7 @@ async fn delete(scope: &Scope, vault: &Vault, title: String, call: &str) -> Valu
     let uses = vec![SecretAction::Delete];
     match record(scope, vault, &title, &id, uses, call, None).await {
         Ok(()) => json!({"action": "delete", "title": title, "vault": vault.name()}),
-        Err(error) => json!({"error": turn::stored(error)}),
+        Err(error) => json!({"error": store::stored(error)}),
     }
 }
 
@@ -350,7 +349,7 @@ async fn share_item(scope: &Scope, vault: &Vault, share: Share, call: &str) -> V
     let uses = vec![SecretAction::Share(&share.addresses)];
     match record(scope, vault, &share.title, &id, uses, call, None).await {
         Ok(()) => json!({"action": "share", "title": share.title, "link": link}),
-        Err(error) => json!({"error": turn::stored(error)}),
+        Err(error) => json!({"error": store::stored(error)}),
     }
 }
 

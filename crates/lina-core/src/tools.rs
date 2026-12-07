@@ -51,7 +51,8 @@ pub use terminal::{Shells, end_recorded, end_terminals};
 use crate::ask::Question;
 use crate::frames::{Frame, Step};
 use crate::store::AgentId;
-use crate::turn::{AppTools, Kind, Services, Turn};
+use crate::talk::{Kind, Turn};
+use crate::turn::{AppTools, Services};
 use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
@@ -409,7 +410,7 @@ mod tests {
 
     use super::*;
     use crate::store::AgentId;
-    use crate::turn::Turn;
+    use crate::talk::Turn;
 
     const LIMIT: Duration = Duration::from_secs(60);
 

@@ -6,8 +6,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
 /// Each list is at most this many lines. The `LIMIT` in each read is this number.
 const LINES: i64 = 20;
@@ -127,7 +126,7 @@ async fn run(store: &Store, agent: &AgentId, args: Value) -> Value {
             list(transaction, agent, span).await
         })
         .await
-        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
 }
 
 fn span_of(arguments: &Arguments) -> Result<Span, String> {

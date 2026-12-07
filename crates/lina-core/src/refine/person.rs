@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::model::{Model, ModelError, Purpose};
 use crate::redact;
 use crate::refine::{self, Refiner};
-use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk;
 
 /// The person's characters past the mark that make a conversation due on size alone. A long sitting is still read
 /// at once.
@@ -238,7 +238,7 @@ impl Refiner for Person {
     /// An agent the core does not serve has none.
     async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
         let agent = AgentId::new(transaction.query_one(AGENT, &[]).await?.get::<_, String>(0));
-        let Some(agent) = turn::agent(transaction, &agent).await? else {
+        let Some(agent) = talk::agent(transaction, &agent).await? else {
             return Ok(None);
         };
         let timezone: String = agent.get("timezone");
@@ -428,7 +428,7 @@ pub(super) async fn quiet_wait(store: &Store, opened: Option<SystemTime>) -> Opt
     {
         Ok(agents) => agents,
         Err(error) => {
-            turn::report(&error);
+            store::report(&error);
             return None;
         }
     };
@@ -445,7 +445,7 @@ pub(super) async fn quiet_wait(store: &Store, opened: Option<SystemTime>) -> Opt
             }
             Ok(None) => {}
             Err(error) => {
-                turn::report(&error);
+                store::report(&error);
                 return None;
             }
         }

@@ -6,7 +6,7 @@ use chrono_tz::Tz;
 use croner::parser::{CronParser, FixedTimeRule, Seconds, Year};
 
 use crate::store::{AgentId, Store, StoreError};
-use crate::turn;
+use crate::talk;
 use crate::work::{self, RoutineChange, RoutineId};
 
 #[derive(Debug, thiserror::Error)]
@@ -63,13 +63,13 @@ pub async fn set(
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     store
         .scoped(agent, async |transaction| {
-            let Some(row) = turn::agent(transaction, agent).await? else {
+            let Some(row) = talk::agent(transaction, agent).await? else {
                 return Ok(Err(RoutineError::Agent(agent.as_str().to_owned())));
             };
             // A refused set must not leave the conversation it made: the conversation would keep the system prompt of
             // an agent whose settings may still change before its first turn.
             transaction.batch_execute("SAVEPOINT unset").await?;
-            let conversation = turn::app_conversation(transaction, agent, &row).await?;
+            let conversation = talk::app_conversation(transaction, agent, &row).await?;
             let set =
                 work::routine_set(transaction, agent, conversation, name, change, now).await?;
             if set.is_err() {

@@ -5,8 +5,7 @@ use serde_json::{Value, json};
 
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
-use crate::store::{AgentId, Store};
-use crate::turn;
+use crate::store::{self, AgentId, Store};
 use crate::work::{self, Notice};
 
 /// Every result is a notice id or one short refusal.
@@ -73,6 +72,6 @@ async fn tell(store: &Store, agent: &AgentId, conversation: uuid::Uuid, args: &V
         .await;
     match written {
         Ok(notice) => json!({"notice_id": notice.0}),
-        Err(error) => json!({"error": turn::stored(error)}),
+        Err(error) => json!({"error": store::stored(error)}),
     }
 }

@@ -7,8 +7,7 @@ use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
-use crate::store::{StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, StoreError, Transaction};
 use crate::work::{self, Noted, RunId};
 
 /// Every result is the task's number or one short refusal.
@@ -65,7 +64,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             note(transaction, conversation, &arguments).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },

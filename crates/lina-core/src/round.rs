@@ -21,10 +21,11 @@ use crate::frames::{Frame, ToolCall};
 use crate::hooks::{At, Hooks};
 use crate::model::{Call, with_images};
 use crate::sources::{self, Original};
-use crate::store::{StoreError, Transaction};
+use crate::store::{StoreError, Transaction, report};
+use crate::talk::{Reply, Turn, insert_reply, send, uid};
 use crate::tools::guard::{Guard, canonical};
 use crate::tools::{Progress, Tools};
-use crate::turn::{Reply, Services, Turn, insert_reply, report, retract, send, uid};
+use crate::turn::{Services, retract};
 
 const STAGE: &str =
     "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
@@ -527,7 +528,7 @@ impl Round {
     }
 }
 
-/// Keeps what a call asked, or the answer it got, on its call row for the history (crate::turn::history). The person
+/// Keeps what a call asked, or the answer it got, on its call row for the history (crate::talk::history::history). The person
 /// is asked whether or not it is kept, so a store error is only reported.
 async fn keep(
     services: &Services,

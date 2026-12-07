@@ -18,7 +18,8 @@ use crate::failure::Failure;
 use crate::prompt;
 use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn::{self, Kind, Opener, Services, Turn};
+use crate::talk::{self, Kind, Opener, Turn};
+use crate::turn::Services;
 use crate::work::{self, GoalId, TaskId};
 
 const CONVERSATION: &str =
@@ -263,7 +264,7 @@ pub struct Goal {
 }
 
 /// Opens a goal of `agent` with its conversation; the driver admits its first wake. Caller's transaction is scoped to
-/// the agent. `row` is the agent row of turn::agent. `task` is the handed task a linked goal carries. `purpose` is
+/// the agent. `row` is the agent row of talk::agent. `task` is the handed task a linked goal carries. `purpose` is
 /// why the person wants it, in their terms, or none. `area` is the goal's area, or none when its files live in the
 /// inbox.
 #[expect(
@@ -327,7 +328,7 @@ pub(crate) async fn keep_rules(
     if briefing::holds_rules(stored.get(0), &rules) {
         return Ok(());
     }
-    let Some(row) = turn::agent(transaction, &turn.agent).await? else {
+    let Some(row) = talk::agent(transaction, &turn.agent).await? else {
         return Ok(());
     };
     let system = system(transaction, &turn.agent, &row).await?;
@@ -368,11 +369,11 @@ pub(crate) async fn chat(
     transaction: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<Option<Uuid>, StoreError> {
-    let Some(row) = turn::agent(transaction, agent).await? else {
+    let Some(row) = talk::agent(transaction, agent).await? else {
         return Ok(None);
     };
     Ok(Some(
-        turn::app_conversation(transaction, agent, &row).await?,
+        talk::app_conversation(transaction, agent, &row).await?,
     ))
 }
 
@@ -387,7 +388,7 @@ pub async fn digest(
     let tasks = transaction.query(TASKS.as_str(), &[&goal.id.0]).await?;
     let needed = transaction.query(NEEDED, &[&goal.id.0]).await?;
     let session = goal.conversation.to_string();
-    let earlier = turn::entries(transaction, &goal.agent, Some(&session)).await?;
+    let earlier = talk::history::entries(transaction, &goal.agent, Some(&session)).await?;
     let said = said(transaction, goal, turn).await?;
     let others = transaction
         .query(OTHERS, &[&goal.agent.as_str(), &goal.id.0])
@@ -445,7 +446,7 @@ pub async fn digest(
     let earlier = earlier[earlier.len().saturating_sub(EARLIER)..]
         .iter()
         .map(|entry| match entry.role.as_str() {
-            "user" => format!("- person: {}", turn::words(&entry.content)),
+            "user" => format!("- person: {}", talk::words(&entry.content)),
             _ => format!("- you: {}", entry.content),
         })
         .collect();
@@ -465,7 +466,7 @@ pub async fn admit_wake(
     row: &Row,
     why: &str,
 ) -> Result<Turn, StoreError> {
-    let mut turn = turn::queue_turn(
+    let mut turn = talk::queue_turn(
         transaction,
         &goal.agent,
         row,
@@ -474,7 +475,7 @@ pub async fn admit_wake(
     )
     .await?;
     let digest = digest(transaction, goal, turn.id).await?;
-    turn.content = turn::insert_message(
+    turn.content = talk::insert_message(
         transaction,
         &turn,
         &turn.message,
@@ -500,14 +501,14 @@ pub async fn admit_words(
     images: &[String],
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
-    let mut turn = turn::queue_turn(transaction, &goal.agent, row, goal.conversation, id).await?;
+    let mut turn = talk::queue_turn(transaction, &goal.agent, row, goal.conversation, id).await?;
     let digest = digest(transaction, goal, turn.id).await?;
     let timezone = row.get("timezone");
     // The digest goes first, so the request reads it before the person's words.
-    turn::insert_message(
+    talk::insert_message(
         transaction,
         &turn,
-        &turn::uid(&goal.agent),
+        &talk::uid(&goal.agent),
         timezone,
         Opener::Goal,
         &format!("{digest}\n\nWhy you are woken: {WORDS}"),
@@ -515,7 +516,7 @@ pub async fn admit_words(
         Some(by_core()),
     )
     .await?;
-    turn.content = turn::insert_message(
+    turn.content = talk::insert_message(
         transaction,
         &turn,
         &turn.message,
@@ -544,10 +545,10 @@ pub async fn note(
                 Kind::App => changed(transaction, turn).await?,
             };
             if let Some((words, native)) = note {
-                turn::insert_message(
+                talk::insert_message(
                     transaction,
                     turn,
-                    &turn::uid(&turn.agent),
+                    &talk::uid(&turn.agent),
                     timezone,
                     Opener::Note,
                     &words,
@@ -759,7 +760,7 @@ async fn said(
         .iter()
         .map(|row| {
             let message: i64 = row.get(0);
-            format!("message {message}: {}", turn::words(row.get(1)))
+            format!("message {message}: {}", talk::words(row.get(1)))
         })
         .collect())
 }

@@ -6,7 +6,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::turn;
+use crate::store;
 
 /// Every result is a goal title or a refusal that lists the agent's goals.
 const BUDGET: usize = 4_000;
@@ -99,7 +99,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             Ok(json!({"told": title}))
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },

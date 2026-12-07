@@ -2,6 +2,8 @@
 //! [`Store::shared`]; the reads of `memory.events`, which has no agent, are fixed statements, and the store wakes the
 //! events sockets after each commit.
 
+use std::error::Error;
+use std::iter;
 use std::time::Duration;
 
 use deadpool_postgres::{BuildError, Manager, Object, Pool, PoolError};
@@ -298,4 +300,24 @@ impl Store {
             })
             .collect())
     }
+}
+
+pub(crate) const STORE_FAILED: &str = "the store failed; the core's log has the detail";
+
+/// The detail of a store error goes to stderr only; tokio-postgres keeps the server's message in the source.
+pub(crate) fn report(error: &StoreError) {
+    eprintln!("lina-core: {}", detail(error));
+}
+
+/// An error with every cause under it.
+pub(crate) fn detail(error: &dyn Error) -> String {
+    iter::successors(error.source(), |&cause| cause.source())
+        .fold(error.to_string(), |message, cause| {
+            format!("{message}: {cause}")
+        })
+}
+
+pub(crate) fn stored(error: StoreError) -> String {
+    report(&error);
+    STORE_FAILED.to_owned()
 }

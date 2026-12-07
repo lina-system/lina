@@ -7,7 +7,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::turn;
+use crate::store;
+use crate::talk;
 use crate::work::{self, EndedBy, Source, TodoId};
 
 /// A result is a to-do id, with its stored answer when it had ended, or one short refusal.
@@ -106,7 +107,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                     };
                                     let words = row
                                         .get::<_, Option<&str>>(1)
-                                        .map(|content| turn::words(content).to_owned());
+                                        .map(|content| talk::words(content).to_owned());
                                     (Source::ThisTurn(row.get(0)), words)
                                 }
                             };
@@ -144,7 +145,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             Ok(json!({"closed": todo}))
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },
