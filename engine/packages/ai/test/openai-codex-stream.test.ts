@@ -1406,9 +1406,7 @@ describe("openai-codex streaming", () => {
 		expect(result.content.find(block => block.type === "text")?.text).toBe("Recovered after empty SSE stall");
 	});
 
-	// LINA: skipped in CI (#226): it counts retries against a 10 ms first-event timer, and on any loaded host one
-	// more request slips in before the budget is spent (7 instead of 6, seen on GitHub's runners and the project's).
-	it.skipIf(process.env.CI === "true")("exhausts the provider retry budget on repeated empty SSE stalls", async () => {
+	it("exhausts the provider retry budget on repeated empty SSE stalls", async () => {
 		vi.spyOn(scheduler, "wait").mockResolvedValue(undefined);
 		const fetchMock = stallingFetch(Number.POSITIVE_INFINITY);
 		const result = await runCodex(createSseTestModel(), createCodexTestContext(), {
