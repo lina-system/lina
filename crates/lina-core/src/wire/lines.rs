@@ -202,7 +202,7 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
 }
 
 /// The rows carry the turn the engine wrote the lines in, when the caller runs one.
-async fn derived(
+pub(crate) async fn derived(
     transaction: &Transaction<'_>,
     session: &Conversation,
     rows: Option<Rows>,
