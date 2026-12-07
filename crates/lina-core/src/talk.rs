@@ -1,5 +1,5 @@
 //! The stored side of a conversation: its rows, its queue of turns with the messages that open them and the replies
-//! they store, and its history. The loop that runs a turn is crate::turn.
+//! they store, the states a turn goes through, and its history. The loops that run a turn are crate::turn and run.
 
 pub mod history;
 
@@ -13,12 +13,15 @@ use uuid::Uuid;
 
 use crate::ask::todo;
 use crate::briefing;
+use crate::events;
+use crate::failure::Failure;
 use crate::frames::Frame;
 use crate::goal;
-use crate::model::{Call, with_images};
+use crate::model::{self, Call, with_images};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
-use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::round;
+use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::work::{self, EndedBy};
 
 /// An agent the core serves: a row with a model that is not deleted.
@@ -58,6 +61,39 @@ const ASSISTANT_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent
     VALUES ($1, 'agent', $2, $3, $3, $4, 'assistant', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
             $6)
     ON CONFLICT (uid) DO NOTHING";
+
+/// The stored prompt of the conversation `$1` when none of its turns ended within the cache life of `$2` seconds. A
+/// turn ends right after its last answer, so its end bounds the conversation's last model request.
+const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
+    WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM memory.turns AS t
+        WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
+
+const RENDERED: &str =
+    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+
+/// The conversation's task starts a turn when every earlier one has ended.
+const START_TURN: &str =
+    "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
+
+const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
+    WHERE turn_id = $1 AND state = 'running'";
+
+const STATE: &str = "SELECT state FROM memory.turns WHERE turn_id = $1";
+
+/// Also from `queued`: a turn whose start failed never became `running`.
+const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, cause = $3, resets_at = $4, ended_at = now()
+    WHERE turn_id = $1 AND state IN ('queued', 'running')";
+
+/// Also from `queued`: a turn stopped while it waited never started.
+const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
+    WHERE turn_id = $1 AND state IN ('queued', 'running')";
+
+/// The turn's last message as the history shows it, so never a note or a goal turn's digest; a goal session's wake may
+/// have none.
+const LAST: &str = "SELECT uid FROM memory.messages
+    WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note']) IS NOT TRUE
+        AND (role = 'user' OR (role = 'assistant' AND content <> ''))
+    ORDER BY message_id DESC LIMIT 1";
 
 pub enum Admission {
     Admitted(Turn),
@@ -421,6 +457,103 @@ pub async fn admit(
             Ok(Admission::Admitted(turn))
         })
         .await
+}
+
+/// Marks a queued turn running.
+pub(crate) async fn begin(transaction: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    transaction.execute(START_TURN, &[&turn.id]).await?;
+    Ok(())
+}
+
+/// After a pause longer than the cache life, the conversation's cached start is written again anyway, so the turn
+/// renders its stored prompt again and stores it when it differs. The summary block stays as it was.
+pub(crate) async fn keep_prompt(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<(), StoreError> {
+    let Some(stored) = transaction
+        .query_opt(
+            PAUSED,
+            &[&turn.conversation, &model::CACHE_LIFE.as_secs_f64()],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(row) = agent(transaction, &turn.agent).await? else {
+        return Ok(());
+    };
+    let system = system(transaction, &turn.agent, &row).await?;
+    if system != stored.get::<_, &str>(0) {
+        transaction
+            .execute(RENDERED, &[&turn.conversation, &system])
+            .await?;
+    }
+    Ok(())
+}
+
+/// Ends a running turn as complete with its usage. False when it was not running: an earlier attempt may have
+/// completed it, which [`state`] tells.
+pub(crate) async fn complete(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    usage: &Option<Value>,
+) -> Result<bool, StoreError> {
+    Ok(transaction.execute(COMPLETE, &[&turn.id, usage]).await? == 1)
+}
+
+pub(crate) async fn state(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<String, StoreError> {
+    Ok(transaction.query_one(STATE, &[&turn.id]).await?.get(0))
+}
+
+/// Ends a queued or running turn as interrupted; false when it had already ended.
+pub(crate) async fn interrupted(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<bool, StoreError> {
+    Ok(transaction.execute(INTERRUPT, &[&turn.id]).await? == 1)
+}
+
+/// The uid of the turn's last message the history shows, if it has one.
+pub(crate) async fn last(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<Option<String>, StoreError> {
+    Ok(transaction
+        .query_opt(LAST, &[&turn.id])
+        .await?
+        .map(|row| row.get(0)))
+}
+
+/// Ends the turn as failed; the owner's message stays and the next request carries it.
+pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
+    let failed = store
+        .scoped(&turn.agent, async |transaction| {
+            transaction.execute(round::UNKNOWN, &[&turn.id]).await?;
+            // A turn that already ended gets no second event.
+            let ended = transaction
+                .execute(
+                    FAIL,
+                    &[
+                        &turn.id,
+                        &failure.text,
+                        &failure.cause.name(),
+                        &failure.cause.resets(),
+                    ],
+                )
+                .await?;
+            if ended == 1 {
+                events::append(transaction, &turn.agent).await?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = failed {
+        report(&error);
+    }
 }
 
 /// The agent's app conversation, made when it has none; None when the core serves no such agent.
