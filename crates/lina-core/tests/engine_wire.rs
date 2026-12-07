@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    FromEngine, Model, Open, Outcome, ToEngine, Tool, Verdict, When, decode,
+    FromEngine, Model, Open, Outcome, Tier, ToEngine, Tool, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -109,6 +109,13 @@ fn the_doc_examples_are_the_frames() {
             .to_owned();
         let frame = decode(line.as_bytes()).unwrap_or_else(|broken| panic!("{line}: {broken}"));
         assert_eq!(kind_of(&frame), kind);
+        if let FromEngine::Ask(ask) = &frame {
+            assert_eq!(ask.tier, Tier::Write);
+            assert_eq!(
+                ask.targets.as_deref(),
+                Some(&["/srv/build/release/notes.md".to_owned()][..])
+            );
+        }
         if let FromEngine::Settled(settled) = frame {
             assert_eq!(settled.says, 1);
             assert_eq!(

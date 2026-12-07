@@ -213,8 +213,19 @@ async fn settled(owner: &Client, count: usize) -> Vec<(Uuid, String)> {
     }
 }
 
-fn ask(id: &str, tool: &str, arguments: Value) -> Value {
-    json!({"type": "ask", "id": id, "tool": tool, "arguments": arguments})
+/// An `ask` as the engine sends it for its own tool: the tier and the targets the tool reports, when it reports any.
+fn ask(id: &str, tool: &str, arguments: Value, tier: &str, targets: Option<&[&Path]>) -> Value {
+    let mut frame =
+        json!({"type": "ask", "id": id, "tool": tool, "arguments": arguments, "tier": tier});
+    if let Some(targets) = targets {
+        frame["targets"] = json!(targets);
+    }
+    frame
+}
+
+/// The ask of a command: the engine's terminal reports no targets.
+fn command(id: &str, text: &str) -> Value {
+    ask(id, "bash", json!({"command": text}), "exec", None)
 }
 
 fn tool_call(id: &str, tool: &str, arguments: Value) -> Value {
@@ -371,11 +382,13 @@ async fn a_hardline_command_and_a_credential_write_are_blocked_with_the_rules_re
     let core = engine.core(&database, &magpie);
     let credential = core.home.join(".env");
     let asks = json!([
-        ask("b-rm", "bash", json!({"command": "rm -rf /"})),
+        command("b-rm", "rm -rf /"),
         ask(
             "b-env",
             "write",
-            json!({"path": credential, "content": "TOKEN=x"})
+            json!({"path": credential, "content": "TOKEN=x"}),
+            "write",
+            Some(&[&credential]),
         ),
     ]);
 
@@ -401,15 +414,12 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     alpha(&database);
     let magpie = Magpie::start(Vec::new());
     let engine = engine("card");
-    let push = json!({"command": "git push --force origin main"});
+    let push = "git push --force origin main";
     let mut core = engine.core(&database, &magpie);
 
     post(
         &core,
-        &awaiting(&json!([
-            ask("c-1", "bash", push.clone()),
-            ask("c-2", "bash", push.clone())
-        ])),
+        &awaiting(&json!([command("c-1", push), command("c-2", push)])),
     )
     .await;
 
@@ -459,8 +469,8 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 
     core.terminate();
     let core = engine.core(&database, &magpie);
-    post(&core, &awaiting(&json!([ask("c-3", "bash", push.clone())]))).await;
-    post(&core, &awaiting(&json!([ask("c-4", "bash", push.clone())]))).await;
+    post(&core, &awaiting(&json!([command("c-3", push)]))).await;
+    post(&core, &awaiting(&json!([command("c-4", push)]))).await;
 
     assert_eq!(engine.answer("c-3")["verdict"], "allow");
     let again = engine.answer("c-4");

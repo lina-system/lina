@@ -61,7 +61,7 @@ kept: the pump with the store behind it.
 | `line` | `line` (string) | One line of the session to keep, after the last one. The core stores the string as it is. The engine writes it to the pipe at once and does not wait for an answer. |
 | `rewrite` | `from` (number), `lines` (list of strings), `size` (number) | The engine wrote the session as a whole. Every line from index `from` on (the first line is 0) is replaced by `lines`; the lines before `from` stay. `size` is the size of the whole session afterwards in bytes, each line counted with its newline. |
 | `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
-| `ask` | `id` (string), `tool` (string), `arguments` (object) | May the engine use this tool with these arguments? The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
+| `ask` | `id` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional) | May the engine use this tool with these arguments? `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
 | `piece` | `text` (string) | A piece of the answer, in the order it was written. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional) | What one model call cost. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
@@ -75,7 +75,7 @@ One invented example of each:
 {"type":"line","line":"{\"type\":\"message\",\"role\":\"user\",\"text\":\"Is the build green?\"}"}
 {"type":"rewrite","from":0,"lines":["{\"type\":\"message\"}"],"size":19}
 {"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
-{"type":"ask","id":"a1","tool":"bash","arguments":{"command":"rm -r build"}}
+{"type":"ask","id":"a1","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
 {"type":"piece","text":"The build is "}
 {"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049}
 {"type":"read","tool":"read","source":"notes/plan.md"}
@@ -145,6 +145,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   no date or folder reminder (`noDateCwdReminder`, the one option this entry added to the engine's session builder).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
+  The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
+  (`approvalCacheTargets`), read from the tool object of the session that makes the call, which the entry finds in the
+  engine's agent registry under the id of the hook's agent: a subagent's ask is read from the subagent's own tool.
 - The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
   still listed inside the engine, but no model in it has a key.
 - Nothing is read from the user's home folder, the engine's home or the project that could reach a request: no

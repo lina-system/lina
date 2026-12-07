@@ -14,7 +14,7 @@ use crate::ask::{Question, grant};
 use crate::policy::{self, Roots, Rule};
 use crate::store::{AgentId, Store, StoreError, report};
 use crate::tools::Tools;
-use crate::wire::frame::{Call, Verdict};
+use crate::wire::frame::{Ask, Call, Verdict};
 
 /// What the model reads of a call that waits for the person's yes, for a host tool and for the engine's own alike.
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
@@ -69,16 +69,16 @@ impl Host<'_> {
     }
 
     /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule).
-    pub async fn ask(&self, call: &Call) -> Verdict {
-        let arguments = Value::Object(call.arguments.clone());
+    pub async fn ask(&self, ask: &Ask) -> Verdict {
+        let arguments = Value::Object(ask.arguments.clone());
         let roots = Roots {
             workdir: Some(&self.workdir),
             home: &self.home,
         };
-        match policy::rule(&call.tool, &arguments, &roots) {
+        match policy::rule(&ask.tool, &arguments, &roots) {
             Rule::Allow => Verdict::Allow,
             Rule::Block(reason) => Verdict::Block { reason },
-            Rule::Card(question) => match self.granted(&call.tool, &arguments, &question).await {
+            Rule::Card(question) => match self.granted(&ask.tool, &arguments, &question).await {
                 Ok(true) => Verdict::Allow,
                 Ok(false) => Verdict::Block {
                     reason: CARD.to_owned(),

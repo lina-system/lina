@@ -259,9 +259,9 @@ async fn converse(
                     let (text, is_error) = host.tool_call(&call).await;
                     Answer::Result { id: call.id, text, is_error }
                 })),
-                Some(Report::Event(Event::Ask(call))) => answers.push(Box::pin(async move {
-                    let verdict = host.ask(&call).await;
-                    Answer::Verdict { id: call.id, verdict }
+                Some(Report::Event(Event::Ask(ask))) => answers.push(Box::pin(async move {
+                    let verdict = host.ask(&ask).await;
+                    Answer::Verdict { id: ask.id, verdict }
                 })),
                 Some(Report::Event(Event::Settled(outcome))) => return settled(course, outcome),
                 // The lines are stored before they are reported; pieces, usage and reads are not used yet.
