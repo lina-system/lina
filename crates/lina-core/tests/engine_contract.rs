@@ -1448,3 +1448,37 @@ async fn three_busy_answers_fail_the_turn_and_a_refusal_or_a_long_wait_fails_it_
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_call_cut_inside_a_tool_call_leaves_no_row_beside_the_retried_answer() {
+    bounded(async {
+        let database = support::database("contract_retry_cut_call");
+        let cut = Reply::BrokenCalls(vec![(
+            "call-cut".to_owned(),
+            "search".to_owned(),
+            json!({"query": "build"}),
+        )]);
+        let answer = Reply::Stream(vec!["Hi.".to_owned()], Some(usage()));
+        let magpie = Magpie::start(vec![cut, answer]);
+        let core = served(&database, &magpie);
+        say(&core, "Hello.").await;
+        assert_eq!(
+            attempts(&database).await,
+            ("complete".to_owned(), vec![true, false])
+        );
+        let rows: Vec<(String, String)> = owner_of(&database)
+            .await
+            .query(
+                "SELECT role, content FROM memory.messages WHERE role <> 'user' ORDER BY message_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(rows, [("assistant".to_owned(), "Hi.".to_owned())]);
+    })
+    .await;
+}

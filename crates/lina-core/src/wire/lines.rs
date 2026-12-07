@@ -70,6 +70,9 @@ pub enum Derived {
 /// and every other line say none: the core stores the person's words when it sends them. With `blank`, an answer's
 /// text is cut into bubbles as the stream cuts it (crate::split), its calls on the last; an answer with calls and no
 /// bubble is one empty row. Without, the text is one row.
+///
+/// An answer that ended in an error says its text alone: its calls did not run, so neither they nor the results the
+/// engine closes them with are rows. A retried answer asks for them again.
 pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
     let Ok(entry) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
@@ -100,9 +103,10 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
     };
     match message["role"].as_str() {
         Some("assistant") => {
+            let failed = message["stopReason"] == "error";
             let calls: Vec<Call> = parts
                 .iter()
-                .filter(|part| part["type"] == "toolCall")
+                .filter(|part| !failed && part["type"] == "toolCall")
                 .filter_map(|part| {
                     Some(Call {
                         id: part["id"].as_str()?.to_owned(),
@@ -143,6 +147,9 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
                 .collect()
         }
         Some("toolResult") => {
+            if message["details"]["source"] == "assistant_stop_error" {
+                return Vec::new();
+            }
             let (Some(call_id), Some(name)) =
                 (message["toolCallId"].as_str(), message["toolName"].as_str())
             else {

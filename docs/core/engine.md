@@ -236,7 +236,9 @@ the core reads:
 | Line | Message row |
 |---|---|
 | An answer of the model with text or tool calls | One row with the role `assistant` for each bubble of its text: `content` is the bubble, and the last carries its calls as `tool_calls`. An answer with calls and no text is one row with empty `content`. In a turn the person opened in their conversation with the agent, the text is cut where the stream cuts it, at a `[next]` outside code and at a blank line between two blocks (`split`); in any other turn only at `[next]`. Without a turn, it is one row. |
+| An answer that ended in an error (`stopReason` is `error`) | The rows of its text alone: its calls did not run. With no text, none. |
 | A tool result | One row with the role `tool`: `tool_call_id`, `tool_name`, and its text as `content`. |
+| The result the engine writes for a call of an answer that ended in an error (`details.source` is `assistant_stop_error`) | None. |
 | Every other line, the person's message among them | None. The core stores the person's words itself when it sends them. |
 
 An assistant row's `uid` is `agent:<agent>:<conversation>:<message.timestamp>:<bubble>`, where the bubble counts the
