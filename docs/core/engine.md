@@ -143,8 +143,9 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 - **Engine tests**: on Linux x64 with the add-on from the first job, one job for `bun test lina/test` and one for each of
   upstream's test buckets (`engine/scripts/ci-test-ts.ts`): the fast workspace packages, the native packages, and the
   coding-agent singleton, UI, runtime and native buckets, the last in three shards. Run as one job, the buckets go one
-  after another and stop at the first failing chunk. Four of upstream's tests fail one run in a few on GitHub's runners and are
-  skipped there only, each with the reason next to it.
+  after another and stop at the first failing chunk. A few of upstream's tests fail one run in a few on GitHub's runners and skip
+  themselves there only, when the lane sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change
+  tracker tests, the image question timeout and a browser relay PDF download.
 
 ## Models come only through the gateway
 
