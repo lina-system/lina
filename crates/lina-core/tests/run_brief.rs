@@ -17,6 +17,7 @@ use std::fs;
 use std::path::Path;
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
@@ -35,6 +36,18 @@ fn session(request: &Request) -> &'static str {
         "goal"
     } else {
         "app"
+    }
+}
+
+const APPROVAL: &str = "Approved, send them.";
+
+/// The goal session's requests once the person's approval is in its conversation are `approved`; the driver may wake
+/// the session again before the approval (its run still waits for a verdict), and such a wake takes no reply meant for
+/// after it.
+fn approved(request: &Request) -> &'static str {
+    match session(request) {
+        "goal" if request.body["messages"].to_string().contains(APPROVAL) => "approved",
+        other => other,
     }
 }
 
@@ -61,6 +74,16 @@ fn call(name: &str, arguments: Value) -> Reply {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = format!("call-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     Reply::Calls(vec![(id, name.to_owned(), arguments)])
+}
+
+/// `call`, answered only once the test sends on (or drops) the returned sender: the session's verdict moves the run
+/// out of `unverified`, so a test that waits to see the run there holds the verdict until it has.
+fn held(name: &str, arguments: Value) -> (Reply, Sender<()>) {
+    let Reply::Calls(calls) = call(name, arguments) else {
+        unreachable!()
+    };
+    let (open, gate) = mpsc::channel();
+    (Reply::GatedCalls(calls, gate), open)
 }
 
 fn text(words: &str) -> Reply {
@@ -448,16 +471,14 @@ async fn a_result_with_its_three_fields_is_kept_and_the_woken_session_reads_how_
     let (database, store) = store("brief_result").await;
     let token = machine(&store).await;
     let (_, conversation, task) = one_task(&store).await;
+    let (verdict, open) = held(
+        "verify",
+        json!({"task": 1, "verdict": "reject", "note": "The site was down."}),
+    );
     let magpie = Magpie::keyed(
         session,
         vec![
-            (
-                "goal",
-                call(
-                    "verify",
-                    json!({"task": 1, "verdict": "reject", "note": "The site was down."}),
-                ),
-            ),
+            ("goal", verdict),
             ("goal", text("The run waits for the site.")),
         ],
     );
@@ -471,6 +492,7 @@ async fn a_result_with_its_three_fields_is_kept_and_the_woken_session_reads_how_
     let cause = reaches(&store, task, given.run, "unverified").await;
     assert_eq!(cause, "exit: the run says it is blocked");
     assert_eq!(result_of(&store, given.run).await, result);
+    drop(open);
 
     answered(&magpie, &store, conversation, 2).await;
     let digest = digest(&magpie, 0);
@@ -512,16 +534,14 @@ async fn a_code_tasks_run_that_stops_for_approval_waits_for_the_goal_session() {
     };
     let page = task("Build the page", code, "Add the vendor list page.", &[]);
     let (_, conversation, tasks) = goal(&store, vec![page]).await;
+    let (verdict, open) = held(
+        "verify",
+        json!({"task": 1, "verdict": "reject", "note": "The person is asked first."}),
+    );
     let magpie = Magpie::keyed(
         session,
         vec![
-            (
-                "goal",
-                call(
-                    "verify",
-                    json!({"task": 1, "verdict": "reject", "note": "The person is asked first."}),
-                ),
-            ),
+            ("goal", verdict),
             ("goal", text("The run waits for the approval.")),
         ],
     );
@@ -534,6 +554,7 @@ async fn a_code_tasks_run_that_stops_for_approval_waits_for_the_goal_session() {
     runner.exit(&given, proposal).await;
     let cause = reaches(&store, tasks[0], given.run, "unverified").await;
     assert_eq!(cause, "exit: the run says it is blocked");
+    drop(open);
 
     answered(&magpie, &store, conversation, 2).await;
     let digest = digest(&magpie, 0);
@@ -548,18 +569,13 @@ async fn a_result_without_one_of_the_three_fields_is_recorded_as_no_result() {
     let (database, store) = store("brief_no_result").await;
     let token = machine(&store).await;
     let (_, conversation, task) = one_task(&store).await;
+    let (verdict, open) = held(
+        "verify",
+        json!({"task": 1, "verdict": "reject", "note": "The run left no next step."}),
+    );
     let magpie = Magpie::keyed(
         session,
-        vec![
-            (
-                "goal",
-                call(
-                    "verify",
-                    json!({"task": 1, "verdict": "reject", "note": "The run left no next step."}),
-                ),
-            ),
-            ("goal", text("The run left no result.")),
-        ],
+        vec![("goal", verdict), ("goal", text("The run left no result."))],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
     let runner = Runner::new(&core, &token);
@@ -574,6 +590,7 @@ async fn a_result_without_one_of_the_three_fields_is_recorded_as_no_result() {
     let cause = reaches(&store, task, given.run, "unverified").await;
     assert_eq!(cause, "exit: RESULT.md is missing or does not parse");
     assert_eq!(task_state(&store, task).await, "planned");
+    drop(open);
 
     answered(&magpie, &store, conversation, 2).await;
     let digest = digest(&magpie, 0);
@@ -588,9 +605,9 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
     let (database, store) = store("brief_approval").await;
     let token = machine(&store).await;
     let (goal, conversation, task) = one_task(&store).await;
-    let approval = "Approved, send them.";
+    let approval = APPROVAL;
     let magpie = Magpie::keyed(
-        session,
+        approved,
         vec![
             (
                 "goal",
@@ -603,22 +620,22 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
             ),
             ("goal", text("I asked the person to approve.")),
             (
-                "goal",
+                "approved",
                 call(
                     "verify",
                     json!({"task": 1, "verdict": "retry", "note": "The person approved the proposal."}),
                 ),
             ),
-            ("goal", text("The task runs again.")),
+            ("approved", text("The task runs again.")),
             (
-                "goal",
+                "approved",
                 call(
                     "goal_set",
                     json!({"state": "done", "line": "The five vendor emails are sent.",
                            "worked": ["The run stopped for approval."], "failed": []}),
                 ),
             ),
-            ("goal", text("The goal is done.")),
+            ("approved", text("The goal is done.")),
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
