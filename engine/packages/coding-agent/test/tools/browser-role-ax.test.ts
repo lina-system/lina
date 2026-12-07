@@ -15,7 +15,13 @@ beforeAll(async () => {
 	if (!available) return;
 	const puppeteer = await loadPuppeteer();
 	registerSemanticQueryHandlers(puppeteer);
-	browser = await puppeteer.launch({ executablePath: await ensureChromiumExecutable(), headless: true });
+	// LINA: --no-sandbox, as omp's own launcher passes: Chrome's sandbox needs user namespaces, which the project's CI
+	// containers do not grant (no capabilities, Docker's seccomp profile).
+	browser = await puppeteer.launch({
+		executablePath: await ensureChromiumExecutable(),
+		headless: true,
+		args: ["--no-sandbox"],
+	});
 });
 
 afterAll(async () => {

@@ -139,7 +139,9 @@ async function withRelay(run: (fixture: RelayFixture) => Promise<void>): Promise
 			enableExtensions: true,
 			userDataDir,
 			env: { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "omp") },
-			args: ["--no-first-run", "--no-default-browser-check", "--use-mock-keychain"],
+			// LINA: --no-sandbox, as omp's own launcher passes: Chrome's sandbox needs user namespaces, which the project's CI
+			// containers do not grant (no capabilities, Docker's seccomp profile).
+			args: ["--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain"],
 		});
 		await browser.installExtension(install.dir);
 		const workerUrl = `chrome-extension://${install.id}/background.js`;
@@ -224,7 +226,10 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("background tab input", () => {
 		const browser = await puppeteer.launch({
 			executablePath: await ensureChromiumExecutable(),
 			headless: true,
+			// LINA: --no-sandbox, as omp's own launcher passes: Chrome's sandbox needs user namespaces, which the project's CI
+			// containers do not grant (no capabilities, Docker's seccomp profile).
 			args: [
+				"--no-sandbox",
 				"--no-first-run",
 				"--no-default-browser-check",
 				"--use-mock-keychain",

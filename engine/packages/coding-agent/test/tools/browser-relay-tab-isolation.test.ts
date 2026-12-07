@@ -220,7 +220,9 @@ async function launchRelayFixture(
 			userDataDir,
 			enableExtensions: true,
 			env: { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "omp") },
-			args: ["--no-first-run", "--no-default-browser-check", "--use-mock-keychain", ...RENDERER_PRIORITY_ARGS],
+			// LINA: --no-sandbox, as omp's own launcher passes: Chrome's sandbox needs user namespaces, which the project's CI
+			// containers do not grant (no capabilities, Docker's seccomp profile).
+			args: ["--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", ...RENDERER_PRIORITY_ARGS],
 		});
 		browsers.push(browser);
 		// Puppeteer's `enableExtensions` list does not wait for its installs, so a page could load before a stand-in

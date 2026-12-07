@@ -83,7 +83,9 @@ async function launchBrowser() {
 	return puppeteer.launch({
 		executablePath: await ensureChromiumExecutable(),
 		headless: true,
-		args: ["--no-first-run", ...RENDERER_PRIORITY_ARGS],
+		// LINA: --no-sandbox, as omp's own launcher passes: Chrome's sandbox needs user namespaces, which the project's CI
+		// containers do not grant (no capabilities, Docker's seccomp profile).
+		args: ["--no-sandbox", "--no-first-run", ...RENDERER_PRIORITY_ARGS],
 	});
 }
 

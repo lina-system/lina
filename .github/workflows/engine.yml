@@ -4,8 +4,11 @@ name: Engine
 # package and Cargo workspaces. This workflow starts only for a change under engine/ (or to itself),
 # and ci.yml's lanes leave engine/ alone, so a change only under engine/ runs no other lane.
 #
-# Runners: GitHub's. The project's own runners have no bun and no build tools for the add-on
-# (docs/ci.md, "Runners"), and the macOS add-on needs a macOS runner anyway. The Linux arm64 add-on
+# Runners. The add-on and binary rows and Engine checks run on GitHub's: the project's own runners give a
+# job no root to install the add-on's build tools, and the macOS add-on needs a macOS runner anyway.
+# Engine tests run on the project's own x64 runners (docs/ci.md, "Runners"), routed by the same rule
+# as ci.yml's jobs (key engine-tests): on GitHub's 4-core runners a different upstream timing test
+# failed on almost every run (#226), and the same tests pass on the project's machines. The Linux arm64 add-on
 # is built natively on GitHub's arm64 runner: bindgen needs libclang and the bundled Opus needs cmake
 # and ninja, which only root can install, and the project's runners give a job no root.
 
@@ -106,7 +109,8 @@ jobs:
     # job they run one after another, stop at the first failing chunk and outlast any sane limit.
     name: Engine tests (${{ matrix.bucket }})
     needs: native
-    runs-on: ubuntu-24.04
+    # A long job: it asks for lina-ci-heavy, so the short required jobs keep the other runners.
+    runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'engine-tests') && fromJSON('["self-hosted","linux","x64","lina-ci","lina-ci-heavy"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -142,7 +146,11 @@ jobs:
         env:
           OMP_TEST_CONCURRENCY: ${{ matrix.concurrency }}
           OMP_TEST_SHARD: ${{ matrix.shard }}
-          # A few upstream tests that fail one run in a few on these runners skip themselves when this is
-          # set, each with its reason (docs/core/engine.md). ci-test-ts blanks GITHUB_ACTIONS for its tests.
-          LINA_HOSTED_RUNNER: "1"
+          # A few upstream tests that fail one run in a few on GitHub's runners skip themselves when this is
+          # set, each with its reason (docs/core/engine.md); on the project's runners they all run.
+          # ci-test-ts blanks GITHUB_ACTIONS for its tests.
+          LINA_HOSTED_RUNNER: ${{ runner.environment == 'github-hosted' && '1' || '' }}
+          # GitHub's /tmp, not the project runners' TMPDIR under /home: a settings test filters its warnings on
+          # "home" and would drop the project path it expects.
+          TMPDIR: /tmp
         run: ${{ matrix.run }}

@@ -317,7 +317,9 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tabs Chrome detaches omp from", () =
 		chromium = await puppeteer.launch({
 			executablePath,
 			headless: true,
-			args: ["--no-first-run", ...RENDERER_PRIORITY_ARGS],
+			// LINA: --no-sandbox, as omp's own launcher passes: Chrome's sandbox needs user namespaces, which the project's CI
+			// containers do not grant (no capabilities, Docker's seccomp profile).
+			args: ["--no-sandbox", "--no-first-run", ...RENDERER_PRIORITY_ARGS],
 		});
 		site = Bun.serve({
 			hostname: "127.0.0.1",

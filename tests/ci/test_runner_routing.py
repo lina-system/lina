@@ -25,8 +25,10 @@ ROUTED = {
         "rust-arm64": ["rust-arm64"], "app-arm64": ["app-arm64"],
         "binaries-x64": ["binaries-x64"], "binaries-arm64": ["binaries-arm64"],
     },
+    "engine.yml": {"test": ["engine-tests"]},
 }
-ARCH = {"rust-arm64": ARM64, "app-arm64": ARM64, "binaries-arm64": ARM64}
+X64_HEAVY = (["self-hosted", "linux", "x64", "lina-ci", "lina-ci-heavy"], "ubuntu-24.04")
+ARCH = {"rust-arm64": ARM64, "app-arm64": ARM64, "binaries-arm64": ARM64, "test": X64_HEAVY}
 ALL_KEYS = [key for jobs in ROUTED.values() for keys in jobs.values() for key in keys]
 
 
@@ -98,6 +100,19 @@ def test_every_other_job_names_a_github_runner_outright():
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                expected = "ubuntu-24.04" if job in ("app", "app-glasses", "ci-scripts", "engine_contract") else "macos-latest"
+                if workflow == "engine.yml":
+                    # The add-on rows name their GitHub runner in the matrix; Engine checks runs on GitHub's.
+                    expected = "${{ matrix.os }}" if job == "native" else "ubuntu-24.04"
+                else:
+                    expected = "ubuntu-24.04" if job in ("app", "app-glasses", "ci-scripts", "engine_contract") else "macos-latest"
                 assert body["runs-on"] == expected, f"{workflow}:{job}"
 
+
+
+def test_the_hosted_only_engine_skips_stay_off_the_projects_runners():
+    # Upstream tests that fail one run in a few on GitHub's runners skip themselves when LINA_HOSTED_RUNNER is 1
+    # (docs/core/engine.md); on the project's runners they run.
+    step = next(s for s in _jobs("engine.yml")["test"]["steps"] if s.get("name") == "Run the tests")
+    value = step["env"]["LINA_HOSTED_RUNNER"]
+    assert gha.render(value, {"runner": {"environment": "github-hosted"}}) == "1"
+    assert gha.render(value, {"runner": {"environment": "self-hosted"}}) == ""
