@@ -16,7 +16,7 @@ use crate::model::{Model, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::refine::{self, Admit, Night, Refiner, extract};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn;
+use crate::talk;
 
 /// The newest external lines of a page that one call shows.
 const LINES: i64 = 30;
@@ -114,7 +114,7 @@ impl Refiner for Promote {
 
     async fn next(&self, transaction: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
         let agent = AgentId::new(transaction.query_one(AGENT, &[]).await?.get::<_, String>(0));
-        let Some(row) = turn::agent(transaction, &agent).await? else {
+        let Some(row) = talk::agent(transaction, &agent).await? else {
             return Ok(None);
         };
         transaction.execute(REPEATED, &[]).await?;

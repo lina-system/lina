@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::skills::{self, Found};
 use crate::store::AgentId;
-use crate::turn::Kind;
+use crate::talk::Kind;
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let goal = needs.kind == Kind::Goal;

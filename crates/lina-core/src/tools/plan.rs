@@ -17,7 +17,7 @@ use crate::point;
 use crate::run_skills;
 use crate::skills;
 use crate::store::{self, AgentId, StoreError, Transaction};
-use crate::turn;
+use crate::talk;
 use crate::work::secrets::{self, Secrets, SecretsError, Vault};
 use crate::work::{self, Content, Decision, NewTask, Notice, Origin, TaskId, TaskKind};
 
@@ -262,7 +262,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             change(transaction, conversation, turn, &arguments, &add).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": turn::stored(error)}))
+                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
         },
@@ -439,7 +439,7 @@ async fn takers(
             ));
         }
         store::scope(transaction, agent).await?;
-        let row = turn::agent(transaction, agent).await?;
+        let row = talk::agent(transaction, agent).await?;
         store::scope(transaction, own).await?;
         let Some(row) = row else {
             let served: Vec<String> = work::agents(transaction)

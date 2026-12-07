@@ -25,8 +25,7 @@ use crate::run_after::{self, AfterFile};
 use crate::run_result::RunResult;
 use crate::run_skills::{self, Folder, Skills};
 use crate::skills;
-use crate::store::{StoreError, Transaction};
-use crate::turn;
+use crate::store::{self, StoreError, Transaction};
 use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::work::{
     self, AfterRow, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse,
@@ -775,7 +774,7 @@ async fn end(
     let store = app.services.store.clone();
     tokio::spawn(async move {
         if let Err(error) = verify::one(&store, RunId(run)).await {
-            turn::report(&error);
+            store::report(&error);
         }
     });
     Ok(StatusCode::NO_CONTENT)
@@ -919,7 +918,7 @@ async fn lost(app: &App) {
         })
         .await;
     if let Err(error) = lost {
-        turn::report(&error);
+        store::report(&error);
     }
 }
 

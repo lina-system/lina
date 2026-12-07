@@ -8,7 +8,8 @@ use serde_json::json;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
-use crate::turn;
+use crate::store;
+use crate::talk;
 use crate::work;
 
 /// Every result is a goal id or one short refusal.
@@ -102,7 +103,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         .map(str::to_owned);
                     let opened = store
                         .scoped(&agent, async |transaction| {
-                            let Some(row) = turn::agent(transaction, &agent).await? else {
+                            let Some(row) = talk::agent(transaction, &agent).await? else {
                                 return Ok(Err(goal::UNSERVED.to_owned()));
                             };
                             if let Some(area) = area.as_deref() {
@@ -132,14 +133,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     let (id, card) = match opened {
                         Ok(Ok(opened)) => opened,
                         Ok(Err(error)) => return json!({"error": error}),
-                        Err(error) => return json!({"error": turn::stored(error)}),
+                        Err(error) => return json!({"error": store::stored(error)}),
                     };
                     if let Some(card) = card {
                         let pointer = Pointer {
                             kind: PointerKind::Item,
                             id: id.0.to_string(),
                         };
-                        turn::pointed(&frames, card, pointer, "", None);
+                        talk::pointed(&frames, card, pointer, "", None);
                     }
                     json!({
                         "goal": id.0,

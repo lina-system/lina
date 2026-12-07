@@ -22,8 +22,7 @@ use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::quoted::{self, Quoted};
-use crate::store::{AgentId, Store, StoreError};
-use crate::turn::stored;
+use crate::store::{AgentId, Store, StoreError, stored};
 use crate::work::{self, RunId};
 
 /// A quarter of the default result budget: JSON escaping can double a text, and a round may open a few.

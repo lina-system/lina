@@ -1,0 +1,287 @@
+//! What the history of a conversation shows: its stored messages in the order they were said, the questions its calls
+//! put to the person, and what its running turn has said and not stored yet.
+
+use std::collections::HashSet;
+
+use serde::Serialize;
+use serde_json::Value;
+use tokio_postgres::types::Json;
+use uuid::Uuid;
+
+use super::{AGENT, CONVERSATION, Said};
+use crate::point::Pointer;
+use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::turn::Running;
+
+/// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
+/// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
+/// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
+/// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
+/// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
+/// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
+/// the model only and stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
+/// The messages the history shows, and each question a call put to the person (crate::round), after the message that
+/// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
+/// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
+/// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
+/// answer turn the item it answers.
+const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, target, code, data, answers, cause, resets_at
+    FROM (
+        SELECT place, message_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
+            CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
+            NULL::jsonb AS data, answers,
+            CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at
+        FROM (
+            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
+                turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
+                extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
+                messages.native ->> 'answers' AS answers,
+                coalesce(messages.native ? 'note', false) AS note,
+                coalesce(turns.seq,
+                         max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
+                         0) AS place
+            FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
+            WHERE messages.agent_id = $1 AND messages.session_id = $2
+                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended']) IS NOT TRUE) AS said
+        WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
+            OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
+        UNION ALL
+        SELECT turns.seq, carrier.message_id, calls.asked_at, calls.call_id, calls.question ->> 'kind',
+            calls.question ->> 'what', extract(epoch FROM calls.asked_at)::float8, NULL,
+            jsonb_build_object(
+                'options', calls.question -> 'options',
+                'recommend', calls.question -> 'recommend',
+                'state', CASE WHEN calls.answered_at IS NOT NULL THEN 'answered'
+                              WHEN turns.state IN ('queued', 'running') THEN 'open'
+                              ELSE 'unanswered' END,
+                'answer', calls.answer,
+                'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
+                'answered_at', extract(epoch FROM calls.answered_at)::float8),
+            NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
+            NULL, NULL
+        FROM memory.tool_calls AS calls JOIN memory.turns ON turns.turn_id = calls.turn_id
+            CROSS JOIN LATERAL (SELECT message_id FROM memory.messages
+                WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
+                    AND messages.tool_calls @> jsonb_build_array(jsonb_build_object('id', calls.call_id))
+                ORDER BY message_id LIMIT 1) AS carrier
+        WHERE calls.agent_id = $1 AND calls.conversation_id = $2::uuid AND calls.question IS NOT NULL) AS history
+    ORDER BY place, message_id, asked_at NULLS FIRST";
+
+/// Assistant text of the conversation's running turn. [`HISTORY`] hides it until the turn ends.
+const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
+    FROM memory.messages
+    JOIN memory.turns ON turns.turn_id = messages.turn_id
+    WHERE messages.session_id = $1
+        AND messages.role = 'assistant'
+        AND messages.content <> ''
+        AND turns.state = 'running'
+        AND (messages.native ?| array['skills', 'hook', 'note']) IS NOT TRUE
+    ORDER BY messages.message_id";
+
+/// Whether that conversation's turn is still running. The history reads again when the messages say it is and this
+/// finds none.
+const STILL_RUNNING: &str =
+    "SELECT 1 FROM memory.turns WHERE conversation_id = $1 AND state = 'running' LIMIT 1";
+
+/// One assistant message a running turn has said that [`History`]'s `messages` do not show yet.
+#[derive(Serialize)]
+struct Draft {
+    id: String,
+    content: String,
+}
+
+#[derive(Serialize)]
+pub struct History {
+    agent: String,
+    session_id: Option<String>,
+    messages: Vec<Entry>,
+    /// Absent when the running turn has said nothing `messages` does not already show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<Vec<Draft>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Entry {
+    id: String,
+    pub(crate) role: String,
+    pub(crate) content: String,
+    timestamp: f64,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pointer: Option<Pointer>,
+    /// On a question or approval only: its options and its answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+    /// On the owner's message only: the state of the turn it opened or steered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    /// On the message of a to-do's answer turn only: the to-do's item id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answers: Option<String>,
+    /// On the owner's message of a failed turn only: why it failed, as [`Cause::name`] names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
+    /// With a usage limit whose end is known: that time, in Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resets_at: Option<i64>,
+}
+
+/// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
+/// owner's, what complete and interrupted turns said, the messages that point, and each question a call put to the
+/// person in its place; a call row with no text and the tool rows stay out. `reply` is what the running turn has said
+/// that this list does not show yet.
+pub async fn history(
+    store: &Store,
+    agent: &AgentId,
+    running: &Running,
+) -> Result<Option<History>, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            if transaction
+                .query_opt(AGENT, &[&agent.as_str()])
+                .await?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            let conversation: Option<Uuid> = transaction
+                .query_opt(CONVERSATION, &[&agent.as_str()])
+                .await?
+                .map(|row| row.get(0));
+            let (session_id, messages, reply) = match conversation {
+                Some(id) => {
+                    let (messages, reply) = shown(transaction, agent, id, running).await?;
+                    (Some(id.to_string()), messages, reply)
+                }
+                None => (None, entries(transaction, agent, None).await?, None),
+            };
+            Ok(Some(History {
+                agent: agent.as_str().to_owned(),
+                session_id,
+                messages,
+                reply,
+            }))
+        })
+        .await
+}
+
+/// The messages of one conversation of the agent, as [`history`] gives the app conversation's.
+pub async fn history_of(
+    store: &Store,
+    agent: &AgentId,
+    conversation: Uuid,
+    running: &Running,
+) -> Result<History, StoreError> {
+    store
+        .scoped(agent, async |transaction| {
+            let (messages, reply) = shown(transaction, agent, conversation, running).await?;
+            Ok(History {
+                agent: agent.as_str().to_owned(),
+                session_id: Some(conversation.to_string()),
+                messages,
+                reply,
+            })
+        })
+        .await
+}
+
+/// The messages and `reply` of one conversation. The stream is copied before the store is read, so a turn that ends
+/// during the read cannot drop its words between the two queries. When the messages still say the turn is running
+/// and it has ended, the read is done once more and that read sees the stored rows.
+async fn shown(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    running: &Running,
+) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
+    let session = conversation.to_string();
+    let mut streamed = running.snapshot(conversation);
+    let mut messages = entries(transaction, agent, Some(&session)).await?;
+    let mut reply = draft(transaction, &session, &messages, &streamed).await?;
+    if says_running(&messages)
+        && transaction
+            .query_opt(STILL_RUNNING, &[&conversation])
+            .await?
+            .is_none()
+    {
+        streamed = running.snapshot(conversation);
+        messages = entries(transaction, agent, Some(&session)).await?;
+        reply = draft(transaction, &session, &messages, &streamed).await?;
+    }
+    Ok((messages, reply))
+}
+
+fn says_running(messages: &[Entry]) -> bool {
+    messages
+        .iter()
+        .any(|entry| entry.state.as_deref() == Some("running"))
+}
+
+/// Stored assistant text of the running turn, then `streamed`. Empty is absent.
+async fn draft(
+    transaction: &Transaction<'_>,
+    session: &str,
+    messages: &[Entry],
+    streamed: &[Said],
+) -> Result<Option<Vec<Draft>>, StoreError> {
+    let mut reply: Vec<Draft> = transaction
+        .query(RUNNING_REPLY, &[&session])
+        .await?
+        .iter()
+        .map(|row| Draft {
+            id: row.get("uid"),
+            content: row.get("content"),
+        })
+        .collect();
+    let stored: HashSet<String> = reply
+        .iter()
+        .map(|item| item.id.clone())
+        .chain(messages.iter().map(|entry| entry.id.clone()))
+        .collect();
+    reply.extend(streamed.iter().filter_map(|said| {
+        (!said.content.is_empty() && !stored.contains(&said.uid)).then_some(Draft {
+            id: said.uid.clone(),
+            content: said.content.clone(),
+        })
+    }));
+    Ok((!reply.is_empty()).then_some(reply))
+}
+
+/// The history's messages of the conversation `session_id`, in order; none for no conversation.
+pub(crate) async fn entries(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    session_id: Option<&str>,
+) -> Result<Vec<Entry>, StoreError> {
+    Ok(transaction
+        .query(HISTORY, &[&agent.as_str(), &session_id])
+        .await?
+        .iter()
+        .map(|row| Entry {
+            id: row.get("uid"),
+            role: row.get("role"),
+            content: row.get("content"),
+            timestamp: row.get("ts"),
+            pointer: row
+                .get::<_, Option<Json<Pointer>>>("pointer")
+                .map(|Json(pointer)| pointer),
+            question: row
+                .get::<_, Option<Json<Value>>>("question")
+                .map(|Json(question)| question),
+            target: row.get("target"),
+            code: row.get("code"),
+            data: row
+                .get::<_, Option<Json<Value>>>("data")
+                .map(|Json(data)| data),
+            state: row.get("state"),
+            answers: row.get("answers"),
+            cause: row.get("cause"),
+            resets_at: row.get("resets_at"),
+        })
+        .collect())
+}

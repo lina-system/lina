@@ -4,11 +4,12 @@
 
 use chrono::DateTime;
 use serde_json::{Map, Number, Value, json};
+use tokio_postgres::Row;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::model::Message;
+use crate::model::{Call, Message, Part};
 use crate::store::{StoreError, Transaction};
-use crate::turn::{self, Carried};
 
 /// The conversation's kind, when it was made, its summary block when that holds nothing the store lost, the cut and
 /// when the newest summary was made. Times are as the engine writes them, in UTC to the millisecond.
@@ -100,7 +101,7 @@ pub async fn image(transaction: &Transaction<'_>, conversation: Uuid) -> Result<
         }
         None => 0,
     };
-    for carried in turn::carried(transaction, conversation, cut).await? {
+    for carried in carried(transaction, conversation, cut).await? {
         let id = format!("{:08x}", carried.id);
         image
             .lines
@@ -200,6 +201,144 @@ pub async fn found(
     let wanted = format!("msg:{uid}");
     let hits = transaction.query(HITS, &[&terms(text)]).await?;
     Ok(hits.iter().any(|hit| hit.get::<_, &str>(0) == wanted))
+}
+
+/// Every user row of the conversation, and every row of a complete or interrupted turn or of the running turn `$2`. A
+/// turn that failed mid-round left a call row whose results may be missing, and a request that carries it fails; an
+/// interrupted turn kept each result it stored, and a request drops its calls that have none (`answered`). A request
+/// stops at its own turn: the message of a later turn that waits behind it is not in it. With no turn `$2` it is the
+/// request of a next turn that has not started, every turn before it having ended. It starts after the cut `$4`: the
+/// summary block stands for the turns up to it. A turn that stands alone (`$3`, a goal's) carries the rows of its own
+/// turn only, whatever the cut. `ended` marks a row of a turn other than `$2`, whose tool results go out cut.
+pub(crate) const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
+        extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
+        messages.native->'parts' AS parts, turns.turn_id IS DISTINCT FROM $2 AS ended,
+        messages.message_id, messages.tool_name, turns.model
+    FROM memory.messages JOIN memory.turns USING (turn_id)
+    WHERE turns.conversation_id = $1
+        AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
+        AND turns.seq <= coalesce((SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2), turns.seq)
+        AND CASE WHEN $3::boolean THEN turns.turn_id = $2 ELSE turns.seq > $4 END
+    ORDER BY turns.seq, messages.message_id";
+
+pub(crate) fn message(row: &Row) -> Message {
+    let content = row.get("content");
+    let parts = || {
+        row.get::<_, Option<Json<Vec<Part>>>>("parts")
+            .map_or_else(Vec::new, |Json(parts)| parts)
+    };
+    match row.get("role") {
+        "user" => Message::User {
+            content,
+            parts: parts(),
+        },
+        "tool" => Message::Tool {
+            call: row.get("tool_call_id"),
+            content: if row.get("ended") {
+                cut(content)
+            } else {
+                content
+            },
+            parts: parts(),
+        },
+        _ => Message::Assistant {
+            content,
+            calls: row
+                .get::<_, Option<Json<Vec<Call>>>>("tool_calls")
+                .map_or_else(Vec::new, |Json(calls)| calls),
+        },
+    }
+}
+
+/// The characters of an ended turn's tool result a request carries. A result over it was read in its own turn and
+/// the reply holds what mattered, so later requests carry its start and a line to run the tool again. It is above the
+/// block a result too large for its round already became (`tools::budget`, a 1,500-character preview and its saved
+/// path), so that block and its path go out whole, and below the size of a web page or a long file.
+const ENDED_RESULT: usize = 3_000;
+
+/// The text a request carries of an ended turn's tool result: whole when it is within [`ENDED_RESULT`], else its
+/// first characters and a line naming how many were left out. A function of the stored text alone, so every later
+/// request sends the same bytes and the cached start of the conversation stays.
+fn cut(content: String) -> String {
+    let Some((end, _)) = content.char_indices().nth(ENDED_RESULT) else {
+        return content;
+    };
+    let left = content[end..].chars().count();
+    format!(
+        "{}\n[{left} more characters of this result were left out once its turn ended; run the tool again to read them]",
+        &content[..end]
+    )
+}
+
+/// Keeps of each assistant message only the calls that the tool messages right after it answer, and drops one left
+/// with no call and no text: a stopped turn stores no result for a call that only reads. A call pairs with the tool
+/// messages that follow it, never with every id of the conversation, since a later round may send a call id again.
+pub(crate) fn answered<T: AsMut<Message>>(messages: Vec<T>) -> Vec<T> {
+    let mut kept = Vec::with_capacity(messages.len());
+    // Walking backwards, the ids of the tool messages that directly follow the message at hand.
+    let mut results = Vec::new();
+    for mut item in messages.into_iter().rev() {
+        match item.as_mut() {
+            Message::Tool { call, .. } => results.push(call.clone()),
+            Message::Assistant { content, calls } => {
+                let asked = !calls.is_empty();
+                calls.retain(|call| results.contains(&call.id));
+                results.clear();
+                if asked && calls.is_empty() && content.is_empty() {
+                    continue;
+                }
+            }
+            Message::User { .. } => results.clear(),
+        }
+        kept.push(item);
+    }
+    kept.reverse();
+    kept
+}
+
+impl AsMut<Message> for Message {
+    fn as_mut(&mut self) -> &mut Message {
+        self
+    }
+}
+
+/// A message of a conversation's next request, with the row it comes from: its id, its time in epoch seconds, the
+/// model of its turn and the tool a result answers.
+pub(crate) struct Carried {
+    pub id: i64,
+    pub ts: f64,
+    pub model: String,
+    pub tool: Option<String>,
+    pub message: Message,
+}
+
+impl AsMut<Message> for Carried {
+    fn as_mut(&mut self) -> &mut Message {
+        &mut self.message
+    }
+}
+
+/// What the next turn of an app conversation whose turns have all ended would carry after the cut `cut`, as
+/// [`request`] builds it.
+pub(crate) async fn carried(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    cut: i64,
+) -> Result<Vec<Carried>, StoreError> {
+    let rows = transaction
+        .query(TRANSCRIPT, &[&conversation, &None::<Uuid>, &false, &cut])
+        .await?;
+    Ok(answered(
+        rows.iter()
+            .map(|row| Carried {
+                id: row.get("message_id"),
+                ts: row.get("ts"),
+                model: row.get("model"),
+                tool: row.get("tool_name"),
+                message: message(row),
+            })
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

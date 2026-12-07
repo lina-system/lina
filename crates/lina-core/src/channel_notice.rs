@@ -5,8 +5,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::store::{AgentId, Store};
-use crate::turn;
+use crate::store::{self, AgentId, Store};
 use crate::voice::checks::{Language, language};
 use crate::work::{self, Notice};
 
@@ -22,7 +21,7 @@ const DUE: &str = "SELECT kind, data FROM channel.notices_due($1::text::timestam
 /// told. An error is reported.
 pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {
     if let Err(error) = write(store, now).await {
-        turn::report(&error);
+        store::report(&error);
     }
 }
 

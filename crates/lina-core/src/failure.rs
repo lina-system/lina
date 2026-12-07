@@ -3,8 +3,7 @@
 
 use std::time::SystemTime;
 
-use crate::store::StoreError;
-use crate::turn;
+use crate::store::{self, StoreError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -51,7 +50,7 @@ impl Failure {
     pub fn store(error: StoreError) -> Self {
         Self {
             cause: Cause::Store,
-            text: turn::stored(error),
+            text: store::stored(error),
         }
     }
 }

@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::refine::{self, summary::Summary};
 use crate::store::{AgentId, StoreError};
-use crate::turn::{self, Services};
+use crate::talk;
+use crate::turn::Services;
 
 /// The conversation's row, locked, and where the newest leaf ends.
 const CONVERSATION: &str = "SELECT c.after_turn, c.stale,
@@ -58,10 +59,10 @@ pub async fn compress(
             if !stale && cut <= after {
                 return Ok(false);
             }
-            let Some(agent_row) = turn::agent(transaction, agent).await? else {
+            let Some(agent_row) = talk::agent(transaction, agent).await? else {
                 return Ok(false);
             };
-            let system = turn::system(transaction, agent, &agent_row).await?;
+            let system = talk::system(transaction, agent, &agent_row).await?;
             let nodes = transaction.query(NODES, &[&conversation]).await?;
             let block = (!nodes.is_empty()).then(|| {
                 nodes.iter().fold(PREAMBLE.to_owned(), |mut block, node| {

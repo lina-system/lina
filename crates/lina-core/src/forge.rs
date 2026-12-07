@@ -21,8 +21,7 @@ use uuid::Uuid;
 
 use crate::artifacts;
 use crate::large_files::{Pointer, Sha256};
-use crate::store::{Store, StoreError};
-use crate::turn;
+use crate::store::{self, Store, StoreError};
 use crate::work::RunId;
 
 /// The repository of a goal with no area: the Desk's inbox.
@@ -1139,7 +1138,7 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
         .await;
     let runs = match runs {
         Ok(runs) => runs,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     for run in &runs {
         if let Err(error) = commit(store, home, forge, run).await {
@@ -1183,7 +1182,7 @@ async fn move_inbox(store: &Store, forge: &impl Forge, folders: Vec<Uuid>) {
         .await;
     let goals = match goals {
         Ok(goals) => goals,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     for (goal, area) in &goals {
         match move_files(store, forge, *goal, INBOX, area).await {
@@ -1217,7 +1216,7 @@ async fn move_from_previous_area(store: &Store, forge: &impl Forge) {
         .await;
     let moves = match moves {
         Ok(moves) => moves,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     for (goal, area, source) in &moves {
         match move_files(store, forge, *goal, source, area).await {
@@ -1245,7 +1244,7 @@ async fn move_folders_still_there(store: &Store, forge: &impl Forge) {
         .await
     {
         Ok(repos) => repos,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     let goals = match store
         .shared(async |transaction| {
@@ -1259,7 +1258,7 @@ async fn move_folders_still_there(store: &Store, forge: &impl Forge) {
         .await
     {
         Ok(goals) => goals,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     for repo in repos {
         let entries = match forge.tree(&repo).await {

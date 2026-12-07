@@ -40,6 +40,7 @@ mod split;
 mod steer;
 pub mod store;
 mod subagent;
+mod talk;
 pub mod tick;
 mod tool_notice;
 mod tools;

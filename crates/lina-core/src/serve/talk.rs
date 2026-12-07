@@ -30,8 +30,10 @@ use crate::frames::{Delivery, Envelope, Frame};
 use crate::references::{self, Scope, TooLarge};
 use crate::steer::Steer;
 use crate::store::AgentId;
+use crate::talk::history::History;
+use crate::talk::{self, Admission, Target, Turn};
 use crate::tick;
-use crate::turn::{self, Admission, History, Target, Turn};
+use crate::turn;
 use crate::work::Job;
 
 const MAX_CHARS: usize = 4000;
@@ -156,8 +158,12 @@ async fn item_history(
     let store = &app.services.store;
     let running = &app.services.running;
     let history = match conversation {
-        Some(conversation) => Some(turn::history_of(store, &agent, conversation, running).await),
-        None => turn::history(store, &agent, running).await.transpose(),
+        Some(conversation) => {
+            Some(talk::history::history_of(store, &agent, conversation, running).await)
+        }
+        None => talk::history::history(store, &agent, running)
+            .await
+            .transpose(),
     };
     match history {
         Some(history) => Ok(Json(history.map_err(Refusal::store)?)),
@@ -242,7 +248,7 @@ async fn expand(app: &App, agent: &AgentId, words: &str) -> Result<String, Refus
     if references::parse(words).is_empty() {
         return Ok(words.to_owned());
     }
-    let (workdir, window) = turn::workspace(&app.services.store, agent)
+    let (workdir, window) = talk::workspace(&app.services.store, agent)
         .await
         .map_err(Refusal::store)?
         .ok_or_else(|| Refusal::unknown_agent(agent))?;
@@ -281,7 +287,7 @@ async fn enqueue(
     let mut waiting = app.waiting.lock().await;
     let conversation = match target.conversation {
         Some(conversation) => conversation,
-        None => turn::conversation(&app.services.store, &agent)
+        None => talk::conversation(&app.services.store, &agent)
             .await
             .map_err(Refusal::store)?
             .ok_or_else(|| Refusal::unknown_agent(&agent))?,
@@ -296,8 +302,8 @@ async fn enqueue(
     let (frames, receiver) = mpsc::unbounded_channel();
     if !after_this && images.is_empty() && app.services.questions.say(conversation, words) {
         // The answer is the call's result, not a message, so the stream names no message and no turn.
-        turn::send(&frames, started(None, Some(Delivery::Answered)));
-        turn::send(&frames, Frame::Done);
+        talk::send(&frames, started(None, Some(Delivery::Answered)));
+        talk::send(&frames, Frame::Done);
         let envelope = Envelope::new(session_id.clone(), Uuid::new_v4().to_string());
         return Ok((receiver, envelope));
     }
@@ -312,8 +318,8 @@ async fn enqueue(
             frames,
             stops,
         };
-        let message = turn::opening(&agent, steer.id);
-        turn::send(
+        let message = talk::opening(&agent, steer.id);
+        talk::send(
             &steer.frames,
             started(Some(message), Some(Delivery::Steered)),
         );
@@ -322,7 +328,7 @@ async fn enqueue(
         return Ok((receiver, envelope));
     }
     let id = Uuid::new_v4();
-    let turn = match turn::admit(&app.services.store, &agent, target, id, words, &images)
+    let turn = match talk::admit(&app.services.store, &agent, target, id, words, &images)
         .await
         .map_err(Refusal::store)?
     {
@@ -330,7 +336,7 @@ async fn enqueue(
         Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
     };
     let delivery = alive.then_some(Delivery::Queued);
-    turn::send(&frames, started(Some(turn.message.clone()), delivery));
+    talk::send(&frames, started(Some(turn.message.clone()), delivery));
     let envelope = Envelope::new(session_id.clone(), id.to_string());
     push(app, &mut waiting, (turn, frames, stops));
     Ok((receiver, envelope))
@@ -476,7 +482,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
 /// Admits the turn a steer opens, under the id its stream named. One that cannot open a turn ends its stream with
 /// the error.
 async fn open(app: &App, steer: Steer) -> Option<Waiting> {
-    let admitted = turn::admit(
+    let admitted = talk::admit(
         &app.services.store,
         &steer.agent,
         steer.target,
@@ -497,8 +503,8 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         }
         Err(error) => Failure::store(error),
     };
-    turn::send(&steer.frames, Frame::Error(failure));
-    turn::send(&steer.frames, Frame::Done);
+    talk::send(&steer.frames, Frame::Error(failure));
+    talk::send(&steer.frames, Frame::Done);
     None
 }
 
@@ -513,7 +519,7 @@ async fn history(
     Path(agent): Path<String>,
 ) -> Result<Json<History>, Refusal> {
     let agent = AgentId::new(agent);
-    match turn::history(&app.services.store, &agent, &app.services.running)
+    match talk::history::history(&app.services.store, &agent, &app.services.running)
         .await
         .map_err(Refusal::store)?
     {

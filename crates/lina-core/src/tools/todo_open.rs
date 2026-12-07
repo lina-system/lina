@@ -19,8 +19,8 @@ use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::drive;
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
-use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn::{self, Kind};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::{self, Kind};
 use crate::work::{self, GoalId, Held, NewTodo, OpenedBy, Same, TodoId};
 
 /// Every result is a to-do id, the to-dos held, or one short refusal.
@@ -128,7 +128,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     };
                     let held = match held {
                         Ok(held) => held,
-                        Err(error) => return json!({"error": turn::stored(error)}),
+                        Err(error) => return json!({"error": store::stored(error)}),
                     };
                     let opened = store
                         .scoped(&agent, async |transaction| {
@@ -141,10 +141,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         .await;
                     let (result, streamed) = match opened {
                         Ok(opened) => opened,
-                        Err(error) => return json!({"error": turn::stored(error)}),
+                        Err(error) => return json!({"error": store::stored(error)}),
                     };
                     if let Some((card, pointer)) = streamed {
-                        turn::pointed(&frames, card, pointer, "", None);
+                        talk::pointed(&frames, card, pointer, "", None);
                     }
                     result
                 })

@@ -27,7 +27,7 @@ use super::gate::Device;
 use super::{App, Refusal, query, talk};
 use crate::ask::todo::{APPROVE, KEEP, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn::{self, Opener};
+use crate::talk::Opener;
 use crate::work::{
     self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
     Reopened, RunId, TodoId,
@@ -504,7 +504,7 @@ async fn answer_todo(
         .services
         .store
         .scoped(keeper, async |transaction| {
-            let row = turn::agent(transaction, keeper).await?;
+            let row = crate::talk::agent(transaction, keeper).await?;
             let todos = match work::todo_answer(transaction, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
@@ -549,7 +549,7 @@ async fn answer_todo(
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
                     Some(Key::Decision { .. }) | None => {
-                        turn::app_conversation(transaction, keeper, row).await?
+                        crate::talk::app_conversation(transaction, keeper, row).await?
                     }
                 };
                 let words = format!(
@@ -557,7 +557,7 @@ async fn answer_todo(
                     told.what, told.answer
                 );
                 turns.push(
-                    turn::queue(
+                    crate::talk::queue(
                         transaction,
                         keeper,
                         row,

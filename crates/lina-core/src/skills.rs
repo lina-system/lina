@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::turn::{self, Turn};
+use crate::talk::{self, Turn};
 
 /// The note rows the conversation already has.
 const TOLD: &str =
@@ -273,7 +273,7 @@ pub async fn note(
         return Ok(());
     }
     let content = format!("{NOTE}{}", fresh.join("\n"));
-    turn::insert_note(transaction, turn, &content, json!({"skills": true})).await
+    talk::insert_note(transaction, turn, &content, json!({"skills": true})).await
 }
 
 /// `- name: description`, the description on one line and cut to NOTE_DESCRIPTION characters.

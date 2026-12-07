@@ -55,13 +55,13 @@ use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
 use crate::steer::Steers;
-use crate::store::{AgentId, OwnerStore, Store, StoreError};
+use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
 use crate::tools::Shells;
 use crate::work;
 
 /// Ends every running terminal command with its group; `main` calls it as the core shuts down.
 pub use crate::tools::end_terminals;
-use crate::turn::{self, AppTools, Running, Services};
+use crate::turn::{AppTools, Running, Services};
 use crate::work::secrets::Vault;
 
 pub use cors::Origin;
@@ -149,11 +149,11 @@ impl Refusal {
     }
 
     fn store(error: StoreError) -> Self {
-        turn::report(&error);
+        store::report(&error);
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "store_error",
-            turn::STORE_FAILED,
+            store::STORE_FAILED,
         )
     }
 

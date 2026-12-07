@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::large_files::POINTER_LIMIT;
 use crate::store::{StoreError, Transaction};
-use crate::turn::Turn;
+use crate::talk::Turn;
 
 /// A turn keeps an original once however often it reads it (the unique index sources_once), so a repeat adds nothing.
 /// The database takes the digest and size of a body itself, so the row can never disagree with the text it holds.

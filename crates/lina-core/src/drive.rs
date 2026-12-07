@@ -15,8 +15,9 @@ use crate::goal::{self, Goal};
 use crate::goal_end;
 use crate::model::{self, Model};
 use crate::point;
-use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn::{self, Turn};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::{self, Turn};
+use crate::turn;
 use crate::verify;
 use crate::work::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
 
@@ -255,7 +256,7 @@ pub async fn show_held(store: &Store, at: DateTime<Utc>) {
                 show(store, &keeper, todo, None).await;
             }
         }
-        Err(error) => turn::report(&error),
+        Err(error) => store::report(&error),
     }
     let due = async {
         let zone = person_zone(store).await?;
@@ -266,7 +267,7 @@ pub async fn show_held(store: &Store, at: DateTime<Utc>) {
     };
     let (zone, due) = match due.await {
         Ok(due) => due,
-        Err(error) => return turn::report(&error),
+        Err(error) => return store::report(&error),
     };
     for (todo, keeper) in due {
         show(store, &keeper, todo, Some((at, &zone))).await;
@@ -279,20 +280,20 @@ pub async fn show_held(store: &Store, at: DateTime<Utc>) {
 async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTime<Utc>, &str)>) {
     let shown = store
         .scoped(keeper, async |transaction| {
-            let row = turn::agent(transaction, keeper).await?;
+            let row = talk::agent(transaction, keeper).await?;
             let shown = match set {
                 Some((at, zone)) => work::todo_show(transaction, todo, at, zone).await?,
                 None => work::todo_release(transaction, todo).await?,
             };
             if shown && let Some(row) = row {
-                let chat = turn::app_conversation(transaction, keeper, &row).await?;
+                let chat = talk::app_conversation(transaction, keeper, &row).await?;
                 point::card(transaction, chat, todo.0).await?;
             }
             Ok(())
         })
         .await;
     if let Err(error) = shown {
-        turn::report(&error);
+        store::report(&error);
     }
 }
 
@@ -328,7 +329,7 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     let goals = match goals {
         Ok(goals) => goals,
         Err(error) => {
-            turn::report(&error);
+            store::report(&error);
             return (Vec::new(), Vec::new());
         }
     };
@@ -345,7 +346,7 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
                 turns.extend(driven.turn);
                 says.extend(driven.say);
             }
-            Err(error) => turn::report(&error),
+            Err(error) => store::report(&error),
         }
     }
     turns.extend(goal_end::admit(store).await);
@@ -362,7 +363,7 @@ async fn drive(
     // Every work change takes this lock first, so none commits between the rules' reads: a run the core rejects after
     // the follow-up rule read it would otherwise leave the goal's agent the move, and wake a session for nothing.
     transaction.execute(events::LOCK, &[]).await?;
-    let Some(row) = turn::agent(transaction, &goal.agent).await? else {
+    let Some(row) = talk::agent(transaction, &goal.agent).await? else {
         return Ok(Driven::none());
     };
     let pending: bool = transaction
@@ -565,7 +566,7 @@ async fn ask(
     let Some(todo) = work::todo_open(transaction, &goal.agent, new).await? else {
         return Ok(None);
     };
-    let chat = turn::app_conversation(transaction, &goal.agent, row).await?;
+    let chat = talk::app_conversation(transaction, &goal.agent, row).await?;
     point::card(transaction, chat, todo.0).await?;
     Ok(Some(Say {
         todo,
@@ -614,13 +615,13 @@ impl Sentence<'_> {
         let loaded = services
             .store
             .scoped(self.agent, async |transaction| {
-                turn::agent(transaction, self.agent).await
+                talk::agent(transaction, self.agent).await
             })
             .await;
         let row = match loaded {
             Ok(row) => row?,
             Err(error) => {
-                turn::report(&error);
+                store::report(&error);
                 return None;
             }
         };
@@ -708,7 +709,7 @@ pub(crate) async fn phrase(services: &turn::Services, say: Say) {
         })
         .await
     {
-        turn::report(&error);
+        store::report(&error);
     }
 }
 
@@ -728,7 +729,7 @@ pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
     let agents = match agents {
         Ok(agents) => agents,
         Err(error) => {
-            turn::report(&error);
+            store::report(&error);
             return Vec::new();
         }
     };
@@ -741,7 +742,7 @@ pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
             .await
         {
             Ok(claimed) => owed.extend(claimed),
-            Err(error) => turn::report(&error),
+            Err(error) => store::report(&error),
         }
     }
     owed
@@ -787,6 +788,6 @@ pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
         })
         .await
     {
-        turn::report(&error);
+        store::report(&error);
     }
 }
