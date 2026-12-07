@@ -463,16 +463,12 @@ pub async fn admit(
 const KIND: &str = "SELECT kind FROM memory.conversations WHERE conversation_id = $1";
 
 /// The kind of the turn's conversation.
-pub async fn kind(store: &Store, turn: &Turn) -> Result<Kind, StoreError> {
-    store
-        .scoped(&turn.agent, async |transaction| {
-            let row = transaction.query_one(KIND, &[&turn.conversation]).await?;
-            Ok(match row.get(0) {
-                "goal" => Kind::Goal,
-                _ => Kind::App,
-            })
-        })
-        .await
+pub(crate) async fn kind(transaction: &Transaction<'_>, turn: &Turn) -> Result<Kind, StoreError> {
+    let row = transaction.query_one(KIND, &[&turn.conversation]).await?;
+    Ok(match row.get(0) {
+        "goal" => Kind::Goal,
+        _ => Kind::App,
+    })
 }
 
 /// Marks a queued turn running.

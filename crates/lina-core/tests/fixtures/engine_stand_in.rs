@@ -9,7 +9,8 @@
 //! and aborts in the middle of the turn, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
 //! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
-//! from `open` on is added, one to a line, to the same path with `.sent` after it. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
+//! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
+//! file is removed and read as `await:<frames>`. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -84,6 +85,16 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             _ => said,
         }
         .to_owned();
+        let text = match record
+            .map(|record| format!("{record}.next"))
+            .and_then(|next| Some((fs::read_to_string(&next).ok()?, next)))
+        {
+            Some((frames, next)) => {
+                fs::remove_file(next).unwrap();
+                format!("await:{frames}")
+            }
+            None => text,
+        };
         match text.as_str() {
             "stoppable" => {
                 send(r#"{"type":"piece","answer":"1","text":"working"}"#);

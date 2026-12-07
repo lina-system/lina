@@ -31,7 +31,7 @@ use crate::references::{self, Scope, TooLarge};
 use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::talk::history::History;
-use crate::talk::{self, Admission, Kind, Target, Turn};
+use crate::talk::{self, Admission, Target, Turn};
 use crate::tick;
 use crate::turn;
 use crate::work::Job;
@@ -474,13 +474,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let (turn, frames, stops) = next;
         let stop = stopped(stops, turn.agent.clone());
         match &app.engine {
-            // A store that cannot tell the kind fails the turn on the old loop, as it fails any turn there.
-            Some(engine)
-                if matches!(talk::kind(&app.services.store, &turn).await, Ok(Kind::App)) =>
-            {
-                talk::run::run(&app.services, engine, turn, frames, stop).await;
-            }
-            _ => turn::run(&app.services, turn, frames, stop).await,
+            Some(engine) => talk::run::run(&app.services, engine, turn, frames, stop).await,
+            None => turn::run(&app.services, turn, frames, stop).await,
         }
         // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
         app.services.refine.notify_one();
