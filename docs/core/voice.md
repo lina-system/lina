@@ -221,7 +221,8 @@ same host tools as above and every call of its own tools is blocked. With it, th
 A question or an approval does not wait there: it becomes the person's to-do and the turn ends. The scored text is the
 first one as its card shows it, which for an approval is the summary alone. With `answer_to_questions`, that line is
 sent as a new message of the conversation, which closes the to-do, at most 8 times for one prompt. An approval is left
-unanswered, so its call never runs. The engine path does not compress yet, so `long.compressions` is 0.
+unanswered, so its call never runs. A long conversation is compacted when a turn starts
+([engine.md](engine.md#a-turn-on-the-engine)), which moves the cut, so `long.compressions` counts as on the core's own loop.
 
 ## The output
 

@@ -211,7 +211,7 @@ fn home() -> Result<PathBuf, Error> {
 struct ServeFlags<'a> {
     /// The one origin CORS answers for.
     cors: Option<Origin>,
-    /// The engine program an app conversation's turn runs on. Temporary: it goes when the core's own loop is deleted.
+    /// The engine program every turn and subagent run runs on. Temporary: it goes when the core's own loop is deleted.
     engine: Option<&'a str>,
     /// The git URL of each area's repository, with `{repo}` for its name.
     forge: Option<&'a str>,

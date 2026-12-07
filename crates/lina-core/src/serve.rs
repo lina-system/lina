@@ -76,8 +76,8 @@ pub struct Core {
     /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
     /// home and indexes no page.
     pub forge: Option<Git>,
-    /// The engine program an app conversation's turn runs on; None runs every turn on the core's own loop. Temporary:
-    /// it goes when that loop is deleted (docs/core/engine.md).
+    /// The engine program every turn and subagent run runs on; None runs them on the core's own loop. Temporary: it goes
+    /// when that loop is deleted (docs/core/engine.md).
     pub engine: Option<PathBuf>,
     /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
@@ -113,7 +113,7 @@ pub struct Core {
 }
 
 struct App {
-    /// The engine an app conversation's turn runs on; None runs every turn on the core's own loop.
+    /// The engine every turn and subagent run runs on; None runs them on the core's own loop.
     engine: Option<Engine>,
     hold: Duration,
     large_files: Option<LargeFiles>,
