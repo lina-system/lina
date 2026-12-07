@@ -1,7 +1,8 @@
 //! The plain subagent: a worker that needs no install. A run whose tool is `subagent` is never offered to a machine;
 //! the core starts it, asks the goal agent's model for a few replies, and ends it with the last reply as its result.
+//! With `serve --engine` the replies come from one engine session (docs/core/engine.md).
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,11 +10,15 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::artifacts::{self, KeepError};
-use crate::model::{Call, Message, Model, Purpose, Request};
+use crate::model::{self, Call, Message, Model, Purpose, Request};
 use crate::store::{self, AgentId, Store, StoreError};
-use crate::talk;
+use crate::talk::{self, run::Engine};
 use crate::turn::Services;
 use crate::verify;
+use crate::wire::frame::{Effort, Open, Outcome, Tool, UnknownEffort, Usage, Verdict, When};
+use crate::wire::lines::{self, Derived};
+use crate::wire::pump::{self, Launch, Report};
+use crate::wire::session::Event;
 use crate::work::{self, Claimed, End};
 
 const AGENT: &str =
@@ -28,6 +33,17 @@ nothing else: header lines of `key: value`, then a blank line, then the notes as
 `blocked` when you cannot finish), `stands` (one line on where the work stands against the task) and `next` (one line \
 on the next step) are required. `title` and `artifacts` (a comma list of the files you made) are optional. Save each \
 file you name under `artifacts` with the `artifact` tool before you reply.";
+
+/// What every `ask` of the engine's own tools is answered with.
+const NOT_HERE: &str = "This tool is not available in a subagent run.";
+
+/// The agent whose model a run asks.
+struct Worker {
+    agent: AgentId,
+    model: String,
+    effort: String,
+    window: i32,
+}
 
 /// What the `artifact` tool takes.
 #[derive(Deserialize)]
@@ -70,9 +86,17 @@ pub async fn claim(store: &Store, lease: Duration) -> Vec<Claimed> {
 
 /// Runs one claimed run to its end and verifies it. A store error is reported and leaves the run to its lease: the
 /// lost-run rule queues it again.
-pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
+pub async fn run(services: &Services, engine: Option<&Engine>, claimed: Claimed, lease: Duration) {
     let run = claimed.run;
-    let result = match converse(services, &claimed, lease).await {
+    let replied = match worker(services, &claimed).await {
+        Ok(Some(worker)) => match engine {
+            Some(engine) => on_engine(services, engine, &worker, &claimed, lease).await,
+            None => converse(services, &worker, &claimed, lease).await,
+        },
+        Ok(None) => Ok(Some(None)),
+        Err(error) => Err(error),
+    };
+    let result = match replied {
         Ok(Some(result)) => result,
         Ok(None) => return,
         Err(error) => return store::report(&error),
@@ -98,13 +122,8 @@ pub async fn run(services: &Services, claimed: Claimed, lease: Duration) {
     }
 }
 
-/// The model's replies: Some(Some(result)) when it ended with its result, Some(None) when the model failed or never
-/// stopped asking for tools, and None when the claim no longer holds the run.
-async fn converse(
-    services: &Services,
-    claimed: &Claimed,
-    lease: Duration,
-) -> Result<Option<Option<String>>, StoreError> {
+/// The goal's agent with its model; None when the agent is no longer served.
+async fn worker(services: &Services, claimed: &Claimed) -> Result<Option<Worker>, StoreError> {
     let agent = services
         .store
         .shared(async |transaction| {
@@ -116,20 +135,34 @@ async fn converse(
             ))
         })
         .await?;
-    let Some((model, effort)) = services
+    let row = services
         .store
         .scoped(&agent, async |transaction| {
-            Ok(talk::agent(transaction, &agent).await?.map(|row| {
-                (
-                    row.get::<_, String>("model"),
-                    row.get::<_, String>("reasoning_effort"),
-                )
-            }))
+            talk::agent(transaction, &agent).await
         })
-        .await?
-    else {
-        return Ok(Some(None));
-    };
+        .await?;
+    Ok(row.map(|row| Worker {
+        model: row.get("model"),
+        effort: row.get("reasoning_effort"),
+        window: row.get("context_window"),
+        agent,
+    }))
+}
+
+/// The model's replies: Some(Some(result)) when it ended with its result, Some(None) when the model failed or never
+/// stopped asking for tools, and None when the claim no longer holds the run.
+async fn converse(
+    services: &Services,
+    worker: &Worker,
+    claimed: &Claimed,
+    lease: Duration,
+) -> Result<Option<Option<String>>, StoreError> {
+    let Worker {
+        agent,
+        model,
+        effort,
+        ..
+    } = worker;
     let session = claimed.run.0.to_string();
     let tools = definitions();
     let mut messages = vec![Message::User {
@@ -139,11 +172,11 @@ async fn converse(
     for _ in 0..REPLIES {
         let request = Request {
             purpose: Purpose::Subagent {
-                agent: &agent,
+                agent,
                 run: claimed.run.0,
             },
-            model: &model,
-            effort: &effort,
+            model,
+            effort,
             conversation: &session,
             system: SYSTEM,
             messages: &messages,
@@ -205,6 +238,158 @@ async fn converse(
         messages.extend(results);
     }
     Ok(Some(None))
+}
+
+/// The replies of one engine session, as [`converse`] returns them. The session has the one host tool `artifact`,
+/// starts with no stored lines and stores none: only the result of the run is kept.
+async fn on_engine(
+    services: &Services,
+    engine: &Engine,
+    worker: &Worker,
+    claimed: &Claimed,
+    lease: Duration,
+) -> Result<Option<Option<String>>, StoreError> {
+    let failed = |message: String| {
+        eprintln!("lina-core: subagent run {}: {message}", claimed.run.0);
+        Ok(Some(None))
+    };
+    let effort: Effort = match worker.effort.parse() {
+        Ok(effort) => effort,
+        Err(error @ UnknownEffort(_)) => return failed(error.to_string()),
+    };
+    let open = Open {
+        system_prompt: SYSTEM.to_owned(),
+        tools: definitions()
+            .into_iter()
+            .map(|tool| Tool {
+                name: tool["name"].as_str().unwrap_or_default().to_owned(),
+                description: tool["description"].as_str().unwrap_or_default().to_owned(),
+                parameters: tool["parameters"].clone(),
+            })
+            .collect(),
+        models: vec![services.model.engine_model(
+            &worker.model,
+            u64::try_from(worker.window).unwrap_or(0),
+            true,
+        )],
+        model: worker.model.clone(),
+        effort,
+    };
+    let mut launch = Launch::new(
+        engine.program.clone(),
+        engine.home.clone(),
+        engine.home.clone(),
+    );
+    launch.args = vec!["lina".into()];
+    let (handle, mut reports) = match pump::start(open, Vec::new(), launch) {
+        Ok(started) => started,
+        Err(error) => return failed(format!("the engine did not start: {error}")),
+    };
+    handle.say(claimed.brief.clone(), When::Now, None);
+    // The text of the last answer, and the model calls that gave one. A call that failed is the engine's to retry.
+    let mut result = None;
+    let mut replies = 0;
+    let third = lease / 3;
+    let mut tick = tokio::time::interval_at(Instant::now() + third, third);
+    loop {
+        let report = tokio::select! {
+            report = reports.recv() => report,
+            _ = tick.tick() => {
+                if !renew(services, claimed, lease).await? {
+                    return Ok(None);
+                }
+                continue;
+            }
+        };
+        let said = match report {
+            Some(Report::Event(Event::Line(line))) => vec![line],
+            Some(Report::Event(Event::Rewrite { lines, .. })) => lines,
+            Some(Report::Event(Event::ToolCall(call))) => {
+                if replies <= REPLIES {
+                    let call = Call {
+                        id: call.id,
+                        name: call.tool,
+                        arguments: Value::Object(call.arguments).to_string(),
+                    };
+                    let content = save(services, claimed, &call).await?;
+                    handle.tool_result(call.id, content, false);
+                }
+                continue;
+            }
+            Some(Report::Event(Event::Ask(ask))) => {
+                let reason = NOT_HERE.to_owned();
+                handle.verdict(ask.id, Verdict::Block { reason });
+                continue;
+            }
+            Some(Report::Event(Event::Usage(usage))) => {
+                record(services, worker, claimed, &usage).await;
+                replies += usize::from(!usage.failed);
+                if replies > REPLIES {
+                    handle.stop();
+                }
+                continue;
+            }
+            Some(Report::Event(Event::Piece { .. } | Event::Read(_))) => continue,
+            Some(Report::Event(Event::Settled { outcome, .. })) => {
+                return match outcome {
+                    Outcome::Completed if replies <= REPLIES => Ok(Some(result)),
+                    Outcome::Completed | Outcome::Stopped => Ok(Some(None)),
+                    Outcome::Failed(error) => failed(error.message),
+                    Outcome::RateLimited { message, .. } => failed(message),
+                };
+            }
+            Some(Report::End(end)) => {
+                let stderr = handle.stderr();
+                return failed(format!(
+                    "the engine session ended: {}\n{stderr}",
+                    end.name()
+                ));
+            }
+            // The pump always reports its end before it drops the channel.
+            None => return failed("the engine session ended".to_owned()),
+        };
+        for row in said.iter().flat_map(|line| lines::derive(line, None)) {
+            if let Derived::Assistant { content, .. } = row {
+                result = Some(content);
+            }
+        }
+    }
+}
+
+/// Writes the row of one model call the engine made for the run. A row that cannot be written is reported and never
+/// fails the run, as for the core's own calls.
+async fn record(services: &Services, worker: &Worker, claimed: &Claimed, usage: &Usage) {
+    // The gateway's shape, as the core's own calls store it.
+    let prompt = usage.input + usage.cache_read + usage.cache_write;
+    let mut object = json!({
+        "prompt_tokens": prompt,
+        "completion_tokens": usage.output,
+        "total_tokens": prompt + usage.output,
+        "prompt_tokens_details": {"cached_tokens": usage.cache_read},
+    });
+    if let Some(cost) = usage.cost {
+        object["cost"] = json!(cost);
+    }
+    let course = model::Course {
+        started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
+        duration: Duration::from_millis(usage.duration_ms),
+        first_token: usage.first_token_ms.map(Duration::from_millis),
+        usage: Some(object),
+        failed: usage.failed,
+    };
+    let purpose = Purpose::Subagent {
+        agent: &worker.agent,
+        run: claimed.run.0,
+    };
+    let written = services
+        .store
+        .scoped(&worker.agent, async |transaction| {
+            model::record(transaction, purpose, &usage.model, &course).await
+        })
+        .await;
+    if let Err(error) = written {
+        eprintln!("lina-core: a model call's row is not written: {error}");
+    }
 }
 
 /// Renews the lease of the run under its claim; false when the claim no longer holds the run.
