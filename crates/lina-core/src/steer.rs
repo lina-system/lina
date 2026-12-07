@@ -6,8 +6,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use crate::failure::Failure;
@@ -33,9 +33,19 @@ pub struct Steer {
 }
 
 /// The steers of each conversation, in arrival order. The lock is never held across an await.
-#[derive(Default)]
 pub struct Steers {
     waiting: Mutex<HashMap<Uuid, VecDeque<Steer>>>,
+    /// Counts the pushes, so a turn on the engine wakes for each steer however late it looks.
+    pushed: watch::Sender<u64>,
+}
+
+impl Default for Steers {
+    fn default() -> Self {
+        Self {
+            waiting: Mutex::default(),
+            pushed: watch::Sender::new(0),
+        }
+    }
 }
 
 impl Steers {
@@ -44,6 +54,12 @@ impl Steers {
             .entry(conversation)
             .or_default()
             .push_back(steer);
+        self.pushed.send_modify(|pushed| *pushed += 1);
+    }
+
+    /// Changes on every push, to any conversation.
+    pub fn pushes(&self) -> watch::Receiver<u64> {
+        self.pushed.subscribe()
     }
 
     pub fn waits(&self, conversation: Uuid) -> bool {
@@ -69,8 +85,12 @@ impl Steers {
 /// Stores the steers that wait for the turn's conversation as user rows of the turn, in one transaction, each with the
 /// first line of an owner's message and its images. A steer leaves the inbox only once its row is committed, so a store
 /// error fails the turn and the steers still wait, for the next turn. Each taken steer's stream then ends with a lone
-/// `done`.
-pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<(), Failure> {
+/// `done`. Returns the stored content of each, in order.
+pub async fn take(
+    services: &Services,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<Vec<String>, Failure> {
     // Only the conversation's own task takes or pops its steers, so the ones read here are still first after the commit.
     let taken: Vec<(String, String, Vec<String>, Option<Uuid>)> =
         match services.steers.waiting().get(&turn.conversation) {
@@ -85,25 +105,28 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<()
                     )
                 })
                 .collect(),
-            None => return Ok(()),
+            None => return Ok(Vec::new()),
         };
-    services
+    let stored = services
         .store
         .scoped(&turn.agent, async |transaction| {
+            let mut stored = Vec::new();
             for (message, words, images, item) in &taken {
-                insert_message(
-                    transaction,
-                    turn,
-                    message,
-                    timezone,
-                    Opener::Owner,
-                    words,
-                    images,
-                    pointing(*item),
-                )
-                .await?;
+                stored.push(
+                    insert_message(
+                        transaction,
+                        turn,
+                        message,
+                        timezone,
+                        Opener::Owner,
+                        words,
+                        images,
+                        pointing(*item),
+                    )
+                    .await?,
+                );
             }
-            Ok(())
+            Ok(stored)
         })
         .await
         .map_err(Failure::store)?;
@@ -114,5 +137,5 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<()
             .expect("only the conversation's task takes its steers");
         send(&steer.frames, Frame::Done);
     }
-    Ok(())
+    Ok(stored)
 }

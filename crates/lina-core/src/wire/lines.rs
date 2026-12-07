@@ -7,6 +7,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::model::Call;
+use crate::split::{Piece, Splitter};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The session a line belongs to.
@@ -16,12 +17,24 @@ pub struct Conversation {
     pub id: Uuid,
 }
 
-/// A message row a line says. `id` is the line's own id: with the conversation it names the row, so a line sent
+/// The turn the engine writes a session's lines in, which their message rows belong to.
+#[derive(Clone, Copy, Debug)]
+pub struct Rows {
+    pub turn: Uuid,
+    /// The person opened the turn in their conversation with the agent, so a blank line between two blocks of an
+    /// answer ends a bubble (crate::split), as it does on the stream.
+    pub blank: bool,
+}
+
+/// A message row a line says. With the conversation, `id` and `bubble` name the row (see [`uid`]), so a line sent
 /// again adds no second one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Derived {
+    /// One bubble of an answer. `id` is the message's `timestamp`, the number the engine's pieces name it by, else the
+    /// line's own id.
     Assistant {
         id: String,
+        bubble: usize,
         content: String,
         calls: Vec<Call>,
     },
@@ -34,8 +47,10 @@ pub enum Derived {
 }
 
 /// The message rows of one line: an assistant message with text or tool calls, and a tool result. The person's words
-/// and every other line say none: the core stores the person's words when it sends them.
-pub fn derive(line: &str) -> Vec<Derived> {
+/// and every other line say none: the core stores the person's words when it sends them. With `blank`, an answer's
+/// text is cut into bubbles as the stream cuts it (crate::split), its calls on the last; an answer with calls and no
+/// bubble is one empty row. Without, the text is one row.
+pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
     let Ok(entry) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -76,11 +91,36 @@ pub fn derive(line: &str) -> Vec<Derived> {
                     })
                 })
                 .collect();
+            let id = message["timestamp"]
+                .as_u64()
+                .map_or(id, |timestamp| timestamp.to_string());
             let content = text();
-            if content.is_empty() && calls.is_empty() {
-                return Vec::new();
+            let mut bubbles = match blank {
+                Some(blank) => bubbles(&content, blank, !calls.is_empty()),
+                None if content.is_empty() => Vec::new(),
+                None => vec![content],
+            };
+            if bubbles.is_empty() {
+                if calls.is_empty() {
+                    return Vec::new();
+                }
+                bubbles.push(String::new());
             }
-            vec![Derived::Assistant { id, content, calls }]
+            let last = bubbles.len() - 1;
+            bubbles
+                .into_iter()
+                .enumerate()
+                .map(|(bubble, content)| Derived::Assistant {
+                    id: id.clone(),
+                    bubble,
+                    content,
+                    calls: if bubble == last {
+                        calls.clone()
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect()
         }
         Some("toolResult") => {
             let (Some(call_id), Some(name)) =
@@ -97,6 +137,24 @@ pub fn derive(line: &str) -> Vec<Derived> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The bubbles the stream cuts `text` into, fed whole.
+fn bubbles(text: &str, blank: bool, calls: bool) -> Vec<String> {
+    let mut splitter = Splitter::new(blank);
+    let mut pieces = splitter.push(text);
+    pieces.extend(splitter.finish(calls));
+    let mut bubbles: Vec<String> = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Start => bubbles.push(String::new()),
+            Piece::Text(text) => bubbles
+                .last_mut()
+                .expect("the splitter starts a bubble before its text")
+                .push_str(&text),
+        }
+    }
+    bubbles
 }
 
 const COUNT: &str =
@@ -129,9 +187,10 @@ const TOOL: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_
             $5, $6)
     ON CONFLICT (uid) DO NOTHING";
 
-/// A message row is named as the core names its own, `agent:<agent>:...`, by the conversation, the line's own id and
-/// the row's place among the rows of that line, so a line can later stand behind several rows.
-fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
+/// A message row is named as the core names its own, `agent:<agent>:...`, by the conversation, the id [`derive`] gives
+/// it and its place among the rows of that id: an answer's bubble, from 0. The stream names a bubble the same way
+/// before its line is written (crate::talk::run).
+pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
     format!(
         "agent:{}:{}:{id}:{index}",
         agent.as_str(),
@@ -139,28 +198,32 @@ fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> String {
     )
 }
 
-/// The rows carry `turn`, the turn the engine wrote the lines in, when the caller runs one.
+/// The rows carry the turn the engine wrote the lines in, when the caller runs one.
 async fn derived(
     transaction: &Transaction<'_>,
     session: &Conversation,
-    turn: Option<Uuid>,
+    rows: Option<Rows>,
     lines: &[String],
 ) -> Result<(), StoreError> {
     // As the core's own rows write it: the hyphenated text, which every query on the conversation filters by.
     let conversation = session.id.to_string();
     let agent = session.agent.as_str();
-    for (index, row) in lines
-        .iter()
-        .flat_map(|line| derive(line).into_iter().enumerate())
-    {
+    let turn = rows.map(|rows| rows.turn);
+    let blank = rows.map(|rows| rows.blank);
+    for row in lines.iter().flat_map(|line| derive(line, blank)) {
         match row {
-            Derived::Assistant { id, content, calls } => {
+            Derived::Assistant {
+                id,
+                bubble,
+                content,
+                calls,
+            } => {
                 let calls = (!calls.is_empty()).then_some(Json(calls));
                 transaction
                     .execute(
                         ASSISTANT,
                         &[
-                            &uid(&session.agent, session.id, &id, index),
+                            &uid(&session.agent, session.id, &id, bubble),
                             &agent,
                             &conversation,
                             &content,
@@ -180,7 +243,7 @@ async fn derived(
                     .execute(
                         TOOL,
                         &[
-                            &uid(&session.agent, session.id, &id, index),
+                            &uid(&session.agent, session.id, &id, 0),
                             &agent,
                             &conversation,
                             &content,
@@ -196,11 +259,11 @@ async fn derived(
     Ok(())
 }
 
-/// Keeps `line` after the last one, with the message rows it says, of `turn` when one runs.
+/// Keeps `line` after the last one, with the message rows it says, of the turn when one runs.
 pub async fn append(
     transaction: &Transaction<'_>,
     session: &Conversation,
-    turn: Option<Uuid>,
+    rows: Option<Rows>,
     line: &str,
 ) -> Result<(), StoreError> {
     transaction
@@ -209,7 +272,7 @@ pub async fn append(
     derived(
         transaction,
         session,
-        turn,
+        rows,
         std::slice::from_ref(&line.to_owned()),
     )
     .await
@@ -223,14 +286,13 @@ pub enum Fit {
     Size,
 }
 
-/// Replaces every line from `from` on with `lines`, and adds the message rows they say, of `turn` when one runs. A
-/// message row already there
-/// stays as it is: a rewrite never deletes or changes one. The size is checked before anything is written, which
-/// leaves the rows as they were without a rollback.
+/// Replaces every line from `from` on with `lines`, and adds the message rows they say, of the turn when one runs. A
+/// message row already there stays as it is: a rewrite never deletes or changes one. The size is checked before
+/// anything is written, which leaves the rows as they were without a rollback.
 pub async fn rewrite(
     transaction: &Transaction<'_>,
     session: &Conversation,
-    turn: Option<Uuid>,
+    rows: Option<Rows>,
     from: u64,
     lines: &[String],
     size: u64,
@@ -256,7 +318,7 @@ pub async fn rewrite(
             &[&session.agent.as_str(), &session.id, &from, &lines],
         )
         .await?;
-    derived(transaction, session, turn, lines).await?;
+    derived(transaction, session, rows, lines).await?;
     Ok(Fit::Applied)
 }
 

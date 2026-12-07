@@ -14,12 +14,10 @@ use uuid::Uuid;
 
 use crate::briefing;
 use crate::drive::LIMITS;
-use crate::failure::Failure;
 use crate::prompt;
 use crate::run_result::RunResult;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Kind, Opener, Turn};
-use crate::turn::Services;
 use crate::work::{self, GoalId, TaskId};
 
 const CONVERSATION: &str =
@@ -532,35 +530,29 @@ pub async fn admit_words(
 
 /// The one appended note of a step: stores at most one `user` row (Opener::Note, native.note) in the running turn.
 pub async fn note(
-    services: &Services,
+    transaction: &Transaction<'_>,
     turn: &Turn,
     kind: Kind,
     timezone: &str,
-) -> Result<(), Failure> {
-    services
-        .store
-        .scoped(&turn.agent, async |transaction| {
-            let note = match kind {
-                Kind::Goal => heard(transaction, turn).await?,
-                Kind::App => changed(transaction, turn).await?,
-            };
-            if let Some((words, native)) = note {
-                talk::insert_message(
-                    transaction,
-                    turn,
-                    &talk::uid(&turn.agent),
-                    timezone,
-                    Opener::Note,
-                    &words,
-                    &[],
-                    Some(native),
-                )
-                .await?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(Failure::store)
+) -> Result<(), StoreError> {
+    let note = match kind {
+        Kind::Goal => heard(transaction, turn).await?,
+        Kind::App => changed(transaction, turn).await?,
+    };
+    if let Some((words, native)) = note {
+        talk::insert_message(
+            transaction,
+            turn,
+            &talk::uid(&turn.agent),
+            timezone,
+            Opener::Note,
+            &words,
+            &[],
+            Some(native),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// A goal turn's note: what the person said about the goal elsewhere since its session last read it.

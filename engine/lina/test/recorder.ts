@@ -13,11 +13,18 @@ export interface RecordedRequest {
 	host: string | undefined;
 }
 
+interface ScriptedCall {
+	name: string;
+	arguments: Record<string, unknown>;
+}
+
 /** What the model answers to one chat completion. */
 export type ScriptedReply =
 	/** `promptTokens` is the usage the reply reports, to make a session look full. */
 	| { text: string; promptTokens?: number }
-	| { toolCall: { name: string; arguments: Record<string, unknown> } }
+	| { toolCall: ScriptedCall }
+	/** One message streamed part by part, each part in a chunk of its own. */
+	| { parts: Array<{ text: string } | { toolCall: ScriptedCall }> }
 	/** Streams the start of an answer and then nothing, until the client gives up. */
 	| { neverEnds: string }
 	| { status: number; body: string; headers?: Record<string, string> };
@@ -76,14 +83,21 @@ function completionStream(reply: ScriptedReply | undefined): string {
 		reply && "promptTokens" in reply && reply.promptTokens !== undefined
 			? { ...USAGE, prompt_tokens: reply.promptTokens, total_tokens: reply.promptTokens + USAGE.completion_tokens }
 			: USAGE;
-	if (reply && "toolCall" in reply) {
-		const call = {
-			index: 0,
-			id: "call_1",
-			type: "function",
-			function: { name: reply.toolCall.name, arguments: JSON.stringify(reply.toolCall.arguments) },
-		};
-		return `${chunk({ role: "assistant", tool_calls: [call] }, null)}${chunk({}, "tool_calls", usage)}data: [DONE]\n\n`;
+	const parts = reply && "parts" in reply ? reply.parts : reply && "toolCall" in reply ? [reply] : undefined;
+	if (parts) {
+		let calls = 0;
+		const chunks = parts.map(part => {
+			if ("text" in part) return chunk({ role: "assistant", content: part.text }, null);
+			const index = calls++;
+			const call = {
+				index,
+				id: `call_${index + 1}`,
+				type: "function",
+				function: { name: part.toolCall.name, arguments: JSON.stringify(part.toolCall.arguments) },
+			};
+			return chunk({ role: "assistant", tool_calls: [call] }, null);
+		});
+		return `${chunks.join("")}${chunk({}, calls > 0 ? "tool_calls" : "stop", usage)}data: [DONE]\n\n`;
 	}
 	const text = reply && "text" in reply ? reply.text : "pong";
 	return `${chunk({ role: "assistant", content: text }, null)}${chunk({}, "stop", usage)}data: [DONE]\n\n`;

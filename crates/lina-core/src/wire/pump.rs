@@ -62,7 +62,7 @@ pub enum Report {
 }
 
 enum Order {
-    Say(String, When),
+    Say(String, When, Option<String>),
     Stop,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
@@ -77,8 +77,9 @@ pub struct Handle {
 }
 
 impl Handle {
-    pub fn say(&self, text: impl Into<String>, when: When) {
-        let _ = self.commands.send(Order::Say(text.into(), when));
+    /// `notes` go before `text` in the user message the engine makes of it.
+    pub fn say(&self, text: impl Into<String>, when: When, notes: Option<String>) {
+        let _ = self.commands.send(Order::Say(text.into(), when, notes));
     }
 
     pub fn stop(&self) {
@@ -290,7 +291,7 @@ impl Pump {
                 // Nobody reads the reports any more, so no ask or tool call would ever be answered.
                 () = reports.closed() => session.hang_up(),
                 command = commands.recv() => match command {
-                    Some(Order::Say(text, when)) => session.say(text, when),
+                    Some(Order::Say(text, when, notes)) => session.say(text, when, notes),
                     Some(Order::Stop) => session.stop(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)

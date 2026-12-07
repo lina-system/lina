@@ -3,7 +3,9 @@
  * models from the frame and nothing from the home folder. Events of the session leave as frames.
  */
 import * as path from "node:path";
-import { type Api, type AssistantMessage, AuthStorage } from "@oh-my-pi/pi-ai";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
 import { extractRetryHint } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
@@ -17,6 +19,7 @@ import {
 	type CoreFrame,
 	type EngineFrame,
 	FrameError,
+	type Effort,
 	type OpenFrame,
 	type SayFrame,
 	sendFrame,
@@ -26,6 +29,17 @@ import {
 } from "./frames";
 import { createAskExtension, createHostTools, Replies } from "./host-tools";
 import { FrameSessionStorage } from "./session-lines";
+
+/** The level the engine runs a session at for each effort the core names. */
+const THINKING: Record<Effort, ThinkingLevel> = {
+	none: ThinkingLevel.Off,
+	minimal: ThinkingLevel.Minimal,
+	low: ThinkingLevel.Low,
+	medium: ThinkingLevel.Medium,
+	high: ThinkingLevel.High,
+	xhigh: ThinkingLevel.XHigh,
+	max: ThinkingLevel.Max,
+};
 
 /** The longest a timer can wait: a verdict waits for a person, not for the 30 s default budget. */
 const NO_HANDLER_TIMEOUT_MS = 2 ** 31 - 1;
@@ -55,6 +69,8 @@ export class Engine {
 	/** `say` frames read since the last `settled`; the core counts them to know when it is idle. */
 	#says = 0;
 	#lastAnswer: AssistantMessage | undefined;
+	/** The assistant message streaming now, named by its `timestamp`, which its session line carries too. */
+	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
 	/** Arguments of the tool calls running, since `tool_execution_end` does not repeat them. */
 	#toolArgs = new Map<string, unknown>();
 
@@ -123,6 +139,11 @@ export class Engine {
 						id: spec.id,
 						name: spec.id,
 						reasoning: spec.reasoning,
+						// The core names the effort, so the model takes every level as the core names it, in
+						// `reasoning_effort`, and none when it is off. A model of unknown ladder or dialect is probed
+						// with requests to the gateway before the person's turn instead.
+						thinking: spec.reasoning ? { mode: "effort", efforts: THINKING_EFFORTS } : undefined,
+						compat: { thinkingFormat: "openai", reasoningDisableMode: "omit" },
 						input: ["text"],
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						contextWindow: spec.context_window,
@@ -175,6 +196,7 @@ export class Engine {
 			modelRegistry,
 			model,
 			systemPrompt: open.system_prompt,
+			thinkingLevel: THINKING[open.effort],
 			customTools: hostTools,
 			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
 			sessionManager,
@@ -212,12 +234,13 @@ export class Engine {
 
 	#say(frame: SayFrame): void {
 		this.#says++;
+		const text = frame.notes === undefined ? frame.text : `${frame.notes}\n\n${frame.text}`;
 		if (this.#turn.phase === "running") {
 			const id = this.#turn.id;
 			const queued =
 				frame.when === "now"
-					? this.#session.steer(frame.text, undefined, { keepBytes: true })
-					: this.#session.followUp(frame.text);
+					? this.#session.steer(text, undefined, { keepBytes: true })
+					: this.#session.followUp(text);
 			queued.catch(error => this.#failed(id, error));
 			return;
 		}
@@ -225,7 +248,7 @@ export class Engine {
 		this.#turn = { phase: "running", id };
 		this.#agentStarted = false;
 		this.#lastAnswer = undefined;
-		this.#session.prompt(frame.text).catch(error => this.#failed(id, error));
+		this.#session.prompt(text).catch(error => this.#failed(id, error));
 	}
 
 	/** A second `stop` while one is in progress drops the says held since the first. */
@@ -258,9 +281,7 @@ export class Engine {
 				this.#agentStarted = true;
 				return;
 			case "message_update":
-				if (event.assistantMessageEvent.type === "text_delta") {
-					this.#send({ type: "piece", text: event.assistantMessageEvent.delta });
-				}
+				this.#streamed(event.assistantMessageEvent);
 				return;
 			case "message_end":
 				if (event.message.role === "assistant") this.#answered(event.message);
@@ -277,9 +298,27 @@ export class Engine {
 		}
 	}
 
+	#streamed(event: AssistantMessageEvent): void {
+		if (event.type !== "text_start" && event.type !== "text_delta" && event.type !== "toolcall_delta") return;
+		const { timestamp } = event.partial;
+		if (this.#streaming?.answer !== timestamp) this.#streaming = { answer: timestamp, textParts: 0 };
+		const streaming = this.#streaming;
+		const answer = String(timestamp);
+		if (event.type === "text_start") {
+			// The core joins a line's text parts with a newline, so the pieces of an answer add up to its text.
+			if (streaming.textParts++ > 0) this.#send({ type: "piece", answer, text: "\n" });
+			return;
+		}
+		streaming.firstTokenMs ??= Date.now() - timestamp;
+		if (event.type === "text_delta") this.#send({ type: "piece", answer, text: event.delta });
+	}
+
+	/** Every model call that ends is a usage row for the core, one that failed or was stopped too. */
 	#answered(message: AssistantMessage): void {
 		this.#lastAnswer = message;
-		if (message.stopReason === "error" || message.stopReason === "aborted") return;
+		const streaming = this.#streaming;
+		this.#streaming = undefined;
+		const firstTokenMs = streaming && streaming.answer === message.timestamp ? streaming.firstTokenMs : undefined;
 		const { usage } = message;
 		this.#send({
 			type: "usage",
@@ -289,6 +328,10 @@ export class Engine {
 			cache_read: usage.cacheRead,
 			cache_write: usage.cacheWrite,
 			...(usage.cost.total > 0 ? { cost: usage.cost.total } : {}),
+			started_at: message.timestamp,
+			duration_ms: Date.now() - message.timestamp,
+			...(firstTokenMs === undefined ? {} : { first_token_ms: firstTokenMs }),
+			failed: message.stopReason === "error",
 		});
 	}
 

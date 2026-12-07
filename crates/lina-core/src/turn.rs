@@ -417,7 +417,13 @@ async fn answer(
         // A step boundary: the steers that wait join the turn, after every call before them has its result, and then
         // the step's one note.
         steer::take(services, turn, &context.timezone).await?;
-        goal::note(services, turn, context.kind, &context.timezone).await?;
+        services
+            .store
+            .scoped(&turn.agent, async |transaction| {
+                goal::note(transaction, turn, context.kind, &context.timezone).await
+            })
+            .await
+            .map_err(Failure::store)?;
         let mut prompt = request(&services.store, turn, context)
             .await
             .map_err(Failure::store)?;

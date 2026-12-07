@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use deadpool_postgres::ClientWrapper;
 use lina_core::wire::before;
-use lina_core::wire::frame::{Model, Open, Outcome, When};
+use lina_core::wire::frame::{Effort, Model, Open, Outcome, When};
 use lina_core::wire::pump::{self, Launch, Report};
 use lina_core::wire::session::Event;
 use serde_json::Value;
@@ -250,9 +250,10 @@ impl Reader<'_> {
                 reasoning: false,
             }],
             model: MODEL.to_owned(),
+            effort: Effort::None,
         };
         let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
-        handle.say("read-back", When::Now);
+        handle.say("read-back", When::Now, None);
         let (mut added, mut rewrote, mut settled, mut ended) = (Vec::new(), None, None, None);
         let _ = tokio::time::timeout(Duration::from_secs(120), async {
             while let Some(report) = reports.recv().await {
@@ -261,7 +262,7 @@ impl Reader<'_> {
                     Report::Event(Event::Rewrite { from, .. }) => {
                         rewrote = Some(rewrote.map_or(from, |earlier: u64| earlier.min(from)));
                     }
-                    Report::Event(Event::Settled(outcome)) => {
+                    Report::Event(Event::Settled { outcome, .. }) => {
                         settled = Some(outcome);
                         return;
                     }

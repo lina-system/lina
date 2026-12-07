@@ -5,10 +5,9 @@
 use std::io;
 
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 use super::frame::Open;
-use super::lines::{self, Conversation, Fit};
+use super::lines::{self, Conversation, Fit, Rows};
 use super::pump::{self, Handle, Launch, Report};
 use super::session::{End, Event};
 use crate::store::{Store, StoreError, report};
@@ -23,12 +22,12 @@ pub enum StartError {
 
 /// Starts the engine for `session`, sending it the lines the store holds. A `rewrite` that does not fit the stored
 /// lines ends the session with `size`, and a line that cannot be stored with `store`; the engine is killed as at
-/// every end, and the events that came after are dropped. The message rows the lines say belong to `turn`, the turn
-/// the caller runs in the session.
+/// every end, and the events that came after are dropped. The message rows the lines say belong to `rows`, the turn
+/// the caller runs in the session, when it runs one.
 pub async fn start(
     store: &Store,
     session: Conversation,
-    turn: Option<Uuid>,
+    rows: Option<Rows>,
     open: Open,
     launch: Launch,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
@@ -47,7 +46,7 @@ pub async fn start(
             let heard = match heard {
                 Report::End(end) => Report::End(failed.take().unwrap_or(end)),
                 _ if failed.is_some() => continue,
-                Report::Event(event) => match keep(&store, &session, turn, &event).await {
+                Report::Event(event) => match keep(&store, &session, rows, &event).await {
                     Ok(Fit::Applied) => Report::Event(event),
                     Ok(Fit::Size) => {
                         failed = Some(End::Size);
@@ -74,14 +73,14 @@ pub async fn start(
 async fn keep(
     store: &Store,
     session: &Conversation,
-    turn: Option<Uuid>,
+    rows: Option<Rows>,
     event: &Event,
 ) -> Result<Fit, StoreError> {
     match event {
         Event::Line(line) => {
             store
                 .scoped(&session.agent, async |transaction| {
-                    lines::append(transaction, session, turn, line).await?;
+                    lines::append(transaction, session, rows, line).await?;
                     Ok(Fit::Applied)
                 })
                 .await
@@ -89,7 +88,7 @@ async fn keep(
         Event::Rewrite { from, lines, size } => {
             store
                 .scoped(&session.agent, async |transaction| {
-                    lines::rewrite(transaction, session, turn, *from, lines, *size).await
+                    lines::rewrite(transaction, session, rows, *from, lines, *size).await
                 })
                 .await
         }

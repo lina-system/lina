@@ -1,7 +1,7 @@
 //! A stand-in engine for tests/engine_wire.rs: the frames of docs/core/engine.md as literal JSON text, so the core's
 //! side is checked against the doc and not against its own types. Arguments: a file that gets the whole environment, a
 //! file that gets the pids of the ignore-stop turn, and how it starts: `hello`, `version2` (a hello of version 2) or
-//! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped,
+//! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped, `hold` waits for the next say, settles, then runs that say,
 //! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
@@ -71,7 +71,9 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
     };
     keep(&open);
     let lines = &mut lines.inspect(keep);
-    while let Some(frame) = next_frame(lines) {
+    // A say `hold` read while it waited, which it runs next.
+    let mut held = None;
+    while let Some(frame) = held.take().or_else(|| next_frame(lines)) {
         if frame["type"] != "say" {
             continue;
         }
@@ -83,7 +85,7 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
         .to_owned();
         match text.as_str() {
             "stoppable" => {
-                send(r#"{"type":"piece","text":"working"}"#);
+                send(r#"{"type":"piece","answer":"1","text":"working"}"#);
                 // The says a stop drops are counted like the one that started the turn.
                 let mut says = 1;
                 while let Some(frame) = next_frame(lines)
@@ -101,7 +103,7 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                     .spawn()
                     .unwrap();
                 fs::write(pids, format!("{}\n{}\n", std::process::id(), child.id())).unwrap();
-                send(r#"{"type":"piece","text":"started"}"#);
+                send(r#"{"type":"piece","answer":"1","text":"started"}"#);
                 while lines.next().is_some() {}
                 child.kill().unwrap();
                 child.wait().unwrap();
@@ -109,13 +111,25 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             "limited" => send(
                 r#"{"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}"#,
             ),
+            "hold" => {
+                // Waits for the next say, then settles the first turn before running it, as an engine whose
+                // `settled` crossed a steer in the pipes.
+                held = loop {
+                    match next_frame(lines) {
+                        Some(frame) if frame["type"] == "say" => break Some(frame),
+                        Some(_) => {}
+                        None => return,
+                    }
+                };
+                send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
+            }
             "garbage" => send("this is not json"),
             "invented" => send(r#"{"type":"pause"}"#),
             "fail" => send(r#"{"type":"error","name":"failed","message":"boom"}"#),
             "vanish" => exit(0),
             late if late.starts_with("late:") => {
                 // Written only once the core closed the input, so they are in the pipe after it stopped reading.
-                send(r#"{"type":"piece","text":"working"}"#);
+                send(r#"{"type":"piece","answer":"1","text":"working"}"#);
                 while lines.next().is_some() {}
                 let frames: Vec<Value> = serde_json::from_str(&late["late:".len()..]).unwrap();
                 for frame in frames {
@@ -149,7 +163,7 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                     send(&frame.to_string());
                 }
                 if mode == "send-and-die" {
-                    send(r#"{"type":"piece","text":"mid-turn"}"#);
+                    send(r#"{"type":"piece","answer":"1","text":"mid-turn"}"#);
                     std::process::abort();
                 }
             }
@@ -158,7 +172,7 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 Command::new("sh")
                     .args([
                         "-c",
-                        r#"while :; do echo '{"type":"piece","text":"x"}'; sleep 0.2; done"#,
+                        r#"while :; do echo '{"type":"piece","answer":"1","text":"x"}'; sleep 0.2; done"#,
                     ])
                     .stdin(Stdio::null())
                     .spawn()
@@ -182,10 +196,10 @@ fn normal(text: &str, lines: &mut impl Iterator<Item = String>) {
             None => return,
         }
     };
-    send(r#"{"type":"piece","text":"The build is "}"#);
-    send(&json!({"type": "piece", "text": result}).to_string());
+    send(r#"{"type":"piece","answer":"1","text":"The build is "}"#);
+    send(&json!({"type": "piece", "answer": "1", "text": result}).to_string());
     send(
-        r#"{"type":"usage","model":"example-large","input":12,"output":3,"cache_read":0,"cache_write":0}"#,
+        r#"{"type":"usage","model":"example-large","input":12,"output":3,"cache_read":0,"cache_write":0,"started_at":1,"duration_ms":2,"failed":false}"#,
     );
     send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
 }

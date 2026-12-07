@@ -30,10 +30,17 @@ pub enum Event {
     },
     ToolCall(Call),
     Ask(Ask),
-    Piece(String),
+    Piece {
+        answer: String,
+        text: String,
+    },
     Usage(Usage),
     Read(Read),
-    Settled(Outcome),
+    /// How the engine's turn ended, and how many `say` frames it took up.
+    Settled {
+        says: u32,
+        outcome: Outcome,
+    },
 }
 
 /// How a session ended: the normal end, or one of the named errors of the contract.
@@ -94,10 +101,17 @@ enum Phase {
         open: Open,
         /// The stored lines of a session that is reopened.
         lines: Vec<String>,
-        said: Vec<(String, When)>,
+        said: Vec<Said>,
     },
     Open,
     Ended,
+}
+
+/// A `say` held until `hello`.
+struct Said {
+    text: String,
+    when: When,
+    notes: Option<String>,
 }
 
 /// The `say` and `stop` frames the engine has not settled, in the order they were sent. A `say` and a `settled` can
@@ -190,7 +204,7 @@ impl Session {
             FromEngine::Rewrite { from, lines, size } => {
                 vec![Act::Emit(Event::Rewrite { from, lines, size })]
             }
-            FromEngine::Piece { text } => vec![Act::Emit(Event::Piece(text))],
+            FromEngine::Piece { answer, text } => vec![Act::Emit(Event::Piece { answer, text })],
             FromEngine::Usage(usage) => vec![Act::Emit(Event::Usage(usage))],
             FromEngine::Read(read) => vec![Act::Emit(Event::Read(read))],
             FromEngine::ToolCall(call) => {
@@ -213,7 +227,7 @@ impl Session {
                         Act::Arm(Timer::Stop)
                     });
                 }
-                acts.push(Act::Emit(Event::Settled(outcome)));
+                acts.push(Act::Emit(Event::Settled { says, outcome }));
                 acts
             }
         }
@@ -232,9 +246,9 @@ impl Session {
                     version: VERSION,
                     open,
                 }));
-                for (text, when) in said {
+                for Said { text, when, notes } in said {
                     self.unsettled.say();
-                    acts.push(Act::Send(ToEngine::Say { text, when }));
+                    acts.push(Act::Send(ToEngine::Say { text, when, notes }));
                 }
                 acts
             }
@@ -254,16 +268,16 @@ impl Session {
         })
     }
 
-    pub fn say(&mut self, text: String, when: When) -> Vec<Act> {
+    pub fn say(&mut self, text: String, when: When, notes: Option<String>) -> Vec<Act> {
         match &mut self.phase {
             Phase::Ended => Vec::new(),
             Phase::Starting { said, .. } => {
-                said.push((text, when));
+                said.push(Said { text, when, notes });
                 Vec::new()
             }
             Phase::Open => {
                 self.unsettled.say();
-                vec![Act::Send(ToEngine::Say { text, when })]
+                vec![Act::Send(ToEngine::Say { text, when, notes })]
             }
         }
     }
@@ -343,6 +357,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::frame::Effort;
 
     fn open() -> Open {
         Open {
@@ -350,6 +365,7 @@ mod tests {
             tools: Vec::new(),
             models: Vec::new(),
             model: "m".to_owned(),
+            effort: Effort::None,
         }
     }
 
@@ -364,7 +380,7 @@ mod tests {
     #[test]
     fn a_say_before_hello_waits_and_goes_out_after_open() {
         let (mut session, _) = Session::start(open(), Vec::new());
-        assert!(session.say("hi".to_owned(), When::Now).is_empty());
+        assert!(session.say("hi".to_owned(), When::Now, None).is_empty());
         let acts = session.frame(FromEngine::Hello { version: VERSION });
         let sent: Vec<_> = acts
             .iter()
@@ -382,8 +398,8 @@ mod tests {
     fn a_say_that_crossed_a_settled_still_has_a_turn_to_stop() {
         let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
-        session.say("one".to_owned(), When::Now);
-        session.say("two".to_owned(), When::After);
+        session.say("one".to_owned(), When::Now, None);
+        session.say("two".to_owned(), When::After, None);
         // The engine settled the first turn before it read the second say.
         session.frame(FromEngine::Settled(Settled {
             says: 1,
@@ -405,8 +421,8 @@ mod tests {
     fn the_stop_deadline_runs_until_the_says_before_the_stop_are_counted() {
         let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
-        session.say("one".to_owned(), When::Now);
-        session.say("two".to_owned(), When::Now);
+        session.say("one".to_owned(), When::Now, None);
+        session.say("two".to_owned(), When::Now, None);
         session.stop();
         // The engine settled the first turn before it read the second say and the stop.
         let acts = session.frame(settled(1, Outcome::Completed));
@@ -420,9 +436,9 @@ mod tests {
         // A say sent after the stop is a turn of its own, which the stop deadline does not end.
         let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
-        session.say("one".to_owned(), When::Now);
+        session.say("one".to_owned(), When::Now, None);
         session.stop();
-        session.say("two".to_owned(), When::Now);
+        session.say("two".to_owned(), When::Now, None);
         let acts = session.frame(settled(1, Outcome::Stopped));
         assert!(acts.contains(&Act::Disarm));
         assert!(session.expired(Timer::Stop).is_empty());
@@ -433,9 +449,9 @@ mod tests {
     fn a_second_stop_reaches_the_say_sent_after_the_first_and_has_its_own_time() {
         let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
-        session.say("one".to_owned(), When::Now);
+        session.say("one".to_owned(), When::Now, None);
         session.stop();
-        session.say("two".to_owned(), When::Now);
+        session.say("two".to_owned(), When::Now, None);
         assert_eq!(session.stop(), vec![Act::Send(ToEngine::Stop)]);
         assert!(session.stop().is_empty(), "nothing was said since");
         let acts = session.frame(settled(1, Outcome::Stopped));
@@ -501,7 +517,7 @@ mod tests {
                 .frame(FromEngine::Hello { version: VERSION })
                 .is_empty()
         );
-        assert!(session.say("hi".to_owned(), When::Now).is_empty());
+        assert!(session.say("hi".to_owned(), When::Now, None).is_empty());
         assert!(session.output_closed().is_empty());
     }
 }

@@ -226,6 +226,20 @@ describe("the engine builds the model request from frames alone", () => {
 		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
 	}, 90_000);
 
+	// The core names the turn's effort; a model that can reason is asked at that effort, and `none` asks for none.
+	for (const effort of ["low", "medium", "none"]) {
+		test(`a session opened at ${effort} asks the model at ${effort}`, async () => {
+			const layout = await makeLayout();
+			const engine = await start(layout);
+			engine.send(openFrame(recorder, { models: [modelSpec(recorder, { reasoning: true })], effort }));
+			engine.send(say("ping"));
+			expect((await engine.untilSettled()).outcome).toBe("completed");
+
+			expect(recorder.chatBodies).toHaveLength(1);
+			expect(recorder.chatBodies[0]!.reasoning_effort).toBe(effort === "none" ? undefined : effort);
+		}, 90_000);
+	}
+
 	test("an open sends no request and opens no connection until the person speaks", async () => {
 		const layout = await makeLayout();
 		const connectionsBefore = recorder.connections();
@@ -285,6 +299,10 @@ describe("a turn crosses the wire", () => {
 			output: 3,
 			cache_read: 0,
 			cache_write: 0,
+			started_at: expect.any(Number),
+			duration_ms: expect.any(Number),
+			first_token_ms: expect.any(Number),
+			failed: false,
 		});
 		const lines = engine.seen.filter(frame => frame.type === "line").map(frame => JSON.parse(String(frame.line)));
 		expect(lines.some(line => line.type === "message" && line.message?.role === "user")).toBe(true);
@@ -593,6 +611,102 @@ describe("a turn crosses the wire", () => {
 	}, 120_000);
 });
 
+/** The assistant messages of the session lines the engine sent, in order. */
+function answersOf(frames: readonly Frame[]): Array<{ timestamp: number; text: string; stopReason: string }> {
+	return frames
+		.filter(frame => frame.type === "line")
+		.map(frame => JSON.parse(String(frame.line)))
+		.filter(line => line.type === "message" && line.message?.role === "assistant")
+		.map(({ message }) => ({
+			timestamp: message.timestamp,
+			// As the core reads a line: its text parts joined by a newline.
+			text: message.content
+				.filter((part: { type: string }) => part.type === "text")
+				.map((part: { text: string }) => part.text)
+				.join("\n"),
+			stopReason: message.stopReason,
+		}));
+}
+
+describe("the core can name a turn's rows from the frames", () => {
+	test("the notes of a say lead its user message, and a say without notes carries none", async () => {
+		// What the core would observe if it broke: the calendar and setup missing from the turn they open, or
+		// repeated in a later one.
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		engine.send({ ...say("first"), notes: "Today is Monday.\nThe model is fast." });
+		await engine.untilSettled();
+		engine.send(say("second"));
+		await engine.untilSettled();
+
+		expect(recorder.chatBodies).toHaveLength(2);
+		expect(userTexts(recorder.chatBodies.slice(1))).toEqual(["Today is Monday.\nThe model is fast.\n\nfirst", "second"]);
+	}, 90_000);
+
+	test("every piece names the stored message it belongs to, and its pieces are that message's text", async () => {
+		// What the core would observe if it broke: a bubble streamed under an id the stored row does not have,
+		// or streamed text that differs from the stored text.
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { tools: [hostTool] }));
+		recorder.script(
+			{ parts: [{ text: "Looking." }, { toolCall: { name: "search", arguments: { query: "build" } } }, { text: "Wait." }] },
+			{ text: "The build passed." },
+		);
+		engine.send(say("Is the build green?"));
+		const call = await engine.nextOfType("tool_call");
+		engine.send({ type: "tool_result", id: call.id, text: "green", is_error: false });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		const streamed = new Map<string, string>();
+		for (const frame of engine.seen.filter(frame => frame.type === "piece")) {
+			const answer = String(frame.answer);
+			streamed.set(answer, (streamed.get(answer) ?? "") + String(frame.text));
+		}
+		const stored = answersOf(engine.seen);
+		expect(stored.map(answer => answer.text)).toEqual(["Looking.\nWait.", "The build passed."]);
+		expect(streamed).toEqual(new Map(stored.map(answer => [String(answer.timestamp), answer.text])));
+
+		// One usage per message, timed from the message's own timestamp.
+		const usage = engine.seen.filter(frame => frame.type === "usage");
+		expect(usage.map(frame => frame.started_at)).toEqual(stored.map(answer => answer.timestamp));
+		for (const frame of usage) {
+			expect(frame.failed).toBe(false);
+			expect(frame.first_token_ms).toBeGreaterThanOrEqual(0);
+			expect(frame.duration_ms).toBeGreaterThanOrEqual(Number(frame.first_token_ms));
+		}
+	}, 90_000);
+
+	test("a failed call and a stopped one still send their usage, and only the failed one is failed", async () => {
+		// What the core would observe if it broke: a model call missing from the usage rows because it did not
+		// end well.
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script({ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) }, { neverEnds: "I am" });
+		engine.send(say("hello"));
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send(say("again"));
+		await engine.nextOfType("piece");
+		engine.send({ type: "stop" });
+		expect((await engine.untilSettled()).outcome).toBe("stopped");
+
+		const stored = answersOf(engine.seen);
+		expect(stored.map(answer => answer.stopReason)).toEqual(["error", "aborted"]);
+		const usage = engine.seen.filter(frame => frame.type === "usage");
+		expect(usage.map(({ started_at, failed }) => ({ started_at, failed }))).toEqual([
+			{ started_at: stored[0]!.timestamp, failed: true },
+			{ started_at: stored[1]!.timestamp, failed: false },
+		]);
+		// The stopped answer streamed a piece under the id its stored line has.
+		const pieces = engine.seen.filter(frame => frame.type === "piece");
+		expect(pieces.map(frame => frame.answer)).toEqual([String(stored[1]!.timestamp)]);
+		expect(usage[0]!.first_token_ms).toBeUndefined();
+		expect(usage[1]!.first_token_ms).toBeGreaterThanOrEqual(0);
+	}, 90_000);
+});
+
 describe("a failed model call is the core's to retry", () => {
 	test("a 503 is sent once, and the core sees settled failed with its status", async () => {
 		const layout = await makeLayout();
@@ -618,6 +732,11 @@ describe("a frame the engine cannot take ends the session with a named error", (
 			name: "an open of another version",
 			errorName: "version",
 			line: recorder => JSON.stringify({ ...openFrame(recorder), version: 2 }),
+		},
+		{
+			name: "an open with an effort the engine does not know",
+			errorName: "malformed",
+			line: recorder => JSON.stringify({ ...openFrame(recorder), effort: "extreme" }),
 		},
 	];
 	for (const { name, errorName, line } of cases) {

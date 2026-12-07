@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
 
-use super::{Completion, Embed, MAX_TEXT, Message, Model, ModelError, Out, Request, WIDTH, stream};
+use super::{
+    Completion, Embed, MAX_TEXT, Message, Model, ModelError, Out, Purpose, Request, WIDTH, stream,
+};
 use crate::failure::Cause;
 use crate::store::{Store, StoreError, Transaction};
 
@@ -56,12 +58,13 @@ struct Sent {
 const ENGINE_MAX_OUTPUT: u64 = 16_384;
 
 /// What `memory.model_calls` keeps of one request's course.
-struct Course {
-    started: SystemTime,
-    duration: Duration,
-    first_token: Option<Duration>,
-    usage: Option<Value>,
-    failed: bool,
+pub(crate) struct Course {
+    pub(crate) started: SystemTime,
+    pub(crate) duration: Duration,
+    pub(crate) first_token: Option<Duration>,
+    /// In the gateway's shape: `prompt_tokens`, `completion_tokens`, `total_tokens` and the rest.
+    pub(crate) usage: Option<Value>,
+    pub(crate) failed: bool,
 }
 
 fn millis(duration: Duration) -> i32 {
@@ -230,13 +233,15 @@ impl Magpie {
             Some(agent) => {
                 store
                     .scoped(agent, async |transaction| {
-                        insert(transaction, request, &course).await
+                        record(transaction, request.purpose, request.model, &course).await
                     })
                     .await
             }
             None => {
                 store
-                    .shared(async |transaction| insert(transaction, request, &course).await)
+                    .shared(async |transaction| {
+                        record(transaction, request.purpose, request.model, &course).await
+                    })
                     .await
             }
         };
@@ -386,12 +391,13 @@ impl Model for Magpie {
     }
 }
 
-async fn insert(
+/// Writes the row of one model call of `model`, whoever made it: this client, or the engine for a turn.
+pub(crate) async fn record(
     transaction: &Transaction<'_>,
-    request: &Request<'_>,
+    purpose: Purpose<'_>,
+    model: &str,
     course: &Course,
 ) -> Result<(), StoreError> {
-    let purpose = request.purpose;
     transaction
         .execute(
             RECORD,
@@ -400,7 +406,7 @@ async fn insert(
                 &purpose.name(),
                 &purpose.turn(),
                 &purpose.run(),
-                &request.model,
+                &model,
                 &course.usage,
                 &course.started,
                 &millis(course.duration),
