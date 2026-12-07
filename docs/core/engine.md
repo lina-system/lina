@@ -49,15 +49,17 @@ two sides are built from one tree, so there is no negotiation: a side that reads
 session with the error `version`.
 
 The core's side is the `wire` module (`crates/lina-core/src/wire/`): `frame` holds the frames and the decoder,
-`session` is the state machine of one session, with no I/O, and `pump` starts the engine and moves frames between the
-pipes and the state machine.
+`session` is the state machine of one session, with no I/O, `pump` starts the engine and moves frames between the
+pipes and the state machine, `lines` keeps a session's lines in the store, and `kept` is a session whose lines are
+kept: the pump with the store behind it.
 
 ## Frames the engine sends
 
 | Type | Fields | Meaning |
 |---|---|---|
 | `hello` | `version` (number) | The engine has started. Always its first frame. |
-| `line` | `line` (string) | One line of the session to keep. The core stores the string as it is. The engine writes it to the pipe at once and does not wait for an answer. |
+| `line` | `line` (string) | One line of the session to keep, after the last one. The core stores the string as it is. The engine writes it to the pipe at once and does not wait for an answer. |
+| `rewrite` | `from` (number), `lines` (list of strings), `size` (number) | The engine wrote the session as a whole. Every line from index `from` on (the first line is 0) is replaced by `lines`; the lines before `from` stay. `size` is the size of the whole session afterwards in bytes, each line counted with its newline. |
 | `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
 | `ask` | `id` (string), `tool` (string), `arguments` (object) | May the engine use this tool with these arguments? The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
 | `piece` | `text` (string) | A piece of the answer, in the order it was written. |
@@ -71,6 +73,7 @@ One invented example of each:
 ```json
 {"type":"hello","version":1}
 {"type":"line","line":"{\"type\":\"message\",\"role\":\"user\",\"text\":\"Is the build green?\"}"}
+{"type":"rewrite","from":0,"lines":["{\"type\":\"message\"}"],"size":19}
 {"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
 {"type":"ask","id":"a1","tool":"bash","arguments":{"command":"rm -r build"}}
 {"type":"piece","text":"The build is "}
@@ -84,7 +87,8 @@ One invented example of each:
 
 | Type | Fields | Meaning |
 |---|---|---|
-| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string) | Opens the session. Always the core's first frame, sent after `hello`. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. |
+| `line` | `line` (string) | One stored line of a session that is opened again. The core sends the session's lines in order after `hello` and before `open`; a new session has none. A `line` after `open` is `malformed`. |
+| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. |
 | `say` | `text` (string), `when` (`now` or `after`) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
@@ -93,6 +97,7 @@ One invented example of each:
 One invented example of each:
 
 ```json
+{"type":"line","line":"{\"type\":\"message\"}"}
 {"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true}],"model":"example-large"}
 {"type":"say","text":"Is the build green?","when":"now"}
 {"type":"stop"}
@@ -119,6 +124,8 @@ core waiting.
 | `exited` | The engine exited, or its output ended, while a turn was running or after `stop` and before `settled`. An engine that exited is read for one more second, whatever still holds its output open. |
 | `unsettled` | After `stop`, the stop time (5 seconds by default) passed before the engine had settled every `say` sent before the `stop`. |
 | `engine` | The engine sent an `error` frame. The report carries its `name` and `message`. |
+| `size` | A `rewrite` does not fit the lines the core holds: `from` is beyond them, or the session would not be `size` bytes afterwards. Nothing of that `rewrite` is stored. |
+| `store` | A line could not be stored. The engine does not wait for an answer to a line, so a core that cannot keep one stops the engine. |
 
 A turn that fails is not a session error: `settled` with the outcome `failed` leaves the session open. A failure with
 the status 429 is typed as a rate limit and carries the wait the gateway named, when it named one.
@@ -151,8 +158,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   an image with a second model, notices added to the person's words, and the request that keeps a cache warm.
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
-- Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
-  the session in memory and writes none of it to disk.
+- The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
+  setting, variable or argument selects another, so the engine's file, SQL and key-value storages are out of reach.
+  It keeps the session in memory and writes none of it to disk ([The session's lines](#the-sessions-lines)).
+- A subagent's session stays in memory too and is gone when the subagent ends. The core keeps what the subagent
+  answered, as the tool result line of the session that started it, and not the lines inside the subagent.
 - The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
   core. For a model with the API `openai-completions` the HTTP client sends a request once
   (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again. The clients of the other
@@ -171,6 +181,65 @@ the bytes of the request, one turn with a host tool, `ask` and `verdict`, `stop`
 before the first model call. One test runs the same conversation twice, once with empty folders and once with the home
 folder, the engine's home, the project and the folder above it seeded with every file the engine would otherwise
 discover, and compares the whole request bodies, the request lines and the folders afterwards.
+
+## The session's lines
+
+A session is the engine's list of lines: a title line, a header, then one line for each thing that happened (what the
+person said, one answer of the model, one tool result, a change of model). The engine makes the lines and the core
+keeps them. The core is the only store: the engine holds the session in memory while its process lives, and nothing
+on its machine survives it.
+
+**The engine's side.** The storage knows which lines the core holds. It writes a change to the pipe first, with a
+blocking write, and only then applies it to its own memory; nothing waits for an answer and nothing is queued. A new
+line leaves as a `line` frame the moment it is made: the title line and the header when the session is opened, the
+person's message before the model is called. When the engine writes the session as a whole (its first write, the
+write after one that failed, a write at a new path), the storage compares it with what the core holds and sends one
+`rewrite` from the first line that differs. When nothing differs it sends nothing. A session has one list of lines
+whatever path the engine gives it, and no frame deletes a session. Other files the session code writes through the
+storage (a draft, a marker) are not the session: they stay in memory and send nothing.
+
+**The core's side.** `memory.session_lines` holds one row for each line:
+
+| Column | Type | Holds |
+|---|---|---|
+| `agent_id` | `text` | The agent of the conversation. The row-level policy of the `memory` schema reads it. |
+| `conversation_id` | `uuid` | The session: a row of `memory.conversations`. One conversation is one session. |
+| `seq` | `bigint` | The line's index in the session, from 0, without gaps. |
+| `line` | `text` | The line exactly as the engine sent it, without its newline. Never parsed again before it is sent back. |
+
+The primary key is `(conversation_id, seq)`. The size of a session is the sum of `octet_length(line) + 1` over its
+rows, which is the number the engine counts. A `line` frame adds the row after the last one. A `rewrite` deletes the
+rows from `from` on and adds its lines there, after it has checked `from` and `size` against the rows; one that does
+not fit changes nothing and ends the session with `size`. Each frame is one transaction, and the rows are stored in
+the order the frames came, before any later report of the session is passed on: when the core sees `settled`, the
+lines of that turn are rows. When a session ends, whoever ended it, the core reads what the engine had already
+written to the pipe before it reports the end, for up to a second, so those lines are rows too. After `size` or
+`store` nothing more is stored.
+
+In the same transaction the core adds the message rows the line says, in `memory.messages`, in the shape the rest of
+the core reads:
+
+| Line | Message row |
+|---|---|
+| An answer of the model with text or tool calls | One row with the role `assistant`: `content` is its text, `tool_calls` its calls. |
+| A tool result | One row with the role `tool`: `tool_call_id`, `tool_name`, and its text as `content`. |
+| Every other line, the person's message among them | None. The core stores the person's words itself when it sends them. |
+
+A message row's `uid` is `agent:<agent>:<conversation>:<the line's id>:<index>`, where the index counts the rows of
+one line from 0, so a line that comes again in a `rewrite` adds no second row. The lines follow the engine; the
+message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is empty for now, because the caller
+that knows the turn comes with the change that moves the chat to the engine.
+
+**Opening a session again.** The core reads the rows in `seq` order and sends them as `line` frames before `open`.
+The new engine process builds the session from them and the next `say` continues the conversation. A turn the old
+process was killed in is closed first: for each tool call that has no result the engine adds a result line that says
+the call was interrupted, then one line that ends the turn as aborted. Those leave as ordinary `line` frames. The
+call is not run again and the model is not called until the next `say`.
+
+`crates/lina-core/tests/session_lines.rs` holds the rows, the three whole writes and the size error against a
+throwaway store; `engine/lina/test/session-lines.test.ts` drives the storage with the engine's own session code
+through the same three writes; `crates/lina-core/tests/engine_contract.rs` kills the real engine with SIGKILL in the
+middle of a turn and opens the session again.
 
 ## One engine process for each session
 

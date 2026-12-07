@@ -4,7 +4,9 @@
 //! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped,
 //! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
-//! goes on writing to its output. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
+//! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
+//! writes them and then aborts in the middle of the turn, and `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames. A fourth argument is a file that gets the lines the core sent
+//! before `open`, as a JSON list; with it the stand-in does not echo `open`. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
 use std::fs;
 use std::io::{BufRead, Write, stdin, stdout};
@@ -32,15 +34,28 @@ fn main() {
     match args[3].as_str() {
         "silent" => while lines.next().is_some() {},
         "version2" => send(r#"{"type":"hello","version":2}"#),
-        _ => serve(&args[2], &mut lines),
+        _ => serve(&args[2], args.get(4), &mut lines),
     }
 }
 
-fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
+fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = String>) {
     send(r#"{"type":"hello","version":1}"#);
-    // What the core opened the session with goes back as a line, to be read byte for byte.
-    let Some(open) = lines.next() else { return };
-    send(&json!({"type": "line", "line": open}).to_string());
+    let mut before = Vec::new();
+    let open = loop {
+        let Some(frame) = lines.next() else { return };
+        match serde_json::from_str::<Value>(&frame) {
+            Ok(Value::Object(object)) if object["type"] == "line" => {
+                before.push(object["line"].clone());
+            }
+            _ => break frame,
+        }
+    };
+    if let Some(record) = record {
+        fs::write(record, Value::Array(before).to_string()).unwrap();
+    } else {
+        // What the core opened the session with goes back as a line, to be read byte for byte.
+        send(&json!({"type": "line", "line": open}).to_string());
+    }
     while let Some(frame) = next_frame(lines) {
         if frame["type"] != "say" {
             continue;
@@ -78,6 +93,26 @@ fn serve(pids: &str, lines: &mut impl Iterator<Item = String>) {
             "invented" => send(r#"{"type":"pause"}"#),
             "fail" => send(r#"{"type":"error","name":"failed","message":"boom"}"#),
             "vanish" => exit(0),
+            late if late.starts_with("late:") => {
+                // Written only once the core closed the input, so they are in the pipe after it stopped reading.
+                send(r#"{"type":"piece","text":"working"}"#);
+                while lines.next().is_some() {}
+                let frames: Vec<Value> = serde_json::from_str(&late["late:".len()..]).unwrap();
+                for frame in frames {
+                    send(&frame.to_string());
+                }
+            }
+            sent if sent.starts_with("send") => {
+                let (mode, frames) = sent.split_once(':').unwrap();
+                let frames: Vec<Value> = serde_json::from_str(frames).unwrap();
+                for frame in frames {
+                    send(&frame.to_string());
+                }
+                if mode == "send-and-die" {
+                    send(r#"{"type":"piece","text":"mid-turn"}"#);
+                    std::process::abort();
+                }
+            }
             "leave-a-child" => {
                 // The child keeps this process's output open after it is gone, and goes on writing frames to it.
                 Command::new("sh")
