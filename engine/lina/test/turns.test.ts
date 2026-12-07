@@ -154,7 +154,10 @@ describe("a failure that is not a model call's says so, and a retry that runs no
 		});
 	});
 
-	for (const [name, retries] of [["refuses", false]] as const) {
+	for (const [name, retries] of [
+		["refuses", false],
+		["schedules a run that never begins", true],
+	] as const) {
 		test(`a retry the session ${name} settles with the failure it was to run again`, async () => {
 			const { session, engine, settled, until } = setup();
 			session.retries = retries;

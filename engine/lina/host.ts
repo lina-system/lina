@@ -270,16 +270,18 @@ export class Engine {
 			return;
 		}
 		// A failed tool call is not run again: the model is asked again and nothing else.
-		this.#session.retry({ replayTools: false }).then(
-			started => {
-				if (!started) nothing();
-			},
+		this.#session
+			.retry({ replayTools: false })
+			.then(async started => {
+				// The session schedules the run, and says nothing when it skips it or it fails before it begins.
+				if (started) await this.#session.waitForIdle();
+				if (!this.#agentStarted) nothing();
+			})
 			// The failure to report stays the model call's, not what kept it from running again.
-			error => {
+			.catch(error => {
 				console.error("lina: the retry did not run:", error);
 				nothing();
-			},
-		);
+			});
 	}
 
 	#start(): number {
