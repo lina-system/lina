@@ -248,12 +248,15 @@ fn artifact(id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_tool_call_of_the_last_reply_stops_the_run_with_no_result() {
+async fn a_tool_call_of_the_last_reply_runs_and_the_run_stops_with_no_result() {
     let mut frames = vec![answer(RESULT)];
     frames.extend(std::iter::repeat_n(usage(), 7));
     frames.push(artifact("c7"));
-    // The eighth reply is the last: its call does not run, and the stand-in, which gets no result, never settles.
-    frames.extend([usage(), artifact("c8")]);
+    // The eighth reply is the last: its call runs, as on the core's own loop, and gets no result, which would only
+    // ask the model a ninth time. The stand-in, which gets none, never settles.
+    let last = json!({"type": "tool_call", "id": "c8", "tool": "artifact",
+        "arguments": {"name": "last.md", "text": "kept"}});
+    frames.extend([usage(), last]);
     let run = started("capped", &format!("await:{}", Value::from(frames))).await;
     assert_eq!(run.judged().await, ("unverified".to_owned(), Some(1), None));
     let sent = run.sent();
@@ -264,6 +267,19 @@ async fn a_tool_call_of_the_last_reply_stops_the_run_with_no_result() {
         .map(|frame| &frame["id"])
         .collect();
     assert_eq!(answered, ["c7"]);
+    let (owner, connection) = tokio_postgres::connect(&run.database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let kept: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM work.artifacts WHERE run_id = $1 AND name = 'last.md'",
+            &[&run.run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 1, "the last reply's artifact is kept");
 }
 
 #[tokio::test]

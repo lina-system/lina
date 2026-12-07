@@ -312,16 +312,17 @@ async fn on_engine(
             Some(Report::Event(Event::Line(line))) => vec![line],
             Some(Report::Event(Event::Rewrite { lines, .. })) => lines,
             Some(Report::Event(Event::ToolCall(call))) => {
-                // The result of a call of the last reply would only ask the model once more.
+                let call = Call {
+                    id: call.id,
+                    name: call.tool,
+                    arguments: Value::Object(call.arguments).to_string(),
+                };
+                let content = save(services, claimed, &call).await?;
+                // A call of the last reply runs, as on the core's own loop; its result would only ask the model once
+                // more, so the run stops in its place.
                 if replies >= REPLIES {
                     handle.stop();
                 } else {
-                    let call = Call {
-                        id: call.id,
-                        name: call.tool,
-                        arguments: Value::Object(call.arguments).to_string(),
-                    };
-                    let content = save(services, claimed, &call).await?;
                     handle.tool_result(call.id, content, false);
                 }
                 continue;

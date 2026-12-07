@@ -439,8 +439,10 @@ message row. The core opens it with the subagent's system prompt, the goal agent
 - **Usage.** Each `usage` frame is a `memory.model_calls` row with the purpose `subagent` and the run's id.
 - **The end.** When the session settles completed, the run ends with the text of its last answer as its result. A
   `settled` that failed or stopped, or a session that ends first, ends the run with no result.
-- **The cap.** A run may use 8 replies, counted from the `usage` frames of calls that did not fail. At the ninth the
-  core sends `stop`, runs no more of its tool calls, and ends the run with no result.
+- **The cap.** A run may use 8 replies, counted from the `usage` frames of calls that did not fail. An answer of
+  the eighth is the run's result. A tool call of the eighth runs, as on the core's own loop, and gets no result: the
+  core sends `stop` in its place, since a result would only ask the model a ninth time, and the run ends with no
+  result.
 - **The lease.** The core renews it every third of its length while the session runs, and ends the session when the
   claim no longer holds the run.
 
