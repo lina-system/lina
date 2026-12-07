@@ -1,4 +1,5 @@
 mod data_report;
+mod data_lines;
 mod keep;
 mod machine_invite;
 mod migrate;
@@ -519,6 +520,7 @@ async fn voice_check(
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
+        ["data", "lines"] => data_lines::run(&mut owner_store().await?).await,
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
         ["migrate"] => migrate::run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
