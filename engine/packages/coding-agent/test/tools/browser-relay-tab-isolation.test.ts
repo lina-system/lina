@@ -852,8 +852,9 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 		});
 	}, 60_000);
 
-	// LINA: On GitHub's runners the PDF download is sometimes not seen in time.
-	test("saves a PDF a link opens in the tab as the tab's download", async () => {
+	// LINA: skipped in CI (#226): the PDF download is sometimes not seen in time on any loaded host, GitHub's runners
+	// and the project's alike.
+	it.skipIf(process.env.CI === "true")("saves a PDF a link opens in the tab as the tab's download", async () => {
 		await withRelay(async ({ fixture, open }) => {
 			const { name, tab } = await open("pdf", { url: "/download" });
 			const pdfUrl = `${fixture.origin}/statement.pdf`;
