@@ -1447,8 +1447,7 @@ const streamOpenAIResponsesOnce = (
 					// An in-stream refusal of replayed encrypted reasoning, before any output.
 					const encryptedReasoningRetry = replaySafe && (await prepareEncryptedReasoningRetry(streamFailure));
 					const transientRetryAllowed =
-						options?.maxHttpAttempts === undefined ||
-						transientStreamRetryAttempt < options.maxHttpAttempts - 1;
+						options?.maxHttpAttempts === undefined || transientStreamRetryAttempt < options.maxHttpAttempts - 1;
 					const canRetry =
 						encryptedReasoningRetry ||
 						(transientRetryAllowed &&
