@@ -5,7 +5,7 @@ mod stream;
 
 use std::time::Duration;
 
-pub(crate) use magpie::{Course, record};
+pub(crate) use magpie::{Course, TOO_LONG, record};
 pub use magpie::{Embedding, Magpie};
 pub use parts::{Image, Part, summary, with_images};
 

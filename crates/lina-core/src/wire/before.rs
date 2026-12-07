@@ -53,8 +53,13 @@ pub fn title_slot(updated_at: &str) -> String {
 /// The lines of the conversation's next request: the title slot and the header; for an app conversation the summary
 /// block, when it has one the store still stands behind, and every message after it. A goal's turn carries only its
 /// own rows, so a goal's next turn starts with no history and its lines with none. Every value comes from the store, so
-/// the same rows give the same bytes.
-pub async fn image(transaction: &Transaction<'_>, conversation: Uuid) -> Result<Image, StoreError> {
+/// the same rows give the same bytes. With `running`, the seq of a turn that has started, the lines stop before it:
+/// the engine hears that turn's messages as `say` frames.
+pub async fn image(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    running: Option<i64>,
+) -> Result<Image, StoreError> {
     let row = transaction
         .query_one(CONVERSATION, &[&conversation])
         .await?;
@@ -101,7 +106,7 @@ pub async fn image(transaction: &Transaction<'_>, conversation: Uuid) -> Result<
         }
         None => 0,
     };
-    for carried in carried(transaction, conversation, cut).await? {
+    for carried in carried(transaction, conversation, cut, running).await? {
         let id = format!("{:08x}", carried.id);
         image
             .lines
@@ -213,7 +218,7 @@ pub async fn found(
 pub(crate) const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
         messages.native->'parts' AS parts, turns.turn_id IS DISTINCT FROM $2 AS ended,
-        messages.message_id, messages.tool_name, turns.model
+        messages.message_id, messages.tool_name, turns.model, turns.seq
     FROM memory.messages JOIN memory.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
@@ -319,17 +324,19 @@ impl AsMut<Message> for Carried {
 }
 
 /// What the next turn of an app conversation whose turns have all ended would carry after the cut `cut`, as
-/// [`request`] builds it.
+/// [`request`] builds it; with `running`, only the turns before that seq.
 pub(crate) async fn carried(
     transaction: &Transaction<'_>,
     conversation: Uuid,
     cut: i64,
+    running: Option<i64>,
 ) -> Result<Vec<Carried>, StoreError> {
     let rows = transaction
         .query(TRANSCRIPT, &[&conversation, &None::<Uuid>, &false, &cut])
         .await?;
     Ok(answered(
         rows.iter()
+            .filter(|row| running.is_none_or(|running| row.get::<_, i64>("seq") < running))
             .map(|row| Carried {
                 id: row.get("message_id"),
                 ts: row.get("ts"),

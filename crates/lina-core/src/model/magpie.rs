@@ -619,7 +619,7 @@ async fn error_body(response: &mut Response) -> Option<Value> {
 }
 
 /// The words providers refuse an over-long prompt with, as magpie passes them on.
-const TOO_LONG: [&str; 5] = [
+pub(crate) const TOO_LONG: [&str; 5] = [
     "context length",
     "context window",
     "maximum context",

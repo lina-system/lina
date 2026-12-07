@@ -1,6 +1,7 @@
 //! The stored side of a conversation: its rows, its queue of turns with the messages that open them and the replies
 //! they store, the states a turn goes through, and its history. The loops that run a turn are crate::turn and run.
 
+mod compact;
 pub mod history;
 pub mod run;
 
