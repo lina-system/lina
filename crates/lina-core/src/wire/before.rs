@@ -21,7 +21,7 @@ const CONVERSATION: &str = "SELECT c.kind, to_char(c.created_at AT TIME ZONE 'UT
 const HITS: &str = "SELECT ref FROM memory.search($1, NULL, NULL, 50)";
 
 /// The id of the summary entry. A message entry's id is its row's id in hex, and no row has the id 0.
-pub const SUMMARY_ID: &str = "00000000";
+const SUMMARY_ID: &str = "00000000";
 /// What the `lina` entry names a model of `open`: its API, and the provider of the first model in the table.
 const API: &str = "openai-completions";
 const PROVIDER: &str = "lina-0";

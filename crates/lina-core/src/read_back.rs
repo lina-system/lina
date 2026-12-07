@@ -1,4 +1,4 @@
-//! `lina-core data read-back --engine <lina-engine> [--agent <id>]...`: shows that every served agent's conversation is
+//! `lina-core data read-back --engine <lina-engine>`: shows that every served agent's conversation is
 //! still there after the move to the engine (docs/core/engine.md). For each agent, its oldest and newest message are
 //! found by search, and the real engine opens the conversation's stored lines and builds its next request. The store
 //! is only read: the engine runs without it, and what it writes is dropped. Its model is a listener of this command
@@ -25,7 +25,7 @@ use crate::Error;
 
 const AGENTS: &str = "SELECT a.agent_id, c.conversation_id FROM memory.agents AS a
         LEFT JOIN memory.conversations AS c ON c.agent_id = a.agent_id AND c.kind = 'app'
-    WHERE a.model IS NOT NULL AND a.deleted_at IS NULL AND (cardinality($1::text[]) = 0 OR a.agent_id = ANY($1))
+    WHERE a.model IS NOT NULL AND a.deleted_at IS NULL
     ORDER BY a.agent_id";
 
 /// The messages a person reads in the conversation, in the store's order, as the next request carries them: every
@@ -39,6 +39,8 @@ const SAID: &str = "SELECT m.uid, m.content, m.forgotten_at IS NOT NULL
 const LINES: &str = "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq";
 
 const MODEL: &str = "read-back";
+/// A message of fewer words than this may share all of them with more rows than search returns.
+const DISTINCT: usize = 6;
 
 struct Said {
     uid: String,
@@ -49,16 +51,10 @@ struct Said {
 type Bodies = Arc<Mutex<Vec<Value>>>;
 
 pub async fn run(flags: &[&str]) -> Result<(), Error> {
-    let mut engine = None;
-    let mut only: Vec<String> = Vec::new();
-    for pair in flags.chunks(2) {
-        match pair {
-            ["--engine", path] => engine = Some(PathBuf::from(path)),
-            ["--agent", id] => only.push((*id).to_owned()),
-            _ => return Err(Error::Usage),
-        }
-    }
-    let engine = engine.ok_or(Error::Usage)?;
+    let ["--engine", engine] = flags else {
+        return Err(Error::Usage);
+    };
+    let engine = PathBuf::from(engine);
     let mut owner = crate::owner_store().await?;
     let bodies = Bodies::default();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -67,8 +63,27 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     tokio::spawn(async move { axum::serve(listener, app).await });
     let dir = env::temp_dir().join(format!("lina-read-back-{}", process::id()));
     fs::create_dir_all(&dir)?;
+    let read = read(&mut owner, &engine, &dir, &base_url, &bodies).await;
+    // The engine's home is under it, so it goes whether or not the read-back got to its end.
+    fs::remove_dir_all(&dir)?;
+    let (agents, failed) = read?;
+    println!("read-back: {agents} agents, {failed} checks failed");
+    if failed > 0 {
+        return Err(Error::Storage(format!("read-back: {failed} checks failed")));
+    }
+    Ok(())
+}
+
+/// How many agents were read and how many checks failed.
+async fn read(
+    owner: &mut ClientWrapper,
+    engine: &Path,
+    dir: &Path,
+    base_url: &str,
+    bodies: &Bodies,
+) -> Result<(usize, usize), Error> {
     let mut failed = 0;
-    let agents = owner.query(AGENTS, &[&only]).await?;
+    let agents = owner.query(AGENTS, &[]).await?;
     for row in &agents {
         let agent: String = row.get(0);
         let Some(conversation) = row.get::<_, Option<Uuid>>(1) else {
@@ -80,21 +95,14 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
             conversation,
         };
         let checks = [
-            reader.searched(&mut owner).await?,
-            reader
-                .opened(&mut owner, &engine, &dir, &base_url, &bodies)
-                .await?,
+            reader.searched(owner).await?,
+            reader.opened(owner, engine, dir, base_url, bodies).await?,
         ];
         let failures = checks.iter().filter(|passed| !**passed).count();
         println!("{agent}: {}", if failures == 0 { "pass" } else { "FAIL" });
         failed += failures;
     }
-    fs::remove_dir_all(&dir)?;
-    println!("read-back: {} agents, {failed} checks failed", agents.len());
-    if failed > 0 {
-        return Err(Error::Storage(format!("read-back: {failed} checks failed")));
-    }
-    Ok(())
+    Ok((agents.len(), failed))
 }
 
 /// Every request the engine sends is kept and refused: 400 is not retried, so the turn settles as failed at once.
@@ -126,7 +134,8 @@ impl Reader<'_> {
     }
 
     /// The oldest and the newest message, each found by search as the agent searches. A forgotten message is not
-    /// searchable, and the nearest searchable one beside it stands in for it.
+    /// searchable, and a message of a few common words can sit below the hits search returns among the many rows
+    /// that hold the same words; the nearest message beside either stands in for it.
     async fn searched(&self, owner: &mut ClientWrapper) -> Result<bool, Error> {
         let said = self.said(owner).await?;
         if said.is_empty() {
@@ -156,13 +165,22 @@ impl Reader<'_> {
                     continue;
                 }
                 let hit = before::found(&transaction, &message.uid, &message.text).await?;
+                let terms = before::terms(&message.text);
+                let common = !hit && terms.len() < DISTINCT;
                 println!(
                     "{}: {end} message {} {} by search for {:?}",
                     self.agent,
                     message.uid,
-                    if hit { "found" } else { "NOT found" },
-                    before::terms(&message.text).join(" ")
+                    match (hit, common) {
+                        (true, _) => "found",
+                        (false, true) => "not told apart: too few words",
+                        (false, false) => "NOT found",
+                    },
+                    terms.join(" ")
                 );
+                if common {
+                    continue;
+                }
                 found = Some(hit);
                 break;
             }

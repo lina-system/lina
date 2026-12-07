@@ -257,9 +257,11 @@ turn.
 
 These lines are written with `lines::seed`, which derives no message row: the rows are already there, and a row
 derived again would be a second copy under a new uid. A conversation that has a line is not touched, so a second run
-writes nothing.
+writes nothing. For the same reason the command runs with the core stopped, after the last turn the core builds itself
+and before the first turn of the engine: a turn the core adds afterwards is not in the lines, and no later run adds it.
+A row's images are not carried, only its text.
 
-`lina-core data read-back --engine <lina-engine> [--agent <id>]...` writes nothing. For each served agent with an app
+`lina-core data read-back --engine <lina-engine>` writes nothing. For each served agent with an app
 conversation, it finds the oldest and the newest message by search as that agent, checks that the stored entries form
 one chain, and starts the real engine on the stored lines, without the store behind it, against a listener of its own
 on 127.0.0.1 that refuses every request. One `say` must leave the stored lines as they are, the engine's first new line

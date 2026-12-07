@@ -85,6 +85,18 @@ def _add(repo: Path, sql: str) -> subprocess.CompletedProcess[str]:
 
 
 REMOVES_DATA = [
+    (
+        "do block as a string",
+        "DO 'BEGIN DELETE FROM memory.notes; END';\n",
+        1,
+        "DELETE",
+    ),
+    (
+        "merge that deletes",
+        "MERGE INTO memory.notes n USING memory.old o ON n.id = o.id\n    WHEN MATCHED THEN DELETE;\n",
+        2,
+        "DELETE",
+    ),
     ("drop table", "SELECT 1;\n\nDROP TABLE memory.notes;\n", 3, "DROP TABLE"),
     (
         "drop column",
@@ -103,19 +115,19 @@ REMOVES_DATA = [
         2,
         "DROP COLUMN",
     ),
-    ("delete", "SELECT 1;\nDELETE FROM memory.notes WHERE true;\n", 2, "DELETE FROM"),
+    ("delete", "SELECT 1;\nDELETE FROM memory.notes WHERE true;\n", 2, "DELETE"),
     (
         "delete in a with",
         "WITH gone AS (\n  delete   from memory.notes RETURNING 1\n) SELECT 1;\n",
         2,
-        "DELETE FROM",
+        "DELETE",
     ),
     ("truncate", "TRUNCATE memory.notes;\n", 1, "TRUNCATE"),
     (
         "do block",
         "DO $$\nBEGIN\n    DELETE FROM memory.notes;\nEND $$;\n",
         3,
-        "DELETE FROM",
+        "DELETE",
     ),
     (
         "tagged do block",

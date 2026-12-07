@@ -6,10 +6,11 @@ Judged on the trees of two commits, like ``check_migration_numbers.py``: only th
 literals, quoted identifiers and function bodies:
 
 * ``DROP`` of anything not in ``HOLDS_NO_ROWS``, or any ``DROP`` statement with ``CASCADE``;
-* ``DELETE FROM``;
+* ``DELETE FROM``, or the ``DELETE`` action of a ``MERGE``;
 * ``TRUNCATE``, except as a privilege in a ``GRANT`` or ``REVOKE``.
 
-The body of a ``DO`` statement runs during the migration, so it is judged as SQL.
+The body of a ``DO`` statement runs during the migration, so it is judged as SQL. Not judged:
+SQL a migration builds as a string (``EXECUTE``), and a function it creates and then calls.
 
 There is no override: a migration that must remove data changes this check in the same pull
 request, where the review sees it.
@@ -54,7 +55,7 @@ _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _DO_HEAD = re.compile(r"\s*DO(?:\s+LANGUAGE\s+\w+)?\s*", re.IGNORECASE)
 _DROP = re.compile(r"\bDROP\s+(\w+)(?:\s+(\w+))?", re.IGNORECASE)
 _DROP_BEHAVIOUR = re.compile(r"\b(?:(DELETE|UPDATE)\s+)?CASCADE\b", re.IGNORECASE)
-_DELETE = re.compile(r"\bDELETE\s+FROM\b", re.IGNORECASE)
+_DELETE = re.compile(r"\b(?:DELETE\s+FROM|THEN\s+DELETE)\b", re.IGNORECASE)
 _TRUNCATE = re.compile(r"\bTRUNCATE\b", re.IGNORECASE)
 _PRIVILEGES = re.compile(r"\b(?:GRANT|REVOKE)\b", re.IGNORECASE)
 _STATEMENT = re.compile(r"[^;]+")
@@ -128,7 +129,11 @@ def mask(sql: str) -> str:
         elif char == "'":
             escaped = sql[i - 1 : i] in ("e", "E") and not _in_word(sql, i - 1)
             end = _quote_end(sql, i, escaped)
-            piece = _fill(sql[i:end], " ")
+            head = "".join(out[statement_start:])
+            if _DO_HEAD.fullmatch(head[:-1] if escaped else head):
+                piece = " " + mask(sql[i + 1 : end - 1]) + " "
+            else:
+                piece = _fill(sql[i:end], " ")
         elif char == '"':
             end = _quote_end(sql, i, False)
             piece = _fill(sql[i:end], "_")
@@ -179,7 +184,7 @@ def judge(path: str, sql: str) -> tuple[Finding, ...]:
                     )
                 )
         for delete in _DELETE.finditer(text):
-            found.append(Finding(path, line(start + delete.start()), "DELETE FROM"))
+            found.append(Finding(path, line(start + delete.start()), "DELETE"))
         for truncate in _TRUNCATE.finditer(text):
             if not _PRIVILEGES.search(text, 0, truncate.start()):
                 found.append(Finding(path, line(start + truncate.start()), "TRUNCATE"))
