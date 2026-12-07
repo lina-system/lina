@@ -4,6 +4,9 @@
 mod conversations;
 mod support;
 
+use std::fs;
+use std::path::PathBuf;
+
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::before;
 use serde_json::Value;
@@ -197,5 +200,34 @@ async fn search_finds_each_agents_oldest_and_newest_message() {
                 .unwrap();
             assert!(found, "{agent}: {text:?} is not found by search");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_report_around_the_backfill_shows_only_added_session_lines() {
+    let database = support::database("backfill_report");
+    conversations::seed(&database).await;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("backfill-report");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (before, after) = (dir.join("before.json"), dir.join("after.json"));
+    let (before, after) = (before.to_str().unwrap(), after.to_str().unwrap());
+
+    database.lina_core(&["data", "report", before]);
+    database.lina_core(&["data", "lines"]);
+    let printed = database.lina_core(&["data", "report", after, "--before", before]);
+
+    let report: Value = serde_json::from_str(&fs::read_to_string(after).unwrap()).unwrap();
+    let compared = &report["compared"];
+    assert_eq!(compared["verdict"], "only additions", "{printed}");
+    let grown: Vec<&str> = compared["added_rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rows| rows["table"].as_str().unwrap())
+        .collect();
+    assert_eq!(grown, ["memory.session_lines"], "{printed}");
+    for list in ["missing", "changed", "added_tables", "added_columns"] {
+        assert_eq!(compared[list].as_array().unwrap().len(), 0, "{printed}");
     }
 }

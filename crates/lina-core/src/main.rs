@@ -1,5 +1,5 @@
-mod data_report;
 mod data_lines;
+mod data_report;
 mod keep;
 mod machine_invite;
 mod migrate;
@@ -40,6 +40,9 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
+       lina-core data lines
+       lina-core data read-back --engine <lina-engine> [--agent <id>]...
+       lina-core data report <file> [--before <report>]
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -520,9 +523,9 @@ async fn voice_check(
 
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
-        ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
         ["data", "lines"] => data_lines::run(&mut owner_store().await?).await,
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
+        ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
         ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
         ["migrate"] => migrate::run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),

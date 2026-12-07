@@ -1261,6 +1261,16 @@ new report holds the comparison under `compared` and the full current state unde
 can be the earlier report of a later run. Take the earlier report while nothing writes to the store:
 a row written while it is taken may count as added later, and the table then reads as changed.
 
+What lives outside the database (the Git server's repositories, the workspace's files, the backups,
+the vault's folder) is listed the same way, before and after, with GNU `find`. Each line is a file's
+size in bytes and its path, sorted by path, so two lists of an untouched folder are equal byte for
+byte and `cmp` compares them:
+
+```sh
+for root in <folder>...; do (cd "$root" && find . -type f -printf "%s\t$root/%P\n"); done |
+    LC_ALL=C sort -t "$(printf '\t')" -k2 > sizes.tsv
+```
+
 ## Upgrading Honcho
 
 After taking a new Honcho release into `services/honcho`:
