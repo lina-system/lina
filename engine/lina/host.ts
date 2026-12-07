@@ -4,7 +4,6 @@
  */
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
 import { extractRetryHint } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
@@ -127,6 +126,8 @@ export class Engine {
 			cacheDbPath: path.join(agentDir, "models.db"),
 		});
 		open.models.forEach((spec, index) => {
+			// The name carries the `lina` endpoint type, whose catalog rules (`providers/lina.kdl`) give every
+			// model the gateway's effort ladder and its `reasoning_effort` dialect.
 			const provider = `lina-${index}`;
 			// Models without a key are reached keyless, like a local gateway.
 			authStorage.keys.setRuntime(provider, spec.api_key ?? "N/A");
@@ -139,12 +140,6 @@ export class Engine {
 						id: spec.id,
 						name: spec.id,
 						reasoning: spec.reasoning,
-						// The core names the effort, so the model takes every level as the core names it, in
-						// `reasoning_effort`, and `none` when it is off, as the core's own requests send it. A
-						// model of unknown ladder or dialect is probed with requests to the gateway before the
-						// person's turn instead.
-						thinking: spec.reasoning ? { mode: "effort", efforts: THINKING_EFFORTS } : undefined,
-						compat: { thinkingFormat: "openai", reasoningDisableMode: "none-effort" },
 						input: ["text"],
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						contextWindow: spec.context_window,
