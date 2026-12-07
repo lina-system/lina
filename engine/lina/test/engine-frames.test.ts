@@ -355,8 +355,8 @@ describe("a turn crosses the wire", () => {
 			list(","),
 			list(";"),
 			list(" "),
-			// A public page reports no target: there is nothing on this machine to judge.
-			{ tool: "read", args: { path: "https://example.com/a" }, tier: "read" },
+			// The engine's own gate leaves a public page ungated; the core is sent its address.
+			{ tool: "read", args: { path: "https://example.com/a" }, tier: "read", targets: ["https://example.com/a"] },
 			{ tool: "grep", args: { pattern: "key", path: `src,${vault}` }, tier: "read", targets: [tree(src), tree(vault)] },
 			{
 				tool: "grep",

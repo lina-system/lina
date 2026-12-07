@@ -360,11 +360,17 @@ mod tests {
     #[test]
     fn a_web_address_is_read_and_a_target_the_rules_do_not_know_is_blocked() {
         let place = place("forms");
+        // The address the lina entry sends for a read of a public page, whose tool reports no target.
         assert!(matches!(
-            read(&place, &["http://10.0.0.1/a".to_owned()]),
+            read(&place, &["https://example.com/a".to_owned()]),
             Rule::Allow
         ));
-        for target in ["skill://notes", "notes.md", "ssh://host/etc/passwd"] {
+        for target in [
+            "skill://notes",
+            "notes.md",
+            "ssh://host/etc/passwd",
+            "www.example.com/a",
+        ] {
             let why = blocked(read(&place, &[target.to_owned()]));
             assert!(why.contains("rules here can judge"), "{target}: {why}");
         }

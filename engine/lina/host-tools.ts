@@ -10,6 +10,7 @@ import type { ExtensionFactory } from "../packages/coding-agent/src/extensibilit
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
+import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
 import {
 	type AskFrame,
 	type EngineFrame,
@@ -84,6 +85,16 @@ function touched(tool: AgentTool, input: Record<string, unknown>): Pick<AskFrame
 	const tier = resolveToolTier(tool, input);
 	// Blank targets name nothing; the engine's own gate drops them too.
 	const targets = (tool.approvalCacheTargets?.(input) ?? []).filter(target => target.length > 0);
+	// A read of a public page reports no target, since the engine's own gate leaves it ungated; the core judges
+	// it by its address, which the read's own classifier names.
+	if (
+		targets.length === 0 &&
+		tool.name === "read" &&
+		typeof input.path === "string" &&
+		isReadableUrlPath(input.path)
+	) {
+		targets.push(input.path);
+	}
 	return targets.length > 0 ? { tier, targets } : { tier };
 }
 
