@@ -14,10 +14,10 @@ Lanes:
   ``engine/``.
 * ``app``        - the app's jobs (:func:`app_lane`): ``app/``, or a schema file under ``docs/api/`` its
   types are generated from.
-* ``contract``   - the Engine contract job (:func:`contract_lane`): the real core pump against the
-  real engine, so a change to either side or to what builds them.
+* ``contract``   - the Engine contract job (:func:`contract_lane`): the core's turns on the real
+  engine, so any path outside ``app/``.
 
-A ``.github/`` change also turns ``scan``, ``helper``, ``ci_scripts``, ``app`` and ``contract`` on.
+A ``.github/`` change also turns ``scan``, ``helper``, ``ci_scripts`` and ``app`` on.
 
 ``engine/`` (the vendored agent engine) starts none of these but ``contract``: its own workflow,
 ``engine.yml``, builds and tests it on its paths alone (docs/core/engine.md).
@@ -34,23 +34,6 @@ import sys
 _APP = "app/"
 # The engine (TypeScript and Rust, its own workspaces): engine.yml alone builds and tests it.
 _ENGINE = "engine/"
-
-# What the Engine contract job builds or runs: both sides of the wire, the scripted model, and the
-# files that decide how they build.
-_CONTRACT_PREFIXES = (
-    _ENGINE,
-    "crates/lina-core/src/wire/",
-    "crates/lina-mock-magpie/",
-    ".github/",
-)
-_CONTRACT_FILES = {
-    "crates/lina-core/Cargo.toml",
-    "crates/lina-core/src/wire.rs",
-    "crates/lina-core/tests/engine_contract.rs",
-    "Cargo.lock",
-    "Cargo.toml",
-    "rust-toolchain.toml",
-}
 
 # The compare API lists at most 300 files and the pull request files endpoint at most 3,000. A list
 # that long may be cut, and a cut list could hide the one path that needs a lane.
@@ -123,10 +106,11 @@ def app_lane(files: list[str]) -> bool:
 
 
 def contract_lane(files: list[str]) -> bool:
-    """Whether the diff runs the Engine contract job: a path under ``_CONTRACT_PREFIXES`` or one of
-    ``_CONTRACT_FILES``, or an empty diff."""
+    """Whether the diff runs the Engine contract job: a path outside ``app/``, or an empty diff. The
+    core's turns run on the engine, so a change to the core can break them as one to the engine can
+    (lina#117)."""
     files = [f.strip() for f in files if f.strip()]
-    return not files or any(f.startswith(_CONTRACT_PREFIXES) or f in _CONTRACT_FILES for f in files)
+    return not files or any(not f.startswith(_APP) for f in files)
 
 
 def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:

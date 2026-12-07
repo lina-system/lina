@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from scripts.ci.cargo_test_parallel import binaries, finished, schedule
+from scripts.ci.cargo_test_parallel import binaries, finished, ignored, schedule
 
 
 def _artifact(name: str, *, test: bool, executable: str | None, package: str = "lina-core") -> str:
@@ -56,3 +56,13 @@ def test_a_build_without_the_forge_binary_runs_nothing_after_the_batch():
     parallel, after = schedule([entry])
     assert parallel == [(*entry, [])]
     assert after == []
+
+
+def test_a_binary_that_ignored_a_test_fails_and_one_that_ran_them_all_does_not():
+    ran = b"running 2 tests\ntest a ... ok\ntest b ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+    skipped = (b"running 2 tests\ntest a ... ok\ntest b ... ignored, needs a store\n\n"
+               b"test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n")
+    assert (ignored(ran), finished(0, ran, [])) == (0, 0)
+    assert (ignored(skipped), finished(0, skipped, [])) == (1, 1)
+    # A binary's unit tests and a second harness each print a result line: every one counts.
+    assert ignored(skipped + ran + skipped) == 2

@@ -2,8 +2,9 @@
 //! scripted model (lina#100). `engine_wire.rs` proves the core against a stand-in engine and the engine's own tests
 //! prove the engine against a recorder; this is where the two meet.
 //!
-//! The ordinary Rust lane does not build the engine, so these tests are ignored there. The `Engine contract` job
-//! builds it and runs them with `--ignored`, with `LINA_ENGINE` set to the binary.
+//! The ordinary Rust lane does not build the engine, so it does not build these tests: the target needs the `engine`
+//! feature. The `Engine contract` job builds the engine and runs them with `--features engine`, with `LINA_ENGINE` set
+//! to the binary.
 
 #[expect(
     dead_code,
@@ -131,7 +132,6 @@ fn usage() -> Value {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
     bounded(async {
         let magpie = Magpie::start(vec![
@@ -202,7 +202,6 @@ async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_stop_ends_a_turn_that_does_not_end_and_the_next_say_runs() {
     bounded(async {
         // The first answer starts and never finishes: only a stop ends the turn.
@@ -348,7 +347,6 @@ async fn killed_mid_turn(kept: &Kept) -> (Vec<String>, String) {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn an_engine_killed_mid_turn_loses_no_line_it_handed_over() {
     bounded(async {
         let kept = kept_fixture("contract_killed").await;
@@ -399,7 +397,6 @@ async fn an_engine_killed_mid_turn_loses_no_line_it_handed_over() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_reopened_session_continues_from_the_stored_lines() {
     bounded(async {
         let kept = kept_fixture("contract_reopened").await;
@@ -459,7 +456,6 @@ async fn a_reopened_session_continues_from_the_stored_lines() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_seeded_title_slot_and_header_are_the_ones_the_engine_writes() {
     bounded(async {
         let magpie = Magpie::start(Vec::new());
@@ -483,7 +479,6 @@ async fn a_seeded_title_slot_and_header_are_the_ones_the_engine_writes() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn backfilled_conversations_read_back_through_the_real_engine() {
     let database = support::database("contract_read_back");
     conversations::seed(&database).await;
@@ -504,7 +499,6 @@ async fn backfilled_conversations_read_back_through_the_real_engine() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_backfilled_long_conversation_takes_a_whole_turn() {
     bounded(async {
         let database = support::database("contract_backfilled_turn");
@@ -701,7 +695,6 @@ fn messages(request: &magpie::Request) -> Vec<Value> {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn three_turns_keep_the_prompt_bytes_and_each_turns_notes_stay_in_its_message() {
     bounded(async {
         let database = support::database("contract_three_turns");
@@ -765,7 +758,6 @@ async fn three_turns_keep_the_prompt_bytes_and_each_turns_notes_stay_in_its_mess
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_steer_joins_the_running_turn_and_a_message_after_this_waits_for_its_end() {
     bounded(async {
         let database = support::database("contract_steer");
@@ -856,7 +848,6 @@ async fn a_steer_joins_the_running_turn_and_a_message_after_this_waits_for_its_e
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn an_answer_streams_in_bubbles_named_as_their_rows_and_its_call_is_a_usage_row() {
     bounded(async {
         let database = support::database("contract_bubbles");
@@ -949,7 +940,6 @@ const ASKING: &str = "find . -maxdepth 1 -name no-such-file -delete; echo approv
 const HARDLINE: &str = "mkfs.linanone /no-such-device";
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_turn_after_the_yes() {
     bounded(async {
         let database = support::database("contract_card");
@@ -1057,7 +1047,6 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
     bounded(async {
         let database = support::database("contract_subagent");
@@ -1195,7 +1184,6 @@ fn compacted(request: &magpie::Request, asked: &str) {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
     bounded(async {
         let database = support::database("contract_compact");
@@ -1248,7 +1236,6 @@ async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
     bounded(async {
         let database = support::database("contract_compact_refused");

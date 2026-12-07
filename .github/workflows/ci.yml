@@ -6,7 +6,7 @@ name: CI
 # Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/), on
 # Linux arm64 and on macOS; the app's jobs (app/ and the schema files under docs/api/ its types
 # come from), with a build and test on Linux arm64; LINA Helper (helper/); and CI's own script
-# tests (tests/ci); and Engine contract (the wire module, engine/ and what builds them). A push
+# tests (tests/ci); and Engine contract (any change outside app/). A push
 # to dev and a manual run also build the Linux binaries for x86_64 and arm64. A skipped job
 # passes its check.
 # No upstream organisation secrets, runners or apps.
@@ -63,7 +63,7 @@ jobs:
       core: ${{ steps.classify.outputs.core }}
       # The app's jobs: app/ and the schema files its types are generated from.
       app: ${{ steps.classify.outputs.app }}
-      # The Engine contract job: the wire module, the engine and what builds them.
+      # The Engine contract job: any change outside app/.
       contract: ${{ steps.classify.outputs.contract }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -165,7 +165,8 @@ jobs:
     # The real core pump drives the real lina-engine, built from engine/, through a turn against a
     # scripted model (crates/lina-core/tests/engine_contract.rs, docs/core/engine.md). Meant as a
     # required check, so it lives here, in the workflow that also runs on merge_group; on the
-    # `contract` lane, or when detect failed (fail open), and a skip passes. Always on GitHub's
+    # `contract` lane (any change outside app/: a turn of the core runs on the engine), or when
+    # detect failed (fail open), and a skip passes. Always on GitHub's
     # runner: the project's own runners have no bun (see engine.yml). The 75 minutes cover an add-on
     # built from scratch; the cache key is engine.yml's, so one build serves both workflows.
     name: Engine contract
@@ -210,8 +211,9 @@ jobs:
       - name: Run the contract test
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
-        # Not --ignored: were the tests ever un-ignored, that flag would run nothing and still pass.
-        run: cargo test --locked -p lina-core --test engine_contract -- --include-ignored
+        # The `engine` feature builds the tests that start the engine. Through the script, so a
+        # test reported as ignored fails the job here as in the Rust lane.
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract
 
   rust-arm64:
     # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
