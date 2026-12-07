@@ -1,5 +1,6 @@
-//! The agents a check makes and the turns it asks them. A turn goes the real path, `talk::admit` then `turn::run`, so
-//! its request is built from the stored conversation as every turn's is, and a change there reaches the check.
+//! The agents a check makes and the turns it asks them. A turn goes the real path, `talk::admit` then `turn::run`, or
+//! `talk::run::run` with an engine, so its request is built from the stored conversation as every turn's is, and a
+//! change there reaches the check.
 
 use std::collections::HashMap;
 use std::iter;
@@ -10,9 +11,11 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::set::{Agent, CardLine};
+use crate::ask::todo;
 use crate::frames::Frame;
 use crate::point::{Pointer, PointerKind};
 use crate::store::{self, AgentId};
+use crate::talk::run::Engine;
 use crate::talk::{self, Admission, Target};
 use crate::turn::{self, Services};
 
@@ -32,6 +35,13 @@ const CUT: &str =
     "SELECT after_turn FROM memory.conversations WHERE agent_id = $1 AND kind = 'app'";
 
 const ITEM: &str = "SELECT kind, title, line FROM work.items WHERE item_id = $1";
+
+/// The questions a turn on the engine left open: it asks by a to-do and no frame (crate::host).
+const RAISED: &str = "SELECT what, options, once_key FROM work.todos
+    WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
+
+/// The most times one message's questions are answered on the engine, so a model that always asks again ends.
+const ANSWERS: usize = 8;
 
 /// A card the turn opened. The score names it and nothing else of the item.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -111,8 +121,13 @@ pub async fn know(
 /// answered at once with `answer`, and without one it stops the turn: it would wait its limit and become a to-do
 /// nobody answers. An approval is denied, and the turn goes on so the model reads the refusal. A to-do or a goal the
 /// turn opens stays in the store and the turn goes on. This check starts no session, run or wake for it.
+///
+/// On the engine a question never waits: the turn ends with it as the person's to-do. `answer` then comes as a new
+/// message, which closes the to-do, and the turn it starts is part of this one. An approval stays unanswered, so its
+/// call never runs.
 pub async fn ask(
     services: &Services,
+    engine: Option<&Engine>,
     agent: &AgentId,
     words: &str,
     answer: Option<&str>,
@@ -122,14 +137,6 @@ pub async fn ask(
         conversation: None,
         item: None,
     };
-    let admitted = talk::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
-        .await
-        .map_err(store::stored)?;
-    let Admission::Admitted(admitted) = admitted else {
-        return Err("the store does not serve the agent the check made".to_owned());
-    };
-    let (frames, mut received) = mpsc::unbounded_channel();
-    let asked = Notify::new();
     let mut said = Vec::new();
     let mut asked_text = None;
     let mut opened = None;
@@ -139,10 +146,29 @@ pub async fn ask(
     // The card frame names the item and carries no words. The person sees the item's title and line.
     let mut cards = HashMap::new();
     let mut ended = Ok(());
-    // The turn drops its sender when it ends, which ends the loop.
-    tokio::join!(
-        turn::run(services, admitted, frames, asked.notified()),
-        async {
+    let mut words = words;
+    for _ in 0..=ANSWERS {
+        let admitted = talk::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
+            .await
+            .map_err(store::stored)?;
+        let Admission::Admitted(admitted) = admitted else {
+            return Err("the store does not serve the agent the check made".to_owned());
+        };
+        let conversation = admitted.conversation;
+        let (frames, mut received) = mpsc::unbounded_channel();
+        let asked = Notify::new();
+        // A clarify call on the engine: its to-do is read after the turn, and no tool after it is a look-up.
+        let mut asking = false;
+        let run = async {
+            match engine {
+                Some(engine) => {
+                    talk::run::run(services, engine, admitted, frames, asked.notified()).await
+                }
+                None => turn::run(services, admitted, frames, asked.notified()).await,
+            }
+        };
+        // The turn drops its sender when it ends, which ends the loop.
+        tokio::join!(run, async {
             while let Some(frame) = received.recv().await {
                 match frame {
                     Frame::AssistantCompleted {
@@ -154,7 +180,10 @@ pub async fn ask(
                         None => {}
                     },
                     Frame::AssistantDelta { delta, .. } => spoke |= !delta.trim().is_empty(),
-                    Frame::ToolStarted(_) => looked_up_first |= !spoke && asked_text.is_none(),
+                    Frame::ToolStarted(call) => {
+                        asking |= engine.is_some() && call.tool_name == "clarify";
+                        looked_up_first |= !spoke && !asking && asked_text.is_none();
+                    }
                     Frame::Error(failure) => ended = Err(failure.text),
                     Frame::ApprovalRequest(approval) => {
                         asked_text.get_or_insert_with(|| approval.seen());
@@ -202,8 +231,19 @@ pub async fn ask(
                     _ => {}
                 }
             }
+        });
+        if engine.is_none() {
+            break;
         }
-    );
+        let raised = raised(services, conversation).await?;
+        if let Some(first) = raised.first() {
+            asked_text.get_or_insert_with(|| first.text.clone());
+        }
+        match answer {
+            Some(line) if raised.iter().any(|question| question.clarify) => words = line,
+            _ => break,
+        }
+    }
     let asked = asked_text.is_some();
     let messages = match asked_text {
         Some(text) => vec![text],
@@ -217,6 +257,44 @@ pub async fn ask(
         opened,
         looked_up_first,
     })
+}
+
+/// A question the turn left open, as the person sees it on its card.
+struct Raised {
+    text: String,
+    clarify: bool,
+}
+
+async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, String> {
+    let prefix = todo::prefix(conversation);
+    let rows = services
+        .store
+        .shared(async |transaction| Ok(transaction.query(RAISED, &[&prefix]).await?))
+        .await
+        .map_err(store::stored)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let what: String = row.get(0);
+            let options: Vec<String> = row.get(1);
+            let clarify = matches!(
+                todo::Key::parse(row.get(2)),
+                Some(todo::Key::Question {
+                    kind: todo::Kind::Clarify,
+                    ..
+                })
+            );
+            // An approval's options are the card's two buttons, not words of the agent.
+            let choices = if clarify { options } else { Vec::new() };
+            Raised {
+                text: iter::once(what)
+                    .chain(choices)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                clarify,
+            }
+        })
+        .collect())
 }
 
 /// The card's title and line, or nothing when the id is not a goal or a to-do.

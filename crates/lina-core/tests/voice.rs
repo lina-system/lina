@@ -8,6 +8,7 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 
@@ -1542,5 +1543,115 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     let long = system(10);
     assert!(long.contains("Ada Marsh takes tea with no sugar."));
     assert!(long.contains("Ada Marsh's boat is moored at the north jetty."));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The stand-in as `--engine` names it, and the file of the frames the core sent it from `open` on
+/// (tests/fixtures/engine_stand_in.rs).
+fn stand_in(folder: &Path) -> (PathBuf, PathBuf) {
+    let script = folder.join("engine");
+    let record = folder.join("record");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' '{}' '{}' hello '{}'\n",
+            env!("CARGO_BIN_EXE_engine-stand-in"),
+            folder.join("env").display(),
+            folder.join("pids").display(),
+            record.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    (script, folder.join("record.sent"))
+}
+
+/// An answer of the model as the engine writes its line.
+fn answer_line(content: Value) -> Value {
+    let line = json!({"type": "message", "id": "e1", "message": {"role": "assistant", "content": content}});
+    json!({"type": "line", "line": line.to_string()})
+}
+
+/// With `--engine` the stand-in plays what each message names, so the prompts of this set are scripts: a plain answer,
+/// a question card that is answered with the set's line, and a call of an engine tool the check does not offer.
+#[test]
+fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_message() {
+    let db = support::database("voice_engine");
+    let magpie = Magpie::start(vec![said(COMPARED), said(COMPARED), said(COMPARED)]);
+    let folder = scratch("engine");
+    let set = folder.join("set");
+    copy_fixture(&set);
+    let answered = json!([
+        answer_line(json!([{"type": "text", "text": GREETING}])),
+        {"type": "settled", "says": 1, "outcome": "completed"},
+    ]);
+    let question = json!({"question": DECISION_QUESTION, "choices": DECISION_CHOICES});
+    let asking = json!([
+        answer_line(json!([{"type": "toolCall", "id": "q1", "name": "clarify", "arguments": question}])),
+        {"type": "tool_call", "id": "q1", "tool": "clarify", "arguments": question},
+    ]);
+    let barred = json!([
+        {"type": "ask", "id": "a1", "tool": "bash", "tier": "exec", "arguments": {"command": "ls"}},
+        answer_line(json!([{"type": "text", "text": STORM}])),
+    ]);
+    // What the answered question's turn does: it opens a to-do, which only a turn after the answer can do.
+    let follow = json!([
+        {"type": "tool_call", "id": "t1", "tool": "todo_open",
+         "arguments": {"what": "Ready the north jetty", "why": "The relief boat lands there."}},
+    ]);
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(set.join("set.json")).unwrap()).unwrap();
+    file["situations"] = json!([
+        {"id": "greeting", "prompt": format!("send:{answered}"), "accepted": GREETING},
+        {"id": "decision", "prompt": format!("await:{asking}"), "accepted": DECISION_QUESTION,
+         "checks": [{"check": "no_lookup"}]},
+        {"id": "barred", "prompt": format!("await:{barred}"), "accepted": STORM},
+    ]);
+    file["answer_to_questions"] = json!(format!("await:{follow}"));
+    file.as_object_mut().unwrap().remove("long");
+    fs::write(set.join("set.json"), file.to_string()).unwrap();
+    let (engine, sent) = stand_in(&folder);
+
+    let scores = checked(
+        &["--engine", engine.to_str().unwrap()],
+        &db,
+        &magpie,
+        &set,
+        &folder.join("scores"),
+        "pell",
+    );
+
+    let situations = scores["situations"].as_array().unwrap();
+    for situation in situations {
+        assert_eq!(situation["score"], json!(1.0), "{situation}");
+    }
+    assert_eq!(situations[1]["asked"], json!(true));
+    assert_eq!(situations[1]["opened"], "todo");
+    assert!(comparison_has(&magpie, 1, &json!([DECISION_SHOWN])));
+    let sent: Vec<Value> = fs::read_to_string(sent)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let open = sent.iter().find(|frame| frame["type"] == "open").unwrap();
+    let tools: Vec<&str> = open["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            "clarify",
+            "goal_open",
+            "open",
+            "remember",
+            "search",
+            "todo_open"
+        ]
+    );
+    let verdict = sent.iter().find(|frame| frame["id"] == "a1").unwrap();
+    assert_eq!(verdict["verdict"], "block", "{verdict}");
     fs::remove_dir_all(folder).unwrap();
 }

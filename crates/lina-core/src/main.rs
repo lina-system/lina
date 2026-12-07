@@ -68,7 +68,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
+       lina-core voice check [--transcripts] [--secrets <vault>] [--engine <lina-engine>] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -475,9 +475,17 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     }
 }
 
-fn voice_args<'a>(
-    args: &'a [&'a str],
-) -> Result<(&'a str, &'a str, bool, bool, Option<&'a str>), Error> {
+struct VoiceFlags<'a> {
+    set: &'a str,
+    output: &'a str,
+    transcripts: bool,
+    all_tools: bool,
+    vault: Option<&'a str>,
+    engine: Option<&'a str>,
+}
+
+fn voice_args<'a>(args: &'a [&'a str]) -> Result<VoiceFlags<'a>, Error> {
+    let mut engine = None;
     let mut transcripts = false;
     let mut all_tools = false;
     let mut vault = None;
@@ -488,24 +496,34 @@ fn voice_args<'a>(
             "--transcripts" => transcripts = true,
             "--all-tools" => all_tools = switch(args.next().ok_or(Error::Usage)?)?,
             "--secrets" => vault = Some(args.next().ok_or(Error::Usage)?),
+            "--engine" => engine = Some(args.next().ok_or(Error::Usage)?),
             other => folders.push(other),
         }
     }
     match folders.as_slice() {
-        [set, output] => Ok((set, output, transcripts, all_tools, vault)),
+        [set, output] => Ok(VoiceFlags {
+            set,
+            output,
+            transcripts,
+            all_tools,
+            vault,
+            engine,
+        }),
         _ => Err(Error::Usage),
     }
 }
 
 /// `lina-core voice check`: the environment and `--secrets` as `serve` reads them, and the owner's connection as
 /// `agent set` reads it.
-async fn voice_check(
-    set: &str,
-    output: &str,
-    transcripts: bool,
-    all_tools: bool,
-    name: Option<&str>,
-) -> Result<(), Error> {
+async fn voice_check(flags: VoiceFlags<'_>) -> Result<(), Error> {
+    let VoiceFlags {
+        set,
+        output,
+        transcripts,
+        all_tools,
+        vault: name,
+        engine,
+    } = flags;
     // Without the flag a check is the plain one, so only a flag with no token has a line to say.
     let secrets = match name {
         Some(_) => vault(name)?,
@@ -517,6 +535,7 @@ async fn voice_check(
         dsn: required("LINA_STORE_DSN")?,
         owner: owner_config()?,
         model: magpie()?,
+        engine: engine.map(PathBuf::from),
         home: home()?,
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
@@ -585,10 +604,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
         ["turn", "failure", id] => turn_failure::print(&owner_client().await?, id).await,
-        ["voice", "check", args @ ..] => {
-            let (set, output, transcripts, all_tools, vault) = voice_args(args)?;
-            voice_check(set, output, transcripts, all_tools, vault).await
-        }
+        ["voice", "check", args @ ..] => voice_check(voice_args(args)?).await,
         _ => Err(Error::Usage),
     }
 }

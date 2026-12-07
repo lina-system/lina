@@ -25,6 +25,7 @@ use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
+use crate::talk::run::Engine;
 use crate::tools::Shells;
 use crate::turn::{AppTools, Running, Services};
 use crate::work::secrets::Vault;
@@ -49,6 +50,8 @@ pub struct Run {
     /// The owner's connection, the only writer of `memory.agents`.
     pub owner: Config,
     pub model: Magpie,
+    /// The engine program the turns run on, as `serve`'s `--engine` names it; None runs them on the core's own loop.
+    pub engine: Option<PathBuf>,
     /// The LINA home. With [`Run::all_tools`], the turns offer its MCP servers.
     pub home: PathBuf,
     /// The longest a question waits; the check answers a question at once or stops its turn, so no wait reaches it.
@@ -120,6 +123,15 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         AppTools::All => Servers::start(&run.home).await,
         AppTools::Cards => Servers::none(&run.home),
     };
+    // As in `serve`: the engine runs in its home when the agent has no working folder.
+    let engine = match run.engine {
+        Some(program) => {
+            let home = run.home.join("engine");
+            fs::create_dir_all(&home)?;
+            Some(Engine { program, home })
+        }
+        None => None,
+    };
     let services = Services {
         app_tools,
         embed: run.model.embedding(),
@@ -143,7 +155,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     };
     let mut transcript = Transcript::new(run.transcripts);
     let scored = tokio::select! {
-        scored = score(&services, &owner, &persona, &set, &mut transcript) => scored,
+        scored = score(&services, engine.as_ref(), &owner, &persona, &set, &mut transcript) => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
     let agent = set.agent.id.as_str();
@@ -176,6 +188,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// written; that costs no model call.
 async fn score<'a>(
     services: &Services,
+    engine: Option<&Engine>,
     owner: &Client,
     persona: &str,
     set: &'a Set,
@@ -197,7 +210,7 @@ async fn score<'a>(
         turns::make(owner, &fresh, &set.agent, persona, None).await?;
         let card: Vec<_> = situation.card.iter().collect();
         turns::know(owner, &fresh, &card).await?;
-        let said = turns::ask(services, &fresh, &situation.prompt, line).await;
+        let said = turns::ask(services, engine, &fresh, &situation.prompt, line).await;
         transcript.note(Some(id), Kind::Fresh, None, &said);
         let Some(answer) = said.ok() else {
             situations.push(Situation::failed(id));
@@ -216,7 +229,7 @@ async fn score<'a>(
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 turns::make(owner, &tasted, &set.agent, &with_taste, None).await?;
                 turns::know(owner, &tasted, &card).await?;
-                let said = turns::ask(services, &tasted, &situation.prompt, line).await;
+                let said = turns::ask(services, engine, &tasted, &situation.prompt, line).await;
                 transcript.note(Some(id), Kind::Taste, None, &said);
                 match said {
                     Ok(with) => compare
@@ -245,7 +258,7 @@ async fn score<'a>(
     let mut record = Long::default();
     let mut replies = Vec::new();
     for (index, words) in long.turns.iter().enumerate() {
-        let said = turns::ask(services, &conversation, words, line).await;
+        let said = turns::ask(services, engine, &conversation, words, line).await;
         transcript.note(None, Kind::Long, Some(index + 1), &said);
         let said = said.map_err(|why| VoiceError::Long {
             turn: index + 1,
@@ -257,7 +270,7 @@ async fn score<'a>(
         record.turned(turns::cut(owner, &conversation).await?);
     }
     for (situation, entry) in set.situations.iter().zip(&mut situations) {
-        let said = turns::ask(services, &conversation, &situation.prompt, line).await;
+        let said = turns::ask(services, engine, &conversation, &situation.prompt, line).await;
         transcript.note(Some(situation.id.as_str()), Kind::After, None, &said);
         let answer = match said {
             Ok(said) => said,

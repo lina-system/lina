@@ -1,6 +1,7 @@
 # The voice check
 
-`lina-core voice check [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]` scores
+`lina-core voice check [--transcripts] [--secrets <vault>] [--engine <lina-engine>] <set folder> <output folder>
+[--all-tools on|off]` scores
 one agent's answers against its persona (lina#1464). The score has two parts: fixed checks that the set names, and a
 blind comparison by a second model, the comparing model, that answers the set's rubric and chooses between the new
 answer and a stored accepted one. It writes scores only, never an answer or a text of the set, unless the run is given
@@ -209,6 +210,18 @@ situation the same way. A reply of it that does not parse is asked once more. If
 either, that situation is marked failed and the check goes on. A failed taste turn leaves the situation's score and
 omits `complete`. The command exits non-zero only when no situation could be scored. The output still holds each
 situation's score or its failed mark. The error names no text of a situation.
+
+### On the engine
+
+With `--engine <lina-engine>` each turn runs on the engine ([engine.md](engine.md)), by `talk::run::run`, as
+`serve --engine` runs it. The engine's home is `<LINA_HOME>/engine`. Without `--all-tools on` the engine is offered the
+same host tools as above and every call of its own tools is blocked. With it, the turn is offered what an app turn of
+`serve --engine` is.
+
+A question or an approval does not wait there: it becomes the person's to-do and the turn ends. The scored text is the
+first one as its card shows it, which for an approval is the summary alone. With `answer_to_questions`, that line is
+sent as a new message of the conversation, which closes the to-do, at most 8 times for one prompt. An approval is left
+unanswered, so its call never runs. The engine path does not compress yet, so `long.compressions` is 0.
 
 ## The output
 
