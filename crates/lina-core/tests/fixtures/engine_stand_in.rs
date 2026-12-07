@@ -148,7 +148,12 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 fs::write(format!("{record}.linger"), std::process::id().to_string()).unwrap();
                 send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
                 while lines.next().is_some() {}
-                while fs::read_to_string(format!("{record}.starts")).unwrap().lines().count() < 2 {
+                while fs::read_to_string(format!("{record}.starts"))
+                    .unwrap()
+                    .lines()
+                    .count()
+                    < 2
+                {
                     sleep(Duration::from_millis(20));
                 }
                 let frames: Vec<Value> = serde_json::from_str(&linger["linger:".len()..]).unwrap();

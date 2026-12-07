@@ -701,10 +701,7 @@ async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lin
     settled(&owner, 2).await;
 
     let stored: Vec<String> = owner
-        .query(
-            "SELECT line FROM memory.session_lines ORDER BY seq",
-            &[],
-        )
+        .query("SELECT line FROM memory.session_lines ORDER BY seq", &[])
         .await
         .unwrap()
         .iter()
