@@ -80,6 +80,12 @@ async fn seeded(name: &str) -> (Database, PathBuf) {
     for agent in ["ada", "ben", "cy"] {
         database.lina_core(&["agent", "set", agent, "--model", "test-model"]);
     }
+    // A transaction left open from before the rows were written until after the report, as another session of the
+    // cluster may hold one: the rows are still old to a later report.
+    let open = connect(&database.owner_dsn()).await;
+    open.batch_execute("BEGIN; SELECT pg_current_xact_id()")
+        .await
+        .unwrap();
     connect(&database.owner_dsn())
         .await
         .batch_execute(SEED)
@@ -88,6 +94,7 @@ async fn seeded(name: &str) -> (Database, PathBuf) {
     let before = file(&format!("{name}_before"));
     let output = report(&database.owner_dsn(), &before, None);
     assert!(output.status.success(), "{output:?}");
+    open.batch_execute("COMMIT").await.unwrap();
     (database, before)
 }
 

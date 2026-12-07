@@ -22,8 +22,8 @@ struct Report {
     /// The store's clock, UTC.
     taken_at: String,
     server_version: String,
-    /// Every transaction below this one had ended when the report was taken.
-    boundary: Xid,
+    /// The snapshot the report was taken in (`pg_snapshot` as text): which transactions had ended by then.
+    boundary: String,
     tables: Vec<Table>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compared: Option<Compared>,
@@ -91,27 +91,6 @@ impl TryFrom<String> for Digest {
             (32, Some(high), Some(low)) => Ok(Self { high, low }),
             _ => Err(format!("{hex} is not a hash of 32 hex digits")),
         }
-    }
-}
-
-/// A transaction id with its epoch (`xid8`), written as a decimal string.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
-struct Xid(i64);
-
-impl From<Xid> for String {
-    fn from(xid: Xid) -> Self {
-        xid.0.to_string()
-    }
-}
-
-impl TryFrom<String> for Xid {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<Self, String> {
-        text.parse()
-            .map(Self)
-            .map_err(|_| format!("{text} is not a transaction id"))
     }
 }
 
@@ -221,7 +200,7 @@ const HEADER: &str = "SELECT current_user::text,
         current_database()::text,
         to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
         current_setting('server_version'),
-        pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
+        pg_current_snapshot()::text";
 
 const TABLES: &str = "SELECT n.nspname::text, c.relname::text,
         coalesce(array_agg(a.attname::text ORDER BY a.attname) FILTER (WHERE a.attname IS NOT NULL), '{}')
@@ -240,9 +219,11 @@ fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-/// The query that splits a table's rows at the boundary `$1`: per side, the count and the sums of the two halves of
-/// each row's md5 over `columns` in their order. A row version is old when the transaction that wrote it is below the
-/// boundary; its 32-bit `xmin` is widened against the snapshot's 64-bit xmax, and 0 to 2 are frozen or bootstrap ids.
+/// The query that splits a table's rows at the snapshot `$1`: per side, the count and the sums of the two halves of
+/// each row's md5 over `columns` in their order. A row version is old when the transaction that wrote it had ended
+/// in that snapshot; its 32-bit `xmin` is widened against this snapshot's 64-bit xmax, and 0 to 2 are frozen or
+/// bootstrap ids. The lowest id still running is not enough of a boundary: a transaction left open anywhere in the
+/// cluster would put every row committed after it began on the added side.
 fn scan_sql(schema: &str, table: &str, columns: &[String]) -> String {
     let row: Vec<String> = columns
         .iter()
@@ -252,7 +233,8 @@ fn scan_sql(schema: &str, table: &str, columns: &[String]) -> String {
         "SELECT old, count(*),
             sum(('x' || substr(h, 1, 16))::bit(64)::bigint)::text,
             sum(('x' || substr(h, 17, 16))::bit(64)::bigint)::text
-        FROM (SELECT md5(ROW({row})::text) AS h, x < 3 OR s.cur - ((s.cur - x) & 4294967295) < $1 AS old
+        FROM (SELECT md5(ROW({row})::text) AS h, x < 3
+                OR pg_visible_in_snapshot((s.cur - ((s.cur - x) & 4294967295))::text::xid8, $1::text::pg_snapshot) AS old
             FROM {schema}.{table} AS t,
                 (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS cur) AS s,
                 LATERAL (SELECT t.xmin::text::bigint AS x) AS v) AS r
@@ -268,11 +250,11 @@ async fn scan(
     schema: &str,
     table: &str,
     columns: &[String],
-    boundary: Xid,
+    boundary: &str,
 ) -> Result<Split, Error> {
     let mut split = Split::default();
     for row in transaction
-        .query(&scan_sql(schema, table, columns), &[&boundary.0])
+        .query(&scan_sql(schema, table, columns), &[&boundary])
         .await?
     {
         // Sums of signed 64-bit halves; the low 64 bits of the sum are the sum modulo 2^64.
@@ -379,7 +361,7 @@ async fn compare(
                         &had.schema,
                         &had.table,
                         &had.columns,
-                        before.boundary,
+                        &before.boundary,
                     )
                     .await?;
                     judge(had.part(), split)
@@ -473,8 +455,8 @@ pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
              rows its policies show; connect as the store's owner"
         )));
     }
-    let own = Xid(header.get(5));
-    let boundary = before.as_ref().map_or(own, |before| before.boundary);
+    let own: String = header.get(5);
+    let boundary = before.as_ref().map_or(&own, |before| &before.boundary);
 
     let mut scanned = Vec::new();
     for row in transaction.query(TABLES, &[]).await? {

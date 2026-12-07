@@ -181,19 +181,8 @@ fn number_as_parsed(number: &Number) -> Value {
     let Some(float) = number.as_f64().filter(|float| float.is_finite()) else {
         return Value::Null;
     };
-    let text = if float == 0.0 {
-        "0".to_owned()
-    } else if (1e-6..1e21).contains(&float.abs()) {
-        format!("{float}")
-    } else {
-        let text = format!("{float:e}");
-        if text.contains("e-") {
-            text
-        } else {
-            text.replacen('e', "e+", 1)
-        }
-    };
-    serde_json::from_str(&text).expect("a formatted number parses")
+    // Rust's own shortest form of a float can differ from JavaScript's in the last digit.
+    serde_json::from_str(ryu_js::Buffer::new().format(float)).expect("a formatted number parses")
 }
 
 /// The words a search for a message takes: its own first words, as the search tool splits a query. memory.search
@@ -225,11 +214,14 @@ mod tests {
     #[test]
     fn arguments_are_held_as_javascript_parses_them() {
         let parsed = as_parsed(
-            serde_json::from_str(r#"{"b":1.0,"10":2e0,"a":[1e21,1e-7,0.5,-0.0],"2":"x"}"#).unwrap(),
+            serde_json::from_str(
+                r#"{"b":1.0,"10":2e0,"a":[1e21,1e-7,0.5,-0.0,180993077732.82812],"2":"x"}"#,
+            )
+            .unwrap(),
         );
         assert_eq!(
             parsed.to_string(),
-            r#"{"2":"x","10":2,"b":1,"a":[1e+21,1e-7,0.5,0]}"#
+            r#"{"2":"x","10":2,"b":1,"a":[1e+21,1e-7,0.5,0,180993077732.82812]}"#
         );
     }
 }

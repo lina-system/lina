@@ -1242,10 +1242,9 @@ is not a superuser and does not bypass row-level security: such a role would cou
 policies show. The report is JSON. The command writes it to `<file>.partial`, renames it when it is
 complete, and refuses to overwrite an existing file.
 
-Each report also records a boundary: the oldest transaction that was still running when it was taken.
-Every row version written below the boundary was already there. With `--before`, each row of a table
-is old when the transaction that wrote it is below the earlier report's boundary, and added
-otherwise. An update writes a new row version, so an updated row counts as added and is missing
+Each report also records a boundary: its snapshot, which says which transactions had ended when it
+was taken. With `--before`, each row of a table is old when the transaction that wrote it had ended
+in the earlier report's snapshot, and added otherwise. An update writes a new row version, so an updated row counts as added and is missing
 from the old rows. For each table of the earlier report:
 
 - **same**: the old rows have the earlier count and hash and nothing was added, or the old and
