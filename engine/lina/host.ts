@@ -83,6 +83,12 @@ export class Engine {
 			"retry.maxHttpAttempts": 1,
 			// The `wait` tool lists background services through a per-user daemon that it starts, in the home folder.
 			"launch.enabled": false,
+			// A subagent on a worker thread loses the `ask` hook at the thread boundary, so every subagent stays
+			// on the main thread, where it inherits the hook. Without this, only the order of two lines in the
+			// CLI keeps the worker threads from starting.
+			"task.workerThreads": 0,
+			// An isolated task builds its session with none of the parent's hooks.
+			"task.isolation.enabled": false,
 			"eval.py": false,
 			"eval.js": false,
 			// Each of these would send a request the core did not ask for, or rewrite the session in memory
