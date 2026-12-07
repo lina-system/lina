@@ -163,7 +163,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   engine's home, under `state/`.
 - Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
   off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, describing
-  an image with a second model, notices added to the person's words, and the request that keeps a cache warm.
+  an image with a second model, notices added to the person's words, and the request that keeps a cache warm. A `say`
+  with `now` during a turn is sent as the core wrote it, with no notice wrapped around those bytes.
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
@@ -176,10 +177,6 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again. The clients of the other
   APIs do not read that setting yet and still repeat a request that failed in passing.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
-
-One thing is not yet as the contract wants it, and is stated here so that nobody relies on it: a `say` with `now`
-during a turn reaches the model inside the engine's own notice block that marks it as an interjection. The words are
-the person's; the block around them is the engine's.
 
 `engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
 the bytes of the request, one turn with a host tool, `ask` and `verdict` for the session and for its subagents (one

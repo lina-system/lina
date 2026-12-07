@@ -214,7 +214,10 @@ export class Engine {
 		this.#says++;
 		if (this.#turn.phase === "running") {
 			const id = this.#turn.id;
-			const queued = frame.when === "now" ? this.#session.steer(frame.text) : this.#session.followUp(frame.text);
+			const queued =
+				frame.when === "now"
+					? this.#session.steer(frame.text, undefined, { keepBytes: true })
+					: this.#session.followUp(frame.text);
 			queued.catch(error => this.#failed(id, error));
 			return;
 		}

@@ -586,6 +586,8 @@ export interface SteerOptions {
 	attribution?: MessageAttribution;
 	/** Called synchronously with the messages pushed onto the steering queue. See {@link PromptOptions.onPromptQueued}. */
 	onPromptQueued?: PromptOptions["onPromptQueued"];
+	/** Queued as written, with no interjection notice. */
+	keepBytes?: boolean;
 }
 
 /** Options for AgentSession.sendUserMessage(). */
