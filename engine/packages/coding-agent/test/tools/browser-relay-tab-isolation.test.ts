@@ -38,6 +38,9 @@ import { chromiumAvailable } from "./chromium-probe";
 // LINA: tests written `test(` are skipped on GitHub's hosted runners only (the engine lane sets
 // LINA_HOSTED_RUNNER), where each fails one run in a few and passes on a rerun; they still run everywhere else.
 const test = process.env.LINA_HOSTED_RUNNER === "1" ? it.skip : it;
+// LINA: tests written `xtest(` are skipped in any CI run (#226): they fail one run in a few on any loaded host,
+// GitHub's runners and the project's alike.
+const xtest = process.env.CI === "true" ? it.skip : it;
 
 const CHROMIUM_AVAILABLE = await chromiumAvailable();
 const tempDirs: string[] = [];
@@ -852,9 +855,8 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 		});
 	}, 60_000);
 
-	// LINA: skipped in CI (#226): the PDF download is sometimes not seen in time on any loaded host, GitHub's runners
-	// and the project's alike.
-	it.skipIf(process.env.CI === "true")("saves a PDF a link opens in the tab as the tab's download", async () => {
+	// LINA: the PDF download is sometimes not seen in time.
+	xtest("saves a PDF a link opens in the tab as the tab's download", async () => {
 		await withRelay(async ({ fixture, open }) => {
 			const { name, tab } = await open("pdf", { url: "/download" });
 			const pdfUrl = `${fixture.origin}/statement.pdf`;
