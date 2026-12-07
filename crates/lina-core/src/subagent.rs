@@ -359,22 +359,11 @@ async fn on_engine(
 /// Writes the row of one model call the engine made for the run. A row that cannot be written is reported and never
 /// fails the run, as for the core's own calls.
 async fn record(services: &Services, worker: &Worker, claimed: &Claimed, usage: &Usage) {
-    // The gateway's shape, as the core's own calls store it.
-    let prompt = usage.input + usage.cache_read + usage.cache_write;
-    let mut object = json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": usage.output,
-        "total_tokens": prompt + usage.output,
-        "prompt_tokens_details": {"cached_tokens": usage.cache_read},
-    });
-    if let Some(cost) = usage.cost {
-        object["cost"] = json!(cost);
-    }
     let course = model::Course {
         started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
         duration: Duration::from_millis(usage.duration_ms),
         first_token: usage.first_token_ms.map(Duration::from_millis),
-        usage: Some(object),
+        usage: Some(talk::run::gateway(usage)),
         failed: usage.failed,
     };
     let purpose = Purpose::Subagent {

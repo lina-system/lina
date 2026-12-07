@@ -705,7 +705,7 @@ impl Conversing<'_, '_> {
 }
 
 /// A `usage` frame in the gateway's shape, which the usage routes and `turns.usage ->> 'prompt_tokens'` read.
-fn gateway(usage: &Usage) -> Value {
+pub(crate) fn gateway(usage: &Usage) -> Value {
     let prompt = usage.input + usage.cache_read + usage.cache_write;
     let mut object = json!({
         "prompt_tokens": prompt,
