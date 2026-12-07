@@ -22,6 +22,11 @@ pub enum Timer {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Line(String),
+    Rewrite {
+        from: u64,
+        lines: Vec<String>,
+        size: u64,
+    },
     ToolCall(Call),
     Ask(Call),
     Piece(String),
@@ -42,6 +47,11 @@ pub enum End {
     NoHello,
     Exited,
     Unsettled,
+    /// The session's size after a `rewrite` was not the one the engine named, or `from` was beyond its lines. The
+    /// caller that keeps the lines ends the session with it.
+    Size,
+    /// The lines could not be kept. The caller that keeps them ends the session with it.
+    Store,
     Engine {
         name: String,
         message: String,
@@ -60,6 +70,8 @@ impl End {
             Self::NoHello => "no_hello",
             Self::Exited => "exited",
             Self::Unsettled => "unsettled",
+            Self::Size => "size",
+            Self::Store => "store",
             Self::Engine { .. } => "engine",
         }
     }
@@ -79,6 +91,8 @@ enum Phase {
     /// Waits for `hello`, holding what is sent once it comes.
     Starting {
         open: Open,
+        /// The stored lines of a session that is reopened.
+        lines: Vec<String>,
         said: Vec<(String, When)>,
     },
     Open,
@@ -141,10 +155,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(open: Open) -> (Self, Vec<Act>) {
+    /// `lines` are the stored lines of a session that is reopened, in order; a new session has none.
+    pub fn start(open: Open, lines: Vec<String>) -> (Self, Vec<Act>) {
         let session = Self {
             phase: Phase::Starting {
                 open,
+                lines,
                 said: Vec::new(),
             },
             unsettled: Unsettled::default(),
@@ -170,6 +186,9 @@ impl Session {
             FromEngine::Hello { version } => self.hello(version),
             _ if matches!(self.phase, Phase::Starting { .. }) => self.end(End::OutOfOrder),
             FromEngine::Line { line } => vec![Act::Emit(Event::Line(line))],
+            FromEngine::Rewrite { from, lines, size } => {
+                vec![Act::Emit(Event::Rewrite { from, lines, size })]
+            }
             FromEngine::Piece { text } => vec![Act::Emit(Event::Piece(text))],
             FromEngine::Usage(usage) => vec![Act::Emit(Event::Usage(usage))],
             FromEngine::Read(read) => vec![Act::Emit(Event::Read(read))],
@@ -201,14 +220,17 @@ impl Session {
 
     fn hello(&mut self, version: u32) -> Vec<Act> {
         match mem::replace(&mut self.phase, Phase::Open) {
-            Phase::Starting { open, said } if version == VERSION => {
-                let mut acts = vec![
-                    Act::Disarm,
-                    Act::Send(ToEngine::Open {
-                        version: VERSION,
-                        open,
-                    }),
-                ];
+            Phase::Starting { open, lines, said } if version == VERSION => {
+                let mut acts = vec![Act::Disarm];
+                acts.extend(
+                    lines
+                        .into_iter()
+                        .map(|line| Act::Send(ToEngine::Line { line })),
+                );
+                acts.push(Act::Send(ToEngine::Open {
+                    version: VERSION,
+                    open,
+                }));
                 for (text, when) in said {
                     self.unsettled.say();
                     acts.push(Act::Send(ToEngine::Say { text, when }));
@@ -289,6 +311,14 @@ impl Session {
         }
     }
 
+    /// The caller ends the session with an error of its own, as the one that keeps the lines does.
+    pub fn fail(&mut self, end: End) -> Vec<Act> {
+        match self.phase {
+            Phase::Ended => Vec::new(),
+            _ => self.end(end),
+        }
+    }
+
     /// The caller is gone: the session ends the way an idle one does.
     pub fn hang_up(&mut self) -> Vec<Act> {
         match self.phase {
@@ -332,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_say_before_hello_waits_and_goes_out_after_open() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         assert!(session.say("hi".to_owned(), When::Now).is_empty());
         let acts = session.frame(FromEngine::Hello { version: VERSION });
         let sent: Vec<_> = acts
@@ -349,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_say_that_crossed_a_settled_still_has_a_turn_to_stop() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         session.say("one".to_owned(), When::Now);
         session.say("two".to_owned(), When::After);
@@ -372,7 +402,7 @@ mod tests {
 
     #[test]
     fn the_stop_deadline_runs_until_the_says_before_the_stop_are_counted() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         session.say("one".to_owned(), When::Now);
         session.say("two".to_owned(), When::Now);
@@ -387,7 +417,7 @@ mod tests {
         );
 
         // A say sent after the stop is a turn of its own, which the stop deadline does not end.
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         session.say("one".to_owned(), When::Now);
         session.stop();
@@ -400,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_second_stop_reaches_the_say_sent_after_the_first_and_has_its_own_time() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         session.say("one".to_owned(), When::Now);
         session.stop();
@@ -414,12 +444,12 @@ mod tests {
 
     #[test]
     fn a_frame_before_hello_and_a_second_hello_are_out_of_order() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         assert_eq!(
             session.frame(FromEngine::ToolCall(call("c1"))),
             vec![Act::End(End::OutOfOrder)]
         );
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         assert_eq!(
             session.frame(FromEngine::Hello { version: VERSION }),
@@ -429,7 +459,7 @@ mod tests {
 
     #[test]
     fn an_answer_goes_out_once_and_only_for_an_open_id() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         assert!(
             session
@@ -455,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_stop_with_no_turn_sends_nothing_and_an_ended_session_stays_ended() {
-        let (mut session, _) = Session::start(open());
+        let (mut session, _) = Session::start(open(), Vec::new());
         session.frame(FromEngine::Hello { version: VERSION });
         assert!(session.stop().is_empty());
         assert_eq!(session.hang_up(), vec![Act::End(End::Closed)]);

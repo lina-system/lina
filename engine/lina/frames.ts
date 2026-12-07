@@ -68,7 +68,13 @@ export interface VerdictFrame {
 	reason?: string;
 }
 
-export type CoreFrame = OpenFrame | SayFrame | StopFrame | ToolResultFrame | VerdictFrame;
+/** One stored line of the session being reopened; the core sends them, in order, before `open`. */
+export interface LineFrame {
+	type: "line";
+	line: string;
+}
+
+export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | ToolResultFrame | VerdictFrame;
 
 export interface UsageFrame {
 	type: "usage";
@@ -88,7 +94,8 @@ export interface SettledError {
 
 export type EngineFrame =
 	| { type: "hello"; version: number }
-	| { type: "line"; line: string }
+	| LineFrame
+	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
 	| { type: "ask"; id: string; tool: string; arguments: Record<string, unknown> }
 	| { type: "piece"; text: string }
@@ -179,6 +186,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 		throw new FrameError("malformed", "a frame is a JSON object with a string type");
 	}
 	switch (frame.type) {
+		case "line":
+			return { type: "line", line: stringField(frame, "line") };
 		case "open":
 			return parseOpen(frame);
 		case "say": {
