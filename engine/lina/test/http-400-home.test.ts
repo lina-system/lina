@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { isEnoent } from "@oh-my-pi/pi-utils";
 import { EngineProcess, makeLayout, openFrame, type Layout } from "./engine-process";
 import { startRecorder, type Recorder } from "./recorder";
 
@@ -27,7 +28,7 @@ async function filesUnder(root: string, dir: string, skipTopLevel: readonly stri
 	try {
 		entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
 	} catch (error) {
-		if (isMissing(error)) return [];
+		if (isEnoent(error)) return [];
 		throw error;
 	}
 	return entries
@@ -63,10 +64,6 @@ describe("a gateway 400 under the lina entry", () => {
 		expect(bodies.some(body => body.includes(CANARY))).toBe(true);
 	}, 90_000);
 });
-
-function isMissing(error: unknown): boolean {
-	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
 
 async function start(layout: Layout): Promise<EngineProcess> {
 	const engine = new EngineProcess(layout, recorder);
