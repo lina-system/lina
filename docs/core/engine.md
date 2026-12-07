@@ -380,6 +380,23 @@ commit that ends the to-do. The next time the same call, same name and same argu
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
 
+## A subagent run on the engine
+
+With `serve --engine`, a claimed run of the plain subagent is one engine session and not the core's own loop
+(`subagent`). It has no conversation: the session starts with no stored lines, and its lines are not stored and make no
+message row. The core opens it with the subagent's system prompt, the goal agent's model and effort, and one host tool,
+`artifact`, then sends the run's brief as one `say`.
+
+- **Requests.** A `tool_call` of `artifact` saves the file under the run's claim, as without the engine. Every `ask`
+  is answered `block`: a subagent run has none of the engine's own tools.
+- **Usage.** Each `usage` frame is a `memory.model_calls` row with the purpose `subagent` and the run's id.
+- **The end.** When the session settles completed, the run ends with the text of its last answer as its result. A
+  `settled` that failed or stopped, or a session that ends first, ends the run with no result.
+- **The cap.** A run may use 8 replies, counted from the `usage` frames of calls that did not fail. At the ninth the
+  core sends `stop`, runs no more of its tool calls, and ends the run with no result.
+- **The lease.** The core renews it every third of its length while the session runs, and ends the session when the
+  claim no longer holds the run.
+
 ## One engine process for each turn
 
 The core starts one engine process for each turn it runs on the engine, on the session's stored lines, and closes it
