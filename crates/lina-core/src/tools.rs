@@ -262,6 +262,18 @@ impl Tools {
             .collect()
     }
 
+    /// The table as the engine's `open` frame offers it, in name order.
+    pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
+        self.entries
+            .iter()
+            .map(|(name, entry)| crate::wire::frame::Tool {
+                name: name.clone(),
+                description: entry.description.clone(),
+                parameters: entry.parameters.clone(),
+            })
+            .collect()
+    }
+
     /// The step of a tool the table holds. A name it does not hold is [`Step::Other`].
     pub fn step(&self, name: &str) -> Step {
         self.entries

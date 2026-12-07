@@ -2,6 +2,7 @@
 //! they store, the states a turn goes through, and its history. The loops that run a turn are crate::turn and run.
 
 pub mod history;
+pub mod run;
 
 use std::path::PathBuf;
 
@@ -455,6 +456,21 @@ pub async fn admit(
             )
             .await?;
             Ok(Admission::Admitted(turn))
+        })
+        .await
+}
+
+const KIND: &str = "SELECT kind FROM memory.conversations WHERE conversation_id = $1";
+
+/// The kind of the turn's conversation.
+pub async fn kind(store: &Store, turn: &Turn) -> Result<Kind, StoreError> {
+    store
+        .scoped(&turn.agent, async |transaction| {
+            let row = transaction.query_one(KIND, &[&turn.conversation]).await?;
+            Ok(match row.get(0) {
+                "goal" => Kind::Goal,
+                _ => Kind::App,
+            })
         })
         .await
 }

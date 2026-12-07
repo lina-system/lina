@@ -260,6 +260,7 @@ impl Kept {
         kept::start(
             &self.store,
             self.conversation.clone(),
+            None,
             open(magpie),
             launch(name),
         )
@@ -513,7 +514,7 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
             id: seeded.long,
         };
         let (handle, mut reports) =
-            kept::start(&store, session, open(&magpie), launch("backfilled"))
+            kept::start(&store, session, None, open(&magpie), launch("backfilled"))
                 .await
                 .unwrap();
         handle.say("Is Friday still the date?", When::Now);

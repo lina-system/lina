@@ -58,7 +58,7 @@ impl Fixture {
     async fn append(&self, line: &str) {
         self.store
             .scoped(&self.session.agent, async |transaction| {
-                lines::append(transaction, &self.session, line).await
+                lines::append(transaction, &self.session, None, line).await
             })
             .await
             .unwrap();
@@ -67,7 +67,7 @@ impl Fixture {
     async fn rewrite(&self, from: u64, new: &[String], size: u64) -> Fit {
         self.store
             .scoped(&self.session.agent, async |transaction| {
-                lines::rewrite(transaction, &self.session, from, new, size).await
+                lines::rewrite(transaction, &self.session, None, from, new, size).await
             })
             .await
             .unwrap()
@@ -255,7 +255,13 @@ async fn a_line_and_its_message_rows_commit_together() {
     let failed = fixture
         .store
         .scoped(&fixture.session.agent, async |transaction| {
-            lines::append(transaction, &fixture.session, &assistant("m1", "on it")).await?;
+            lines::append(
+                transaction,
+                &fixture.session,
+                None,
+                &assistant("m1", "on it"),
+            )
+            .await?;
             transaction.execute("SELECT 1 / 0", &[]).await?;
             Ok::<(), StoreError>(())
         })
@@ -367,6 +373,7 @@ async fn a_rewrite_of_the_wrong_size_ends_the_session_and_changes_nothing() {
     let (handle, mut reports) = kept::start(
         &fixture.store,
         fixture.session.clone(),
+        None,
         engine_open(),
         launch,
     )
@@ -395,6 +402,7 @@ async fn a_rewrite_from_beyond_the_stored_lines_changes_nothing() {
     let (handle, mut reports) = kept::start(
         &fixture.store,
         fixture.session.clone(),
+        None,
         engine_open(),
         launch,
     )
@@ -424,6 +432,7 @@ async fn lines_in_the_pipe_are_kept_when_the_caller_is_gone() {
     let (handle, reports) = kept::start(
         &fixture.store,
         fixture.session.clone(),
+        None,
         engine_open(),
         launch,
     )
@@ -464,6 +473,7 @@ async fn every_line_an_engine_wrote_before_it_died_is_kept_and_sent_to_the_next_
     let (handle, mut reports) = kept::start(
         &fixture.store,
         fixture.session.clone(),
+        None,
         engine_open(),
         launch,
     )
@@ -486,6 +496,7 @@ async fn every_line_an_engine_wrote_before_it_died_is_kept_and_sent_to_the_next_
     let (handle, mut reports) = kept::start(
         &fixture.store,
         fixture.session.clone(),
+        None,
         engine_open(),
         launch,
     )

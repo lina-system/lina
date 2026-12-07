@@ -58,8 +58,8 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
-       lina-core serve --listen <addr> [--cors-origin <origin>] [--forge <git url with {repo}>]
-                       [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
+       lina-core serve --listen <addr> [--cors-origin <origin>] [--engine <lina-engine>]
+                       [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
@@ -211,6 +211,8 @@ fn home() -> Result<PathBuf, Error> {
 struct ServeFlags<'a> {
     /// The one origin CORS answers for.
     cors: Option<Origin>,
+    /// The engine program an app conversation's turn runs on. Temporary: it goes when the core's own loop is deleted.
+    engine: Option<&'a str>,
     /// The git URL of each area's repository, with `{repo}` for its name.
     forge: Option<&'a str>,
     /// Whether the core drives the goals (crate::drive).
@@ -258,6 +260,7 @@ fn switch(value: &str) -> Result<bool, Error> {
 
 fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     let mut cors = None;
+    let mut engine = None;
     let mut forge = None;
     let mut goal_driver = true;
     let mut hold = DEFAULT_HOLD;
@@ -285,6 +288,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         };
         match flag {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
+            "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
             "--hold" => {
@@ -330,6 +334,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     }
     Ok(ServeFlags {
         cors,
+        engine,
         forge,
         goal_driver,
         hold,
@@ -442,6 +447,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let forge = flags.forge.map(|url| Git::new(url, &home));
     let core = Core {
         cors: flags.cors,
+        engine: flags.engine.map(PathBuf::from),
         forge,
         goal_driver: flags.goal_driver,
         hold: flags.hold,

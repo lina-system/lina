@@ -43,6 +43,7 @@ async fn core(
     let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
+        engine: None,
         forge: None,
         goal_driver: goals,
         hold: Duration::from_secs(1800),
