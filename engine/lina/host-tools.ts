@@ -66,6 +66,9 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The core runs a host tool itself and decides whether it may run; the engine does not ask again.
 		approval: "read",
 		strict: false,
+		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
+		// which the core's prompt replaces.
+		loadMode: "essential",
 		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
 			const result = await results.request(
 				id => ({ type: "tool_call", id, tool: spec.name, arguments: params as unknown as Record<string, unknown> }),

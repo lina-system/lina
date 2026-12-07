@@ -1183,6 +1183,15 @@ async fn a_woken_goals_turn_plans_through_the_real_engine() {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        // The core's own loop offers a goal `skills_list`, the engine's host table does not.
+        let first = magpie.requests().remove(0).body.to_string();
+        for offered in ["goal_set", "plan", "run_note", "search", "verify"] {
+            assert!(
+                first.contains(&format!("\"name\":\"{offered}\"")),
+                "{offered}: {first}"
+            );
+        }
+        assert!(!first.contains("\"name\":\"skills_list\""), "{first}");
     })
     .await;
 }
