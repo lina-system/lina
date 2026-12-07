@@ -398,17 +398,25 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     let taste = "You dislike tidying the logbook.";
     assert!(!plain[0]["content"].as_str().unwrap().contains(taste));
     assert!(tasted[0]["content"].as_str().unwrap().ends_with(taste));
-    assert_eq!(plain[1]["content"], tasted[1]["content"]);
+    let prompt = "Invented situation: tidy the logbook's last ten pages.";
+    let under_the_minute_line = |messages: &Value| {
+        messages[1]["content"]
+            .as_str()
+            .unwrap()
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert_eq!(under_the_minute_line(plain), prompt);
+    assert_eq!(under_the_minute_line(tasted), prompt);
     let pair: Value = serde_json::from_str(
         requests_of(&magpie, "test-compare")[3].body["messages"][1]["content"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        pair["task"],
-        "Invented situation: tidy the logbook's last ten pages."
-    );
+    assert_eq!(pair["task"], prompt);
     let tasted_is_a = pair["answers"]["a"] == json!([LOGBOOK_TASTE]);
     let (with, without) = if tasted_is_a { ("a", "b") } else { ("b", "a") };
     assert_eq!(pair["answers"][with], json!([LOGBOOK_TASTE]));

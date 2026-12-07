@@ -1200,9 +1200,10 @@ async fn the_forge_reads_a_history_of_many_pointers() {
 
 /// Whether a real store lets the app's page upload and download across origins, which no fake can say. Run it with
 /// `LINA_TEST_LARGE_FILES=<url>/<bucket> LINA_TEST_APP_ORIGIN=<origin> [LINA_TEST_LARGE_FILES_APP=<url>/<bucket>]
-/// LINA_LARGE_FILES_KEY_ID=.. LINA_LARGE_FILES_SECRET=.. cargo test -p lina-core --test large_files -- --ignored cors`
+/// LINA_LARGE_FILES_KEY_ID=.. LINA_LARGE_FILES_SECRET=.. cargo test -p lina-core --features real-large-files
+/// --test large_files cors`. Without the feature the test is not built: no lane has such a store.
+#[cfg(feature = "real-large-files")]
 #[tokio::test]
-#[ignore = "needs a real large-file store: LINA_TEST_LARGE_FILES, LINA_TEST_APP_ORIGIN and its key"]
 async fn a_real_stores_cors_answer_lets_the_app_upload_and_download() {
     let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
     let address = |text: String| Address::parse(&text).expect("<url>/<bucket>");

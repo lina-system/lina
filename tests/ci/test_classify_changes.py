@@ -33,26 +33,22 @@ LANES = ("scan", "helper", "macos", "ci_scripts", "core", "app", "contract")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
-    """The lanes named, plus ``core``: the Rust tests on Linux run for every path outside app/."""
+    """The lanes named, plus ``core`` and ``contract``: the Rust tests on Linux and the turns on the real engine
+    run for every path outside app/."""
     assert set(on) <= set(LANES)
-    return {lane: lane in on or lane == "core" for lane in LANES}
+    return {lane: lane in on or lane in ("core", "contract") for lane in LANES}
 
 
 EVERY = _lanes(*LANES)
 # A .github/ file: its checks and the CI script tests run. macos is main()'s to decide.
-GITHUB = ("scan", "helper", "macos", "ci_scripts", "app", "contract")
+GITHUB = ("scan", "helper", "macos", "ci_scripts", "app")
 
 CASES = {
     "docs-only → nothing": (["README.md", "docs/guide.md"], _lanes()),
     "python source → scan": (["scripts/tool.py"], _lanes("scan")),
     "rust core → nothing": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes()),
-    # What builds the engine and the core: the contract job runs again, whatever else does not.
-    "workspace files → contract": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes("contract")),
-    "wire module → core + contract": (["crates/lina-core/src/wire/pump.rs"], _lanes("contract")),
-    "core manifest → core + contract": (["crates/lina-core/Cargo.toml"], _lanes("contract")),
-    "wire module file → core + contract": (["crates/lina-core/src/wire.rs"], _lanes("contract")),
-    "contract test → core + contract": (["crates/lina-core/tests/engine_contract.rs"], _lanes("contract")),
-    "mock model → core + contract": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("contract")),
+    "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
+    "mock model → nothing": (["crates/lina-mock-magpie/src/lib.rs"], _lanes()),
     "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
     ".pth file → scan": (["evil.pth"], _lanes("scan")),
     "setup.cfg → scan": (["setup.cfg"], _lanes("scan")),
@@ -64,11 +60,12 @@ CASES = {
     "composite action → github lanes": ([".github/actions/retry/action.yml"], _lanes(*GITHUB)),
     "other .github data → github lanes": ([".github/blob-size-allowlist.txt"], _lanes(*GITHUB)),
     # The app is its own: no core lane, whatever a path under it is called.
-    "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"], _lanes("app") | {"core": False}),
+    "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
+                        _lanes("app") | {"core": False, "contract": False}),
     "API schema → app too": (["docs/api/work-client.yaml"], _lanes("app")),
     # The engine is its own (engine.yml): only the contract job here, whatever a path under it is called.
     "engine → contract alone": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
-                                 "engine/Cargo.lock"], _lanes("contract") | {"core": False}),
+                                 "engine/Cargo.lock"], _lanes() | {"core": False}),
     # Fail open: empty / blank diffs run everything.
     "empty diff → all": ([], EVERY),
     "blank lines → all": (["", "  "], EVERY),
@@ -123,11 +120,11 @@ def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app
 @pytest.mark.parametrize("paths,core,contract", [
     (["engine/lina/entry.ts"], "false", "true"),
     (["crates/lina-core/src/wire/session.rs"], "true", "true"),
-    (["crates/lina-core/src/store.rs"], "true", "false"),
+    (["crates/lina-core/src/store.rs"], "true", "true"),
     (["app/src/app.tsx"], "false", "false"),
     ([], "true", "true"),
 ], ids=["engine-only", "wire", "other-core-file", "app-only", "empty-diff"])
-def test_main_runs_the_engine_contract_where_either_side_can_break_it(
+def test_main_runs_the_engine_contract_for_the_engine_and_for_every_core_change(
         monkeypatch, capsys, paths, core, contract):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out

@@ -506,10 +506,11 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
 lina` and drives one turn with a host tool, and a stop, against the scripted model of `lina-mock-magpie`, and in
 which `lina-core serve --engine` runs whole turns on it: among them a command that asks, which ends its turn with
-one card and runs once in the turn after the person's yes, and a subagent's command, blocked with the core's reason. The tests are
-ignored in the ordinary Rust lane, which builds no engine; the job runs them with `--include-ignored` and `LINA_ENGINE` set to
-the binary. It runs on a change under `engine/`, to the `wire` module, to the test or to `lina-mock-magpie`, to
-`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.github/`, and when the diff is empty (the `contract` lane), on
+one card and runs once in the turn after the person's yes, and a subagent's command, blocked with the core's reason. The ordinary
+Rust lane builds no engine and does not build these tests: the test target needs the cargo feature `engine`, which the
+job turns on, with `LINA_ENGINE` set to the binary. No test is marked ignored: `scripts/ci/cargo_test_parallel.py`, which
+runs the tests in both lanes, fails a test binary that reports one. The job runs on any change outside `app/`, and when
+the diff is empty (the `contract` lane), on
 pull requests and merge-queue entries, and always on GitHub's `ubuntu-24.04`. It is meant to be a required check on the
 main branches: it lives in `ci.yml` because that workflow also runs on `merge_group`, where a skipped job passes.
 
