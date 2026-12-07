@@ -89,7 +89,7 @@ jobs:
         run: python3 scripts/ci/queue_tested.py
 
   lint:
-    # Required check. The migration numbers, the agent-facing text, the action pins and ruff over
+    # Required check. The migration numbers and kept data, the agent-facing text, the action pins and ruff over
     # the Python that remains (scripts/ci, tests/ci). Runs on every change: it takes under a minute and a required check never waits on detect.
     name: Lint
     runs-on: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.event.pull_request.user.login))) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev') && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LINA_CI_TRUSTED_ACTORS || '[]'), github.triggering_actor) && contains(fromJSON(vars.LINA_CI_SELF_HOSTED_JOBS || '[]'), 'lint') && fromJSON('["self-hosted","linux","x64","lina-ci"]') || 'ubuntu-24.04' }}
@@ -101,6 +101,9 @@ jobs:
 
       - name: Store migration numbers
         run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
+
+      - name: Store migrations remove no data
+        run: python3 scripts/ci/check_migration_data.py --base HEAD^1
 
       - name: Agent-facing text is short and names files that exist
         run: bash scripts/ci/check_agent_text.sh
