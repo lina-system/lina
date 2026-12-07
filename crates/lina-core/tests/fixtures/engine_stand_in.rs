@@ -6,7 +6,7 @@
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
 //! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
-//! and aborts in the middle of the turn, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
+//! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
 //! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
@@ -14,6 +14,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
 use std::process::{Command, Stdio, exit};
+use std::thread::sleep;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -56,6 +58,13 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
     let sent = record.map(|record| format!("{record}.sent"));
     if let Some(record) = record {
         fs::write(record, Value::Array(before).to_string()).unwrap();
+        // One line for each stand-in that started on this record, which `linger` counts.
+        let mut starts = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{record}.starts"))
+            .unwrap();
+        writeln!(starts).unwrap();
     } else {
         // What the core opened the session with goes back as a line, to be read byte for byte.
         send(&json!({"type": "line", "line": open}).to_string());
@@ -132,6 +141,20 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 eprintln!("{}", &complaint["complain-and-die:".len()..]);
                 send(r#"{"type":"piece","answer":"1","text":"mid-turn"}"#);
                 std::process::abort();
+            }
+            linger if linger.starts_with("linger:") => {
+                // An engine that outlives its turn: its last frames reach the pipe once the next turn's engine runs.
+                let record = record.expect("linger counts the starts on a record");
+                fs::write(format!("{record}.linger"), std::process::id().to_string()).unwrap();
+                send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
+                while lines.next().is_some() {}
+                while fs::read_to_string(format!("{record}.starts")).unwrap().lines().count() < 2 {
+                    sleep(Duration::from_millis(20));
+                }
+                let frames: Vec<Value> = serde_json::from_str(&linger["linger:".len()..]).unwrap();
+                for frame in frames {
+                    send(&frame.to_string());
+                }
             }
             late if late.starts_with("late:") => {
                 // Written only once the core closed the input, so they are in the pipe after it stopped reading.
