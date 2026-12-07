@@ -2897,9 +2897,12 @@ const streamAnthropicOnce = (
 					const isLocalIdleTimeout =
 						streamFailure === idleTimeoutAbortError ||
 						(streamFailure instanceof Error && streamFailure.message === idleTimeoutAbortError.message);
+					const transientRetryAllowed =
+						options?.maxHttpAttempts === undefined || providerRetryAttempt < options.maxHttpAttempts - 1;
 					const canRetry =
-						(isTransientEnvelopeFailure && !streamedReplayUnsafeContent) ||
-						(!isLocalIdleTimeout && beforeContent && AIError.isProviderRetryableError(streamFailure));
+						transientRetryAllowed &&
+						((isTransientEnvelopeFailure && !streamedReplayUnsafeContent) ||
+							(!isLocalIdleTimeout && beforeContent && AIError.isProviderRetryableError(streamFailure)));
 					if (activeAbortTracker.wasCallerAbort() || providerRetryAttempt >= PROVIDER_MAX_RETRIES || !canRetry) {
 						throw streamFailure;
 					}

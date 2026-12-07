@@ -176,9 +176,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - A subagent's session stays in memory too and is gone when the subagent ends. The core keeps what the subagent
   answered, as the tool result line of the session that started it, and not the lines inside the subagent.
 - The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
-  core. For a model with the API `openai-completions` the HTTP client sends a request once
-  (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again. The clients of the other
-  APIs do not read that setting yet and still repeat a request that failed in passing.
+  core. For `openai-completions`, `openai-responses` and `anthropic-messages` the HTTP client sends a request once
+  (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
 - A read of a path that does not exist answers not found. The engine's `read` would otherwise read another file in
   its place, one whose path ends the same way or the file an approved plan names, and the core judged the path that
