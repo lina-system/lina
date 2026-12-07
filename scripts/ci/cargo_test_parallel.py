@@ -8,6 +8,9 @@ does. Cargo names the binaries itself, so none is left out. No cargo command run
 cargo links ``target/debug/<binary>`` again on every call, and a test that starts that binary at
 that moment would find no file.
 
+A test a binary reports as ignored fails that binary: a test that needs something a lane does not
+have is left out of that lane's build by a cargo feature, never switched off in place (lina#117).
+
 Usage: cargo_test_parallel.py --jobs N <cargo test selection, such as --workspace or --package NAME>
 """
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -72,10 +76,20 @@ def _run(binary: tuple[str, str, str, list[str]]) -> tuple[str, int, float, byte
 
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
-    """A listed test that matched nothing still exits 0."""
+    """A listed test that matched nothing still exits 0, and so does a binary with an ignored test."""
     if code == 0 and extra and extra[0] != "--skip" and b"ok. 0 passed" in output:
         return 1
+    if code == 0 and ignored(output):
+        return 1
     return code
+
+
+_IGNORED = re.compile(rb"^test result: .*; (\d+) ignored;", re.MULTILINE)
+
+
+def ignored(output: bytes) -> int:
+    """How many tests a binary's result lines count as ignored."""
+    return sum(int(count) for count in _IGNORED.findall(output))
 
 
 def main() -> int:
@@ -83,7 +97,9 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, required=True)
     args, selection = parser.parse_known_args()
 
-    subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True)
+    # Cargo refuses --doc beside a named target, and a run of named test files has no doc test to run.
+    if "--test" not in selection:
+        subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True)
     built = subprocess.run(
         ["cargo", "test", "--locked", *selection, "--no-run", "--message-format=json-render-diagnostics"],
         check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8")
@@ -102,6 +118,8 @@ def _report(results: Iterable[tuple[str, int, float, bytes]]) -> list[str]:
     for label, code, seconds, output in results:
         if code:
             failed.append(label)
+            if count := ignored(output):
+                print(f"::error::{label} ignored {count} tests: none may be skipped (lina#117)")
         else:
             print(f"::group::{label} ({seconds:.0f}s)", flush=True)
         sys.stdout.buffer.write(output)
