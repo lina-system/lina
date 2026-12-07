@@ -316,10 +316,21 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   as `assistant.delta`. When the answer's line comes, what the splitter holds goes out. When the turn completes, each
   assistant row with text gets `assistant.completed`, after a `message.started` and one `assistant.delta` for a row the
   stream never started, then `run.completed`.
+- **Compaction.** The engine's own compaction stays off: the core shortens a long session, once, when a turn starts
+  and before its engine does (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)):
+  the conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three
+  quarters of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction
+  places the block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines
+  with the image of the shortened history: the lines `lina-core data lines` would write
+  ([Conversations from before the engine](#conversations-from-before-the-engine)), up to the turn that starts. That
+  turn's messages reach the engine as `say` frames. The new lines derive no message row: the rows of the summarised
+  turns stay, and search and `open` find them. A core killed on the way leaves the old row and lines or the new ones.
+  A turn that settles `failed` with the status 400 or 413 and a too-long refusal, read as the core's own client reads
+  one, marks the conversation `stale`, so the next turn compacts. A turn is not compacted while it runs.
 
 The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
 settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this
-path: images, hooks, MCP tools and compression.
+path: images, hooks and MCP tools.
 
 The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
 from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine
