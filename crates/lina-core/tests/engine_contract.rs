@@ -232,7 +232,6 @@ async fn a_stop_ends_a_turn_that_does_not_end_and_the_next_say_runs() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn an_answer_that_repeats_itself_is_one_request_and_completes() {
     bounded(async {
         // The engine's loop guard would cut such an answer and ask again by itself, which takes the reply meant for
@@ -1289,7 +1288,6 @@ async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_woken_goals_turn_plans_through_the_real_engine() {
     bounded(async {
         let database = support::database("contract_goal_plan");
@@ -1402,7 +1400,6 @@ async fn answered_by(name: &str, replies: Vec<Reply>) -> (Vec<magpie::Request>, 
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_busy_gateway_is_asked_again_with_the_one_user_message() {
     bounded(async {
         let busy = Reply::Status(503, json!({"error": {"message": "busy"}}).to_string());
@@ -1416,7 +1413,6 @@ async fn a_busy_gateway_is_asked_again_with_the_one_user_message() {
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn three_busy_answers_fail_the_turn_and_a_refusal_or_a_long_wait_fails_it_at_once() {
     bounded(async {
         let busy = vec![Reply::Busy(0), Reply::Busy(0), Reply::Busy(0)];
@@ -1437,7 +1433,6 @@ async fn three_busy_answers_fail_the_turn_and_a_refusal_or_a_long_wait_fails_it_
 }
 
 #[tokio::test]
-#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
 async fn a_call_cut_inside_a_tool_call_leaves_no_row_beside_the_retried_answer() {
     bounded(async {
         let database = support::database("contract_retry_cut_call");
