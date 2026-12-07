@@ -503,6 +503,13 @@ function fail(status: number, detail: string, code?: string): WriteResult<never>
   return { ok: false, status, detail, code };
 }
 
+function noonYesterdaySeconds(): number {
+  const at = new Date(nowSeconds() * 1000);
+  at.setDate(at.getDate() - 1);
+  at.setHours(12, 0, 0, 0);
+  return Math.floor(at.getTime() / 1000);
+}
+
 /**
  * Serves the synthetic scene like the core does: data on the first read of a route, then "unchanged" until a write
  * changes the scene. It keeps its own copy of the scene and applies the owner's writes to it the way the core applies
@@ -973,20 +980,20 @@ export class SyntheticSource implements Source {
   private agentHistory(agent: string): AgentTalkHistory["messages"] {
     let kept = this.agentTalks.get(agent);
     if (!kept) {
-      const day = Math.floor(nowSeconds()) - 86_400;
+      const noonYesterday = noonYesterdaySeconds();
       const [first, , third] = this.scene.agents.agents;
       if (agent === first?.id) {
         kept = [
-          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: day },
-          { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: day + 60 },
-          ...(this.reportsDemo ? reportMessages(day + 120) : []),
-          ...(this.cardsDemo ? cardMessages(agent, day + 180) : []),
+          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: noonYesterday },
+          { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: noonYesterday + 60 },
+          ...(this.reportsDemo ? reportMessages(noonYesterday + 120) : []),
+          ...(this.cardsDemo ? cardMessages(agent, noonYesterday + 180) : []),
         ];
       } else if (this.chatsDemo && agent === third?.id) {
         // Older than the first agent's exchange, so the chat list has two agents with messages to order.
         kept = [
-          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n분기 숫자는 언제 나와요?`, timestamp: day - 86_400 },
-          { id: `seed-${agent}-assistant`, role: "assistant", content: "금요일까지 정리해서 올릴게요.", timestamp: day - 86_400 + 60 },
+          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n분기 숫자는 언제 나와요?`, timestamp: noonYesterday - 86_400 },
+          { id: `seed-${agent}-assistant`, role: "assistant", content: "금요일까지 정리해서 올릴게요.", timestamp: noonYesterday - 86_400 + 60 },
         ];
       } else kept = [];
       // A card is a message the core writes with an item `ref` and no words, when the item is made.
