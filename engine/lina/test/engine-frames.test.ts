@@ -812,6 +812,32 @@ describe("retry", () => {
 		expect(recorder.chatBodies[1]!.messages).toEqual(recorder.chatBodies[0]!.messages);
 	}, 90_000);
 
+	test("does not run again a tool call that already ran, even one that failed", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		recorder.script(
+			{ toolCall: { name: "search", arguments: {} } },
+			{ status: 503, body: '{"error":{"message":"busy"}}' },
+			{ text: "Done." },
+		);
+		engine.send(
+			openFrame(recorder, {
+				tools: [{ name: "search", description: "Searches.", parameters: { type: "object", properties: {} } }],
+			}),
+		);
+		engine.send(say("look it up"));
+		const call = await engine.nextOfType("tool_call");
+		// The core counts the call that asked for a tool before it runs it.
+		expect(engine.seen.filter(frame => frame.type === "usage")).toHaveLength(1);
+		engine.send({ type: "tool_result", id: call.id, text: "no such index", is_error: true });
+		expect((await engine.untilSettled()).outcome).toBe("failed");
+		engine.send({ type: "retry" });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		expect(engine.seen.filter(frame => frame.type === "tool_call")).toHaveLength(1);
+		expect(recorder.chatBodies).toHaveLength(3);
+	}, 90_000);
+
 	test("is answered at once when nothing failed", async () => {
 		const layout = await makeLayout();
 		const engine = await start(layout);

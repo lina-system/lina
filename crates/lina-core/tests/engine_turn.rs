@@ -1352,3 +1352,22 @@ async fn a_failure_that_is_no_model_calls_is_not_retried_and_keeps_its_text() {
     assert_eq!(retries, 0);
     assert_eq!(error, "no key for the model");
 }
+
+#[tokio::test]
+async fn a_call_that_keeps_failing_is_attempted_three_times() {
+    let turns = json!([[busy()], [busy()], [busy()]]);
+    let (_, retries) = scripted("spent", turns).await;
+    assert_eq!(retries, 2);
+}
+
+#[tokio::test]
+async fn a_failed_call_that_already_wrote_text_is_not_asked_again() {
+    let frames = json!([
+        {"type": "piece", "answer": "1", "text": "The build"},
+        {"type": "usage", "model": "test-model", "input": 1, "output": 1, "cache_read": 0, "cache_write": 0,
+            "started_at": 1, "duration_ms": 2, "failed": true},
+        busy(),
+    ]);
+    let (_, retries) = scripted("heard", json!([frames])).await;
+    assert_eq!(retries, 0);
+}

@@ -278,3 +278,35 @@ async fn an_answer_of_the_last_reply_is_the_runs_result() {
     );
 }
 
+/// A `settled` of a model call that failed with a 503 and names a wait of 10 ms.
+fn busy() -> Value {
+    json!({"type": "settled", "says": 1, "outcome": "failed",
+        "error": {"message": "busy", "status": 503, "retry_after_ms": 10}})
+}
+
+fn retries(run: &Run) -> usize {
+    run.sent()
+        .iter()
+        .filter(|frame| frame["type"] == "retry")
+        .count()
+}
+
+#[tokio::test]
+async fn a_busy_call_of_a_run_is_asked_again_and_the_run_completes() {
+    let completed = json!({"type": "settled", "says": 1, "outcome": "completed"});
+    let again = json!([artifact("c1"), answer(RESULT), usage(), completed]);
+    let run = started("retried", &format!("script:{}", json!([[busy()], again]))).await;
+    assert_eq!(
+        run.judged().await,
+        ("proven".to_owned(), Some(0), Some(RESULT.to_owned()))
+    );
+    assert_eq!(retries(&run), 1);
+}
+
+#[tokio::test]
+async fn a_run_whose_attempts_run_out_ends_without_a_result() {
+    let turns = json!([[answer(RESULT), busy()], [busy()], [busy()]]);
+    let run = started("spent", &format!("script:{turns}")).await;
+    assert_eq!(run.judged().await, ("unverified".to_owned(), Some(1), None));
+    assert_eq!(retries(&run), 2);
+}
