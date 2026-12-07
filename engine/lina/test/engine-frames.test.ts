@@ -256,6 +256,22 @@ describe("the engine builds the model request from frames alone", () => {
 });
 
 describe("a turn crosses the wire", () => {
+	// A tool the engine only lets the model discover is named by the engine's own system prompt, which the core's
+	// replaces: a host tool the request does not hold is one the model never hears of.
+	test("the model request offers every host tool of the open", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		const names = ["artifact", "clarify", "open", "plan", "remember", "search", "todo_open"];
+		engine.send(openFrame(recorder, { tools: names.map(name => ({ ...hostTool, name })) }));
+		engine.send(say("what is up"));
+		await engine.untilSettled();
+
+		const offered = (recorder.chatBodies[0]!.tools as Array<{ function: { name: string } }>).map(
+			tool => tool.function.name,
+		);
+		expect(offered).toEqual(expect.arrayContaining(names));
+	}, 90_000);
+
 	test("a host tool call is answered by the core, and the answer reaches the model", async () => {
 		const layout = await makeLayout();
 		const engine = await start(layout);
