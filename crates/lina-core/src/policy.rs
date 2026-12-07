@@ -36,10 +36,6 @@ pub struct Roots<'a> {
 /// list of steps and a web search reach nothing here.
 const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 
-/// The summary of the card of a command that writes outside the engine's folder, builds or installs.
-const LEAVES: &str = "This command writes outside the working folder, builds or installs, and the engine's terminal \
-                      has no sandbox: it runs only with the person's yes.";
-
 /// The tag the engine puts before a folder a search reads recursively (`approvalTreeSearchKey` in the engine's
 /// tools/approval-targets.ts).
 const TREE: &str = "tree\0";
@@ -50,7 +46,7 @@ const TREE: &str = "tree\0";
 pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
-            Some(text) => command_rule(text, roots.workdir),
+            Some(text) => command_rule(text),
             None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
         };
     }
@@ -78,20 +74,12 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     }
 }
 
-/// The terminal's rules on the command exactly as sent. The engine's terminal has no sandbox, so a command that
-/// leaves the folder it runs in asks, as the core's own terminal asks where it has none.
-fn command_rule(text: &str, workdir: &Path) -> Rule {
+/// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
+/// or cannot be undone, which is what those rules ask about; a write the command makes otherwise is no card.
+fn command_rule(text: &str) -> Rule {
     match command::verdict(text, &[]) {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
-        command::Verdict::Runs if command::leaves_scratch(text, workdir) => {
-            Rule::Card(Question::Approval {
-                target: text.to_owned(),
-                summary: LEAVES.to_owned(),
-                code: None,
-                data: None,
-            })
-        }
         command::Verdict::Runs => Rule::Allow,
     }
 }
@@ -299,18 +287,6 @@ mod tests {
         blocked(ruled(
             &place,
             &asked("bash", json!({"cmd": "ls"}), Tier::Exec, None),
-        ));
-    }
-
-    #[test]
-    fn a_command_that_writes_outside_the_working_folder_is_a_card() {
-        let place = place("leaves");
-        let outside = format!("cp notes.md {}/notes.md", place.home.display());
-        assert_eq!(card(command(&place, &outside)), LEAVES);
-        assert_eq!(card(command(&place, "echo hello > notes.md")), LEAVES);
-        assert!(matches!(
-            command(&place, "grep -r TODO . > /dev/null"),
-            Rule::Allow
         ));
     }
 
