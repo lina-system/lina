@@ -98,7 +98,11 @@ export async function startRecorder(): Promise<Recorder> {
 	let connections = 0;
 	const server = http.createServer((req, res) => {
 		requests.push({ method: req.method ?? "", url: req.url ?? "", host: req.headers.host });
-		if (req.method === "POST" && (req.url ?? "").endsWith("/chat/completions")) {
+		const url = req.url ?? "";
+		const modelPost =
+			req.method === "POST" &&
+			(url.endsWith("/chat/completions") || url.endsWith("/v1/messages") || url.endsWith("/responses"));
+		if (modelPost) {
 			const body: Buffer[] = [];
 			req.on("data", part => body.push(part));
 			req.on("end", () => {
