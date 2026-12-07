@@ -919,3 +919,163 @@ async fn an_answer_streams_in_bubbles_named_as_their_rows_and_its_call_is_a_usag
     })
     .await;
 }
+
+/// A window whose compaction tail is 3,000 characters and whose trigger is 3,000 prompt tokens.
+const WINDOW: i32 = 4_000;
+/// Only the oldest turn holds these words.
+const OLDEST: &str = "plum dumpling";
+const SUMMARY: &str = "The person asked the agent to remember a snack, and it agreed.";
+const BLOCK: &str = "## Earlier in this conversation";
+/// How the system prompt of the core's own summary request starts.
+const SUMMARISING: &str = "You summarise one part of a conversation";
+const TOO_LONG: &str =
+    r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#;
+
+fn answered(text: &str, prompt_tokens: u64) -> Reply {
+    Reply::Stream(
+        vec![text.to_owned()],
+        Some(
+            json!({"prompt_tokens": prompt_tokens, "completion_tokens": 3,
+                    "total_tokens": prompt_tokens + 3}),
+        ),
+    )
+}
+
+/// The first turn's answer: OLDEST, then enough that the turn alone is larger than the tail. The words differ from each
+/// other: the engine stops an answer that repeats itself as a thinking loop and asks again.
+fn oldest_answer() -> String {
+    let words: Vec<String> = (1..700_u64)
+        .map(|n| format!("w{:06x}", n * 2_654_435_761 % 0xff_ffff))
+        .collect();
+    format!("I will remember the {OLDEST}. {}", words.join(" "))
+}
+
+/// alpha on the engine with a window of WINDOW tokens, after two turns that the first two replies answer.
+async fn two_turns(database: &Database, magpie: &Magpie) -> (server::Core, Client) {
+    let core = served(database, magpie);
+    let owner = owner_of(database).await;
+    owner
+        .execute(
+            "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+            &[&WINDOW],
+        )
+        .await
+        .unwrap();
+    say(&core, &format!("Please remember the {OLDEST}.")).await;
+    say(&core, "A second request.").await;
+    (core, owner)
+}
+
+/// The chat requests the scripted model received.
+fn chats(magpie: &Magpie) -> Vec<magpie::Request> {
+    magpie
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect()
+}
+
+/// The text of every message of a request, joined.
+fn sent(request: &magpie::Request) -> String {
+    messages(request)
+        .iter()
+        .map(text_of)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The last request opens from the summary block and the newer turns, without the oldest turn's words, and ends with
+/// `asked`.
+fn compacted(request: &magpie::Request, asked: &str) {
+    let sent = sent(request);
+    for carried in [BLOCK, SUMMARY, "A second request."] {
+        assert!(
+            sent.contains(carried),
+            "the request lacks {carried:?}:\n{sent}"
+        );
+    }
+    assert!(
+        !sent.contains(OLDEST),
+        "the oldest turn is sent raw:\n{sent}"
+    );
+    assert!(
+        text_of(messages(request).last().unwrap()).ends_with(asked),
+        "{sent}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
+    bounded(async {
+        let database = support::database("contract_compact");
+        let magpie = Magpie::start(vec![
+            answered(&oldest_answer(), 500),
+            answered("Second answer.", 3_500),
+            Reply::Stream(vec![SUMMARY.to_owned()], None),
+            answered("Third answer.", 500),
+        ]);
+        let (core, owner) = two_turns(&database, &magpie).await;
+
+        say(&core, "A third request.").await;
+
+        let turns = ended_turns(&owner, 3).await;
+        assert!(
+            turns.iter().all(|(_, state)| state == "complete"),
+            "{turns:?}"
+        );
+        let requests = chats(&magpie);
+        compacted(requests.last().unwrap(), "A third request.");
+        assert!(sent(requests.last().unwrap()).contains("Second answer."));
+        let stored: String = owner
+            .query_one(
+                "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'alpha'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        for request in &requests {
+            let system = text_of(&messages(request)[0]);
+            assert!(
+                system == stored || system.starts_with(SUMMARISING),
+                "a request the core did not make reached the model: {system}"
+            );
+        }
+        let oldest: Vec<String> = said(&owner, turns[0].0, "assistant")
+            .await
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect();
+        assert!(
+            oldest.len() == 1 && oldest[0].contains(OLDEST),
+            "the oldest turn's rows stay: {oldest:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
+    bounded(async {
+        let database = support::database("contract_compact_refused");
+        let magpie = Magpie::start(vec![
+            answered(&oldest_answer(), 500),
+            answered("Second answer.", 500),
+            Reply::Status(400, TOO_LONG.to_owned()),
+            Reply::Stream(vec![SUMMARY.to_owned()], None),
+            answered("Fourth answer.", 500),
+        ]);
+        let (core, owner) = two_turns(&database, &magpie).await;
+
+        say(&core, "A third request.").await;
+        say(&core, "A fourth request.").await;
+
+        let turns = ended_turns(&owner, 4).await;
+        let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
+        assert_eq!(states, ["complete", "complete", "failed", "complete"]);
+        compacted(chats(&magpie).last().unwrap(), "A fourth request.");
+    })
+    .await;
+}
