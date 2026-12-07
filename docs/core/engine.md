@@ -144,6 +144,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   settings file, models file, context file, skill, rule, command, hook, tool, extension, plugin, MCP configuration,
   watchdog file, agent file, sign-in or `.env` file. The same holds for a subagent's session, and the task tool offers
   only the agents built into the engine. The engine's own state goes to `LINA_ENGINE_HOME`.
+- A subagent's tool calls are asked about like the session's own: a subagent runs on the main thread of the engine's
+  process, where it inherits the `ask` hook. The engine's other ways to run one do not carry the hook and cannot start
+  here. Worker threads for subagents are off (`task.workerThreads` is 0), and a task that asks for a copy of the
+  project to itself is refused (`task.isolation.enabled` is off). The agents the engine starts on its own (advisor,
+  lesson capture, security scan) are off by the engine's default, and no frame and no tool call changes a setting.
 - The engine starts no helper process for the user (`launch.enabled` is off) and keeps its session leases in the
   engine's home, under `state/`.
 - Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
@@ -159,18 +164,16 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   APIs do not read that setting yet and still repeat a request that failed in passing.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
 
-Two things are not yet as the contract wants them, and are stated here so that nobody relies on them:
-
-- A `say` with `now` during a turn reaches the model inside the engine's own notice block that marks it as an
-  interjection. The words are the person's; the block around them is the engine's.
-- A subagent that runs on a worker thread does not send `ask`: the question is asked only for tool calls of the session
-  itself and of subagents that run inside its process.
+One thing is not yet as the contract wants it, and is stated here so that nobody relies on it: a `say` with `now`
+during a turn reaches the model inside the engine's own notice block that marks it as an interjection. The words are
+the person's; the block around them is the engine's.
 
 `engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
-the bytes of the request, one turn with a host tool, `ask` and `verdict`, `stop`, the named errors, and no request
-before the first model call. One test runs the same conversation twice, once with empty folders and once with the home
-folder, the engine's home, the project and the folder above it seeded with every file the engine would otherwise
-discover, and compares the whole request bodies, the request lines and the folders afterwards.
+the bytes of the request, one turn with a host tool, `ask` and `verdict` for the session and for its subagents (one
+task, an isolated task and twelve tasks at once), `stop`, the named errors, and no request before the first model call.
+One test runs the same conversation twice, once with empty folders and once with the home folder, the engine's home,
+the project and the folder above it seeded with every file the engine would otherwise discover, and compares the whole
+request bodies, the request lines and the folders afterwards.
 
 ## One engine process for each session
 

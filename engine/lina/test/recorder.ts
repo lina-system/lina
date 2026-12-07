@@ -37,6 +37,8 @@ export interface Recorder {
 	 * subagent's, gets the default reply, so the order in which sessions ask cannot change who is told what.
 	 */
 	scriptOnlyFor(prompt: string): void;
+	/** Chooses the reply for a request that got no queued one; `undefined` leaves it the default reply. */
+	otherwise(choose: (body: ChatBody) => ScriptedReply | undefined): void;
 	/** Forgets recorded requests and queued replies. */
 	reset(): void;
 	close(): Promise<void>;
@@ -92,6 +94,7 @@ export async function startRecorder(): Promise<Recorder> {
 	const chatBodies: ChatBody[] = [];
 	const scripted: ScriptedReply[] = [];
 	let scriptedPrompt: string | undefined;
+	let unscripted: ((body: ChatBody) => ScriptedReply | undefined) | undefined;
 	let connections = 0;
 	const server = http.createServer((req, res) => {
 		requests.push({ method: req.method ?? "", url: req.url ?? "", host: req.headers.host });
@@ -101,7 +104,9 @@ export async function startRecorder(): Promise<Recorder> {
 			req.on("end", () => {
 				const parsed = JSON.parse(Buffer.concat(body).toString("utf8")) as ChatBody;
 				chatBodies.push(parsed);
-				const reply = scriptedPrompt === undefined || parsed.messages[0]?.content === scriptedPrompt ? scripted.shift() : undefined;
+				const queued =
+					scriptedPrompt === undefined || parsed.messages[0]?.content === scriptedPrompt ? scripted.shift() : undefined;
+				const reply = queued ?? unscripted?.(parsed);
 				if (reply && "status" in reply) {
 					res.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
 					res.end(reply.body);
@@ -140,8 +145,12 @@ export async function startRecorder(): Promise<Recorder> {
 		scriptOnlyFor: prompt => {
 			scriptedPrompt = prompt;
 		},
+		otherwise: choose => {
+			unscripted = choose;
+		},
 		reset: () => {
 			scriptedPrompt = undefined;
+			unscripted = undefined;
 			requests.length = 0;
 			chatBodies.length = 0;
 			scripted.length = 0;
