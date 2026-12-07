@@ -4,9 +4,9 @@
 //! message that steers the turn as another `say`, and ends when the session is idle. The core keeps the prompt and
 //! the lines, runs the host tools, answers every "may I" (crate::host) and writes a usage row for each model call; the
 //! turn row goes through the states the old loop gives it (crate::talk). The answer streams in bubbles named as their
-//! rows are.
+//! rows are. A long conversation is compacted by the core before the engine starts (crate::talk::compact).
 //!
-//! Not yet on this path: images, hooks, MCP tools and compression.
+//! Not yet on this path: images, hooks and MCP tools.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -292,21 +292,27 @@ struct Started {
     reports: UnboundedReceiver<Report>,
 }
 
-/// Marks the turn running, keeps its stored prompt, stores its notes, and starts the engine on the conversation's
-/// lines with that prompt, the host tools and the turn's model.
+/// Marks the turn running, keeps its stored prompt, stores its notes, compacts a long conversation, and starts the
+/// engine on the conversation's lines with that prompt, the host tools and the turn's model.
 async fn start(
     services: &Services,
     engine: &Engine,
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<Started, Failure> {
-    let setup = services
+    let mut setup = services
         .store
         .scoped(&turn.agent, async |transaction| {
             setup(transaction, services, turn).await
         })
         .await
         .map_err(Failure::store)?;
+    if let Some(prompt) = super::compact::compact(services, turn)
+        .await
+        .map_err(Failure::store)?
+    {
+        setup.prompt = prompt;
+    }
     let tools = Tools::host(&Needs {
         agent: &turn.agent,
         conversation: turn.conversation,
