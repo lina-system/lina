@@ -35,13 +35,47 @@ def binaries(messages: Iterable[str]) -> list[tuple[str, str, str]]:
     return out
 
 
-def _run(binary: tuple[str, str, str]) -> tuple[str, int, float, bytes]:
-    label, executable, folder = binary
+# Other binaries on the same cores stretch the listing more than the tree it is compared with,
+# so this comparison runs alone after the parallel batch (lina#232).
+ALONE = (
+    (
+        "lina-core forge",
+        "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree",
+    ),
+)
+
+
+Run = tuple[str, str, str, list[str]]
+
+
+def schedule(built: list[tuple[str, str, str]]) -> tuple[list[Run], list[Run]]:
+    names_for = {}
+    for label, name in ALONE:
+        names_for.setdefault(label, []).append(name)
+    parallel = []
+    after = []
+    for label, executable, folder in built:
+        names = names_for.get(label, [])
+        skips = [arg for name in names for arg in ("--skip", name)]
+        parallel.append((label, executable, folder, skips))
+        after.extend((label, executable, folder, [name, "--exact"]) for name in names)
+    return parallel, after
+
+
+def _run(binary: tuple[str, str, str, list[str]]) -> tuple[str, int, float, bytes]:
+    label, executable, folder, extra = binary
     start = time.monotonic()
     # Bytes, never decoded: the macOS job runs with no locale.
-    done = subprocess.run([executable], check=False, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    done = subprocess.run([executable, *extra], check=False, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           env={**os.environ, "CARGO_MANIFEST_DIR": folder})
-    return label, done.returncode, time.monotonic() - start, done.stdout
+    return label, finished(done.returncode, done.stdout, extra), time.monotonic() - start, done.stdout
+
+
+def finished(code: int, output: bytes, extra: list[str]) -> int:
+    """A listed test that matched nothing still exits 0."""
+    if code == 0 and extra and extra[0] != "--skip" and b"ok. 0 passed" in output:
+        return 1
+    return code
 
 
 def main() -> int:
@@ -54,21 +88,27 @@ def main() -> int:
         ["cargo", "test", "--locked", *selection, "--no-run", "--message-format=json-render-diagnostics"],
         check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8")
 
-    failed = []
+    parallel, after = schedule(binaries(built.stdout.splitlines()))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for label, code, seconds, output in pool.map(_run, binaries(built.stdout.splitlines())):
-            # A passing binary's output is folded in the log; a failing one stays open.
-            if code:
-                failed.append(label)
-            else:
-                print(f"::group::{label} ({seconds:.0f}s)", flush=True)
-            sys.stdout.buffer.write(output)
-            sys.stdout.buffer.flush()
-            if not code:
-                print("::endgroup::", flush=True)
+        failed = _report(pool.map(_run, parallel))
+    failed.extend(_report(map(_run, after)))
     for label in failed:
         print(f"::error::Rust tests failed: {label}")
     return 1 if failed else 0
+
+
+def _report(results: Iterable[tuple[str, int, float, bytes]]) -> list[str]:
+    failed = []
+    for label, code, seconds, output in results:
+        if code:
+            failed.append(label)
+        else:
+            print(f"::group::{label} ({seconds:.0f}s)", flush=True)
+        sys.stdout.buffer.write(output)
+        sys.stdout.buffer.flush()
+        if not code:
+            print("::endgroup::", flush=True)
+    return failed
 
 
 if __name__ == "__main__":
