@@ -50,7 +50,8 @@ answer of about ten seconds, and a 400. Each `call` step is followed by the `say
 ## Played steps
 
 `lina-mock-magpie --play` reads no script file. Each model request carries its own step as its JSON body, and the
-mock answers with that step; a body that is no step gets a 400 that says why. This is for a test that decides each
+mock answers with that step; a body that is no step gets a 400 that says why. It exits when its standard input ends,
+so a test that starts it holds a pipe to it and the mock never outlives the test. This is for a test that decides each
 reply itself. A played step counts as step 0, so the same step gives the same bytes in every run; the id of a call in a `parts`
 step, played or scripted, is `call_<step>_<part>`, its part counted from 0.
 The engine's tests use it: their stand-in for every outside address

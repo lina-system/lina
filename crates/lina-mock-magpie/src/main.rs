@@ -1,12 +1,13 @@
 //! `lina-mock-magpie <script.json>`: a mock magpie that answers the core's model requests with the steps of a script
 //! file, in order, so a core can be served with no model outside. `lina-mock-magpie --play` answers each model request
-//! with the step that request carries as its body, for a test that decides the reply itself (docs/core/mock.md).
+//! with the step that request carries as its body, for a test that decides the reply itself, and exits when its
+//! standard input ends (docs/core/mock.md).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use std::{env, fs, thread};
+use std::{env, fs, io, process, thread};
 
 use lina_mock_magpie::{Magpie, Part, Reply, started};
 use serde::Deserialize;
@@ -125,6 +126,14 @@ fn steps() -> Result<Steps, String> {
 }
 
 fn serve(mut steps: Steps) -> ! {
+    if matches!(steps, Steps::Played) {
+        // A played mock belongs to the test that started it and holds its standard input: when that ends, however the
+        // test ended, the mock exits and lets go of the output it inherited.
+        thread::spawn(|| {
+            let _ = io::copy(&mut io::stdin(), &mut io::sink());
+            process::exit(0);
+        });
+    }
     let mut position = 0;
     let magpie = Magpie::answering(move |request| {
         let path = request.path.split('?').next().unwrap_or(&request.path);

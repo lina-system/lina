@@ -81,7 +81,8 @@ async function startModel(): Promise<{ child: Bun.Subprocess; origin: string }> 
 	if (!(await Bun.file(MOCK).exists())) {
 		throw new Error(`no scripted model at ${MOCK}: run \`cargo build -p lina-mock-magpie\` or set LINA_MOCK_MAGPIE`);
 	}
-	const child = Bun.spawn([MOCK, "--play"], { stdout: "pipe", stderr: "inherit" });
+	// The mock exits when its input ends, so it cannot outlive this process, however this process ends.
+	const child = Bun.spawn([MOCK, "--play"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
 	let said = "";
 	for await (const chunk of child.stdout) {
 		said += new TextDecoder().decode(chunk);

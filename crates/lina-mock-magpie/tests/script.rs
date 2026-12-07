@@ -79,6 +79,8 @@ fn mock(argument: &str) -> (Mock, String) {
     let mut mock = Mock(
         Command::new(env!("CARGO_BIN_EXE_lina-mock-magpie"))
             .arg(argument)
+            // A played mock runs until its input ends; the pipe stays open as long as the child is held.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -249,4 +251,15 @@ fn the_example_script_plays_its_steps_in_order() {
         serde_json::from_str::<Value>(&body).unwrap()["error"]["message"],
         "the script says this step fails"
     );
+}
+
+#[test]
+fn a_played_mock_exits_when_its_input_ends() {
+    let (mut mock, _) = mock("--play");
+    drop(mock.0.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while mock.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the mock outlived its input");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
