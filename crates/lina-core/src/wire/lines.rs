@@ -111,6 +111,10 @@ const TRUNCATE: &str = "DELETE FROM memory.session_lines WHERE conversation_id =
 const INSERT: &str = "INSERT INTO memory.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, $3 + t.n - 1, t.line FROM unnest($4::text[]) WITH ORDINALITY AS t(line, n)";
 
+const SEED: &str = "INSERT INTO memory.session_lines (agent_id, conversation_id, seq, line)
+    SELECT $1, $2, t.n - 1, t.line FROM unnest($3::text[]) WITH ORDINALITY AS t(line, n)
+    WHERE NOT EXISTS (SELECT FROM memory.session_lines WHERE conversation_id = $2)";
+
 const READ: &str = "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq";
 
 const ASSISTANT: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id,
@@ -242,6 +246,20 @@ pub async fn rewrite(
         .await?;
     derived(transaction, session, lines).await?;
     Ok(Fit::Applied)
+}
+
+/// Writes `lines` as the whole session when it has no line yet. Unlike [`append`] and [`rewrite`] it adds no message
+/// row: these are the lines of a conversation from before the engine, whose message rows are already there, and a
+/// row derived again would be a second copy under a new uid. False, with nothing written, when the session has a line.
+pub async fn seed(
+    transaction: &Transaction<'_>,
+    session: &Conversation,
+    lines: &[String],
+) -> Result<bool, StoreError> {
+    let written = transaction
+        .execute(SEED, &[&session.agent.as_str(), &session.id, &lines])
+        .await?;
+    Ok(written > 0)
 }
 
 /// The lines of the session in order: what a reopened session sends before `open`.
