@@ -425,6 +425,110 @@ describe("a turn crosses the wire", () => {
 		);
 	}, 120_000);
 
+	test("a read of a missing path answers not found, never another file than the one the core judged", async () => {
+		// What the core would observe if it broke: the text of `sub/notes.md` in the answer to a read of `notes.md`.
+		const layout = await makeLayout();
+		await fs.mkdir(path.join(layout.project, "sub"));
+		await Bun.write(path.join(layout.project, "sub", "notes.md"), "OTHER-FILE-TEXT\n");
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(
+			{ toolCall: { name: "read", arguments: { path: "notes.md" } } },
+			{ toolCall: { name: "read", arguments: { path: "sub/notes.md" } } },
+			{ text: "Done." },
+		);
+		engine.send(say("read the notes"));
+		const targets: unknown[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "ask") continue;
+			targets.push(frame.targets);
+			engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+
+		expect(targets).toEqual([[path.join(layout.project, "notes.md")], [path.join(layout.project, "sub", "notes.md")]]);
+		const missing = JSON.stringify(recorder.chatBodies[1]!.messages.at(-1));
+		expect(missing).toMatch(/not found/i);
+		expect(missing).not.toContain("OTHER-FILE-TEXT");
+		expect(JSON.stringify(recorder.chatBodies[2]!.messages.at(-1))).toContain("OTHER-FILE-TEXT");
+	}, 90_000);
+
+	test("an ask names the files a read reads when execution rewrites its path before it splits a list", async () => {
+		// What the core would observe if it broke: an allowed read that returns a file its targets did not name.
+		const layout = await makeLayout();
+		const a = path.join(layout.project, "a.md");
+		const b = path.join(layout.project, "b.md");
+		await Bun.write(a, "TEXT-OF-A\n");
+		await Bun.write(b, "TEXT-OF-B\n");
+		// `%3B` is a `;` once the address is expanded, so execution reads two files.
+		const encodedList = `file://${a}%3B${b}`;
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(
+			{ toolCall: { name: "read", arguments: { path: encodedList } } },
+			{ toolCall: { name: "read", arguments: { path: "a.md:conflict://1" } } },
+			{ text: "Done." },
+		);
+		engine.send(say("read them"));
+		const asked: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "ask") continue;
+			asked.push(frame);
+			engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+
+		expect(asked.map(frame => frame.targets)).toEqual([[`${a};${b}`, a, b], ["conflict://1"]]);
+		const listed = JSON.stringify(recorder.chatBodies[1]!.messages.at(-1));
+		expect(listed).toContain("TEXT-OF-A");
+		expect(listed).toContain("TEXT-OF-B");
+	}, 90_000);
+
+	test("an ask names the files every part of a list reads, as execution rewrites each part before it splits it", async () => {
+		// What the core would observe if it broke: an allowed read whose answer holds a file its targets did not name.
+		const layout = await makeLayout();
+		const x = path.join(layout.project, "x.md");
+		const y = path.join(layout.project, "y.md");
+		const z = path.join(layout.project, "z.json");
+		await Bun.write(x, "TEXT-OF-X\n");
+		await Bun.write(y, "TEXT-OF-Y\n");
+		await Bun.write(z, '{"z": "TEXT-OF-Z"}\n');
+		const b = path.join(layout.project, "b.md");
+		const reads = [
+			// The part is one missing file until `%3B` is expanded, then a list.
+			{ path: `a.md;file://${x}%3B${y}`, reads: [x, y], texts: ["TEXT-OF-X", "TEXT-OF-Y"] },
+			// The list is split once its outer quotes are stripped.
+			{ path: `"${x};${y}"`, reads: [x, y], texts: ["TEXT-OF-X", "TEXT-OF-Y"] },
+			// A question is cut off the whole path before the list is split.
+			{ path: `${x};none.md;${z}?q=what`, reads: [x, z], texts: ["TEXT-OF-X", "TEXT-OF-Z"] },
+			// The part is a conflict address once `%3A` is expanded.
+			{ path: `a.md;file://${b}%3Aconflict://1`, reads: ["conflict://1"], texts: [] },
+		];
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(
+			...reads.map(read => ({ toolCall: { name: "read", arguments: { path: read.path } } })),
+			{ text: "Done." },
+		);
+		engine.send(say("read them"));
+		const asked: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "ask") continue;
+			asked.push(frame);
+			engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+
+		expect(asked.map(frame => frame.targets)).toEqual(reads.map(read => expect.arrayContaining(read.reads)));
+		for (const [index, read] of reads.entries()) {
+			const answer = JSON.stringify(recorder.chatBodies[index + 1]!.messages.at(-1));
+			for (const text of read.texts) expect(answer).toContain(text);
+		}
+	}, 90_000);
+
 	test("the core's verdict decides whether a subagent's tool runs, however its task is run", async () => {
 		// What the core would observe if it broke: a subagent's request that carries the notes the core refused.
 		const root = "You are the build helper.";

@@ -8,15 +8,20 @@ use std::future;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
+};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When};
+use crate::redact;
 
 /// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
 /// ever, so its end cannot be waited for.
@@ -27,13 +32,15 @@ use super::session::{Act, End, Event, Session, Timer};
 /// address, vault credentials and API keys.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
 
+/// The most of the engine's standard error kept: its last bytes, for the core's log when a session fails.
+const TAIL: usize = 4 << 10;
+
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub dir: PathBuf,
     /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`. Must be absolute.
     pub home: PathBuf,
-    pub stderr: Stdio,
     /// How long the engine has to write `hello`.
     pub start_time: Duration,
     /// How long it has to settle after `stop`, and to exit once its input is closed.
@@ -47,7 +54,6 @@ impl Launch {
             args: Vec::new(),
             dir,
             home,
-            stderr: Stdio::null(),
             start_time: Duration::from_secs(60),
             stop_time: Duration::from_secs(5),
         }
@@ -74,6 +80,7 @@ enum Order {
 pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
+    tail: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Handle {
@@ -94,6 +101,12 @@ impl Handle {
 
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict) {
         let _ = self.commands.send(Order::Verdict(id.into(), verdict));
+    }
+
+    /// The last lines the engine wrote to its standard error, redacted, for the core's own log and never a client: by
+    /// the session's end they are all read.
+    pub fn stderr(&self) -> String {
+        redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The engine's process id, for a test that kills it.
@@ -141,14 +154,18 @@ pub fn start(
         .env("PI_NATIVES_DIR", launch.home.join("natives"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(launch.stderr)
+        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .spawn()?;
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         return Err(io::Error::other("the pipes of the engine are missing"));
     };
     let pid = child.id();
+    let tail = Arc::new(Mutex::new(Vec::new()));
+    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail)));
     let (writes, written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, written));
     let (commands, received) = mpsc::unbounded_channel();
@@ -156,6 +173,7 @@ pub fn start(
     let pump = Pump {
         child,
         stdout,
+        errors,
         writes,
         commands: received,
         reports,
@@ -163,7 +181,65 @@ pub fn start(
         stop_time: launch.stop_time,
     };
     tokio::spawn(pump.run(open, lines));
-    Ok((Handle { commands, pid }, heard))
+    Ok((
+        Handle {
+            commands,
+            pid,
+            tail,
+        },
+        heard,
+    ))
+}
+
+/// Reads the engine's standard error to its end, so the engine never waits on a full pipe, and keeps its last TAIL
+/// bytes.
+/// The kept tail of the engine's standard error as the core logs it.
+fn redacted_tail(tail: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    // A tail cut in a line starts at the next whole one.
+    let text = match text.split_once('\n') {
+        Some((_, rest)) if tail.len() >= TAIL => rest,
+        _ => &text,
+    };
+    redact::file_content(&cut_key_blocks(text.trim_end()), true)
+}
+
+/// [`redact::key_blocks`] for a tail, which can cut a private key block at either end: the lines before an END with
+/// no BEGIN before it, and the lines from a BEGIN with no END after it, are masked as well.
+fn cut_key_blocks(text: &str) -> String {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // The first line of a block that may still be open: the tail's first line until a marker shows otherwise.
+    let mut open = Some(0);
+    let mut leading = true;
+    for at in 0..lines.len() {
+        for marker in redact::KEY_MARKER.captures_iter(lines[at].as_bytes()) {
+            let begins = &marker[1] == b"BEGIN";
+            match open {
+                Some(from) if !begins => {
+                    lines[from..=at].fill(redact::KEY_MASK);
+                    open = None;
+                }
+                Some(_) if leading => open = Some(at),
+                None if begins => open = Some(at),
+                _ => {}
+            }
+            leading = false;
+        }
+    }
+    if let Some(from) = open.filter(|_| !leading) {
+        lines[from..].fill(redact::KEY_MASK);
+    }
+    lines.join("\n")
+}
+
+async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
+    let mut chunk = [0; TAIL];
+    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+        tail.extend_from_slice(&chunk[..read]);
+        let over = tail.len().saturating_sub(TAIL);
+        tail.drain(..over);
+    }
 }
 
 /// Writes frames to the engine on a task of its own, so a full pipe never holds the pump from reading: the engine may be
@@ -216,6 +292,8 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 struct Pump {
     child: Child,
     stdout: ChildStdout,
+    /// The task that keeps the tail of the engine's standard error.
+    errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>,
     commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>,
@@ -228,6 +306,7 @@ impl Pump {
         let Self {
             mut child,
             stdout,
+            errors,
             writes,
             mut commands,
             reports,
@@ -316,6 +395,8 @@ impl Pump {
         };
         reap(child, group, writes, &end, stop_time).await;
         drain(&mut lines, &reports).await;
+        // The tail is whole when the end is reported, unless something the engine started still holds the pipe.
+        let _ = time::timeout(DRAIN, errors).await;
         let _ = reports.send(Report::End(end));
     }
 }
@@ -364,6 +445,30 @@ async fn drain<R: AsyncBufRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_key_block_the_tail_cuts_at_either_end_is_masked() {
+        let started =
+            redacted_tail(b"MIIEsecretbody\nmoresecret\n-----END PRIVATE KEY-----\nerror: boom\n");
+        assert_eq!(
+            started,
+            format!("{KEY}\n{KEY}\n{KEY}\nerror: boom", KEY = redact::KEY_MASK)
+        );
+        let ended = redacted_tail(
+            b"error: boom\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\nmoresecret",
+        );
+        assert_eq!(
+            ended,
+            format!("error: boom\n{KEY}\n{KEY}\n{KEY}", KEY = redact::KEY_MASK)
+        );
+        let whole = redacted_tail(
+            b"before\n-----BEGIN PRIVATE KEY-----\nMIIEsecretbody\n-----END PRIVATE KEY-----\nafter",
+        );
+        assert_eq!(
+            whole,
+            format!("before\n{KEY}\n{KEY}\n{KEY}\nafter", KEY = redact::KEY_MASK)
+        );
+    }
 
     #[tokio::test]
     async fn a_line_over_the_limit_is_cut_and_the_next_line_is_read_whole() {

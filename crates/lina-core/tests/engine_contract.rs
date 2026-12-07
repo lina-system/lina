@@ -920,6 +920,194 @@ async fn an_answer_streams_in_bubbles_named_as_their_rows_and_its_call_is_a_usag
     .await;
 }
 
+/// The texts of the tool results a request carries, in order.
+fn tool_results(request: &magpie::Request) -> Vec<String> {
+    messages(request)
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(text_of)
+        .collect()
+}
+
+/// The processes the core started that still run.
+fn children(core: &server::Core) -> String {
+    let listed = std::process::Command::new("pgrep")
+        .args(["-P", &core.pid().to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&listed.stdout).trim().to_owned()
+}
+
+fn api(core: &server::Core) -> String {
+    core.agents.strip_suffix("/agents").unwrap().to_owned()
+}
+
+/// A command the danger rules ask about that changes nothing here, and says when it ran.
+const ASKING: &str = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
+
+/// A command the hardline rules block that does nothing were it run: no such program exists.
+const HARDLINE: &str = "mkfs.linanone /no-such-device";
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_turn_after_the_yes() {
+    bounded(async {
+        let database = support::database("contract_card");
+        let command = || {
+            Reply::Calls(vec![(
+                "call-1".to_owned(),
+                "bash".to_owned(),
+                json!({"command": ASKING}),
+            )])
+        };
+        let magpie = Magpie::start(vec![
+            command(),
+            Reply::Stream(vec!["I asked.".to_owned()], Some(usage())),
+            command(),
+            Reply::Stream(vec!["Done.".to_owned()], Some(usage())),
+            command(),
+            Reply::Stream(vec!["I asked again.".to_owned()], Some(usage())),
+        ]);
+        let core = served(&database, &magpie);
+        let owner = owner_of(&database).await;
+
+        let stream = say(&core, "Clean up the folder.").await;
+
+        assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+        assert_eq!(ended_turns(&owner, 1).await[0].1, "complete");
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 2);
+        let refused = tool_results(&requests[1]);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].contains("This call did not run: it needs the person's yes."),
+            "{refused:?}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !children(&core).is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the turn's engine still runs: {}",
+                children(&core)
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let items: Value = client
+            .get(format!("{}/work/items?on_person=true", api(&core)))
+            .header("x-hermes-session-token", server::TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let items = items["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "one card: {items:?}");
+
+        let answered = client
+            .post(format!(
+                "{}/work/items/{}/answer",
+                api(&core),
+                items[0]["id"].as_str().unwrap()
+            ))
+            .header("x-hermes-session-token", server::TOKEN)
+            .json(&json!({"option": "approve"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answered.status(), 200);
+
+        // The yes queues a turn that carries it, on a new engine process.
+        let turns = ended_turns(&owner, 2).await;
+        assert_eq!(turns[1].1, "complete", "{turns:?}");
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 4);
+        let ran = tool_results(&requests[3]);
+        let last = ran.last().unwrap();
+        assert!(last.contains("approved-run"), "the command ran: {ran:?}");
+
+        // The yes was used: the same command asks again.
+        let stream = say(&core, "Clean up the folder again.").await;
+        assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 6);
+        let refused = tool_results(&requests[5]);
+        assert!(
+            refused
+                .last()
+                .unwrap()
+                .contains("This call did not run: it needs the person's yes."),
+            "{refused:?}"
+        );
+        let again: Value = client
+            .get(format!("{}/work/items?on_person=true", api(&core)))
+            .header("x-hermes-session-token", server::TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let again = again["items"].as_array().unwrap();
+        assert_eq!(again.len(), 1, "a new card: {again:?}");
+        assert_ne!(again[0]["id"], items[0]["id"], "{again:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
+    bounded(async {
+        let database = support::database("contract_subagent");
+        // The session's model starts a task and waits for it; the subagent's model asks for a hardline command. Their
+        // requests may come in any order, so each is answered by what it carries.
+        let magpie = Magpie::answering(|request| {
+            let results = tool_results(request).len();
+            if request.body.to_string().contains("How LINA works") {
+                match results {
+                    0 => Reply::Calls(vec![(
+                        "call-task".to_owned(),
+                        "task".to_owned(),
+                        json!({"context": "Check the build.", "tasks": [
+                            {"task": "Look.", "solutionSpace": "one look", "name": "Looker"}
+                        ]}),
+                    )]),
+                    1 => Reply::Calls(vec![("call-wait".to_owned(), "wait".to_owned(), json!({}))]),
+                    _ => Reply::Stream(vec!["Done.".to_owned()], Some(usage())),
+                }
+            } else if results == 0 {
+                Reply::Calls(vec![(
+                    "call-format".to_owned(),
+                    "bash".to_owned(),
+                    json!({"command": HARDLINE}),
+                )])
+            } else {
+                Reply::Stream(vec!["It was refused.".to_owned()], Some(usage()))
+            }
+        });
+        let core = served(&database, &magpie);
+
+        let stream = say(&core, "Have a helper look.").await;
+
+        assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+        let subagent: Vec<String> = magpie
+            .requests()
+            .iter()
+            .filter(|request| !request.body.to_string().contains("How LINA works"))
+            .flat_map(tool_results)
+            .collect();
+        assert!(
+            subagent
+                .iter()
+                .any(|result| result.contains("format filesystem (mkfs)")),
+            "the subagent's result carries the core's reason: {subagent:?}"
+        );
+    })
+    .await;
+}
+
 /// A window whose compaction tail is 3,000 characters and whose trigger is 3,000 prompt tokens.
 const WINDOW: i32 = 4_000;
 /// Only the oldest turn holds these words.

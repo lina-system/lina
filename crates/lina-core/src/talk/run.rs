@@ -8,7 +8,7 @@
 //!
 //! Not yet on this path: images, hooks and MCP tools.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
@@ -23,16 +23,16 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use super::{Kind, Turn, send};
 use crate::events;
 use crate::failure::{Cause, Failure};
-use crate::frames::Frame;
+use crate::frames::{Frame, Step, ToolCall};
 use crate::goal;
 use crate::host::Host;
-use crate::model::{self, Purpose};
+use crate::model::{self, Call, Purpose};
 use crate::prompt;
 use crate::skills;
 use crate::split::{Piece, Splitter};
 use crate::steer;
 use crate::store::{StoreError, Transaction};
-use crate::tools::{Needs, Tools};
+use crate::tools::{Needs, Tools, terminal};
 use crate::turn::Services;
 use crate::wire::frame::{self, Effort, Open, Outcome, UnknownEffort, Usage, When};
 use crate::wire::kept;
@@ -118,6 +118,46 @@ struct Stream<'a> {
     talk: bool,
     answer: Option<Answering>,
     started: HashSet<String>,
+    /// The tool calls started on the stream that have no result yet, by call id.
+    calls: HashMap<String, ToolCall>,
+}
+
+/// The engine's own tools the stream names, which the host table does not hold: the step of each, and the argument
+/// its preview shows.
+const ENGINE_TOOLS: [(&str, Step, &str); 8] = [
+    ("bash", Step::RunningACommand, "command"),
+    ("read", Step::ReadingAFile, "path"),
+    ("ls", Step::ReadingAFile, "path"),
+    ("grep", Step::ReadingAFile, "pattern"),
+    ("glob", Step::ReadingAFile, "path"),
+    ("find", Step::ReadingAFile, "query"),
+    ("edit", Step::WritingAFile, "path"),
+    ("write", Step::WritingAFile, "path"),
+];
+
+/// The call as the stream names it: a host tool as the table says, an engine tool as [`ENGINE_TOOLS`] does, any other
+/// as [`Step::Other`] with no preview.
+fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
+    let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+    let (preview, step) = match ENGINE_TOOLS.iter().find(|(name, ..)| *name == call.name) {
+        Some((_, step, key)) => (
+            arguments[*key]
+                .as_str()
+                .map(terminal::preview)
+                .unwrap_or_default(),
+            *step,
+        ),
+        None => (
+            tools.preview(&call.name, &arguments),
+            tools.step(&call.name),
+        ),
+    };
+    ToolCall {
+        call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        preview,
+        step,
+    }
 }
 
 /// The answer the pieces stream, named by its `timestamp`, and how many bubbles of it have started.
@@ -154,27 +194,49 @@ impl Stream<'_> {
         self.answer = Some(open);
     }
 
-    /// The answer's line is stored: what its splitter still holds goes out, and the next piece starts a new answer.
-    fn line(&mut self, line: &str) {
-        // Whether each assistant row of the line carries calls.
-        let rows: Vec<bool> = lines::derive(line, Some(self.talk))
-            .iter()
-            .filter_map(|row| match row {
-                Derived::Assistant { calls, .. } => Some(!calls.is_empty()),
-                Derived::Tool { .. } => None,
-            })
-            .collect();
-        if rows.is_empty() {
+    /// A line is stored. For an answer's line what its splitter still holds goes out, the next piece starts a new
+    /// answer, and each of its tool calls starts; a tool result's line ends its call.
+    fn line(&mut self, line: &str, tools: &Tools) {
+        let rows = lines::derive(line, Some(self.talk));
+        let mut calls: Vec<&Call> = Vec::new();
+        let mut answer = false;
+        for row in &rows {
+            match row {
+                Derived::Assistant { calls: made, .. } => {
+                    answer = true;
+                    calls.extend(made);
+                }
+                // Only a call this turn started: a reopened session closes the calls of a killed turn with results.
+                Derived::Tool {
+                    call_id, failed, ..
+                } => {
+                    if let Some(call) = self.calls.remove(call_id) {
+                        send(
+                            self.frames,
+                            Frame::ToolEnded {
+                                call,
+                                failed: *failed,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if !answer {
             return;
         }
-        let calls = rows.contains(&true);
         if let Some(Answering {
             id,
             splitter,
             mut bubbles,
         }) = self.answer.take()
         {
-            self.send(&id, &mut bubbles, splitter.finish(calls));
+            self.send(&id, &mut bubbles, splitter.finish(!calls.is_empty()));
+        }
+        for call in calls {
+            let call = tool_call(tools, call);
+            self.calls.insert(call.call_id.clone(), call.clone());
+            send(self.frames, Frame::ToolStarted(call));
         }
     }
 
@@ -232,8 +294,11 @@ pub async fn run(
         talk: false,
         answer: None,
         started: HashSet::new(),
+        calls: HashMap::new(),
     };
     let mut usage = None;
+    // The engine's last standard error, redacted, when the turn failed on it: for the core's log only.
+    let mut stderr = String::new();
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -261,16 +326,31 @@ pub async fn run(
                 stream: &mut stream,
                 usage: &mut usage,
             };
-            conversing.converse(&host, &mut reports, stop).await
+            let ended = conversing.converse(&host, &mut reports, stop).await;
+            if matches!(ended, Ended::Failed(_)) {
+                stderr = handle.stderr();
+            }
+            ended
             // The handle drops here: the engine's input closes and the process ends, its last lines still stored.
         }
     };
-    let started = stream.started;
+    let Stream { started, calls, .. } = stream;
+    if !matches!(ended, Ended::Completed) {
+        // A call the engine never answered ends with the turn, so the app does not show it running.
+        for call in calls.into_values() {
+            send(&frames, Frame::ToolEnded { call, failed: true });
+        }
+    }
     match ended {
         Ended::Completed => completed(services, &turn, &frames, &started, usage).await,
         Ended::Failed(failure) => {
+            let stderr = if stderr.is_empty() {
+                String::new()
+            } else {
+                format!("\nthe engine's last standard error:\n{stderr}")
+            };
             eprintln!(
-                "lina-core: turn {} failed on the engine ({}): {}",
+                "lina-core: turn {} failed on the engine ({}): {}{stderr}",
                 turn.id,
                 failure.cause.name(),
                 failure.text
@@ -391,7 +471,14 @@ async fn setup(
     let today =
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
-    skills::note(transaction, &services.home, turn, &role).await?;
+    skills::note(
+        transaction,
+        &services.home,
+        turn,
+        &role,
+        skills::Loader::Read,
+    )
+    .await?;
     goal::note(transaction, turn, Kind::App, &timezone).await?;
     let mut notes = vec![format!(
         "{}\n{}",
@@ -478,7 +565,7 @@ impl Conversing<'_, '_> {
                     })),
                     Some(Report::Event(Event::Piece { answer, text })) => self.stream.piece(answer, &text),
                     // The lines are stored before they are reported.
-                    Some(Report::Event(Event::Line(line))) => self.stream.line(&line),
+                    Some(Report::Event(Event::Line(line))) => self.stream.line(&line, &host.tools),
                     Some(Report::Event(Event::Usage(usage))) => self.usage(&usage).await,
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);

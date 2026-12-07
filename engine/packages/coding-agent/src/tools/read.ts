@@ -91,6 +91,7 @@ import {
 	delimitedPathParts,
 	expandPath,
 	formatPathRelativeToCwd,
+	normalizePathLikeInput,
 	probeLiteralPathExists,
 	resolveReadPath,
 	specialFileKind,
@@ -198,6 +199,7 @@ import {
 	cfgFetchEnabled,
 	cfgImagesQuestionRouting,
 	cfgReadDefaultLimit,
+	cfgReadRecoverMissingPath,
 	cfgReadRenderMarkdown,
 	cfgReadSummarizeEnabled,
 	cfgReadSummarizeProse,
@@ -1187,13 +1189,23 @@ const LIST_SPLIT_MODES = ["semicolon", "comma", "whitespace", "mixed"] as const;
  * ({@link splitDelimitedPathEntry}, {@link splitQueryPathList}) only once the whole path is found missing and
  * reads each part as a read of its own, so which parts it reads depends on what exists when it runs: approval
  * keys them all, through the same splitting.
+ *
+ * LINA: each level is rewritten first as {@link ReadTool} `#executeInner` rewrites the path or part it reads
+ * (`file://` expanded, a `<file>:conflict://N` cut to the conflict), and split as execution splits it: with outer
+ * quotes stripped, and also with a `?q=` question cut off. Split raw, a part like `file:///a%3B/b` was keyed as one
+ * file while execution read `/a` and `/b`.
  */
-function readListEntries(readPath: string, entries = new Set<string>()): Set<string> {
-	if (entries.has(readPath)) return entries;
-	entries.add(readPath);
-	const parts = LIST_SPLIT_MODES.flatMap(mode => delimitedPathParts(readPath, mode) ?? []);
-	if (readPath.includes(";")) parts.push(...splitTopLevelSemicolons(readPath));
-	for (const part of parts) readListEntries(part, entries);
+function readListEntries(rawPath: string, entries = new Set<string>()): Set<string> {
+	const readPath = recoverConflictUriPrefix(rawPath.startsWith("file://") ? expandPath(rawPath) : rawPath).path;
+	const question = readPath.indexOf("?");
+	for (const whole of question < 0 ? [readPath] : [readPath, readPath.slice(0, question)]) {
+		if (entries.has(whole)) continue;
+		entries.add(whole);
+		const unquoted = normalizePathLikeInput(whole);
+		const parts = LIST_SPLIT_MODES.flatMap(mode => delimitedPathParts(unquoted, mode) ?? []);
+		if (whole.includes(";")) parts.push(...splitTopLevelSemicolons(whole));
+		for (const part of parts) readListEntries(part, entries);
+	}
 	return entries;
 }
 
@@ -1324,6 +1336,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	 * wins and unrelated paths cannot escape into the session artifact sandbox.
 	 */
 	async #approvedPlanAlias(missingAbsolutePath: string, signal?: AbortSignal): Promise<string | undefined> {
+		// The host judged the path that was asked for, not the plan this would read instead.
+		if (!cfgReadRecoverMissingPath.get(this.session.settings)) return undefined;
 		const planReferencePath = this.session.getPlanReferencePath?.();
 		if (!planReferencePath) return undefined;
 

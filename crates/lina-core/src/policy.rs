@@ -9,9 +9,11 @@ pub(crate) mod read;
 pub(crate) mod write;
 
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 use serde_json::Value;
+use url::{Host, Url};
 
 use crate::ask::Question;
 use crate::redact;
@@ -60,10 +62,7 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
         ));
     };
     match ask.tier {
-        Tier::Read => targets
-            .iter()
-            .find_map(|target| read_refusal(target, roots.home))
-            .map_or(Rule::Allow, Rule::Block),
+        Tier::Read => readable(&ask.tool, targets, roots.home),
         Tier::Write => writable(&ask.tool, targets, roots),
         // The engine's tools reach this tier with targets for a read that runs something: an `ssh://` address, or an
         // image inside a PDF. Nothing here needs either.
@@ -117,11 +116,71 @@ pub(crate) fn write_card(
     }
 }
 
+/// The read rules over every target the call reads: a refusal of any blocks the call, else an address on this machine
+/// or its private network makes the card: the engine's read of it reaches what a web page cannot.
+fn readable(tool: &str, targets: &[String], home: &Path) -> Rule {
+    if let Some(refusal) = targets.iter().find_map(|target| read_refusal(target, home)) {
+        return Rule::Block(refusal);
+    }
+    targets
+        .iter()
+        .find(|target| private_address(target))
+        .map_or(Rule::Allow, |target| {
+            let target = redact::url_credentials(target);
+            Rule::Card(Question::Approval {
+                summary: format!("{tool}: {target} is on this machine or its private network"),
+                target,
+                code: None,
+                data: None,
+            })
+        })
+}
+
+/// Whether a web address names this machine or its private network by its host as written: an intranet name, or a
+/// loopback, private, shared (100.64/10), link-local, unique-local, unspecified, multicast or reserved address. No
+/// name is looked up. The engine's own gate (`isApprovalPublicUrl`) holds the same hosts private.
+fn private_address(target: &str) -> bool {
+    fn v4(ip: Ipv4Addr) -> bool {
+        let [first, second, ..] = ip.octets();
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || (first == 100 && second & 0xc0 == 64)
+            || first >= 224
+    }
+    let Ok(url) = Url::parse(target) else {
+        return false;
+    };
+    match url.host() {
+        // A single label resolves on the local network, and these suffixes are reserved for it (RFC 6761, 6762,
+        // 8375); the parser leaves a final dot on.
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            !name.contains('.')
+                || [".localhost", ".local", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+        Some(Host::Ipv4(ip)) => v4(ip),
+        Some(Host::Ipv6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80
+                || ip.to_ipv4_mapped().is_some_and(v4)
+        }
+        None => false,
+    }
+}
+
 /// The read rules' refusal of one target, or None when it may be read. A web address is read from the network, not
-/// from this machine. A tree target names a folder whose whole tree is read, and the rules judge the folder.
+/// from this machine, and one the address parser does not take cannot be judged. A tree target names a folder whose
+/// whole tree is read, and the rules judge the folder.
 fn read_refusal(target: &str, home: &Path) -> Option<String> {
     if target.starts_with("http://") || target.starts_with("https://") {
-        return None;
+        return Url::parse(target).is_err().then(|| unknown(target));
     }
     let path = Path::new(target.strip_prefix(TREE).unwrap_or(target));
     if !path.is_absolute() {
@@ -350,6 +409,56 @@ mod tests {
             let why = blocked(read(&place, &[target.to_owned()]));
             assert!(why.contains("rules here can judge"), "{target}: {why}");
         }
+    }
+
+    #[test]
+    fn a_read_of_an_address_on_this_machine_or_its_private_network_is_a_card() {
+        let place = place("private");
+        for address in [
+            "http://localhost:8080/x",
+            "http://LOCALHOST./x",
+            "http://api.localhost/x",
+            "http://127.0.0.1:8080/x",
+            "http://127.1/x",
+            "http://2130706433/x",
+            "https://10.1.2.3/x",
+            "http://172.16.0.1/x",
+            "http://172.31.255.255/x",
+            "http://192.168.1.1/x",
+            "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0/x",
+            "http://[::1]/x",
+            "http://[::]/x",
+            "http://[fe80::1]/x",
+            "http://[fd00::1]/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://metadata.google.internal/x",
+            "http://100.100.100.200/x",
+            "http://224.0.0.1/x",
+            "http://255.255.255.255/x",
+            "http://nas.local/",
+            "http://printer.home.arpa/",
+            "http://router/",
+        ] {
+            let what = card(read(&place, &[address.to_owned()]));
+            assert!(what.contains("private network"), "{address}: {what}");
+        }
+        for address in [
+            "https://example.com/a",
+            "http://172.32.0.1/x",
+            "http://8.8.8.8/x",
+            "http://[2001:db8::1]/x",
+            "http://localhost.example.com/x",
+            "http://100.63.0.1/x",
+            "http://100.128.0.1/x",
+        ] {
+            assert!(
+                matches!(read(&place, &[address.to_owned()]), Rule::Allow),
+                "{address}"
+            );
+        }
+        let what = card(read(&place, &["http://user:pw@127.0.0.1/x".to_owned()]));
+        assert!(!what.contains("pw"), "{what}");
     }
 
     #[test]

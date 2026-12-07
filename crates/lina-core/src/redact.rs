@@ -109,7 +109,7 @@ pub const KEY_MASK: &str = "[REDACTED PRIVATE KEY]";
 
 /// A marker never holds a newline, so it is found within one line. Its label is bounded, far above
 /// the longest real one (`ENCRYPTED`), so a marker that straddles two reads fits in the tail.
-static KEY_MARKER: LazyLock<bytes::Regex> =
+pub(crate) static KEY_MARKER: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]{0,48}PRIVATE KEY-----").unwrap());
 
 /// The longest marker: the dashes and END or BEGIN, the label, `PRIVATE KEY-----`.

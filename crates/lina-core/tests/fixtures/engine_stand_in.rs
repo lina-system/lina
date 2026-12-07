@@ -5,7 +5,8 @@
 //! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
-//! writes them and then aborts in the middle of the turn, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
+//! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
+//! and aborts in the middle of the turn, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
 //! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
@@ -127,6 +128,11 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             "invented" => send(r#"{"type":"pause"}"#),
             "fail" => send(r#"{"type":"error","name":"failed","message":"boom"}"#),
             "vanish" => exit(0),
+            complaint if complaint.starts_with("complain-and-die:") => {
+                eprintln!("{}", &complaint["complain-and-die:".len()..]);
+                send(r#"{"type":"piece","answer":"1","text":"mid-turn"}"#);
+                std::process::abort();
+            }
             late if late.starts_with("late:") => {
                 // Written only once the core closed the input, so they are in the pipe after it stopped reading.
                 send(r#"{"type":"piece","answer":"1","text":"working"}"#);

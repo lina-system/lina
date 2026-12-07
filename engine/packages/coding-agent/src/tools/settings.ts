@@ -295,6 +295,12 @@ export const cfgReadLineNumbers = register({
 	},
 });
 
+/**
+ * A read of a missing path may answer from another file: a unique suffix match, or the approved plan. Off for a host
+ * that judges a read by the path it names (LINA's core), where that other file was never judged.
+ */
+export const cfgReadRecoverMissingPath = register({ id: "read.recoverMissingPath", type: "boolean", default: true });
+
 export const cfgReadDefaultLimit = register({
 	id: "read.defaultLimit",
 	type: "number",
