@@ -99,7 +99,12 @@ def main() -> int:
 
     # Cargo refuses --doc beside a named target, and a run of named test files has no doc test to run.
     if "--test" not in selection:
-        subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True)
+        docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)
+        sys.stdout.buffer.write(docs.stdout)
+        sys.stdout.buffer.flush()
+        if count := ignored(docs.stdout):
+            print(f"::error::the doc tests ignored {count} tests: none may be skipped (lina#117)")
+            return 1
     built = subprocess.run(
         ["cargo", "test", "--locked", *selection, "--no-run", "--message-format=json-render-diagnostics"],
         check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8")
