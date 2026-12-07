@@ -61,18 +61,25 @@ test("a date of another year carries its year; a message with no time joins the 
 });
 
 test("the agent's window: earlier turns under a date, the agent's mark and name once at the top of its group, the time once at its end", async () => {
-  const view = await open("#/talk/ag-1", true);
-  const box = within(view.getByTestId("agent-talk"));
-  await waitFor(() => expect(box.getAllByTestId("talk-reply")).toHaveLength(1));
-  expect(box.getAllByTestId("talk-day").map((day) => day.textContent)).toEqual(["어제"]);
-  const groups = box.getAllByTestId("talk-group");
-  expect(groups).toHaveLength(2);
-  const [mine, theirs] = groups;
-  expect(mine.querySelector(".mark")).toBeNull();
-  expect(theirs.querySelectorAll(".mark")).toHaveLength(1);
-  expect(theirs.querySelector("[data-testid=talk-name]")?.textContent).toBe(view.getByTestId("agent-talk-name").textContent);
-  expect([...groups].map((group) => group.querySelectorAll("[data-testid=talk-time]").length)).toEqual([1, 1]);
-  expect(theirs.querySelector("[data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
+  try {
+    const at = new Date();
+    at.setHours(23, 59, 30, 0);
+    vi.setSystemTime(at);
+    const view = await open("#/talk/ag-1", true);
+    const box = within(view.getByTestId("agent-talk"));
+    await waitFor(() => expect(box.getAllByTestId("talk-reply")).toHaveLength(1));
+    expect(box.getAllByTestId("talk-day").map((day) => day.textContent)).toEqual(["어제"]);
+    const groups = box.getAllByTestId("talk-group");
+    expect(groups).toHaveLength(2);
+    const [mine, theirs] = groups;
+    expect(mine.querySelector(".mark")).toBeNull();
+    expect(theirs.querySelectorAll(".mark")).toHaveLength(1);
+    expect(theirs.querySelector("[data-testid=talk-name]")?.textContent).toBe(view.getByTestId("agent-talk-name").textContent);
+    expect([...groups].map((group) => group.querySelectorAll("[data-testid=talk-time]").length)).toEqual([1, 1]);
+    expect(theirs.querySelector("[data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /** Gives an element a fixed scroll box: its scrollTop moves within it, and a scroll event tells the window. */
