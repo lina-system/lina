@@ -1446,9 +1446,13 @@ const streamOpenAIResponsesOnce = (
 						!useWebSocket && !sawReplayUnsafeOutput && !requestSignal.aborted && !abortTracker.wasCallerAbort();
 					// An in-stream refusal of replayed encrypted reasoning, before any output.
 					const encryptedReasoningRetry = replaySafe && (await prepareEncryptedReasoningRetry(streamFailure));
+					const transientRetryAllowed =
+						options?.maxHttpAttempts === undefined ||
+						transientStreamRetryAttempt < options.maxHttpAttempts - 1;
 					const canRetry =
 						encryptedReasoningRetry ||
-						(replaySafe &&
+						(transientRetryAllowed &&
+							replaySafe &&
 							transientStreamRetryAttempt < OPENAI_RESPONSES_MAX_TRANSIENT_STREAM_RETRIES &&
 							isRetryableOpenAIResponsesStreamFailure(streamFailure));
 					if (!canRetry) {
