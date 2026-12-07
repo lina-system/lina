@@ -5,7 +5,9 @@ name: Engine
 # and ci.yml's lanes leave engine/ alone, so a change only under engine/ runs no other lane.
 #
 # Runners: GitHub's. The project's own runners have no bun and no build tools for the add-on
-# (docs/ci.md, "Runners"), and the macOS add-on needs a macOS runner anyway.
+# (docs/ci.md, "Runners"), and the macOS add-on needs a macOS runner anyway. The Linux arm64 add-on
+# is built natively on GitHub's arm64 runner: bindgen needs libclang and the bundled Opus needs cmake
+# and ninja, which only root can install, and the project's runners give a job no root.
 
 on:
   pull_request:
@@ -37,6 +39,7 @@ jobs:
       matrix:
         include:
           - { target: linux-x64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
           - { target: darwin-arm64, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75

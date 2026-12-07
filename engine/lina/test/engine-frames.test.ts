@@ -323,6 +323,85 @@ describe("a turn crosses the wire", () => {
 		]);
 	}, 90_000);
 
+	test("the core's verdict decides whether a subagent's tool runs, however its task is run", async () => {
+		// What the core would observe if it broke: a subagent's request that carries the notes the core refused.
+		const root = "You are the build helper.";
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.txt"), "CANARY-CONTENT\n");
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		const tasks = (name: string, count: number, isolated?: boolean) => ({
+			toolCall: {
+				name: "task",
+				arguments: {
+					context: "Check the build.",
+					...(isolated ? { isolated } : {}),
+					tasks: Array.from({ length: count }, (_, index) => ({
+						task: "Look.",
+						solutionSpace: "one look",
+						name: `${name}${index}`,
+					})),
+				},
+			},
+		});
+		const wait = { toolCall: { name: "wait", arguments: {} } };
+		// One task, a task that asks for a copy of the project to itself, and more tasks at once than the
+		// engine keeps on its main thread: from nine on it would place them on worker threads.
+		const many = 12;
+		recorder.scriptOnlyFor(root);
+		recorder.script(
+			tasks("Shown", 1),
+			wait,
+			{ text: "Shown." },
+			tasks("One", 1),
+			wait,
+			tasks("Apart", 1, true),
+			wait,
+			tasks("Many", many),
+			wait,
+			{ text: "Done." },
+		);
+		// The model of every subagent asks for the notes once.
+		const firstRequest = (body: ChatBody) =>
+			body.messages[0]?.content !== root && !body.messages.some(message => message.role === "tool");
+		recorder.otherwise(body =>
+			firstRequest(body) ? { toolCall: { name: "read", arguments: { path: "notes.txt" } } } : undefined,
+		);
+
+		/** Runs one turn and returns how often the core was asked about `read`. */
+		const turn = async (text: string, verdict: Frame): Promise<number> => {
+			engine.send(say(text));
+			let asked = 0;
+			for (;;) {
+				const frame = await engine.next();
+				if (frame.type === "settled") return asked;
+				if (frame.type !== "ask") continue;
+				if (frame.tool === "read") {
+					asked++;
+					engine.send({ ...verdict, id: frame.id });
+				} else {
+					engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+				}
+			}
+		};
+
+		// A read the core allows does reach the subagent's model, so its absence below means the read did not run.
+		expect(await turn("show the notes", { type: "verdict", verdict: "allow" })).toBe(1);
+		expect(JSON.stringify(recorder.chatBodies)).toContain("CANARY-CONTENT");
+
+		const allowed = recorder.chatBodies.length;
+		const asked = await turn("check the build", {
+			type: "verdict",
+			verdict: "block",
+			reason: "The notes are private.",
+		});
+		const refused = recorder.chatBodies.slice(allowed);
+		// The isolated task starts no session: the engine refuses it.
+		expect(refused.filter(firstRequest)).toHaveLength(1 + many);
+		expect(asked).toBe(1 + many);
+		expect(JSON.stringify(refused)).not.toContain("CANARY-CONTENT");
+	}, 180_000);
+
 	test("stop ends a running turn with settled stopped, and the next say still works", async () => {
 		const layout = await makeLayout();
 		const engine = await start(layout);
