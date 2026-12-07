@@ -5,6 +5,11 @@
 //! The ordinary Rust lane does not build the engine, so these tests are ignored there. The `Engine contract` job
 //! builds it and runs them with `--ignored`, with `LINA_ENGINE` set to the binary.
 
+#[expect(
+    dead_code,
+    reason = "these tests read the long conversation and the read-back's log only"
+)]
+mod conversations;
 mod support;
 
 use std::fs;
@@ -12,9 +17,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
+use lina_core::wire::before;
 use lina_core::wire::frame::{Model, Open, Outcome, Tool, When};
 use lina_core::wire::kept;
-use lina_core::wire::lines::Conversation;
+use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
 use lina_mock_magpie::{Magpie, Reply};
@@ -433,6 +439,144 @@ async fn a_reopened_session_continues_from_the_stored_lines() {
                 .iter()
                 .any(|line| line.contains("And now?")),
             "the new turn follows the old lines"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_seeded_title_slot_and_header_are_the_ones_the_engine_writes() {
+    bounded(async {
+        let magpie = Magpie::start(Vec::new());
+        let (_handle, mut reports, _) = session("title", &magpie);
+        // A new session writes its title slot and its header as a whole when it opens.
+        let written = loop {
+            if let Event::Rewrite { lines, .. } = event(&mut reports).await {
+                break lines;
+            }
+        };
+        let slot: Value = serde_json::from_str(&written[0]).unwrap();
+        assert_eq!(
+            before::title_slot(slot["updatedAt"].as_str().unwrap()),
+            written[0]
+        );
+        let header: Value = serde_json::from_str(&written[1]).unwrap();
+        let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["type", "version", "id", "timestamp", "cwd"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn backfilled_conversations_read_back_through_the_real_engine() {
+    let database = support::database("contract_read_back");
+    conversations::seed(&database).await;
+    database.lina_core(&["data", "lines"]);
+    let engine = std::env::var("LINA_ENGINE")
+        .expect("LINA_ENGINE names the lina-engine binary built from engine/");
+    let log = database.lina_core(&["data", "read-back", "--engine", &engine]);
+    println!("{log}");
+    for agent in ["ko", "long", "stale"] {
+        assert!(log.contains(&format!("\n{agent}: pass\n")), "{log}");
+    }
+    assert!(log.starts_with("ko: "), "{log}");
+    assert!(log.contains("none: no app conversation\n"), "{log}");
+    assert!(
+        log.ends_with("read-back: 4 agents, 0 checks failed\n"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_backfilled_long_conversation_takes_a_whole_turn() {
+    bounded(async {
+        let database = support::database("contract_backfilled_turn");
+        let seeded = conversations::seed(&database).await;
+        database.lina_core(&["data", "lines"]);
+        let owner = &seeded.owner;
+        let seeded_lines = conversations::lines(owner, seeded.long).await;
+        let last: i64 = owner
+            .query_one("SELECT max(message_id) FROM memory.messages", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let store = Store::connect(&database.app_dsn(), 4).await.unwrap();
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec!["Friday it is.".to_owned()],
+            Some(usage()),
+        )]);
+        let session = Conversation {
+            agent: AgentId::new("long"),
+            id: seeded.long,
+        };
+        let (handle, mut reports) =
+            kept::start(&store, session, open(&magpie), launch("backfilled"))
+                .await
+                .unwrap();
+        handle.say("Is Friday still the date?", When::Now);
+        let events = until_settled(&mut reports).await;
+        assert_eq!(events.last(), Some(&Event::Settled(Outcome::Completed)));
+        drop(handle);
+        while !matches!(reports.recv().await, Some(Report::End(_)) | None) {}
+
+        let after = conversations::lines(owner, seeded.long).await;
+        assert_eq!(
+            after[..seeded_lines.len()],
+            seeded_lines[..],
+            "a seeded line changed"
+        );
+        let derived: Vec<String> = after[seeded_lines.len()..]
+            .iter()
+            .flat_map(|line| lines::derive(line).into_iter().enumerate())
+            .map(|(index, row)| {
+                let id = match row {
+                    Derived::Assistant { id, .. } | Derived::Tool { id, .. } => id,
+                };
+                format!("agent:long:{}:{id}:{index}", seeded.long.simple())
+            })
+            .collect();
+        let added: Vec<String> = owner
+            .query(
+                "SELECT uid FROM memory.messages WHERE message_id > $1 ORDER BY message_id",
+                &[&last],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(
+            added, derived,
+            "the only new rows are the ones the turn derives"
+        );
+        assert_eq!(added.len(), 1, "the one answer");
+
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 1);
+        let sent: Vec<String> = requests[0].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text_of)
+            .collect();
+        let sent = sent.join("\n");
+        for carried in [
+            conversations::BLOCK,
+            seeded.first_after_cut,
+            seeded.newest,
+            "Is Friday still the date?",
+        ] {
+            assert!(
+                sent.contains(carried),
+                "the request lacks {carried:?}:\n{sent}"
+            );
+        }
+        assert!(
+            !sent.contains("Open item 1 is"),
+            "a turn under the cut is sent raw:\n{sent}"
         );
     })
     .await;
