@@ -31,8 +31,8 @@ From `engine/`, after `bun install`:
 | Release | `bun lina/build.ts --release` | the same with the cargo profile `release` (fat LTO), the one that ships |
 
 The add-on is built by cargo for the machine's own target, without Bazel (`engine/scripts/bazel-natives.ts`). Bazel is
-upstream's path for its eight cross-built release targets; LINA builds two, macOS arm64 and Linux x64, each on its own
-machine. The build needs bun 1.4.4 or later, rustup (the toolchain comes from `engine/rust-toolchain.toml`) and cmake.
+upstream's path for its eight cross-built release targets; LINA builds three, macOS arm64, Linux x64 and Linux arm64, each
+on its own machine. The build needs bun 1.4.4 or later, rustup (the toolchain comes from `engine/rust-toolchain.toml`) and cmake.
 
 ## The boundary
 
