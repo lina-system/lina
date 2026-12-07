@@ -21,6 +21,18 @@ const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them 
                     that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \
                     for its kind of work.\n";
 
+/// The note of a turn on the engine, which has no skill_view: its `read` takes the SKILL.md each line ends with.
+const ENGINE_NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load \
+                           each one that fits the task, even partly, by reading the SKILL.md its line ends with, \
+                           with read: a skill holds the steps and conventions for its kind of work.\n";
+
+/// Who loads a skill the note names: the core's own loop with skill_view, or the engine with its `read` of the file.
+#[derive(Clone, Copy)]
+pub enum Loader {
+    SkillView,
+    Read,
+}
+
 /// The longest description of a note line, in characters.
 const NOTE_DESCRIPTION: usize = 60;
 
@@ -246,12 +258,14 @@ fn frontmatter(text: &str) -> Option<Frontmatter> {
 
 /// Writes the turn's note: one user row, hidden from the person, that lists the skills the agent's `role` may start and
 /// the conversation has not been told of yet. The system prompt stays as the conversation was created, so its cached prefix holds; a skill
-/// added mid-conversation reaches the model once, here, and every later request carries the row as stored.
+/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. A skill is
+/// told by its line without the file's path, so a note of either loader tells it once.
 pub async fn note(
     transaction: &Transaction<'_>,
     home: &Path,
     turn: &Turn,
     role: &str,
+    loader: Loader,
 ) -> Result<(), StoreError> {
     let conversation = turn.conversation.to_string();
     let told: Vec<String> = transaction
@@ -260,20 +274,41 @@ pub async fn note(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let told: HashSet<&str> = told.iter().flat_map(|content| content.lines()).collect();
+    let told: HashSet<&str> = told
+        .iter()
+        .flat_map(|content| content.lines())
+        .map(unpathed)
+        .collect();
     let fresh: Vec<String> = resolve(home, &turn.agent, role)
         .into_values()
         .filter_map(|found| match found {
-            Found::One(skill) => Some(line(&skill)),
+            Found::One(skill) => Some(skill),
             Found::Many(_) => None,
         })
-        .filter(|line| !told.contains(line.as_str()))
+        .filter_map(|skill| {
+            let line = line(&skill);
+            (!told.contains(line.as_str())).then(|| match loader {
+                Loader::SkillView => line,
+                Loader::Read => format!("{line} ({})", skill.dir.join("SKILL.md").display()),
+            })
+        })
         .collect();
     if fresh.is_empty() {
         return Ok(());
     }
-    let content = format!("{NOTE}{}", fresh.join("\n"));
+    let head = match loader {
+        Loader::SkillView => NOTE,
+        Loader::Read => ENGINE_NOTE,
+    };
+    let content = format!("{head}{}", fresh.join("\n"));
     talk::insert_note(transaction, turn, &content, json!({"skills": true})).await
+}
+
+/// A note line without the ` (<folder>/SKILL.md)` a note of [`Loader::Read`] ends it with.
+fn unpathed(line: &str) -> &str {
+    line.strip_suffix("/SKILL.md)")
+        .and_then(|line| line.rsplit_once(" (/"))
+        .map_or(line, |(line, _)| line)
 }
 
 /// `- name: description`, the description on one line and cut to NOTE_DESCRIPTION characters.

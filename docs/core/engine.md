@@ -42,7 +42,9 @@ keeps the session's lines, runs the host tools and answers every "may I". The en
 loop and its own tools.
 
 Every message is a frame: one JSON object on one line of UTF-8, ended by a newline, with a string `type`. A line is at
-most 64 MiB. The engine's standard error is not part of the protocol and is never read as frames.
+most 64 MiB. The engine's standard error is not part of the protocol and is never read as frames. The core reads it
+to its end, so the engine never waits on it, and keeps its last 4 KiB: when a turn fails on the engine, that tail,
+redacted as the core redacts a file it reads, goes into the core's own log line for the failure and never to a client.
 
 The protocol version is `1`. The first frame of each side carries it: the engine's `hello` and the core's `open`. The
 two sides are built from one tree, so there is no negotiation: a side that reads a version it does not speak ends the
@@ -177,6 +179,12 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again. The clients of the other
   APIs do not read that setting yet and still repeat a request that failed in passing.
 - `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
+- A read of a path that does not exist answers not found. The engine's `read` would otherwise read another file in
+  its place, one whose path ends the same way or the file an approved plan names, and the core judged the path that
+  was asked for, not that file.
+- The targets a `read` reports are the files it reads: the entry applies the `file://` expansion and the recovery of
+  a conflict address to the whole path before it asks the tool for its targets, as the read does before it splits a
+  list.
 
 `engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
 the bytes of the request, one turn with a host tool, `ask` and `verdict` for the session and for its subagents (one
@@ -281,8 +289,9 @@ turn on one.
 
 ## A turn on the engine
 
-`lina-core serve --engine <lina-engine>` runs each turn of an app conversation on the engine (`talk::run`); a goal's
-turn, and every turn of a core started without the flag, runs on the core's own loop. The flag is temporary: it goes
+`lina-core serve --engine <lina-engine>` runs each turn of an app conversation on the engine (`talk::run`), a
+routine's fire among them; a goal's turn, and every turn of a core started without the flag, runs on the core's own
+loop. The flag is temporary: it goes
 when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
 its home when the agent has none.
 
@@ -295,7 +304,9 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   The opening `say` carries the turn's opening message exactly as the stored user row holds it, and as `notes`
   today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
   the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
-  one turn to the next.
+  one turn to the next. The engine has no `skill_view`, so its skills note says to load a skill by reading its
+  `SKILL.md` with `read`, and each line ends with that file's absolute path; the core's read rules judge that read. A
+  skill is told by its line without the path, so a skill one loop's note told is not told again by the other's.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
   that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn. A steer the
@@ -315,7 +326,13 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   go through the splitter, each bubble starts with `message.started` under the uid its row gets, and its text follows
   as `assistant.delta`. When the answer's line comes, what the splitter holds goes out. When the turn completes, each
   assistant row with text gets `assistant.completed`, after a `message.started` and one `assistant.delta` for a row the
-  stream never started, then `run.completed`.
+  stream never started, then `run.completed`. Each tool call of an answer's line sends `tool.started` once the line
+  is stored, and the call's result line sends `tool.completed`, or `tool.failed` when the result is an error. A host
+  tool's step and preview are the host table's; the engine's own tools are named by one table in `talk::run`: `bash`
+  is running a command and shows the command, `read`, `ls`, `grep`, `glob` and `find` are reading a file and `edit`
+  and `write` writing one, each showing its path or pattern; any other tool is `other` with no preview.
+- **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
+  the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 
 The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
 settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this
@@ -342,7 +359,7 @@ syntax of the engine: the tool resolved its paths as it will run them.
 |---|---|
 | `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. Any other command runs. |
 | `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
-| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks their values, and nothing masks what the engine reads yet. Any other form blocks. |
+| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: `localhost` or a name under it, a loopback, private (10/8, 172.16/12, 192.168/16), link-local (169.254/16, fe80::/10), unique-local (fc00::/7) or unspecified address, an IPv4 address inside IPv6 included. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks their values, and nothing masks what the engine reads yet. Any other form blocks. |
 | Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |
 | Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
 | Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |
@@ -419,7 +436,9 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
-lina` and drives one turn with a host tool, and a stop, against the scripted model of `lina-mock-magpie`. The tests are
+lina` and drives one turn with a host tool, and a stop, against the scripted model of `lina-mock-magpie`, and in
+which `lina-core serve --engine` runs whole turns on it: among them a command that asks, which ends its turn with
+one card and runs once in the turn after the person's yes, and a subagent's command, blocked with the core's reason. The tests are
 ignored in the ordinary Rust lane, which builds no engine; the job runs them with `--include-ignored` and `LINA_ENGINE` set to
 the binary. It runs on a change under `engine/`, to the `wire` module, to the test or to `lina-mock-magpie`, to
 `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.github/`, and when the diff is empty (the `contract` lane), on

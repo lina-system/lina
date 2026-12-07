@@ -242,7 +242,7 @@ fn entry(
 }
 
 /// The command's first line, secrets masked, cut to PREVIEW characters.
-fn preview(command: &str) -> String {
+pub(crate) fn preview(command: &str) -> String {
     let masked = redact::file_content(command, true);
     let line = masked.lines().next().unwrap_or_default();
     match line.char_indices().nth(PREVIEW) {

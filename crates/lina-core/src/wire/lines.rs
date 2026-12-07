@@ -43,6 +43,8 @@ pub enum Derived {
         call_id: String,
         name: String,
         content: String,
+        /// The result is an error (`isError`). The row does not keep it; the stream shows it.
+        failed: bool,
     },
 }
 
@@ -133,6 +135,7 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
                 call_id: call_id.to_owned(),
                 name: name.to_owned(),
                 content: text(),
+                failed: message["isError"].as_bool().unwrap_or(false),
             }]
         }
         _ => Vec::new(),
@@ -238,6 +241,7 @@ async fn derived(
                 call_id,
                 name,
                 content,
+                failed: _,
             } => {
                 transaction
                     .execute(

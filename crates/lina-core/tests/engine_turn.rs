@@ -580,6 +580,35 @@ async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_r
 }
 
 #[tokio::test]
+async fn a_read_of_an_address_on_this_machine_is_a_card() {
+    let database = support::database("engine_turn_private_read");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("private-read");
+    let core = engine.core(&database, &magpie);
+    let address = Path::new("http://127.0.0.1:8080/x");
+    let asks = json!([ask(
+        "p-1",
+        "read",
+        json!({"path": address}),
+        "read",
+        Some(&[address]),
+    )]);
+
+    post(&core, &awaiting(&asks)).await;
+
+    let answer = engine.answer("p-1");
+    assert_eq!(answer["verdict"], "block");
+    assert!(
+        answer["reason"].as_str().unwrap().starts_with(CARD),
+        "{answer}"
+    );
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1, "{todos:?}");
+    assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
+}
+
+#[tokio::test]
 async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     let database = support::database("engine_turn_stop");
     alpha(&database);
@@ -625,6 +654,35 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
 }
 
 #[tokio::test]
+async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_only() {
+    let database = support::database("engine_turn_stderr");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("stderr");
+    let core = engine.core(&database, &magpie);
+    let key = "sk-proj-abcdefghijklmnop123456";
+
+    let stream = post(
+        &core,
+        &format!("complain-and-die:the add-on failed to load\nOPENAI_API_KEY={key}"),
+    )
+    .await;
+
+    let (_, error) = stream
+        .iter()
+        .find(|(event, _)| event == "error")
+        .expect("the turn failed");
+    assert!(
+        !error.to_string().contains("add-on"),
+        "the tail never reaches the client: {error}"
+    );
+    core.logged("the add-on failed to load").await;
+    let log = core.stderr().join("\n");
+    assert!(log.contains("failed on the engine"), "{log}");
+    assert!(!log.contains(key), "the tail is redacted: {log}");
+}
+
+#[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let database = support::database("engine_turn_clarify");
     alpha(&database);
@@ -666,6 +724,77 @@ fn sending(frames: &[Value]) -> String {
     let mut frames = frames.to_vec();
     frames.push(json!({"type": "settled", "says": 1, "outcome": "completed"}));
     format!("send:{}", Value::Array(frames))
+}
+
+/// A tool result as the engine writes its line.
+fn result_line(id: &str, call: &str, tool: &str, error: bool) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "message": {"role": "toolResult", "toolCallId": call, "toolName": tool,
+            "content": [{"type": "text", "text": "result"}], "isError": error},
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
+    let database = support::database("engine_turn_tool_frames");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("tool-frames");
+    let core = engine.core(&database, &magpie);
+    let push = "git push --force origin main";
+    let calls = json!({
+        "type": "message",
+        "id": "t1",
+        "message": {"role": "assistant", "timestamp": 1, "content": [
+            {"type": "toolCall", "id": "h-1", "name": "search", "arguments": {"query": "notes"}},
+            {"type": "toolCall", "id": "x-1", "name": "bash", "arguments": {"command": push}},
+        ]},
+    });
+    let frames = json!([
+        {"type": "line", "line": calls.to_string()},
+        tool_call("h-1", "search", json!({"query": "notes"})),
+        command("x-1", push),
+        {"type": "line", "line": result_line("r1", "h-1", "search", false)},
+        {"type": "line", "line": result_line("r2", "x-1", "bash", true)},
+        {"type": "line", "line": answer_line("t2", 2, "Asked.")},
+    ]);
+
+    let stream = post(&core, &awaiting(&frames)).await;
+
+    let tools: Vec<(&str, &str, &str, &str)> = stream
+        .iter()
+        .filter(|(event, _)| event.starts_with("tool."))
+        .map(|(event, data)| {
+            (
+                event.as_str(),
+                data["call_id"].as_str().unwrap(),
+                data["step"].as_str().unwrap(),
+                data["preview"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("tool.started", "h-1", "memory", "notes"),
+            ("tool.started", "x-1", "running_a_command", push),
+            ("tool.completed", "h-1", "memory", "notes"),
+            ("tool.failed", "x-1", "running_a_command", push),
+        ],
+        "{stream:?}"
+    );
+    let last_tool = stream
+        .iter()
+        .rposition(|(event, _)| event.starts_with("tool."))
+        .unwrap();
+    let completed = stream
+        .iter()
+        .position(|(event, data)| event == "assistant.completed" && data["content"] == "Asked.")
+        .expect("the answer completed");
+    assert!(last_tool < completed, "{stream:?}");
 }
 
 fn events(stream: &[(String, Value)]) -> Vec<&str> {
@@ -743,6 +872,63 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
     for open in opens {
         assert_eq!(open["system_prompt"], stored.as_str());
     }
+}
+
+fn skill(home: &Path, name: &str, description: &str) -> PathBuf {
+    let folder = home.join("skills").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("SKILL.md");
+    fs::write(
+        &file,
+        format!("---\nname: {name}\ndescription: {description}\n---\n\nDo it.\n"),
+    )
+    .unwrap();
+    file
+}
+
+#[tokio::test]
+async fn the_skills_note_on_the_engine_names_each_skill_file_and_either_form_tells_a_skill_once() {
+    let database = support::database("engine_turn_skills_note");
+    alpha(&database);
+    let magpie = Magpie::answering(|_| magpie::Reply::Stream(vec!["Hi.".to_owned()], None));
+    let engine = engine("skills-note");
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine-turn-skills-note-home");
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let lina_home = [("LINA_HOME", home.to_str().unwrap())];
+    let engine_args = ["--engine", engine.script.to_str().unwrap()];
+    skill(&home, "tidy", "Tidies the notes.");
+    let mut core = Core::launch(&database, &magpie, &lina_home, &[]);
+    post(&core, "First.").await;
+    core.terminate();
+    let sort = skill(&home, "sort", "Sorts the notes.");
+
+    let mut core = Core::launch(&database, &magpie, &lina_home, &engine_args);
+    post(&core, &awaiting(&json!([]))).await;
+    core.terminate();
+
+    let says = engine.says();
+    let notes = says[0]["notes"]
+        .as_str()
+        .expect("the opening say has notes");
+    assert!(!notes.contains("skill_view"), "{notes}");
+    assert!(notes.contains("with read"), "{notes}");
+    assert!(
+        notes.contains(&format!("- sort: Sorts the notes. ({})", sort.display())),
+        "{notes}"
+    );
+    assert!(
+        !notes.contains("tidy"),
+        "the old loop's note told it: {notes}"
+    );
+    let core = Core::launch(&database, &magpie, &lina_home, &[]);
+    post(&core, "Third.").await;
+    let last = magpie.requests().pop().unwrap().body.to_string();
+    assert_eq!(
+        last.matches("- sort: Sorts the notes.").count(),
+        1,
+        "the engine's note told it: {last}"
+    );
 }
 
 #[tokio::test]

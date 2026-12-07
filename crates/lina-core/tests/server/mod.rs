@@ -209,6 +209,15 @@ impl Core {
         }
     }
 
+    /// The core's process id, whose children are the processes it started.
+    #[allow(
+        dead_code,
+        reason = "only the tests that look for the core's children read it"
+    )]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// The lines the core wrote to its stderr so far.
     #[allow(dead_code, reason = "not every test binary reads the log")]
     pub fn stderr(&self) -> Vec<String> {

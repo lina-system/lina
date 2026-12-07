@@ -6,6 +6,9 @@ mod server;
 mod support;
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -333,9 +336,18 @@ async fn a_refused_set_leaves_no_conversation() {
 /// A routine of alpha that is due when the core starts, with earlier due slots it missed. A yearly slot, so no new
 /// slot comes due while a test runs.
 async fn due_routine(database: &Database) -> (Store, RoutineId, Uuid) {
+    due_routine_saying(database, PROMPT).await
+}
+
+/// [`due_routine`] with this prompt.
+async fn due_routine_saying(database: &Database, prompt: &str) -> (Store, RoutineId, Uuid) {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
     let set_at = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);
-    let routine = set(&store, "yearly", new("0 0 1 1 *", "UTC"), set_at).await;
+    let change = RoutineChange {
+        prompt: Some(prompt),
+        ..new("0 0 1 1 *", "UTC")
+    };
+    let routine = set(&store, "yearly", change, set_at).await;
     let conversation = store
         .shared(async |transaction| {
             Ok(transaction
@@ -451,6 +463,74 @@ async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
         ("assistant", "Nothing changed.")
     );
     assert_eq!(magpie.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_due_routine_runs_on_the_engine_with_serve_engine() {
+    let database = alpha("tick_engine");
+    let answer = json!({
+        "type": "message",
+        "id": "e1",
+        "message": {"role": "assistant", "timestamp": 1,
+            "content": [{"type": "text", "text": "Nothing changed."}]},
+    });
+    // The stand-in engine writes the frames the prompt names: the answer's line, then settled.
+    let frames = json!([
+        {"type": "line", "line": answer.to_string()},
+        {"type": "settled", "says": 1, "outcome": "completed"},
+    ]);
+    let (store, _, conversation) = due_routine_saying(&database, &format!("send:{frames}")).await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tick-engine");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let engine = dir.join("engine");
+    fs::write(
+        &engine,
+        format!(
+            "#!/bin/sh\nexec '{}' '{}' '{}' hello '{}'\n",
+            env!("CARGO_BIN_EXE_engine-stand-in"),
+            dir.join("env").display(),
+            dir.join("pids").display(),
+            dir.join("record").display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let _core = Core::start_with_args(&database, &magpie, &["--engine", engine.to_str().unwrap()]);
+
+    until("the fire's turn is complete", async || {
+        turns(&store, conversation)
+            .await
+            .iter()
+            .any(|(_, state)| state == "complete")
+    })
+    .await;
+
+    let [(turn, _)] = fire_rows(&store).await[..] else {
+        panic!("not one fire");
+    };
+    let said: Vec<String> = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT content FROM memory.messages WHERE turn_id = $1 AND role = 'assistant'",
+                    &[&turn],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .await
+        .unwrap();
+    assert_eq!(said, ["Nothing changed."]);
+    assert!(magpie.requests().is_empty(), "the core's own loop ran it");
+    let sent = fs::read_to_string(dir.join("record.sent")).unwrap();
+    assert!(
+        sent.lines().any(|line| line.contains(r#""type":"say""#)),
+        "{sent}"
+    );
 }
 
 #[tokio::test]
