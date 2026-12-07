@@ -383,12 +383,20 @@ async fn a_hardline_command_and_a_credential_write_are_blocked_with_the_rules_re
     let credential = core.home.join(".env");
     let asks = json!([
         command("b-rm", "rm -rf /"),
+        // The engine reports the file it resolved, whatever the path argument spells.
         ask(
             "b-env",
             "write",
-            json!({"path": credential, "content": "TOKEN=x"}),
+            json!({"path": "@~/.env", "content": "TOKEN=x"}),
             "write",
             Some(&[&credential]),
+        ),
+        ask(
+            "b-none",
+            "write",
+            json!({"path": "notes.md"}),
+            "write",
+            None
         ),
     ]);
 
@@ -404,6 +412,15 @@ async fn a_hardline_command_and_a_credential_write_are_blocked_with_the_rules_re
         reason.starts_with("Write denied:")
             && reason.ends_with("is a protected system/credential file."),
         "{reason}"
+    );
+    let none = engine.answer("b-none");
+    assert_eq!(none["verdict"], "block");
+    assert!(
+        none["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not available here"),
+        "{none}"
     );
     assert!(on_person(&core).await.is_empty(), "a block opens no card");
 }
@@ -479,6 +496,48 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
         again["reason"].as_str().unwrap().starts_with(CARD),
         "{again}"
     );
+}
+
+#[tokio::test]
+async fn a_write_to_an_instruction_file_is_a_card_named_by_the_file_the_engine_resolved() {
+    let database = support::database("engine_turn_write_card");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("write-card");
+    let core = engine.core(&database, &magpie);
+    let folder = engine.record.parent().unwrap();
+    let agents = folder.join("AGENTS.md");
+    let notes = folder.join("notes.md");
+    // The engine unwrapped `[AGENTS.md]` itself; the core reads only the file it reports.
+    let asks = json!([
+        ask(
+            "w-agents",
+            "write",
+            json!({"path": "[AGENTS.md]", "content": "be kind"}),
+            "write",
+            Some(&[&agents]),
+        ),
+        ask(
+            "w-notes",
+            "write",
+            json!({"path": "notes.md", "content": "hello"}),
+            "write",
+            Some(&[&notes]),
+        ),
+    ]);
+
+    post(&core, &awaiting(&asks)).await;
+
+    let carded = engine.answer("w-agents");
+    assert_eq!(carded["verdict"], "block");
+    assert!(
+        carded["reason"].as_str().unwrap().starts_with(CARD),
+        "{carded}"
+    );
+    assert_eq!(engine.answer("w-notes")["verdict"], "allow");
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1, "{todos:?}");
+    assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
 }
 
 #[tokio::test]

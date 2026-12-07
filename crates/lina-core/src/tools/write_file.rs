@@ -63,7 +63,7 @@ fn entry(workdir: Option<PathBuf>, home: PathBuf, checkpoint: Arc<Checkpoint>) -
                 "write_file",
                 raw,
                 asked_in.as_deref(),
-                bytes,
+                Some(bytes),
             ))
         }),
         body: Box::new(move |args, _, _, _| {

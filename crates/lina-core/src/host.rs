@@ -70,15 +70,17 @@ impl Host<'_> {
 
     /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
-        let arguments = Value::Object(ask.arguments.clone());
         let roots = Roots {
-            workdir: Some(&self.workdir),
+            workdir: &self.workdir,
             home: &self.home,
         };
-        match policy::rule(&ask.tool, &arguments, &roots) {
+        match policy::rule(ask, &roots) {
             Rule::Allow => Verdict::Allow,
             Rule::Block(reason) => Verdict::Block { reason },
-            Rule::Card(question) => match self.granted(&ask.tool, &arguments, &question).await {
+            Rule::Card(question) => match self
+                .granted(&ask.tool, &Value::Object(ask.arguments.clone()), &question)
+                .await
+            {
                 Ok(true) => Verdict::Allow,
                 Ok(false) => Verdict::Block {
                     reason: CARD.to_owned(),

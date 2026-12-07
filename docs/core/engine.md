@@ -302,17 +302,18 @@ The host tools are the record tools of an app conversation and nothing else: `cl
 (`Tools::host`). A `tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
 is whether it has a top-level `error`. A name the table does not hold gets the refusal the core's own loop gives it.
 
-An `ask` is answered by a table on the engine's tool name and arguments (`policy::rule`), never on what the call means:
+An `ask` is answered by a table (`policy::rule`) on what the engine's tool reports the call touches, its `tier` and
+`targets`, never on what the call means. The table reads no argument but the command of `bash`, and parses no path
+syntax of the engine: the tool resolved its paths as it will run them.
 
-| Tool | Argument read | Verdict |
-|---|---|---|
-| `bash` | `command` | The terminal's command rules on the text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card, any other runs. |
-| `read` | `path` | An `http` or `https` address is allowed and any other address blocked. A path, with or without the selector after it, goes through the read rules, and a refusal blocks with the rule's sentence. |
-| `grep`, `glob`, `find` | `path`, and the `pattern` of `glob` and `find` | The folder before the first wildcard goes through the read rules. |
-| `write` | `path` | The write rules: a refusal blocks with its sentence, a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card, any other is allowed. |
-| `edit` | `path` and each `rename`, or the file headers of `input` | The write rules on every file the edit names. An edit whose files cannot be read from its arguments is blocked, and the reason names the forms to use. |
-| `task`, `wait`, `todo`, `web_search` | none | Allowed. |
-| any other | none | Blocked: the tool is not available here. |
+| Call | Verdict |
+|---|---|
+| `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. A command that would run is still a card when it writes outside the folder the engine runs in, builds or installs, as far as its text shows (`policy::command::leaves_scratch`): the engine's terminal has no sandbox. |
+| `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
+| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address is allowed. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks their values, and nothing masks what the engine reads yet. Any other form blocks. |
+| Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |
+| Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
+| Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |
 
 ### The card
 
