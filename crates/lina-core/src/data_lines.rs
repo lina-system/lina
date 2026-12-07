@@ -28,7 +28,7 @@ pub async fn run(owner: &mut ClientWrapper) -> Result<(), Error> {
                 &[&session.agent.as_str()],
             )
             .await?;
-        let image = before::image(&transaction, session.id).await?;
+        let image = before::image(&transaction, session.id, None).await?;
         let seeded = lines::seed(&transaction, &session, &image.lines).await?;
         transaction.commit().await?;
         if !seeded {

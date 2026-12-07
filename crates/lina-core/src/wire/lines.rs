@@ -336,6 +336,25 @@ pub async fn seed(
     Ok(written > 0)
 }
 
+/// Makes `lines` the whole session, in place of every line it held. Like [`seed`] it adds no message row: the lines are
+/// the core's own image of rows that are already there (crate::talk::compact).
+pub async fn replace(
+    transaction: &Transaction<'_>,
+    session: &Conversation,
+    lines: &[String],
+) -> Result<(), StoreError> {
+    transaction
+        .execute(TRUNCATE, &[&session.id, &0_i64])
+        .await?;
+    transaction
+        .execute(
+            INSERT,
+            &[&session.agent.as_str(), &session.id, &0_i64, &lines],
+        )
+        .await?;
+    Ok(())
+}
+
 /// The lines of the session in order: what a reopened session sends before `open`.
 pub async fn read(
     transaction: &Transaction<'_>,

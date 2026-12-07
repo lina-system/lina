@@ -2,7 +2,9 @@
 
 A conversation that outgrows its model's context window is compressed, and the turn that crossed the trigger goes on.
 Summarising is the refine loop's ([refine.md](refine.md)); a compression places the stored summaries in the request.
-It lives in `crates/lina-core/src/compress.rs`.
+It lives in `crates/lina-core/src/compress.rs`. A turn on the engine is compacted at its start instead, with the same
+trigger, cover and place, and the session's lines rebuilt in the same transaction
+([engine.md](engine.md#a-turn-on-the-engine)).
 
 ## The request
 
