@@ -190,14 +190,24 @@ async fn snapshot(store: &Store) -> Vec<String> {
     shared(store, async |transaction| {
         let mut prints = Vec::new();
         for table in TABLES {
-            let sql = format!(
-                "SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {table} t"
-            );
+            let sql = match table {
+                "work.routines" => routines_without_next_due(),
+                _ => format!(
+                    "SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {table} t"
+                ),
+            };
             prints.push(transaction.query_one(&sql, &[]).await?.get(0));
         }
         Ok(prints)
     })
     .await
+}
+
+/// The tick advances this column and writes no event, so an end report did not.
+fn routines_without_next_due() -> String {
+    "SELECT md5(coalesce(string_agg(stamp::text, '|' ORDER BY stamp::text), ''))
+     FROM (SELECT to_jsonb(r) - 'next_due' AS stamp FROM work.routines r) AS due"
+        .to_owned()
 }
 
 /// The run as (state, cause, machine, lease_until, result).
