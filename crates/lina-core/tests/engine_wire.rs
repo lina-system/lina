@@ -70,6 +70,7 @@ fn core_frame(kind: &str) -> ToEngine {
             line: "{\"type\":\"message\"}".to_owned(),
         },
         "stop" => ToEngine::Stop,
+        "retry" => ToEngine::Retry,
         "tool_result" => ToEngine::ToolResult {
             id: "c1".to_owned(),
             text: "The last build passed.".to_owned(),
@@ -141,7 +142,7 @@ fn the_doc_examples_are_the_frames() {
             );
         }
     }
-    assert_eq!(core.len(), 6);
+    assert_eq!(core.len(), 7);
     for line in &core {
         let wanted: Value = serde_json::from_str(line).unwrap();
         let built = serde_json::to_value(core_frame(wanted["type"].as_str().unwrap())).unwrap();
