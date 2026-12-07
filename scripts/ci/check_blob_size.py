@@ -18,7 +18,9 @@ Judged per changed path, base -> head:
 Content the base tree already holds (a pure rename, a copy, a revert to a tracked version) adds no
 bytes to the pack and is never judged. Paths listed in
 ``.github/blob-size-allowlist.txt`` (exact paths, one per line) are exempt; that file is
-CODEOWNERS-reviewed, so every exception gets a core review.
+CODEOWNERS-reviewed, so every exception gets a core review. ``engine/`` is exempt as a whole: it is
+the upstream engine's tree, whose large files (tokenizer tables, model data) arrive and change
+through the upstream merges (docs/core/engine.md), and its history already holds them.
 
     python scripts/ci/check_blob_size.py                    # working tree vs merge-base with origin/main
     python scripts/ci/check_blob_size.py --base HEAD^1      # CI: the PR merge commit vs main
@@ -39,6 +41,7 @@ from pathlib import Path
 
 MAX_BYTES = 500 * 1024
 ALLOWLIST = ".github/blob-size-allowlist.txt"
+UPSTREAM_TREE = "engine/"
 _GITLINK = "160000"
 _ZERO_SHA = "0" * 40
 # git's own heuristic (xdiff buffer_is_binary): a NUL byte in the first 8000 bytes.
@@ -188,7 +191,7 @@ def find_offenders(repo: Path, base: str, head: str | None, limit: int = MAX_BYT
     """Changed paths base -> head (None = working tree + untracked files) over ``limit``."""
     args = ["diff", "--raw", "-z", "-M", "-C", "--no-abbrev", base] + ([head] if head else [])
     known = _tree_blobs(repo, base)
-    changes = [c for c in _parse_raw(_git(repo, *args)) if c.blob not in known and c.path not in allowlist]
+    changes = [c for c in _parse_raw(_git(repo, *args)) if c.blob not in known and c.path not in allowlist and not c.path.startswith(UPSTREAM_TREE)]
     binary = _binary_paths(repo, base, head)
     sizes = _sizes(repo, sorted({c.blob for c in changes if c.blob}))
     offenders: list[Offender] = []
@@ -204,7 +207,7 @@ def find_offenders(repo: Path, base: str, head: str | None, limit: int = MAX_BYT
     if head is None:
         for rel in _untracked(repo):
             disk = repo / rel
-            if rel in allowlist or not disk.is_file() or disk.is_symlink():
+            if rel in allowlist or rel.startswith(UPSTREAM_TREE) or not disk.is_file() or disk.is_symlink():
                 continue
             size = disk.stat().st_size
             if size > limit and _hash_file(repo, rel) not in known:  # an untracked copy adds nothing

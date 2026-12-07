@@ -10,11 +10,15 @@ Lanes:
 * ``helper``     - the LINA Helper macOS job (``helper/``).
 * ``macos``      - the Rust tests on macOS (:func:`macos_lane`).
 * ``ci_scripts`` - CI's own script tests (``tests/ci/``).
-* ``core``       - the Rust tests on Linux (:func:`core_lane`): any path outside ``app/``.
+* ``core``       - the Rust tests on Linux (:func:`core_lane`): any path outside ``app/`` and
+  ``engine/``.
 * ``app``        - the app's jobs (:func:`app_lane`): ``app/``, or a schema file under ``docs/api/`` its
   types are generated from.
 
 A ``.github/`` change also turns ``scan``, ``helper``, ``ci_scripts`` and ``app`` on.
+
+``engine/`` (the vendored agent engine) starts none of these: its own workflow, ``engine.yml``,
+runs on its paths alone (docs/core/engine.md).
 """
 
 from __future__ import annotations
@@ -26,6 +30,13 @@ import sys
 
 # The app (TypeScript, with its own Rust workspace in app/native): its jobs alone build and test it.
 _APP = "app/"
+# The engine (TypeScript and Rust, its own workspaces): engine.yml alone builds and tests it.
+_ENGINE = "engine/"
+
+# The compare API lists at most 300 files and the pull request files endpoint at most 3,000. A list
+# that long may be cut, and a cut list could hide the one path that needs a lane.
+_COMPARE_CAP = 300
+_PULL_FILES_CAP = 3000
 
 # Supply-chain scan: files that can execute code at install/import time.
 _HELPER_PATHS = ("helper/",)
@@ -33,7 +44,7 @@ _SCAN_EXTS = (".py", ".pth")
 _SCAN_FILES = {"setup.cfg"}
 
 # What tests/ci/ asserts about.
-_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", "scripts/engine-upstream-pr.sh", ".github/")
 
 # A pull request with this label runs the macOS tests, whatever it touches: a fix for a red dev
 # must prove itself on macOS before it merges, not after (#86).
@@ -46,7 +57,7 @@ _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 
 def _is_scan(p: str) -> bool:
-    return p.endswith(_SCAN_EXTS) or p in _SCAN_FILES
+    return not p.startswith(_ENGINE) and (p.endswith(_SCAN_EXTS) or p in _SCAN_FILES)
 
 
 def classify(files: list[str]) -> dict[str, bool]:
@@ -67,7 +78,7 @@ def classify(files: list[str]) -> dict[str, bool]:
 
 
 def _macos_path(path: str) -> bool:
-    if path.startswith(_APP):
+    if path.startswith((_APP, _ENGINE)):
         return False
     if path.startswith(_MACOS_PREFIXES):
         return True
@@ -76,9 +87,10 @@ def _macos_path(path: str) -> bool:
 
 
 def core_lane(files: list[str]) -> bool:
-    """Whether the diff runs the Rust tests on Linux: a path outside ``app/``, or an empty diff."""
+    """Whether the diff runs the Rust tests on Linux: a path outside ``app/`` and ``engine/``, or an
+    empty diff."""
     files = [f.strip() for f in files if f.strip()]
-    return not files or any(not f.startswith(_APP) for f in files)
+    return not files or any(not f.startswith((_APP, _ENGINE)) for f in files)
 
 
 def app_lane(files: list[str]) -> bool:
@@ -191,8 +203,14 @@ def pull_request_labels() -> list[str]:
 
 
 def main() -> int:
-    files = sys.stdin.read().splitlines()
-    if not any(f.strip() for f in files):
+    files = [f for f in sys.stdin.read().splitlines() if f.strip()]
+    if len(files) >= _COMPARE_CAP:
+        recovered = pull_request_changed_files()
+        files = recovered if len(files) <= len(recovered) < _PULL_FILES_CAP else []
+        print(f"compare API listed its cap of {_COMPARE_CAP} files; "
+              f"{'classifying the ' + str(len(files)) + ' pull request files' if files else 'failing open'}",
+              file=sys.stderr)
+    elif not files:
         recovered = pull_request_changed_files()
         if recovered:
             print(

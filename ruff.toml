@@ -1,5 +1,8 @@
 # What `ruff check .` holds (Lint job in .github/workflows/ci.yml): syntax errors, undefined names
 # and unused imports. The helper's tools use a one-line style that the style rules would reject.
+# engine/ is the upstream engine's tree, checked by its own lane (docs/core/engine.md).
+extend-exclude = ["engine"]
+
 [lint]
 select = ["E9", "F"]
 
