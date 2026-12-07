@@ -290,15 +290,14 @@ turn on one.
 
 ## A turn on the engine
 
-`lina-core serve --engine <lina-engine>` runs each turn of an app conversation on the engine (`talk::run`), a
-routine's fire among them; a goal's turn, and every turn of a core started without the flag, runs on the core's own
-loop. The flag is temporary: it goes
-when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
+`lina-core serve --engine <lina-engine>` runs each turn of a conversation on the engine (`talk::run`), a routine's
+fire and a goal's turn among them; every turn of a core started without the flag runs on the core's own loop. The flag
+is temporary: it goes when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
 its home when the agent has none.
 
-One engine process runs one turn of the core. The core starts it on the conversation's stored lines and opens it with
-the conversation's stored prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's
-model gateway. It answers the engine's requests and closes the engine's input when the session is idle.
+One engine process runs one turn of the core. For an app conversation the core starts it on the conversation's stored
+lines; for a goal's it starts empty ([A goal's turn](#a-goals-turn)). It opens it with the conversation's stored
+prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's model gateway. It answers the engine's requests and closes the engine's input when the session is idle.
 
 - **Notes.** When the turn starts the core stores its notes as the old loop does, in the same transaction: the skills
   the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
@@ -358,11 +357,29 @@ from before the engine, gets its lines from `lina-core data lines` before its fi
 a new session and its history is not in the request. A turn the old loop adds after that is a message row and not a
 line, so the engine never sees it. The flag is not for switching one database back and forth between the two loops.
 
+### A goal's turn
+
+A goal's turn stands alone, as on the core's own loop. Each one is a new engine session, opened with no stored line,
+and its lines are not stored: the core keeps only the message rows they say, with the turn's id. Nothing reopens a
+goal's session. It differs from an app conversation's turn in this:
+
+- **What it hears.** The opening `say` is the turn's user rows as they were admitted, joined by a blank line: the digest,
+  and after it the person's message when they opened the turn.
+- **Notes.** The calendar and the setup line, the skills note, which names every skill the agent's role may start since
+  the new session was told none, and what the person said about the goal elsewhere. The stored prompt is rendered again
+  only when its fixed rules changed, as on the old loop.
+- **Tools.** The goal's host tools: `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`,
+  `todo_close`, `todo_open`, `verify` and `work_list`. `skills_list` is not offered. A goal session never does the work
+  itself, so an `ask` above the tier `read` is blocked; a read goes through the table below.
+- **Usage and rows.** Each `usage` row has the purpose `goal_turn`, and an answer is not cut at blank lines.
+
 ### What the core answers
 
-The host tools are the record tools of an app conversation and nothing else: `clarify`, `goal_open`, `goal_tell`,
+In an app conversation the host tools are its record tools and nothing else: `clarify`, `goal_open`, `goal_tell`,
 `open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `todo_close`, `todo_open` and `work_list`
-(`Tools::host`). A `tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
+(`Tools::host`). A voice check's turn (`lina-core voice check`) is offered the question card, the tools that open a
+goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every `ask` is blocked. A
+`tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
 is whether it has a top-level `error`. A name the table does not hold gets the refusal the core's own loop gives it.
 
 An `ask` is answered by a table (`policy::rule`) on what the engine's tool reports the call touches, its `tier` and

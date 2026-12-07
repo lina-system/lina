@@ -1271,3 +1271,91 @@ async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs lina-engine built from the tree: the Engine contract job runs it"]
+async fn a_woken_goals_turn_plans_through_the_real_engine() {
+    bounded(async {
+        let database = support::database("contract_goal_plan");
+        let magpie = Magpie::answering(|request| {
+            let goals = request.body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan"));
+            if goals && tool_results(request).is_empty() {
+                Reply::Calls(vec![(
+                    "call-plan".to_owned(),
+                    "plan".to_owned(),
+                    json!({"add": [{
+                        "title": "Collect vendors",
+                        "purpose": "Vendors to choose from",
+                        "done_when": "RESULT.md names vendors.md, which lists five vendors",
+                        "kind": "other",
+                        "brief": "Collect vendors."
+                    }]}),
+                )])
+            } else {
+                Reply::Stream(vec!["Planned.".to_owned()], Some(usage()))
+            }
+        });
+        database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        let owner = owner_of(&database).await;
+        let conversation: Uuid = owner
+            .query_one(
+                "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.')
+                 RETURNING conversation_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+        store
+            .shared(async |transaction| {
+                let agent = AgentId::new("alpha");
+                lina_core::work::goal_open(
+                    transaction,
+                    &agent,
+                    conversation,
+                    "Find vendors",
+                    "Five vendors.",
+                    None,
+                    None,
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let engine = std::env::var("LINA_ENGINE")
+            .expect("LINA_ENGINE names the lina-engine binary built from engine/");
+        let mut args = vec!["--engine", engine.as_str()];
+        args.extend(server::GOAL_DRIVER_ON);
+        let _core = server::Core::start_with_args(&database, &magpie, &args);
+
+        loop {
+            let planned: i64 = owner
+                .query_one(
+                    "SELECT count(*) FROM work.tasks WHERE title = 'Collect vendors'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if planned == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // The core's own loop offers a goal `skills_list`, the engine's host table does not.
+        let first = magpie.requests().remove(0).body.to_string();
+        for offered in ["goal_set", "plan", "run_note", "search", "verify"] {
+            assert!(
+                first.contains(&format!("\"name\":\"{offered}\"")),
+                "{offered}: {first}"
+            );
+        }
+        assert!(!first.contains("\"name\":\"skills_list\""), "{first}");
+    })
+    .await;
+}

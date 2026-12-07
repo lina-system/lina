@@ -13,9 +13,10 @@ use serde_json::json;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Turn};
 
-/// The note rows the conversation already has.
-const TOLD: &str =
-    "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'";
+/// The note rows the conversation already has, which its next request carries. A goal's turn stands alone, so its
+/// session was told nothing.
+const TOLD: &str = "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'
+    AND NOT EXISTS (SELECT FROM memory.conversations AS c WHERE c.conversation_id::text = $1 AND c.kind = 'goal')";
 
 const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load each one \
                     that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \

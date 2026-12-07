@@ -1,6 +1,7 @@
 //! A session whose lines the core keeps. The engine holds nothing the core does not: every `line` and `rewrite` is
 //! stored, in order, before any later report reaches the caller, so a caller that sees `settled` finds the rows of
-//! its turn. An engine killed at any moment loses nothing it handed over.
+//! its turn. An engine killed at any moment loses nothing it handed over. A session nothing reopens ([`start_fresh`])
+//! keeps the message rows its lines say and not the lines.
 
 use std::io;
 
@@ -36,7 +37,48 @@ pub async fn start(
             lines::read(transaction, &session).await
         })
         .await?;
-    let (handle, mut inner) = pump::start(open, held, launch)?;
+    let (handle, inner) = pump::start(open, held, launch)?;
+    Ok(relay(store, session, rows, Keeps::Lines, handle, inner))
+}
+
+/// Starts the engine for a session nothing will reopen: it is sent no stored line, none of its lines is stored, and
+/// the message rows they say still are, as [`start`] writes them.
+pub fn start_fresh(
+    store: &Store,
+    session: Conversation,
+    rows: Rows,
+    open: Open,
+    launch: Launch,
+) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
+    let (handle, inner) = pump::start(open, Vec::new(), launch)?;
+    Ok(relay(
+        store,
+        session,
+        Some(rows),
+        Keeps::Rows,
+        handle,
+        inner,
+    ))
+}
+
+/// What the core stores of a session's lines.
+#[derive(Clone, Copy)]
+enum Keeps {
+    /// The lines, which a reopened session is sent, and the message rows they say.
+    Lines,
+    /// The message rows alone.
+    Rows,
+}
+
+/// Hands on what the session reports, each line's keeping done first.
+fn relay(
+    store: &Store,
+    session: Conversation,
+    rows: Option<Rows>,
+    keeps: Keeps,
+    handle: Handle,
+    mut inner: mpsc::UnboundedReceiver<Report>,
+) -> (Handle, mpsc::UnboundedReceiver<Report>) {
     let (outer, reports) = mpsc::unbounded_channel();
     let store = store.clone();
     let order = handle.ender();
@@ -46,7 +88,7 @@ pub async fn start(
             let heard = match heard {
                 Report::End(end) => Report::End(failed.take().unwrap_or(end)),
                 _ if failed.is_some() => continue,
-                Report::Event(event) => match keep(&store, &session, rows, &event).await {
+                Report::Event(event) => match keep(&store, &session, rows, keeps, &event).await {
                     Ok(Fit::Applied) => Report::Event(event),
                     Ok(Fit::Size) => {
                         failed = Some(End::Size);
@@ -67,31 +109,38 @@ pub async fn start(
             }
         }
     });
-    Ok((handle, reports))
+    (handle, reports)
 }
 
 async fn keep(
     store: &Store,
     session: &Conversation,
     rows: Option<Rows>,
+    keeps: Keeps,
     event: &Event,
 ) -> Result<Fit, StoreError> {
-    match event {
-        Event::Line(line) => {
-            store
-                .scoped(&session.agent, async |transaction| {
-                    lines::append(transaction, session, rows, line).await?;
-                    Ok(Fit::Applied)
-                })
-                .await
-        }
-        Event::Rewrite { from, lines, size } => {
-            store
-                .scoped(&session.agent, async |transaction| {
-                    lines::rewrite(transaction, session, rows, *from, lines, *size).await
-                })
-                .await
-        }
-        _ => Ok(Fit::Applied),
+    if !matches!(event, Event::Line(_) | Event::Rewrite { .. }) {
+        return Ok(Fit::Applied);
     }
+    store
+        .scoped(&session.agent, async |transaction| {
+            match (keeps, event) {
+                (Keeps::Lines, Event::Line(line)) => {
+                    lines::append(transaction, session, rows, line).await?;
+                }
+                (Keeps::Lines, Event::Rewrite { from, lines, size }) => {
+                    return lines::rewrite(transaction, session, rows, *from, lines, *size).await;
+                }
+                (Keeps::Rows, Event::Line(line)) => {
+                    lines::derived(transaction, session, rows, std::slice::from_ref(line)).await?;
+                }
+                // With no stored line there is nothing to fit: the rewrite's lines say their rows and no more.
+                (Keeps::Rows, Event::Rewrite { lines, .. }) => {
+                    lines::derived(transaction, session, rows, lines).await?;
+                }
+                _ => {}
+            }
+            Ok(Fit::Applied)
+        })
+        .await
 }

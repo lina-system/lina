@@ -1,10 +1,11 @@
-//! A turn of an app conversation on the engine (docs/core/engine.md), with `lina-core serve --engine`. The switch is
-//! temporary: it goes when the old loop (crate::turn) is deleted. One engine process runs the turn: it starts on the
-//! conversation's stored lines, hears the turn's opening message as one `say` with the turn's notes, takes each
-//! message that steers the turn as another `say`, and ends when the session is idle. The core keeps the prompt and
-//! the lines, runs the host tools, answers every "may I" (crate::host) and writes a usage row for each model call; the
-//! turn row goes through the states the old loop gives it (crate::talk). The answer streams in bubbles named as their
-//! rows are. A long conversation is compacted by the core before the engine starts (crate::talk::compact).
+//! A conversation's turn on the engine (docs/core/engine.md), with `lina-core serve --engine`. The switch is
+//! temporary: it goes when the old loop (crate::turn) is deleted. One engine process runs the turn: it starts on an app
+//! conversation's stored lines, or empty for a goal's, hears the turn's opening messages as one `say` with the turn's
+//! notes, takes each message that steers the turn as another `say`, and ends when the session is idle. The core keeps
+//! the prompt and an app conversation's lines, runs the host tools, answers every "may I" (crate::host) and writes a
+//! usage row for each model call; the turn row goes through the states the old loop gives it (crate::talk). The answer
+//! streams in bubbles named as their rows are. A long app conversation is compacted by the core before the engine
+//! starts (crate::talk::compact).
 //!
 //! Not yet on this path: images, hooks and MCP tools.
 
@@ -33,8 +34,8 @@ use crate::split::{Piece, Splitter};
 use crate::steer;
 use crate::store::{StoreError, Transaction};
 use crate::tools::{Needs, Tools, terminal};
-use crate::turn::Services;
-use crate::wire::frame::{self, Effort, Open, Outcome, UnknownEffort, Usage, When};
+use crate::turn::{AppTools, Services};
+use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
@@ -57,9 +58,22 @@ const SETUP: &str =
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
-/// The notes of the turn, in the order they were stored.
+/// The messages the turn was admitted with, in order, read before it stores a note: the person's message or a
+/// routine's, and for a goal's turn the digest, then the person's words when they opened it.
+const OPENING: &str = "SELECT message_id, content FROM memory.messages
+    WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
+
+/// The notes of the turn, in the order they were stored: those after its opening messages (`$2`, the last of them),
+/// since a goal's digest is marked as a note too.
 const NOTES: &str = "SELECT content FROM memory.messages
-    WHERE turn_id = $1 AND native ?| array['skills', 'note'] ORDER BY message_id";
+    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
+
+/// What a call of the engine's own tools reads in a goal's turn when it does more than read.
+const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
+                         with plan.";
+
+/// What a call of the engine's own tools reads in a voice check's turn, which offers none.
+const NO_OWN_TOOLS: &str = "This tool is not available here.";
 
 /// The turn's messages with text, in the order they were stored.
 const SAID: &str = "SELECT uid, content FROM memory.messages
@@ -97,6 +111,9 @@ enum Answer {
 
 /// What the turn reads when it starts.
 struct Setup {
+    kind: Kind,
+    /// The opening `say`: the turn's opening messages, joined by a blank line.
+    said: String,
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
@@ -107,7 +124,7 @@ struct Setup {
     timezone: String,
     /// The person opened the turn in their conversation with the agent, so a blank line between blocks ends a bubble.
     talk: bool,
-    /// What the opening `say` puts before the person's message: the calendar, the setup and the turn's note rows.
+    /// What the opening `say` puts before its messages: the calendar, the setup and the turn's note rows.
     notes: String,
 }
 
@@ -269,7 +286,7 @@ impl Stream<'_> {
     }
 }
 
-/// Runs an admitted turn of an app conversation on the engine, sending its frames from `run.started` to `done`. When
+/// Runs an admitted turn on the engine, sending its frames from `run.started` to `done`. When
 /// `stop` resolves first the engine is told to stop and the turn ends as interrupted; one stopped before it started
 /// sends no `run.started`.
 pub async fn run(
@@ -308,7 +325,7 @@ pub async fn run(
             handle,
             mut reports,
         })) => {
-            handle.say(turn.content.clone(), When::Now, Some(setup.notes.clone()));
+            handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
             let host = Host {
                 store: &services.store,
@@ -321,6 +338,7 @@ pub async fn run(
             let mut conversing = Conversing {
                 services,
                 turn: &turn,
+                kind: setup.kind,
                 timezone: &setup.timezone,
                 handle: &handle,
                 stream: &mut stream,
@@ -375,8 +393,9 @@ struct Started {
     reports: UnboundedReceiver<Report>,
 }
 
-/// Marks the turn running, keeps its stored prompt, stores its notes, compacts a long conversation, and starts the
-/// engine on the conversation's lines with that prompt, the host tools and the turn's model.
+/// Marks the turn running, keeps its stored prompt, stores its notes, and starts the engine with that prompt, the host
+/// tools and the turn's model: on an app conversation's lines, compacted first when they are long, or on none for a
+/// goal's turn, which stands alone.
 async fn start(
     services: &Services,
     engine: &Engine,
@@ -390,9 +409,10 @@ async fn start(
         })
         .await
         .map_err(Failure::store)?;
-    if let Some(prompt) = super::compact::compact(services, turn)
-        .await
-        .map_err(Failure::store)?
+    if setup.kind == Kind::App
+        && let Some(prompt) = super::compact::compact(services, turn)
+            .await
+            .map_err(Failure::store)?
     {
         setup.prompt = prompt;
     }
@@ -400,7 +420,7 @@ async fn start(
         agent: &turn.agent,
         conversation: turn.conversation,
         frames,
-        kind: Kind::App,
+        kind: setup.kind,
         role: &setup.role,
         services,
         turn,
@@ -438,12 +458,14 @@ async fn start(
         turn: turn.id,
         blank: setup.talk,
     };
-    let (handle, reports) = kept::start(&services.store, session, Some(rows), open, launch)
-        .await
-        .map_err(|error| Failure {
-            cause: Cause::Unreachable,
-            text: error.to_string(),
-        })?;
+    let started = match setup.kind {
+        Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
+        Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
+    };
+    let (handle, reports) = started.map_err(|error| Failure {
+        cause: Cause::Unreachable,
+        text: error.to_string(),
+    })?;
     Ok(Started {
         setup,
         tools,
@@ -452,15 +474,23 @@ async fn start(
     })
 }
 
-/// Starts the turn and stores its notes as the old loop does, the skills the conversation was not told of and the
-/// goals that changed: those rows are how the next turn knows what was told.
+/// Starts the turn and stores its notes as the old loop does: the skills the session was not told of, and the goals
+/// that changed or, in a goal's turn, what the person said about it elsewhere. Those rows are how a later turn knows
+/// what was told.
 async fn setup(
     transaction: &Transaction<'_>,
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
     super::begin(transaction, turn).await?;
-    super::keep_prompt(transaction, turn).await?;
+    let kind = super::kind(transaction, turn).await?;
+    match kind {
+        Kind::App => super::keep_prompt(transaction, turn).await?,
+        Kind::Goal => goal::keep_rules(transaction, turn).await?,
+    }
+    let opening = transaction.query(OPENING, &[&turn.id]).await?;
+    let said: Vec<String> = opening.iter().map(|row| row.get(1)).collect();
+    let opened: i64 = opening.last().map_or(0, |row| row.get(0));
     let row = transaction
         .query_one(SETUP, &[&turn.id, &turn.message])
         .await?;
@@ -479,7 +509,7 @@ async fn setup(
         skills::Loader::Read,
     )
     .await?;
-    goal::note(transaction, turn, Kind::App, &timezone).await?;
+    goal::note(transaction, turn, kind, &timezone).await?;
     let mut notes = vec![format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
@@ -487,12 +517,14 @@ async fn setup(
     )];
     notes.extend(
         transaction
-            .query(NOTES, &[&turn.id])
+            .query(NOTES, &[&turn.id, &opened])
             .await?
             .iter()
             .map(|row| row.get::<_, String>(0)),
     );
     Ok(Setup {
+        kind,
+        said: said.join("\n\n"),
         model,
         effort,
         workdir: row.get::<_, Option<String>>(2).map(PathBuf::from),
@@ -500,7 +532,7 @@ async fn setup(
         role,
         prompt: row.get(5),
         timezone,
-        talk: row.get(9),
+        talk: kind == Kind::App && row.get::<_, bool>(9),
         notes: notes.join("\n\n"),
     })
 }
@@ -514,6 +546,7 @@ fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
 struct Conversing<'a, 's> {
     services: &'a Services,
     turn: &'a Turn,
+    kind: Kind,
     timezone: &'a str,
     handle: &'a Handle,
     stream: &'a mut Stream<'s>,
@@ -559,10 +592,16 @@ impl Conversing<'_, '_> {
                         let (text, is_error) = host.tool_call(&call).await;
                         Answer::Result { id: call.id, text, is_error }
                     })),
-                    Some(Report::Event(Event::Ask(ask))) => answers.push(Box::pin(async move {
-                        let verdict = host.ask(&ask).await;
-                        Answer::Verdict { id: ask.id, verdict }
-                    })),
+                    Some(Report::Event(Event::Ask(ask))) => {
+                        let refused = self.refused(ask.tier);
+                        answers.push(Box::pin(async move {
+                            let verdict = match refused {
+                                Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
+                                None => host.ask(&ask).await,
+                            };
+                            Answer::Verdict { id: ask.id, verdict }
+                        }));
+                    }
                     Some(Report::Event(Event::Piece { answer, text })) => self.stream.piece(answer, &text),
                     // The lines are stored before they are reported.
                     Some(Report::Event(Event::Line(line))) => self.stream.line(&line, &host.tools),
@@ -595,6 +634,17 @@ impl Conversing<'_, '_> {
                     }),
                 },
             }
+        }
+    }
+
+    /// Why a call of the engine's own tools does not reach the rule table, when the turn's kind does not offer it, as
+    /// the old loop's tables do not (crate::tools::Tools::offered): a voice check offers none, and a goal's turn only
+    /// those that read, which load the skills its note names.
+    fn refused(&self, tier: Tier) -> Option<&'static str> {
+        match (self.kind, self.services.app_tools) {
+            (Kind::App, AppTools::All) => None,
+            (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
+            (Kind::Goal, _) => (tier != Tier::Read).then_some(GOAL_WORK),
         }
     }
 
@@ -635,9 +685,10 @@ impl Conversing<'_, '_> {
             usage: Some(object.clone()),
             failed: usage.failed,
         };
-        let purpose = Purpose::Turn {
-            agent: &self.turn.agent,
-            turn: self.turn.id,
+        let (agent, turn) = (&self.turn.agent, self.turn.id);
+        let purpose = match self.kind {
+            Kind::App => Purpose::Turn { agent, turn },
+            Kind::Goal => Purpose::GoalTurn { agent, turn },
         };
         let written = self
             .services
