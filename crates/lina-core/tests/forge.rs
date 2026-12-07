@@ -41,6 +41,8 @@ const NEWER: [(&str, &[u8]); 2] = [
 
 const RUN_RESULT: &str = "result: done\nstands: It is written.\nnext: Read the files.\nartifacts: notes.md, out/data.csv\n\nSee the files.";
 
+const NO_AUTO_GC: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 /// A folder of this test, made empty.
 fn folder(name: &str) -> PathBuf {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("forge-{name}"));
@@ -52,11 +54,36 @@ fn folder(name: &str) -> PathBuf {
 fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
     let output = Command::new("git")
         .current_dir(dir)
+        .args(NO_AUTO_GC)
         .args(args)
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
+    // Receive-pack drops the client's `-c`, so a new repository stores these settings.
+    if let Some(repo) = new_repository(dir, args) {
+        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
+            let set = Command::new("git")
+                .current_dir(&repo)
+                .args(NO_AUTO_GC)
+                .args(["config", key, value])
+                .output()
+                .unwrap();
+            assert!(
+                set.status.success(),
+                "git config {key} in {}: {set:?}",
+                repo.display()
+            );
+        }
+    }
     output.stdout
+}
+
+fn new_repository(dir: &Path, args: &[&str]) -> Option<PathBuf> {
+    let sub = args.iter().copied().find(|arg| !arg.starts_with('-'))?;
+    if !matches!(sub, "init" | "clone") {
+        return None;
+    }
+    Some(dir.join(args.last()?))
 }
 
 fn lines(bytes: &[u8]) -> Vec<String> {
@@ -81,6 +108,7 @@ fn repositories(forge: &Path, names: &[&str]) -> Git {
 fn commits(forge: &Path, repo: &str) -> Vec<String> {
     let output = Command::new("git")
         .current_dir(forge.join(format!("{repo}.git")))
+        .args(NO_AUTO_GC)
         .args(["log", "--format=%H"])
         .output()
         .unwrap();
@@ -718,6 +746,7 @@ fn push(forge: &Path, repo: &str, files: &[(String, Vec<u8>)]) {
 fn at_head(forge: &Path, repo: &str, goal: GoalId, name: &str) -> Option<Vec<u8>> {
     let output = Command::new("git")
         .current_dir(forge.join(format!("{repo}.git")))
+        .args(NO_AUTO_GC)
         .args(["show", &format!("HEAD:{}", forge::path(goal.0, name))])
         .output()
         .unwrap();

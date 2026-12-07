@@ -653,6 +653,68 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     );
 }
 
+/// An engine may write a line after its turn settled. The store takes it before the conversation's next turn reads
+/// the lines, or not at all: one that came later would follow lines its engine never saw, and after a compaction it
+/// would be the only line the next engine reads back from.
+#[tokio::test]
+async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lines() {
+    let database = support::database("engine_turn_linger");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("linger");
+    let core = engine.core(&database, &magpie);
+    let owner = owner(&database).await;
+    // The first engine holds its last line until the engine of the next turn has started.
+    let held = json!([{"type": "line", "line": "held"}]);
+    post(&core, &format!("linger:{held}")).await;
+    let talking = post(&core, "stoppable");
+    tokio::pin!(talking);
+    let deadline = Instant::now() + WAIT;
+    let first = fs::read_to_string(format!("{}.linger", engine.record.display())).unwrap();
+    let gone = || {
+        !std::process::Command::new("kill")
+            .args(["-0", &first])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    // The second turn is on its engine and the first engine is gone: what it had to write is written.
+    while engine.says().len() < 2 || !gone() {
+        assert!(
+            Instant::now() < deadline,
+            "the second turn never ran beside an ended first engine"
+        );
+        tokio::select! {
+            _ = &mut talking => panic!("the turn ended before the stop"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    talking.await;
+    settled(&owner, 2).await;
+
+    let stored: Vec<String> = owner
+        .query("SELECT line FROM memory.session_lines ORDER BY seq", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let opened: Vec<String> =
+        serde_json::from_str(&fs::read_to_string(&engine.record).unwrap()).unwrap();
+    assert_eq!(
+        stored, opened,
+        "the session holds a line the engine of its last turn was not opened with"
+    );
+}
+
 #[tokio::test]
 async fn a_busy_gateway_is_sent_retry_after_the_named_wait_and_a_refusal_is_not() {
     let database = support::database("engine_turn_retry");
