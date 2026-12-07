@@ -54,7 +54,11 @@ skipped: one line is printed and nothing is posted. A merge that lands mid-sweep
 closed its issue, and a red ``Linked issue #n is closed`` on that head would be stale.
 A GitHub read that fails with a server error or a timeout is tried three times. If a
 pull request's read still fails, nothing is posted for it, the run judges the rest, and
-it exits failed naming those pull requests.
+it exits failed naming those pull requests. A status is not posted again when the newest
+row for that context already has the same state and description. The run URL is not
+compared, so a later run of the same verdict does not add another row. A post that fails
+logs gh's stderr, leaves that pull request's remaining statuses unposted, and the run
+still judges the rest, including a queue ``dev green`` refresh.
 
     python3 scripts/ci/codex_review_gate.py --repo owner/name (--pr 123 | --all) [--dry-run]
     python3 scripts/ci/codex_review_gate.py --repo owner/name --merge-group <head_ref> --sha <sha>
@@ -360,6 +364,32 @@ def closing_references(repo: str, pr: int) -> list[dict[str, Any]]:
     return pull["closingIssuesReferences"]["nodes"]
 
 
+def _log_gh_failure(exc: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> None:
+    err = exc.stderr
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    text = err or ""
+    if text and not text.endswith("\n"):
+        text += "\n"
+    if text:
+        print(text, file=sys.stderr, end="")
+
+
+def latest_posted(repo: str, sha: str) -> dict[str, Status]:
+    """The combined status is one row per context. The statuses list is every row ever
+    posted, and a commit near GitHub's cap has hundreds of them.
+    """
+    out = _gh("api", f"repos/{repo}/commits/{sha}/status",
+              "--jq", ".statuses[] | {context, state, description}")
+    found: dict[str, Status] = {}
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        found[item["context"]] = Status(item.get("state") or "", item.get("description") or "")
+    return found
+
+
 def post_status(repo: str, sha: str, context: str, status: Status, target_url: str) -> None:
     # One try. A retry would send this payload again after dev may have changed.
     _call_gh("api", "-X", "POST", f"repos/{repo}/statuses/{sha}",
@@ -440,12 +470,20 @@ def refresh_pending_queue_dev_green(repo: str, dry_run: bool, target_url: str) -
             if newest_status_state(repo, sha, DEV_CONTEXT) != "pending":
                 continue
             status = fresh_dev_green(repo, frozenset(), [], False)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            _log_gh_failure(exc)
             missed.append(number)
             continue
         print(f"#{number} {DEV_CONTEXT} @ {sha[:7]}: {status.state} - {status.description}")
-        if not dry_run:
+        if dry_run:
+            continue
+        try:
+            # The row above is pending, and this refresh runs only when dev is green,
+            # so the status to post is a different state. No second read.
             post_status(repo, sha, DEV_CONTEXT, status, target_url)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            _log_gh_failure(exc)
+            missed.append(number)
     return missed
 
 
@@ -507,13 +545,18 @@ def main(argv: list[str] | None = None) -> int:
     dev = latest_dev_run(args.repo)
     missed: list[int] = []
     for number in numbers:
+        posted: dict[str, Status] = {}
         try:
             pull, statuses, facts = judge(args.repo, number, dev)
             if statuses is not None:
                 labels, checks, approved = facts
+                if not args.dry_run:
+                    sha = args.sha if args.merge_group else pull["head"]["sha"]
+                    posted = latest_posted(args.repo, sha)
                 # This is the reading the write uses. A failure here posts nothing.
                 statuses[DEV_CONTEXT] = fresh_dev_green(args.repo, labels, checks, approved)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            _log_gh_failure(exc)
             missed.append(number)
             continue
         if statuses is None:
@@ -525,14 +568,15 @@ def main(argv: list[str] | None = None) -> int:
         for context in contexts:
             status = statuses[context]
             print(f"#{number} {context} @ {target_sha[:7]}: {status.state} - {status.description}")
-            if not args.dry_run:
-                try:
-                    post_status(args.repo, target_sha, context, status,
-                                args.target_url or pull["html_url"])
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    # Later pull requests would keep a stale dev green.
-                    missed.append(number)
-                    break
+            if args.dry_run or posted.get(context) == status:
+                continue
+            try:
+                post_status(args.repo, target_sha, context, status,
+                            args.target_url or pull["html_url"])
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                _log_gh_failure(exc)
+                missed.append(number)
+                break
     run, _red = dev
     if args.all and run is not None and run.get("conclusion") == "success":
         missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
