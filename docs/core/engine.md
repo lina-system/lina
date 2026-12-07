@@ -235,7 +235,8 @@ millisecond the model call began, and the calls of one session follow each other
 do not share one; were two to, the second would add no row. A tool row's `uid` is
 `agent:<agent>:<conversation>:<the line's id>:0`. A line that comes again in a `rewrite` adds no second row. The
 lines follow the engine; the message rows do not: a `rewrite` never changes or deletes one. Their `turn_id` is the turn the core runs in the
-session ([A turn on the engine](#a-turn-on-the-engine)); the lines `lina-core data lines` writes derive no row.
+session ([A turn on the engine](#a-turn-on-the-engine)); the lines `lina-core data lines` or a compaction writes
+derive no row.
 
 **Opening a session again.** The core reads the rows in `seq` order and sends them as `line` frames before `open`.
 The new engine process builds the session from them and the next `say` continues the conversation. A turn the old
@@ -316,17 +317,17 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   as `assistant.delta`. When the answer's line comes, what the splitter holds goes out. When the turn completes, each
   assistant row with text gets `assistant.completed`, after a `message.started` and one `assistant.delta` for a row the
   stream never started, then `run.completed`.
-- **Compaction.** The engine's own compaction stays off: the core shortens a long session, once, when a turn starts
-  and before its engine does (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)):
-  the conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three
-  quarters of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction
-  places the block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines
-  with the image of the shortened history: the lines `lina-core data lines` would write
-  ([Conversations from before the engine](#conversations-from-before-the-engine)), up to the turn that starts. That
-  turn's messages reach the engine as `say` frames. The new lines derive no message row: the rows of the summarised
-  turns stay, and search and `open` find them. A core killed on the way leaves the old row and lines or the new ones.
-  A turn that settles `failed` with the status 400 or 413 and a too-long refusal, read as the core's own client reads
-  one, marks the conversation `stale`, so the next turn compacts. A turn is not compacted while it runs.
+- **Compaction.** The engine's own compaction stays off: the core shortens a long session, once, when a turn starts and
+  before its engine does (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)): the
+  conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
+  of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction places the
+  block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines with the image of
+  the shortened history: the lines `lina-core data lines` would write ("Conversations from before the engine" under [The
+  session's lines](#the-sessions-lines)), up to the turn that starts. That turn's messages reach the engine as `say`
+  frames. The new lines derive no message row: the rows of the summarised turns stay, and search and `open` find them. A
+  core killed on the way leaves the old row and lines or the new ones. A turn that settles `failed` with the status 400
+  or 413 and a too-long refusal, read as the core's own client reads one, marks the conversation `stale`, so the next
+  turn compacts. A turn is not compacted while it runs.
 
 The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
 settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this

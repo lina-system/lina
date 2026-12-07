@@ -483,8 +483,7 @@ impl Conversing<'_, '_> {
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);
                         if course == Course::Stopping || pending == 0 {
-                            if course == Course::Running
-                                && let Outcome::Failed(failed) = &outcome
+                            if let Outcome::Failed(failed) = &outcome
                                 && too_long(failed)
                             {
                                 self.stale().await;

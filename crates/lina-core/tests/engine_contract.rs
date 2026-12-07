@@ -1002,6 +1002,8 @@ fn compacted(request: &magpie::Request, asked: &str) {
         text_of(messages(request).last().unwrap()).ends_with(asked),
         "{sent}"
     );
+    // The lines stop before the running turn: its message reaches the engine as the `say` alone.
+    assert_eq!(sent.matches(asked).count(), 1, "{sent}");
 }
 
 #[tokio::test]
@@ -1025,6 +1027,8 @@ async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
             "{turns:?}"
         );
         let requests = chats(&magpie);
+        // Three turns and the core's one summary request.
+        assert_eq!(requests.len(), 4);
         compacted(requests.last().unwrap(), "A third request.");
         assert!(sent(requests.last().unwrap()).contains("Second answer."));
         let stored: String = owner
