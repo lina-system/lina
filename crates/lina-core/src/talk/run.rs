@@ -330,8 +330,12 @@ pub async fn run(
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
             }
+            // The turn ends only after the session has: until then a line or a rewrite the engine wrote as its input
+            // closed is on its way to the store, and the next turn would read the lines, or a compaction replace
+            // them, without it.
+            drop(handle);
+            while reports.recv().await.is_some() {}
             ended
-            // The handle drops here: the engine's input closes and the process ends, its last lines still stored.
         }
     };
     let Stream { started, calls, .. } = stream;
