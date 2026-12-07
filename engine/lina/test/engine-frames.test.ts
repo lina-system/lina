@@ -335,6 +335,7 @@ describe("a turn crosses the wire", () => {
 		await Bun.write(env, "TOKEN=x\n");
 		const tree = (folder: string) => `tree\0${folder}/`;
 		const notes = path.join(layout.project, "notes.txt");
+		const agents = path.join(layout.project, "AGENTS.md");
 		await Bun.write(notes, "The notes.\n");
 		// A list is read as the one file it names when that exists, else part by part: both are reported.
 		const list = (separator: string) => ({
@@ -342,6 +343,12 @@ describe("a turn crosses the wire", () => {
 			args: { path: `notes.txt${separator}${env}` },
 			tier: "read",
 			targets: [path.join(layout.project, `notes.txt${separator}${env}`), notes, env],
+		});
+		const editing = (header: string) => ({
+			tool: "edit",
+			args: { input: `${header}\nPUT 1:\n+x` },
+			tier: "write",
+			targets: [agents],
 		});
 		const cases: Array<{ tool: string; args: Record<string, unknown>; tier: string; targets?: string[] }> = [
 			{ tool: "read", args: { path: "@~/.lina/.env" }, tier: "read", targets: [env] },
@@ -374,6 +381,10 @@ describe("a turn crosses the wire", () => {
 				tier: "write",
 				targets: [path.join(layout.project, "notes.md"), env],
 			},
+			// Headers execution reads as AGENTS.md: quoted, a placeholder tag, an apply_patch label.
+			editing('["AGENTS.md"#1A2B]'),
+			editing("[AGENTS.md#AUTO]"),
+			editing("[Update File: AGENTS.md#1A2G]"),
 			{ tool: "bash", args: { command: "ls" }, tier: "exec" },
 		];
 		const engine = await start(layout);

@@ -273,6 +273,12 @@ pub fn first_header_path(input: &str, options: &SplitOptions<'_>) -> Option<Stri
 	})
 }
 
+/// The path a row names when [`Patch::parse`] takes it as a section header,
+/// read by the same function; `None` for a row it does not take or rejects.
+pub(super) fn header_row_path(line: &str) -> Option<String> {
+	Some(parse_header_line(line, None).ok()??.path)
+}
+
 fn unquote(path: &str) -> &str {
 	path
 		.strip_circumfix('"', '"')
