@@ -9,6 +9,8 @@ Regression for #1572: a failed dev push that is being re-run stays red, and a fi
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
 Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md needs the approval label.
+Regression for #83: an unchanged status is not posted again, a failed post logs gh's stderr,
+and one failure does not stop the other pull requests or queue entries.
 """
 
 import importlib.util
@@ -444,6 +446,8 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
         if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/1677/") or path.startswith(
                 f"repos/{REPO}/issues/1677/"):
             return ""
+        if path.endswith("/status"):
+            return ""
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
@@ -486,6 +490,8 @@ def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
             return json.dumps(pull)
         if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/11/") or path.startswith(
                 f"repos/{REPO}/issues/11/"):
+            return ""
+        if path.endswith("/status"):
             return ""
         raise AssertionError(args)
 
@@ -648,7 +654,6 @@ def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
 
 
 def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeypatch, capsys):
-    """The first pull request's first status write fails. The second still gets its three posts."""
     first = "a" * 40
     second = "b" * 40
     posted: list[list[str]] = []
@@ -694,5 +699,100 @@ def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeyp
     assert len(posted) == 4
     assert all(second in part for args in posted for part in args if part.startswith("repos/"))
     assert not any(first in part for args in posted for part in args)
-    out = capsys.readouterr().out
-    assert "Could not judge #11" in out
+    captured = capsys.readouterr()
+    assert "Could not judge #11" in captured.out
+    assert "gh: HTTP 502" in captured.err
+
+
+def test_an_unchanged_status_is_not_posted_again(monkeypatch):
+    dev = "e" * 40
+    posted: list[tuple[str, ...]] = []
+    pull = {"number": 83, "state": "open", "merged": False,
+            "head": {"sha": HEAD, "ref": "fix/83-status"}, "labels": [],
+            "html_url": "https://github.com/lina-system/lina/pull/83"}
+    dev_description = f"dev push CI is green at {dev[:7]}"
+    review_description = f"Waiting for the Codex review of {HEAD[:7]}"
+    linked_description = "No 'Closes #n': link an issue, or add the 'no-issue' label"
+    freeze_description = "Manifesto files unchanged"
+    other_url = "https://github.com/lina-system/lina/actions/runs/1"
+    unchanged_dev = {"context": "dev green", "state": "success", "description": dev_description,
+                     "target_url": other_url}
+    unchanged_freeze = {"context": "Manifesto freeze", "state": "success",
+                        "description": freeze_description, "target_url": other_url}
+    changed_description = {"context": "Codex review", "state": "pending",
+                           "description": "stale review text", "target_url": pull["html_url"]}
+    changed_state = {"context": "Linked issue", "state": "success", "description": linked_description,
+                     "target_url": pull["html_url"]}
+    rows = [unchanged_dev, unchanged_freeze, changed_description, changed_state]
+
+    def latest(_repo: str):
+        return {"conclusion": "success", "head_sha": dev}, frozenset()
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "nodes": []}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if path == f"repos/{REPO}/pulls/83":
+            return json.dumps(pull)
+        if path == f"repos/{REPO}/commits/{HEAD}/status":
+            return "\n".join(json.dumps(row) for row in rows)
+        if "/check-runs" in path or path.startswith(f"repos/{REPO}/pulls/83/") or path.startswith(
+                f"repos/{REPO}/issues/83/"):
+            return ""
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "latest_dev_run", latest)
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--pr", "83"]) == 0
+    contexts = [arg.removeprefix("context=") for args in posted for arg in args
+                if arg.startswith("context=")]
+    assert contexts == ["Codex review", "Linked issue"]
+    assert f"description={review_description}" in posted[0]
+    assert f"description={linked_description}" in posted[1]
+    assert all(pull["html_url"] in arg for args in posted for arg in args if arg.startswith("target_url="))
+
+
+def test_a_failed_queue_status_post_logs_stderr_and_continues(monkeypatch, capsys):
+    first = "1" * 40
+    second = "2" * 40
+    dev_sha = "e" * 40
+    posted: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str) -> str:
+        if "POST" in args:
+            if any(first in arg for arg in args):
+                raise subprocess.CalledProcessError(1, args, stderr="gh: Validation Failed\n")
+            posted.append(args)
+            return ""
+        if "graphql" in args:
+            return json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
+                {"pullRequest": {"number": 10}, "headCommit": {"oid": first}},
+                {"pullRequest": {"number": 11}, "headCommit": {"oid": second}},
+            ]}}}}})
+        path = next((arg for arg in args if arg.startswith("repos/")), "")
+        if "pulls?state=open" in path:
+            return ""
+        if "/actions/workflows/ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": [{
+                "id": 7, "status": "completed", "conclusion": "success", "head_sha": dev_sha,
+            }]})
+        if path in (f"repos/{REPO}/commits/{first}/statuses?per_page=100",
+                    f"repos/{REPO}/commits/{second}/statuses?per_page=100"):
+            return json.dumps({"context": "dev green", "state": "pending"})
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "_call_gh", fake_gh)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert posted == [(
+        "api", "-X", "POST", f"repos/{REPO}/statuses/{second}",
+        "-f", "state=success", "-f", "context=dev green",
+        "-f", f"description=dev push CI is green at {dev_sha[:7]}", "-f", "target_url=",
+    )]
+    captured = capsys.readouterr()
+    assert "Could not judge #10" in captured.out
+    assert "gh: Validation Failed" in captured.err
+    assert "#11 dev green @" in captured.out
