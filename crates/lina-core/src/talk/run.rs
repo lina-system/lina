@@ -330,9 +330,9 @@ pub async fn run(
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
             }
-            // The engine's input closes and the process ends. The turn ends only after the session has: until then a
-            // line or a rewrite the engine still wrote is on its way to the store, and the next turn would read the
-            // lines, or a compaction replace them, without it.
+            // The turn ends only after the session has: until then a line or a rewrite the engine wrote as its input
+            // closed is on its way to the store, and the next turn would read the lines, or a compaction replace
+            // them, without it.
             drop(handle);
             while reports.recv().await.is_some() {}
             ended
