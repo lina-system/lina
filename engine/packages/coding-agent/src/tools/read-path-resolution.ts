@@ -2,6 +2,7 @@ import * as path from "node:path";
 import { getRemoteDir } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../sdk";
 import { findUniqueWorkspaceSuffix } from "./path-utils";
+import { cfgReadRecoverMissingPath } from "./settings";
 
 // Remote mount path prefix (sshfs mounts) - skip fuzzy matching to avoid hangs
 const REMOTE_MOUNT_PREFIX = getRemoteDir() + path.sep;
@@ -24,6 +25,8 @@ export async function findSuffixMatchCached(
 	rawPath: string,
 	signal?: AbortSignal,
 ): Promise<{ absolutePath: string; displayPath: string } | null> {
+	// The host judged the path that was asked for, not the file a suffix would find.
+	if (!cfgReadRecoverMissingPath.get(session.settings)) return null;
 	const hit = cache.get(rawPath);
 	if (hit !== undefined) return hit;
 	const result = await findUniqueWorkspaceSuffix(rawPath, session.cwd, signal);

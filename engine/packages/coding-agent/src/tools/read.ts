@@ -198,6 +198,7 @@ import {
 	cfgFetchEnabled,
 	cfgImagesQuestionRouting,
 	cfgReadDefaultLimit,
+	cfgReadRecoverMissingPath,
 	cfgReadRenderMarkdown,
 	cfgReadSummarizeEnabled,
 	cfgReadSummarizeProse,
@@ -1324,6 +1325,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	 * wins and unrelated paths cannot escape into the session artifact sandbox.
 	 */
 	async #approvedPlanAlias(missingAbsolutePath: string, signal?: AbortSignal): Promise<string | undefined> {
+		// The host judged the path that was asked for, not the plan this would read instead.
+		if (!cfgReadRecoverMissingPath.get(this.session.settings)) return undefined;
 		const planReferencePath = this.session.getPlanReferencePath?.();
 		if (!planReferencePath) return undefined;
 

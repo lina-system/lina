@@ -109,6 +109,8 @@ export class Engine {
 			"task.isolation.enabled": false,
 			"eval.py": false,
 			"eval.js": false,
+			// The core judged the path a read names; a missing one must not be read as another file.
+			"read.recoverMissingPath": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, a model describing an image,
