@@ -253,7 +253,7 @@ jobs:
         timeout-minutes: 25
         run: |
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            python3 scripts/ci/cargo_test_parallel.py --jobs 3 --package lina-core
+            cargo test --locked --package lina-core
 
   helper-macos:
     # Required check. LINA Helper (helper/macos): Swift tests, the unlock package's native checks

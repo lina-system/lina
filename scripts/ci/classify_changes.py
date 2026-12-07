@@ -39,9 +39,9 @@ _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
 # must prove itself on macOS before it merges, not after (#86).
 DEV_RED_FIX_LABEL = "dev-red-fix"
 
-# Of .github/, only what the macOS job reads: its workflow and the actions it uses. The script is its test runner.
+# Of .github/, only what the macOS job reads: its workflow and the actions it uses.
 _MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/workflows/ci.yml", ".github/actions/",
-                   "scripts/ci/cargo_test_parallel.py", "rust-toolchain.toml")
+                   "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 

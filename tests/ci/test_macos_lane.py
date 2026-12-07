@@ -28,7 +28,6 @@ _spec.loader.exec_module(_mod)
     "crates/lina-core/src/macos.rs",
     ".github/workflows/ci.yml",
     ".github/actions/pinned-ripgrep/action.yml",
-    "scripts/ci/cargo_test_parallel.py",
     "rust-toolchain.toml",
     "crates/lina-core/src/darwin_path.rs",
     "crates/lina-cli/src/launchd_agent.rs",
