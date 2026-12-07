@@ -286,11 +286,16 @@ export function parseEnvFile(filePath: string): Record<string, string> {
 	return result;
 }
 
+// LINA: an engine the core started (it names LINA_ENGINE_HOME) takes its prompt, tools, models and
+// environment from the core alone: nothing in the home folder, the engine home or the project may reach
+// a request. This module loads before the `lina` entry can say so itself, so discovery sites ask here.
+export const discoversFromDisk = !Bun.env.LINA_ENGINE_HOME;
+const readsDotenv = discoversFromDisk;
 // Eagerly parse the user's $HOME/.env and the launch project's .env
-const homeEnv = parseEnvFile(path.join(homeDir, ".env"));
-const piEnv = parseEnvFile(path.join(getConfigRootDir(), ".env"));
-const agentEnv = parseEnvFile(path.join(getAgentDir(), ".env"));
-const projectEnv = parseEnvFile(path.join(launchProjectDir, ".env"));
+const homeEnv = readsDotenv ? parseEnvFile(path.join(homeDir, ".env")) : {};
+const piEnv = readsDotenv ? parseEnvFile(path.join(getConfigRootDir(), ".env")) : {};
+const agentEnv = readsDotenv ? parseEnvFile(path.join(getAgentDir(), ".env")) : {};
+const projectEnv = readsDotenv ? parseEnvFile(path.join(launchProjectDir, ".env")) : {};
 
 for (const key of Object.keys(Bun.env)) {
 	const value = Bun.env[key];

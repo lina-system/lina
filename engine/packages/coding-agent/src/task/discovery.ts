@@ -21,7 +21,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getAgentDir, getTaskAgentsCachePath, logger } from "@oh-my-pi/pi-utils";
-import { isBunTestRuntime } from "@oh-my-pi/pi-utils/env";
+import { discoversFromDisk, isBunTestRuntime } from "@oh-my-pi/pi-utils/env";
 import { isProviderEnabled } from "../capability";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import { findAllNearestProjectConfigDirs } from "../config";
@@ -134,6 +134,10 @@ export async function discoverAgents(
 	extensionRoots?: EffectiveExtensionRoots,
 	sources = getAgentDiscoverySources(),
 ): Promise<DiscoveryResult> {
+	// LINA: an engine the core started delegates to its bundled agents only; every agent file on disk
+	// would put its name and description into the task tool's definition and its prompt into the child.
+	if (!discoversFromDisk) return { agents: loadBundledAgents(), projectAgentsDir: null, searchedDirs: [] };
+
 	const resolvedCwd = path.resolve(cwd);
 
 	const agentDir = getAgentDir();

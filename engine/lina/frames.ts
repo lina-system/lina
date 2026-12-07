@@ -1,0 +1,233 @@
+/**
+ * The engine's side of the wire between the core and the engine (docs/core/engine.md): one JSON
+ * object per line on stdin and stdout. Frames are parsed here, once, so the rest of the engine
+ * works with typed values.
+ */
+import * as fs from "node:fs";
+
+export const PROTOCOL_VERSION = 1;
+
+export type ErrorName = "version" | "malformed" | "unknown_frame" | "failed";
+
+/** A failure the core is told about by one `error` frame before the engine exits. */
+export class FrameError extends Error {
+	constructor(
+		readonly errorName: ErrorName,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+export interface HostToolSpec {
+	name: string;
+	description: string;
+	parameters: Record<string, unknown>;
+}
+
+export interface ModelSpec {
+	id: string;
+	api: string;
+	base_url: string;
+	api_key?: string;
+	context_window: number;
+	max_output: number;
+	reasoning: boolean;
+}
+
+export interface OpenFrame {
+	type: "open";
+	version: number;
+	system_prompt: string;
+	tools: HostToolSpec[];
+	models: ModelSpec[];
+	model: string;
+}
+
+export interface SayFrame {
+	type: "say";
+	text: string;
+	when: "now" | "after";
+}
+
+export interface StopFrame {
+	type: "stop";
+}
+
+export interface ToolResultFrame {
+	type: "tool_result";
+	id: string;
+	text: string;
+	is_error: boolean;
+}
+
+export interface VerdictFrame {
+	type: "verdict";
+	id: string;
+	verdict: "allow" | "block";
+	reason?: string;
+}
+
+export type CoreFrame = OpenFrame | SayFrame | StopFrame | ToolResultFrame | VerdictFrame;
+
+export interface UsageFrame {
+	type: "usage";
+	model: string;
+	input: number;
+	output: number;
+	cache_read: number;
+	cache_write: number;
+	cost?: number;
+}
+
+export interface SettledError {
+	message: string;
+	status?: number;
+	retry_after_ms?: number;
+}
+
+export type EngineFrame =
+	| { type: "hello"; version: number }
+	| { type: "line"; line: string }
+	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
+	| { type: "ask"; id: string; tool: string; arguments: Record<string, unknown> }
+	| { type: "piece"; text: string }
+	| UsageFrame
+	| { type: "read"; tool: string; source: string }
+	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
+	| { type: "error"; name: ErrorName; message: string };
+
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function malformed(type: string, problem: string): FrameError {
+	return new FrameError("malformed", `frame "${type}": ${problem}`);
+}
+
+function stringField(frame: JsonObject, key: string): string {
+	const value = frame[key];
+	if (typeof value !== "string") throw malformed(String(frame.type), `"${key}" must be a string`);
+	return value;
+}
+
+function numberField(frame: JsonObject, key: string): number {
+	const value = frame[key];
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		throw malformed(String(frame.type), `"${key}" must be a number`);
+	}
+	return value;
+}
+
+function booleanField(frame: JsonObject, key: string): boolean {
+	const value = frame[key];
+	if (typeof value !== "boolean") throw malformed(String(frame.type), `"${key}" must be a boolean`);
+	return value;
+}
+
+function listField(frame: JsonObject, key: string): JsonObject[] {
+	const value = frame[key];
+	if (!Array.isArray(value) || !value.every(isObject)) {
+		throw malformed(String(frame.type), `"${key}" must be a list of objects`);
+	}
+	return value;
+}
+
+function parseOpen(frame: JsonObject): OpenFrame {
+	const version = numberField(frame, "version");
+	if (version !== PROTOCOL_VERSION) {
+		throw new FrameError("version", `the engine speaks version ${PROTOCOL_VERSION}, open carries ${version}`);
+	}
+	const tools = listField(frame, "tools").map(tool => {
+		if (!isObject(tool.parameters)) throw malformed("open", `tool "parameters" must be an object`);
+		return {
+			name: stringField(tool, "name"),
+			description: stringField(tool, "description"),
+			parameters: tool.parameters,
+		};
+	});
+	const models = listField(frame, "models").map(model => ({
+		id: stringField(model, "id"),
+		api: stringField(model, "api"),
+		base_url: stringField(model, "base_url"),
+		api_key: model.api_key === undefined ? undefined : stringField(model, "api_key"),
+		context_window: numberField(model, "context_window"),
+		max_output: numberField(model, "max_output"),
+		reasoning: booleanField(model, "reasoning"),
+	}));
+	return {
+		type: "open",
+		version,
+		system_prompt: stringField(frame, "system_prompt"),
+		tools,
+		models,
+		model: stringField(frame, "model"),
+	};
+}
+
+/** Decodes one stdin line. Throws {@link FrameError} named `malformed` or `unknown_frame`. */
+export function parseCoreFrame(line: string): CoreFrame {
+	let frame: unknown;
+	try {
+		frame = JSON.parse(line);
+	} catch {
+		throw new FrameError("malformed", "the line is not JSON");
+	}
+	if (!isObject(frame) || typeof frame.type !== "string") {
+		throw new FrameError("malformed", "a frame is a JSON object with a string type");
+	}
+	switch (frame.type) {
+		case "open":
+			return parseOpen(frame);
+		case "say": {
+			const when = stringField(frame, "when");
+			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
+			return { type: "say", text: stringField(frame, "text"), when };
+		}
+		case "stop":
+			return { type: "stop" };
+		case "tool_result":
+			return {
+				type: "tool_result",
+				id: stringField(frame, "id"),
+				text: stringField(frame, "text"),
+				is_error: booleanField(frame, "is_error"),
+			};
+		case "verdict": {
+			const verdict = stringField(frame, "verdict");
+			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
+			const reason = frame.reason === undefined ? undefined : stringField(frame, "reason");
+			return { type: "verdict", id: stringField(frame, "id"), verdict, reason };
+		}
+		default:
+			throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
+	}
+}
+
+let frameFd = 1;
+
+/** Frames go to this descriptor from now on; the entry points fd 1 elsewhere (`channel.ts`). */
+export function sendFramesTo(fd: number): void {
+	frameFd = fd;
+}
+
+/**
+ * Writes one frame to the frame channel and returns once the bytes are in the pipe. The write is
+ * blocking on purpose: a `line` frame is the session's only copy outside this process, and ordering
+ * between frames must not depend on the event loop.
+ */
+export function sendFrame(frame: EngineFrame): void {
+	const bytes = Buffer.from(`${JSON.stringify(frame)}\n`, "utf8");
+	let written = 0;
+	while (written < bytes.length) {
+		try {
+			written += fs.writeSync(frameFd, bytes, written);
+		} catch (error) {
+			// A full pipe on a non-blocking descriptor: the reader will drain it.
+			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+			Bun.sleepSync(1);
+		}
+	}
+}

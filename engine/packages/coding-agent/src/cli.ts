@@ -504,6 +504,13 @@ export async function runCli(argv: string[]): Promise<void> {
 		const { runShellProcess } = await import("./exec/shell-process-worker");
 		await runShellProcess(argv.slice(1));
 	}
+	// LINA's engine entry: frames on stdin/stdout, no settings or profile from the home folder.
+	// Loaded on demand like the selectors above, so no other start of the binary pays for it.
+	if (argv[0] === "lina") {
+		const { runLinaEngine } = await import("../../../lina/entry");
+		await runLinaEngine();
+		return;
+	}
 	let resolvedArgv = argv;
 	try {
 		const extracted = extractProfileFlags(resolvedArgv);

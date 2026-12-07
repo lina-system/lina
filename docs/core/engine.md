@@ -126,14 +126,94 @@ the status 429 is typed as a rate limit and carries the wait the gateway named, 
 ## The engine's environment
 
 The core starts the engine in a process group of its own, with a cleared environment: only `PATH`, `HOME`, `USER`,
-`LANG`, `LC_ALL` and `TMPDIR` are inherited, and `LINA_ENGINE_HOME` names the folder the engine keeps its own state
-in. The engine's environment holds no database address and no vault credential.
+`LANG`, `LC_ALL` and `TMPDIR` are inherited. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
+`PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home folder. The engine's environment holds no database address and no vault credential.
+
+## The `lina` entry
+
+`lina-engine lina` is the engine's side of the boundary and the only way the core starts it (`engine/lina/entry.ts`).
+It writes `hello`, reads `open`, and builds the session from that frame alone:
+
+- The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
+  no date or folder reminder (`noDateCwdReminder`, the one option this entry added to the engine's session builder).
+- The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
+  own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
+- The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
+  still listed inside the engine, but no model in it has a key.
+- Nothing is read from the user's home folder, the engine's home or the project that could reach a request: no
+  settings file, models file, context file, skill, rule, command, hook, tool, extension, plugin, MCP configuration,
+  watchdog file, agent file, sign-in or `.env` file. The same holds for a subagent's session, and the task tool offers
+  only the agents built into the engine. The engine's own state goes to `LINA_ENGINE_HOME`.
+- The engine starts no helper process for the user (`launch.enabled` is off) and keeps its session leases in the
+  engine's home, under `state/`.
+- Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
+  off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, describing
+  an image with a second model, notices added to the person's words, and the request that keeps a cache warm.
+- Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
+  entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
+- Every line the session gains leaves at once as a `line` frame, written to the pipe without waiting. The engine keeps
+  the session in memory and writes none of it to disk.
+- The engine does not retry a failed model call: `settled` carries the failure, and the wait the gateway named, to the
+  core. For a model with the API `openai-completions` the HTTP client sends a request once
+  (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again. The clients of the other
+  APIs do not read that setting yet and still repeat a request that failed in passing.
+- `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
+
+Two things are not yet as the contract wants them, and are stated here so that nobody relies on them:
+
+- A `say` with `now` during a turn reaches the model inside the engine's own notice block that marks it as an
+  interjection. The words are the person's; the block around them is the engine's.
+- A subagent that runs on a worker thread does not send `ask`: the question is asked only for tool calls of the session
+  itself and of subagents that run inside its process.
+
+`engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
+the bytes of the request, one turn with a host tool, `ask` and `verdict`, `stop`, the named errors, and no request
+before the first model call. One test runs the same conversation twice, once with empty folders and once with the home
+folder, the engine's home, the project and the folder above it seeded with every file the engine would otherwise
+discover, and compares the whole request bodies, the request lines and the folders afterwards.
+
+## One engine process for each session
+
+The core starts one engine process for each session, stops the process of a session that has been idle, and starts a
+new one when the person speaks in it again. One process does not hold several sessions.
+
+The cost of that shape, measured with the release build on the engine's headless RPC mode, before the `lina` entry
+existed. A process is "ready" when it answers its first command, and "idle" five seconds later, when its memory no
+longer moves. Every process answered a command again after the wait and sent no request to the outside.
+
+| | Linux x64 (8 cores, 31 GB) | macOS arm64 (M4, 16 GB) |
+|---|---|---|
+| One process, start | 0.28 s (0.68 s with a new home folder) | 1.0 to 1.2 s |
+| One process, memory | 200 MB proportional (246 MB resident) | 125 to 180 MB footprint |
+| Ten at once, all ready | 1.2 s (1.9 s with new home folders) | 2.3 to 3.3 s, 8 s in the worst run |
+| Ten at once, memory | 1.9 GB proportional (3.3 GB resident) | 1.2 to 1.8 GB footprint |
+
+- Memory is the engine and the one helper process it starts. On Linux it is the proportional set size, which counts a
+  shared page once; the resident sum counts it for every process. On macOS it is the physical footprint; the resident
+  size there also counts the mapped binary and is not a cost.
+- The Mac ran other work during the measurement, so its numbers are wider than the Linux ones.
+- On its first start in a home folder the engine copies its native add-on there, about 130 MB. That copy is the 0.4 s
+  between the two Linux start times, which is why the home folder is one for the install and not one for each session.
+- The first start of a newly built binary on the Mac took 14.6 s once. The cause was not looked for.
+
+A session costs about 0.2 GB while its process runs and under a second to start again. Holding several sessions in
+one process would save part of that memory, at the price of rewriting the engine's process-wide state outside
+`engine/lina/`, and a process could then no longer be killed, or given its own folder and environment, for one
+session alone.
+
+## The engine's home folder
+
+The engine keeps its own state in the folder the core names in `LINA_ENGINE_HOME`: one folder for the install, shared
+by every session. It holds the copy of the native add-on (`natives/`), the engine's small databases and its logs. The session's
+lines are not there: they go to the core as `line` frames. Its expected size is about 160 MB; a new folder measured
+113 MB on macOS and between 132 and 194 MB on Linux after one start, nearly all of it the add-on. That figure is what to expect, not a limit: nothing fails a run
+or a check on the folder's size.
 
 ## CI lane
 
 `.github/workflows/engine.yml` ("Engine") runs on a pull request or a push to `dev` that changes a path under `engine/`
-or the workflow itself, and by hand. `scripts/ci/classify_changes.py` keeps `engine/` out of every lane of `ci.yml`, so
-a change only under `engine/` starts no other lane, and a change outside it does not start this one. Its jobs run on
+or the workflow itself, and by hand. `scripts/ci/classify_changes.py` keeps `engine/` out of every lane of `ci.yml` but `contract`, so
+a change only under `engine/` starts no other job there, and a change outside it does not start this one. Its jobs run on
 GitHub's runners: the project's own runners have no bun and no build tools for the add-on.
 
 - **Engine add-on and binary** (Linux x64 on `ubuntu-24.04`, macOS arm64 on `macos-15`): builds the native add-on,
@@ -146,6 +226,16 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   after another and stop at the first failing chunk. A few of upstream's tests fail one run in a few on GitHub's runners and skip
   themselves there only, when the lane sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change
   tracker tests, the image question timeout and a browser relay PDF download.
+
+`.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
+and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
+lina` and drives one turn with a host tool, and a stop, against the scripted model of `lina-mock-magpie`. The tests are
+ignored in the ordinary Rust lane, which builds no engine; the job runs them with `--include-ignored` and `LINA_ENGINE` set to
+the binary. It runs on a change under `engine/`, to the `wire` module, to the test or to `lina-mock-magpie`, to
+`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.github/`, and when the diff is empty (the `contract` lane), on
+pull requests and merge-queue entries, and always on GitHub's `ubuntu-24.04`. It is meant to be a required check on the
+main branches: it lives in `ci.yml` because that workflow also runs on `merge_group`, where a skipped job passes.
+
 
 ## Models come only through the gateway
 

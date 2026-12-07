@@ -42,7 +42,7 @@ import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import { serviceTierFamily } from "@oh-my-pi/pi-ai/types";
 import { syncOpenAIResponsesHistoryTexts } from "@oh-my-pi/pi-ai/utils";
 import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import { $env, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
+import { $env, discoversFromDisk, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { getAgentDir, getModelDbPath, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import * as postmortem from "@oh-my-pi/pi-utils/postmortem";
@@ -800,6 +800,8 @@ export interface CreateAgentSessionOptions {
 	/** Force read-only plan mode at start, auto-approve on the model's first resolve call, then switch to execute. */
 	planYolo?: PlanYolo;
 
+	/** Send no date/cwd reminder with the first user turn: the host owns every byte the model reads. */
+	noDateCwdReminder?: boolean;
 	/** Provider-facing system prompt override. Replaces the fully rendered default blocks. */
 	systemPrompt?: string | string[] | ((defaultPrompt: string[]) => string | string[]);
 	/** Raw template replacing the bundled default system prompt rendering. */
@@ -1974,6 +1976,23 @@ export function createAutoLearnCaptureRunner(
 		}
 	};
 }
+
+/**
+ * The options that keep a session from reading the home folder, the engine home or the project: no
+ * extension, context file, skill, rule, prompt template, slash command, MCP server or language server.
+ * A session of an engine the core started always takes them (see {@link createAgentSession}).
+ */
+export const DISKLESS_SESSION_OPTIONS = {
+	disableExtensionDiscovery: true,
+	noContextFiles: true,
+	skills: [],
+	rules: [],
+	promptTemplates: [],
+	slashCommands: [],
+	enableMCP: false,
+	enableLsp: false,
+} satisfies CreateAgentSessionOptions;
+
 /**
  * Create an AgentSession with the specified options.
  *
@@ -2006,7 +2025,9 @@ export function createAutoLearnCaptureRunner(
  * });
  * ```
  */
-export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
+export async function createAgentSession(requested: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
+	// LINA: a subagent's session is built here too, where the `lina` entry cannot pass its options.
+	const options = discoversFromDisk ? requested : { ...requested, ...DISKLESS_SESSION_OPTIONS };
 	registerLocalInferenceApi();
 	const extensionRoots = options.extensionRoots?.();
 	const explicit = extensionRoots?.explicit ?? options.additionalExtensionPaths ?? [];
@@ -5167,6 +5188,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// Keep per-request volatility out of the system prompt: the date/cwd
 				// reminder rides on the first user turn so open-weight providers keep
 				// their tool-schema prefix cache (#7404).
+				if (options.noDateCwdReminder) return transformed;
 				return dateCwdReminder.transform(
 					transformed,
 					formatLocalCalendarDate(),

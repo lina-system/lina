@@ -9,6 +9,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { getProjectDir, logger } from "@oh-my-pi/pi-utils";
+import { discoversFromDisk } from "@oh-my-pi/pi-utils/env";
 
 import type { Settings } from "../config/settings";
 import { clearCache as clearFsCache, findRepoRoot, cacheStats as fsCacheStats, invalidate as invalidateFs } from "./fs";
@@ -340,6 +341,9 @@ async function loadImpl<T>(
  * Filter providers based on options and disabled state.
  */
 function filterProviders<T>(capability: Capability<T>, options: LoadOptions<T>): Provider<T>[] {
+	// LINA: an engine the core started takes nothing from the home folder, the engine home or the project,
+	// whichever session or later rediscovery asks.
+	if (!discoversFromDisk) return capability.providers.filter(p => p.readsDisk === false);
 	const disabled = options.includeDisabledProviders ? null : disabledProviders();
 	let providers = capability.providers as Provider<T>[];
 	if (disabled) {

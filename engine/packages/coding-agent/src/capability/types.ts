@@ -82,6 +82,9 @@ export interface Provider<T> {
 	 */
 	priority: number;
 
+	/** `false` for a provider whose items are built into the agent and read no file; an engine the core started loads only these. */
+	readsDisk?: false;
+
 	/**
 	 * Load items for this capability.
 	 * Returns items in provider's preferred order (usually project before user).
