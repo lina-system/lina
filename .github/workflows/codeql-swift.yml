@@ -32,9 +32,7 @@ jobs:
           languages: swift
           build-mode: manual
       - name: Build the helper's Swift
-        run: |
-          make -C helper/macos swift-test
-          make -C helper/macos app
+        run: scripts/ci/codeql_swift_build.sh
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:swift"

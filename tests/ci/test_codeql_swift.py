@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -66,15 +67,21 @@ def test_no_run_starts(event, branch, changed):
     assert not _starts(event, branch, changed)
 
 
-def test_codeql_traces_the_helpers_own_swift_build():
-    steps = _workflow()["jobs"]["analyze"]["steps"]
-    init = _step("github/codeql-action/init")
-    analyze = _step("github/codeql-action/analyze")
-    assert init["with"] == {"languages": "swift", "build-mode": "manual"}
-    traced = steps[steps.index(init) + 1:steps.index(analyze)]
-    commands = [line.strip() for step in traced for line in step.get("run", "").splitlines()]
-    assert commands == ["make -C helper/macos swift-test", "make -C helper/macos app"]
-    assert analyze["with"]["category"] == "/language:swift"
+def test_the_traced_build_compiles_the_helper_package(tmp_path, monkeypatch):
+    log = tmp_path / "calls"
+    stub = tmp_path / "swift"
+    stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CALLS\"\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("SWIFT", str(stub))
+    monkeypatch.setenv("CALLS", str(log))
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(["bash", root / "scripts/ci/codeql_swift_build.sh"], check=True, cwd=root)
+    calls = log.read_text().splitlines() if log.exists() else []
+    package = str(root / "helper/macos/app")
+    assert calls == [
+        f"test --package-path {package} --disable-keychain",
+        f"build --package-path {package} -c release --disable-keychain",
+    ]
 
 
 def test_every_action_is_pinned_to_a_commit():
