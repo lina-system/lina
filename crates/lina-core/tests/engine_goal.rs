@@ -57,7 +57,7 @@ async fn fixture(name: &str) -> Fixture {
     fs::create_dir_all(&skill).unwrap();
     fs::write(
         skill.join("SKILL.md"),
-        "---\nname: tidy\ndescription: Tidies the notes.\n---\n\nDo it.\n",
+        "---\nname: tidy-notes\ndescription: Tidies the notes.\n---\n\nDo it.\n",
     )
     .unwrap();
     let record = dir.join("record");
@@ -250,10 +250,9 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
     assert!(digest.contains("Goal: Find chair vendors"), "{digest}");
     assert!(digest.contains("Why you are woken:"), "{digest}");
     assert_eq!(says[0]["text"], digest.as_str());
-    let skill = fixture.home.join("skills/tidy/SKILL.md");
     for say in &says[..2] {
         let notes = say["notes"].as_str().unwrap();
-        assert!(notes.contains(skill.to_str().unwrap()), "{notes}");
+        assert!(notes.contains("- tidy: Tidies the notes."), "{notes}");
         assert!(!notes.contains("Goal: Find chair vendors"), "{notes}");
     }
     let mut offered: Vec<String> = fixture.sent("open")[0]["tools"]
@@ -289,6 +288,29 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
         .map(|row| row.get(0))
         .collect();
     assert_eq!(purposes, ["goal_turn"]);
+}
+
+#[tokio::test]
+async fn a_goal_turn_hears_the_library_names_a_task_may_carry_and_plan_takes_no_other() {
+    let fixture = fixture("library").await;
+    let plan = |name: &str| {
+        let mut plan = arguments("plan");
+        plan["add"][0]["skills"] = json!([name]);
+        json!({"type": "tool_call", "id": format!("p-{name}"), "tool": "plan", "arguments": plan})
+    };
+    // The frontmatter's name is what an agent's own skills note shows, and not what a task may carry.
+    fixture.next(&[plan("tidy-notes"), plan("tidy")]);
+    let _core = fixture.core(GOAL_DRIVER_ON);
+    fixture.ended(1).await;
+
+    let say = &fixture.sent("say")[0];
+    let notes = say["notes"].as_str().unwrap();
+    assert!(notes.contains("\n- tidy: Tidies the notes."), "{notes}");
+    assert!(notes.contains("a task in plan may carry"), "{notes}");
+    let refused = fixture.answer("p-tidy-notes");
+    assert_eq!(refused["is_error"], true, "{refused}");
+    let taken = fixture.answer("p-tidy");
+    assert_eq!(taken["is_error"], false, "{taken}");
 }
 
 /// Small arguments for each goal host tool.

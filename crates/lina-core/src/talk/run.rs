@@ -474,9 +474,9 @@ async fn start(
     })
 }
 
-/// Starts the turn and stores its notes as the old loop does: the skills the session was not told of, and the goals
-/// that changed or, in a goal's turn, what the person said about it elsewhere. Those rows are how a later turn knows
-/// what was told.
+/// Starts the turn and stores its notes: the skills the session was not told of and the goals that changed, as the old
+/// loop does, or in a goal's turn the library its tasks may name and what the person said about it elsewhere. Those
+/// rows are how a later turn of a conversation knows what was told.
 async fn setup(
     transaction: &Transaction<'_>,
     services: &Services,
@@ -501,14 +501,14 @@ async fn setup(
     let today =
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
-    skills::note(
-        transaction,
-        &services.home,
-        turn,
-        &role,
-        skills::Loader::Read,
-    )
-    .await?;
+    match kind {
+        Kind::App => {
+            let loader = skills::Loader::Read;
+            skills::note(transaction, &services.home, turn, &role, loader).await?;
+        }
+        // A goal loads no skill: it names them on a task.
+        Kind::Goal => skills::library_note(transaction, &services.home, turn, &role).await?,
+    }
     goal::note(transaction, turn, kind, &timezone).await?;
     let mut notes = vec![format!(
         "{}\n{}",
@@ -639,7 +639,7 @@ impl Conversing<'_, '_> {
 
     /// Why a call of the engine's own tools does not reach the rule table, when the turn's kind does not offer it, as
     /// the old loop's tables do not (crate::tools::Tools::offered): a voice check offers none, and a goal's turn only
-    /// those that read, which load the skills its note names.
+    /// those that read.
     fn refused(&self, tier: Tier) -> Option<&'static str> {
         match (self.kind, self.services.app_tools) {
             (Kind::App, AppTools::All) => None,

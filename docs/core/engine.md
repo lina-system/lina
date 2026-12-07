@@ -335,8 +335,8 @@ prompt, kept as the old loop keeps it, the host tools, and the turn's model at t
   and `write` writing one, each showing its path or pattern; any other tool is `other` with no preview.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
-- **Compaction.** The engine's own compaction stays off: the core shortens a long session, once, when a turn starts and
-  before its engine does (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)): the
+- **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, once, when
+  a turn starts and before its engine does (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)): the
   conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
   of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction places the
   block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines with the image of
@@ -365,20 +365,26 @@ goal's session. It differs from an app conversation's turn in this:
 
 - **What it hears.** The opening `say` is the turn's user rows as they were admitted, joined by a blank line: the digest,
   and after it the person's message when they opened the turn.
-- **Notes.** The calendar and the setup line, the skills note, which names every skill the agent's role may start since
-  the new session was told none, and what the person said about the goal elsewhere. The stored prompt is rendered again
-  only when its fixed rules changed, as on the old loop.
+- **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
+  stored prompt is rendered again only when its fixed rules changed, as on the old loop.
+- **Skills.** A goal loads no skill: it names them on a task. Its skills note, written on every turn since the session
+  is new, is the list `skills_list` returns for a goal ([tools/skills_list.md](tools/skills_list.md)): each library skill
+  a worker of the agent's role is given, as its folder name and one line, or that there is none. The note says these are
+  the names a task in `plan` may carry and that it stands in for `skills_list`, which the stored rules name.
 - **Tools.** The goal's host tools: `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`,
   `todo_close`, `todo_open`, `verify` and `work_list`. `skills_list` is not offered. A goal session never does the work
   itself, so an `ask` above the tier `read` is blocked; a read goes through the table below.
 - **Usage and rows.** Each `usage` row has the purpose `goal_turn`, and an answer is not cut at blank lines.
+- **No compaction.** A goal's turn has no stored line to shorten.
 
 ### What the core answers
 
 In an app conversation the host tools are its record tools and nothing else: `clarify`, `goal_open`, `goal_tell`,
 `open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `todo_close`, `todo_open` and `work_list`
 (`Tools::host`). A voice check's turn (`lina-core voice check`) is offered the question card, the tools that open a
-goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every `ask` is blocked. A
+goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every `ask` is blocked
+([voice.md](voice.md#on-the-engine)). A goal's turn has the table of [A goal's turn](#a-goals-turn), and a subagent run
+the one tool of [A subagent run on the engine](#a-subagent-run-on-the-engine). A
 `tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
 is whether it has a top-level `error`. A name the table does not hold gets the refusal the core's own loop gives it.
 
@@ -428,8 +434,8 @@ message row. The core opens it with the subagent's system prompt, the goal agent
 
 ## One engine process for each turn
 
-The core starts one engine process for each turn it runs on the engine, on the session's stored lines, and closes it
-when the turn ends. No process is kept between turns: the next turn starts a new one. One process does not hold
+The core starts one engine process for each turn it runs on the engine, an app conversation's on its stored lines and a
+goal's on none, and one for each subagent run, and closes it when the turn or the run ends. No process is kept between turns: the next turn starts a new one. One process does not hold
 several sessions.
 
 The cost of that shape, measured with the release build on the engine's headless RPC mode, before the `lina` entry

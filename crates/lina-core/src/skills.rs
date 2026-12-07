@@ -13,10 +13,9 @@ use serde_json::json;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Turn};
 
-/// The note rows the conversation already has, which its next request carries. A goal's turn stands alone, so its
-/// session was told nothing.
-const TOLD: &str = "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'
-    AND NOT EXISTS (SELECT FROM memory.conversations AS c WHERE c.conversation_id::text = $1 AND c.kind = 'goal')";
+/// The note rows the conversation already has, which its next request carries.
+const TOLD: &str =
+    "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'";
 
 const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load each one \
                     that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \
@@ -26,6 +25,12 @@ const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them 
 const ENGINE_NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load \
                            each one that fits the task, even partly, by reading the SKILL.md its line ends with, \
                            with read: a skill holds the steps and conventions for its kind of work.\n";
+
+/// The note of a goal's turn on the engine, which has no skills_list: the list that tool returns for a goal.
+const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is given, each as its folder name and one \
+                            line. These are the names a task in plan may carry: a name that is not here is refused, \
+                            and no run is made. A subagent task names none. This list stands in for skills_list, \
+                            which this session does not have.\n";
 
 /// Who loads a skill the note names: the core's own loop with skill_view, or the engine with its `read` of the file.
 #[derive(Clone, Copy)]
@@ -125,7 +130,7 @@ pub fn resolve(home: &Path, agent: &AgentId, role: &str) -> BTreeMap<String, Fou
 
 /// The library skills a worker is given, named by folder under `<home>/skills`, without the ones `role` may not start.
 /// A profile skill is not here. The claim looks up the folder name in this folder, not a frontmatter name. A name two
-/// folders share is left out.
+/// folders share is left out. Each description is on one line.
 pub fn worker_index(home: &Path, role: &str) -> BTreeMap<String, String> {
     let mut dirs = Vec::new();
     walk(&home.join("skills"), &mut dirs);
@@ -143,7 +148,7 @@ pub fn worker_index(home: &Path, role: &str) -> BTreeMap<String, String> {
             let Ok([skill]) = <[Skill; 1]>::try_from(skills) else {
                 return None;
             };
-            allows(skill.roles.as_ref(), role).then_some((name, skill.description))
+            allows(skill.roles.as_ref(), role).then(|| (name, one_line(&skill.description)))
         })
         .collect()
 }
@@ -308,6 +313,29 @@ pub async fn note(
     talk::insert_note(transaction, turn, &content, json!({"skills": true})).await
 }
 
+/// Writes the note of a goal's turn on the engine, every time, since each such turn is a new session:
+/// [`worker_index`], or that it is empty.
+pub async fn library_note(
+    transaction: &Transaction<'_>,
+    home: &Path,
+    turn: &Turn,
+    role: &str,
+) -> Result<(), StoreError> {
+    let mut lines: Vec<String> = worker_index(home, role)
+        .into_iter()
+        .map(|(name, description)| format!("- {name}: {description}"))
+        .collect();
+    if lines.is_empty() {
+        lines.push("The library holds none: name no skill.".to_owned());
+    }
+    let content = format!("{LIBRARY_NOTE}{}", lines.join("\n"));
+    talk::insert_note(transaction, turn, &content, json!({"skills": true})).await
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A note line without the ` (<folder>/SKILL.md)` a note of [`Loader::Read`] ends it with.
 fn unpathed(line: &str) -> &str {
     line.strip_suffix("/SKILL.md)")
@@ -317,11 +345,7 @@ fn unpathed(line: &str) -> &str {
 
 /// `- name: description`, the description on one line and cut to NOTE_DESCRIPTION characters.
 fn line(skill: &Skill) -> String {
-    let description = skill
-        .description
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let description = one_line(&skill.description);
     if description.is_empty() {
         return format!("- {}", skill.name);
     }
