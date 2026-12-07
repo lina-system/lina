@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from scripts.ci.cargo_test_parallel import binaries
+from scripts.ci.cargo_test_parallel import binaries, finished, schedule
 
 
 def _artifact(name: str, *, test: bool, executable: str | None, package: str = "lina-core") -> str:
@@ -27,3 +27,32 @@ def test_every_test_binary_cargo_built_runs_once_from_its_package_folder():
         ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/crates/lina-core"),
         ("lina-cli entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-cli"),
     ]
+
+
+LISTING = "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree"
+
+
+def test_the_listing_timing_test_runs_alone_after_the_other_binaries():
+    forge = ("lina-core forge", "/repo/target/debug/deps/forge-1", "/repo/crates/lina-core")
+    store = ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/crates/lina-core")
+    parallel, after = schedule([forge, store])
+    assert parallel == [
+        (*forge, ["--skip", LISTING]),
+        (*store, []),
+    ]
+    assert after == [(*forge, [LISTING, "--exact"])]
+
+
+def test_an_alone_run_that_matched_no_test_fails():
+    ran = b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out"
+    none = b"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out"
+    assert finished(0, ran, [LISTING, "--exact"]) == 0
+    assert finished(0, none, [LISTING, "--exact"]) == 1
+    assert finished(0, b"test result: ok. 10 passed; 0 failed", ["--skip", LISTING]) == 0
+
+
+def test_a_build_without_the_forge_binary_runs_nothing_after_the_batch():
+    entry = ("lina-cli entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-cli")
+    parallel, after = schedule([entry])
+    assert parallel == [(*entry, [])]
+    assert after == []
