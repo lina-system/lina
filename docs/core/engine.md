@@ -231,7 +231,9 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   every run (#226), so the tests moved to the project's runners, where they pass. A few of upstream's tests that fail
   one run in a few on GitHub's runners still skip themselves there only, when the job runs on a GitHub runner and so
   sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change tracker tests, the image question
-  timeout and a browser relay PDF download. On the project's runners they all run.
+  timeout and a browser relay PDF download. On the project's runners they all run. Their containers grant no user
+  namespaces, so the tests' own Chrome launches pass `--no-sandbox`, as omp's launcher does, and the job sets `TMPDIR`
+  to `/tmp`, as on GitHub's runners.
 
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts the engine as `lina-engine
