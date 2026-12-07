@@ -15079,8 +15079,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/** Retry the last failed assistant turn when the session is idle. */
-	retry(): Promise<boolean> {
-		return this.#retry();
+	retry(options?: { replayTools?: boolean }): Promise<boolean> {
+		return this.#retry(options);
 	}
 
 	async #retry(options?: { replayTools?: boolean }): Promise<boolean> {
