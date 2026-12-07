@@ -2,7 +2,9 @@ name: Engine
 
 # The engine lane (docs/core/engine.md, docs/ci.md). engine/ is the oh-my-pi engine with its own
 # package and Cargo workspaces. This workflow starts only for a change under engine/ (or to itself),
-# and ci.yml's lanes leave engine/ alone, so a change only under engine/ runs no other lane.
+# and ci.yml's lanes leave engine/ alone, so a change only under engine/ runs no other lane. It also
+# starts for a change to crates/lina-mock-magpie/: that program plays the model in the tests of
+# engine/lina/test, as it does in the core's.
 #
 # Runners: GitHub's. The project's own runners have no bun and no build tools for the add-on
 # (docs/ci.md, "Runners"), and the macOS add-on needs a macOS runner anyway. The Linux arm64 add-on
@@ -12,10 +14,10 @@ name: Engine
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["engine/**", ".github/workflows/engine.yml"]
+    paths: ["engine/**", "crates/lina-mock-magpie/**", ".github/workflows/engine.yml"]
   push:
     branches: [dev]
-    paths: ["engine/**", ".github/workflows/engine.yml"]
+    paths: ["engine/**", "crates/lina-mock-magpie/**", ".github/workflows/engine.yml"]
   workflow_dispatch:
 
 permissions:
@@ -138,6 +140,11 @@ jobs:
         with:
           name: engine-addon-linux-x64
           path: engine/packages/natives/native
+      - name: Build the scripted model
+        # lina-mock-magpie plays the model for engine/lina/test (docs/core/mock.md).
+        if: matrix.bucket == 'lina'
+        working-directory: .
+        run: rustup toolchain install && cargo build --locked -p lina-mock-magpie
       - name: Run the tests
         env:
           OMP_TEST_CONCURRENCY: ${{ matrix.concurrency }}

@@ -1,11 +1,15 @@
 /**
  * A local stand-in for every outside address. It is an HTTP server that also accepts CONNECT, and it
- * writes down each request line and each TCP connection it sees. It answers a chat completion with a
- * short streamed reply so a prompt can finish, and everything else with 404. A test can script the
- * answers to chat completions, one per request in order, and read back each request's JSON body.
+ * writes down each request line and each TCP connection it sees. It answers everything with 404 but a
+ * model request, which it passes on to the scripted model, `lina-mock-magpie --play`
+ * (crates/lina-mock-magpie, docs/core/mock.md): the one program that plays a model, for the core's
+ * tests and for these. A test scripts the replies, one per request in order, and reads back each
+ * request's JSON body; without a scripted reply the model says "pong", so a prompt can finish.
  */
+import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as path from "node:path";
 
 export interface RecordedRequest {
 	method: string;
@@ -68,63 +72,43 @@ export interface ChatBody {
 
 const USAGE = { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 };
 
-function chunk(delta: object, finish: string | null, usage?: object): string {
-	return `data: ${JSON.stringify({
-		id: "c1",
-		object: "chat.completion.chunk",
-		created: 0,
-		model: "recorded-model",
-		choices: [{ index: 0, delta, finish_reason: finish }],
-		...(usage ? { usage } : {}),
-	})}\n\n`;
+/** The scripted model's program: `LINA_MOCK_MAGPIE`, or where `cargo build -p lina-mock-magpie` puts it. */
+const MOCK =
+	process.env.LINA_MOCK_MAGPIE ??
+	path.join(import.meta.dir, "..", "..", "..", "target", "debug", "lina-mock-magpie");
+
+/** Starts the scripted model and returns its process and its origin, `http://127.0.0.1:<port>`. */
+async function startModel(): Promise<{ child: Bun.Subprocess; origin: string }> {
+	if (!fs.existsSync(MOCK)) {
+		throw new Error(`no scripted model at ${MOCK}: run \`cargo build -p lina-mock-magpie\` or set LINA_MOCK_MAGPIE`);
+	}
+	const child = Bun.spawn([MOCK, "--play"], { stdout: "pipe", stderr: "inherit" });
+	let said = "";
+	for await (const chunk of child.stdout) {
+		said += new TextDecoder().decode(chunk);
+		if (said.includes("\n")) break;
+	}
+	const origin = /^lina-mock-magpie: listening on (http:\/\/[^/\s]+)\/v1$/m.exec(said)?.[1];
+	if (!origin) throw new Error(`the scripted model did not start: ${JSON.stringify(said)}`);
+	return { child, origin };
 }
 
-/** A finished HTTP body: the stream has begun, and no terminal event is in it. */
-function cutStream(url: string): string {
-	if (url.endsWith("/responses")) {
-		return `data: ${JSON.stringify({
-			type: "response.created",
-			response: { id: "resp_cut", status: "in_progress" },
-		})}\n\n`;
-	}
-	if (url.endsWith("/v1/messages")) {
-		return `event: message_start\ndata: ${JSON.stringify({
-			type: "message_start",
-			message: { id: "msg_cut", usage: { input_tokens: 1, output_tokens: 0 } },
-		})}\n\n`;
-	}
-	return `data: ${JSON.stringify({
-		choices: [{ index: 0, delta: { content: "x" }, finish_reason: null }],
-	})}\n\n`;
-}
-
-/** The stream for a reply that ends; `neverEnds` and `status` replies are written by the server. */
-function completionStream(reply: ScriptedReply | undefined): string {
+/** The reply as a step of the scripted model (docs/core/mock.md); no reply is the default, "pong". */
+function step(reply: ScriptedReply | undefined): unknown {
+	if (reply === undefined) return step({ text: "pong" });
+	if ("status" in reply) return { refuse: { status: reply.status, body: reply.body, headers: reply.headers ?? {} } };
+	if ("cut" in reply) return "cut";
+	if ("neverEnds" in reply) return { hold: [reply.neverEnds] };
 	const usage =
-		reply && "promptTokens" in reply && reply.promptTokens !== undefined
+		"promptTokens" in reply && reply.promptTokens !== undefined
 			? { ...USAGE, prompt_tokens: reply.promptTokens, total_tokens: reply.promptTokens + USAGE.completion_tokens }
 			: USAGE;
-	const parts = reply && "parts" in reply ? reply.parts : reply && "toolCall" in reply ? [reply] : undefined;
-	if (parts) {
-		let calls = 0;
-		const chunks = parts.map(part => {
-			if ("text" in part) return chunk({ role: "assistant", content: part.text }, null);
-			const index = calls++;
-			const call = {
-				index,
-				id: `call_${index + 1}`,
-				type: "function",
-				function: { name: part.toolCall.name, arguments: JSON.stringify(part.toolCall.arguments) },
-			};
-			return chunk({ role: "assistant", tool_calls: [call] }, null);
-		});
-		return `${chunks.join("")}${chunk({}, calls > 0 ? "tool_calls" : "stop", usage)}data: [DONE]\n\n`;
-	}
-	const text = reply && "text" in reply ? reply.text : "pong";
-	return `${chunk({ role: "assistant", content: text }, null)}${chunk({}, "stop", usage)}data: [DONE]\n\n`;
+	const parts = "parts" in reply ? reply.parts : [reply];
+	return { parts: { usage, parts: parts.map(part => ("text" in part ? { text: part.text } : { call: part.toolCall })) } };
 }
 
 export async function startRecorder(): Promise<Recorder> {
+	const model = await startModel();
 	const requests: RecordedRequest[] = [];
 	const chatBodies: ChatBody[] = [];
 	const scripted: ScriptedReply[] = [];
@@ -140,27 +124,33 @@ export async function startRecorder(): Promise<Recorder> {
 		if (modelPost) {
 			const body: Buffer[] = [];
 			req.on("data", part => body.push(part));
-			req.on("end", () => {
+			req.on("end", async () => {
 				const parsed = JSON.parse(Buffer.concat(body).toString("utf8")) as ChatBody;
 				chatBodies.push(parsed);
 				const queued =
 					scriptedPrompt === undefined || parsed.messages[0]?.content === scriptedPrompt ? scripted.shift() : undefined;
 				const reply = queued ?? unscripted?.(parsed);
-				if (reply && "status" in reply) {
-					res.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
-					res.end(reply.body);
-					return;
+				// A client that gives up on a reply that never ends lets go of the model's reply too.
+				const gone = new AbortController();
+				res.on("close", () => gone.abort());
+				try {
+					// A request through the proxy names its whole address; the model is asked at the path alone.
+					const played = await fetch(`${model.origin}${new URL(url, model.origin).pathname}`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(step(reply)),
+						signal: gone.signal,
+					});
+					const headers: Record<string, string> = {};
+					played.headers.forEach((value, name) => {
+						if (name !== "connection" && name !== "content-length") headers[name] = value;
+					});
+					res.writeHead(played.status, headers);
+					for await (const chunk of played.body ?? []) res.write(chunk);
+					res.end();
+				} catch {
+					res.destroy();
 				}
-				res.writeHead(200, { "content-type": "text/event-stream" });
-				if (reply && "cut" in reply) {
-					res.end(cutStream(url));
-					return;
-				}
-				if (reply && "neverEnds" in reply) {
-					res.write(chunk({ role: "assistant", content: reply.neverEnds }, null));
-					return;
-				}
-				res.end(completionStream(reply));
 			});
 			return;
 		}
@@ -201,6 +191,7 @@ export async function startRecorder(): Promise<Recorder> {
 		close: () =>
 			new Promise<void>(resolve => {
 				server.closeAllConnections();
+				model.child.kill();
 				server.close(() => resolve());
 			}),
 	};
