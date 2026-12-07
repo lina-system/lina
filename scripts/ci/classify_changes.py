@@ -14,7 +14,7 @@ Lanes:
 * ``app``        - the app's jobs (:func:`app_lane`): ``app/``, or a schema file under ``docs/api/`` its
   types are generated from.
 
-A ``.github/`` change also turns ``scan``, ``helper``, ``macos``, ``ci_scripts`` and ``app`` on.
+A ``.github/`` change also turns ``scan``, ``helper``, ``ci_scripts`` and ``app`` on.
 """
 
 from __future__ import annotations
@@ -39,7 +39,9 @@ _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
 # must prove itself on macOS before it merges, not after (#86).
 DEV_RED_FIX_LABEL = "dev-red-fix"
 
-_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/", "rust-toolchain.toml")
+# Of .github/, only what the macOS job reads: its workflow and the actions it uses.
+_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/workflows/ci.yml", ".github/actions/",
+                   "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 
 
