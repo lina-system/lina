@@ -151,8 +151,9 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        # Four test files at a time: they wait on their own Postgres more than they compute (#204).
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 4 --workspace
+        # Four test binaries at a time on the project's runners: they wait on their own Postgres more than
+        # they compute. One at a time on a GitHub runner, where four made timing-bound tests fail (#219).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs ${{ runner.environment == 'self-hosted' && 4 || 1 }} --workspace
 
   rust-arm64:
     # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
@@ -177,8 +178,9 @@ jobs:
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Run Rust tests
-        # Four test files at a time: they wait on their own Postgres more than they compute (#204).
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 4 --workspace
+        # Four test binaries at a time on the project's runners: they wait on their own Postgres more than
+        # they compute. One at a time on a GitHub runner, where four made timing-bound tests fail (#219).
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs ${{ runner.environment == 'self-hosted' && 4 || 1 }} --workspace
 
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),

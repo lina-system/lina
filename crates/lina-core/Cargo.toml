@@ -15,6 +15,12 @@ name = "mcp-fixture"
 path = "tests/fixtures/mcp_server.rs"
 required-features = ["test-tools"]
 
+# The stand-in engine of tests/engine_wire.rs, which writes the frames of docs/core/engine.md as literal text.
+[[bin]]
+name = "engine-stand-in"
+path = "tests/fixtures/engine_stand_in.rs"
+required-features = ["test-tools"]
+
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }

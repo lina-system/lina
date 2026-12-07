@@ -1,0 +1,330 @@
+//! The I/O around one engine process. The pump starts it in a process group of its own, reads its output a line at a time
+//! within the frame limit, feeds the lines to the session machine and does what the machine says. Every session ends the
+//! same way: the engine's input is closed, its whole process group is killed and the engine is reaped, so nothing the
+//! engine started outlives its session.
+
+use std::ffi::OsString;
+use std::future;
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
+use tokio::time::{self, Instant};
+
+use super::frame::{self, FRAME_LIMIT, Open, Verdict, When};
+
+/// How long the output of an engine that exited is still read. What the engine started may hold the pipe open for
+/// ever, so its end cannot be waited for.
+const DRAIN: Duration = Duration::from_secs(1);
+use super::session::{Act, End, Event, Session, Timer};
+
+/// The only variables the engine inherits. Every other one stays out: the core's own environment holds the store's
+/// address, vault credentials and API keys.
+const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub dir: PathBuf,
+    /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`.
+    pub home: PathBuf,
+    pub stderr: Stdio,
+    /// How long the engine has to write `hello`.
+    pub start_time: Duration,
+    /// How long it has to settle after `stop`, and to exit once its input is closed.
+    pub stop_time: Duration,
+}
+
+impl Launch {
+    pub fn new(program: PathBuf, dir: PathBuf, home: PathBuf) -> Self {
+        Self {
+            program,
+            args: Vec::new(),
+            dir,
+            home,
+            stderr: Stdio::null(),
+            start_time: Duration::from_secs(60),
+            stop_time: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What a session reports: the events of its turns, then its one end.
+#[derive(Debug, PartialEq)]
+pub enum Report {
+    Event(Event),
+    End(End),
+}
+
+enum Order {
+    Say(String, When),
+    Stop,
+    ToolResult(String, String, bool),
+    Verdict(String, Verdict),
+}
+
+/// The caller's side of a session. Each call only queues for the pump, and a call after the end does nothing. Dropping
+/// the handle ends the session.
+pub struct Handle {
+    commands: mpsc::UnboundedSender<Order>,
+}
+
+impl Handle {
+    pub fn say(&self, text: impl Into<String>, when: When) {
+        let _ = self.commands.send(Order::Say(text.into(), when));
+    }
+
+    pub fn stop(&self) {
+        let _ = self.commands.send(Order::Stop);
+    }
+
+    pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
+        let _ = self
+            .commands
+            .send(Order::ToolResult(id.into(), text.into(), is_error));
+    }
+
+    pub fn verdict(&self, id: impl Into<String>, verdict: Verdict) {
+        let _ = self.commands.send(Order::Verdict(id.into(), verdict));
+    }
+}
+
+/// Starts the engine and its session. Must run inside a tokio runtime.
+pub fn start(open: Open, launch: Launch) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
+    let mut child = Command::new(&launch.program)
+        .args(&launch.args)
+        .current_dir(&launch.dir)
+        .env_clear()
+        .envs(
+            INHERITED
+                .iter()
+                .filter_map(|key| Some((key, std::env::var_os(key)?))),
+        )
+        .env("LINA_ENGINE_HOME", &launch.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(launch.stderr)
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(io::Error::other("the pipes of the engine are missing"));
+    };
+    let (writes, written) = mpsc::unbounded_channel();
+    tokio::spawn(write(stdin, written));
+    let (commands, received) = mpsc::unbounded_channel();
+    let (reports, heard) = mpsc::unbounded_channel();
+    let pump = Pump {
+        child,
+        stdout,
+        writes,
+        commands: received,
+        reports,
+        start_time: launch.start_time,
+        stop_time: launch.stop_time,
+    };
+    tokio::spawn(pump.run(open));
+    Ok((Handle { commands }, heard))
+}
+
+/// Writes frames to the engine on a task of its own, so a full pipe never holds the pump from reading: the engine may be
+/// writing too. Ends, and so closes the engine's input, when the pump drops its sender.
+async fn write(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<Vec<u8>>) {
+    while let Some(line) = lines.recv().await {
+        if stdin.write_all(&line).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Reads lines of at most `limit` bytes. A longer line is cut at one byte over, which the decoder refuses, and the rest
+/// of it is skipped, so no line holds more memory than that. Bytes after the last newline are no line: an engine that
+/// died while it wrote left them.
+struct Lines<R> {
+    reader: R,
+    limit: usize,
+    line: Vec<u8>,
+    /// `line` holds a whole line, which the next read replaces.
+    complete: bool,
+}
+
+impl<R: AsyncBufRead + Unpin> Lines<R> {
+    /// False at the end of the output. Safe to drop and call again: what was read stays in `line`.
+    async fn next(&mut self) -> io::Result<bool> {
+        if self.complete {
+            self.line.clear();
+            self.complete = false;
+        }
+        loop {
+            let available = self.reader.fill_buf().await?;
+            if available.is_empty() {
+                return Ok(false);
+            }
+            let newline = available.iter().position(|&byte| byte == b'\n');
+            let used = newline.map_or(available.len(), |at| at + 1);
+            let part = &available[..newline.unwrap_or(available.len())];
+            let room = (self.limit + 1).saturating_sub(self.line.len());
+            self.line.extend_from_slice(&part[..part.len().min(room)]);
+            self.reader.consume(used);
+            if newline.is_some() {
+                self.complete = true;
+                return Ok(true);
+            }
+        }
+    }
+}
+
+struct Pump {
+    child: Child,
+    stdout: ChildStdout,
+    writes: mpsc::UnboundedSender<Vec<u8>>,
+    commands: mpsc::UnboundedReceiver<Order>,
+    reports: mpsc::UnboundedSender<Report>,
+    start_time: Duration,
+    stop_time: Duration,
+}
+
+impl Pump {
+    async fn run(self, open: Open) {
+        let Self {
+            mut child,
+            stdout,
+            writes,
+            mut commands,
+            reports,
+            start_time,
+            stop_time,
+        } = self;
+        let (mut session, mut acts) = Session::start(open);
+        // Read now: a child that was waited for has no id left.
+        let group = child
+            .id()
+            .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?));
+        // Set when the engine exits: its output is read until then and no longer, however often a line still comes.
+        let mut drained: Option<Instant> = None;
+        let mut lines = Lines {
+            reader: BufReader::new(stdout),
+            limit: FRAME_LIMIT,
+            line: Vec::new(),
+            complete: false,
+        };
+        let mut deadline: Option<(Timer, Instant)> = None;
+        let end = 'session: loop {
+            for act in acts {
+                match act {
+                    Act::Send(frame) => {
+                        let mut line =
+                            serde_json::to_vec(&frame).expect("a frame to the engine serializes");
+                        line.push(b'\n');
+                        let _ = writes.send(line);
+                    }
+                    Act::Emit(event) => {
+                        let _ = reports.send(Report::Event(event));
+                    }
+                    Act::Arm(timer) => {
+                        let wait = match timer {
+                            Timer::Start => start_time,
+                            Timer::Stop => stop_time,
+                        };
+                        deadline = Some((timer, Instant::now() + wait));
+                    }
+                    Act::Disarm => deadline = None,
+                    Act::End(end) => break 'session end,
+                }
+            }
+            acts = tokio::select! {
+                read = async {
+                    match drained {
+                        Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)),
+                        None => lines.next().await,
+                    }
+                } => match read {
+                    Ok(true) => match frame::decode(&lines.line) {
+                        Ok(frame) => session.frame(frame),
+                        Err(broken) => session.broken(&broken),
+                    },
+                    Ok(false) | Err(_) => session.output_closed(),
+                },
+                _ = child.wait(), if drained.is_none() => {
+                    drained = Some(Instant::now() + DRAIN);
+                    Vec::new()
+                }
+                // Nobody reads the reports any more, so no ask or tool call would ever be answered.
+                () = reports.closed() => session.hang_up(),
+                command = commands.recv() => match command {
+                    Some(Order::Say(text, when)) => session.say(text, when),
+                    Some(Order::Stop) => session.stop(),
+                    Some(Order::ToolResult(id, text, is_error)) => {
+                        session.tool_result(id, text, is_error)
+                    }
+                    Some(Order::Verdict(id, verdict)) => session.verdict(id, verdict),
+                    None => session.hang_up(),
+                },
+                timer = async {
+                    match deadline {
+                        Some((timer, at)) => {
+                            time::sleep_until(at).await;
+                            timer
+                        }
+                        None => future::pending().await,
+                    }
+                } => {
+                    deadline = None;
+                    session.expired(timer)
+                }
+            };
+        };
+        reap(child, group, writes, &end, stop_time).await;
+        let _ = reports.send(Report::End(end));
+    }
+}
+
+/// Closes the engine's input and kills its whole process group, then reaps it. A session that ended normally lets the
+/// engine exit by itself first. The group is killed even after the engine exited, since what it started may not have.
+async fn reap(
+    mut child: Child,
+    group: Option<Pid>,
+    writes: mpsc::UnboundedSender<Vec<u8>>,
+    end: &End,
+    stop_time: Duration,
+) {
+    drop(writes);
+    if *end == End::Closed {
+        let _ = time::timeout(stop_time, child.wait()).await;
+    }
+    if let Some(group) = group {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+    let _ = child.wait().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_cut_and_the_next_line_is_read_whole() {
+        let mut lines = Lines {
+            reader: &b"0123456789abcdef\nok\nunfinished"[..],
+            limit: 8,
+            line: Vec::new(),
+            complete: false,
+        };
+        assert!(lines.next().await.unwrap());
+        assert_eq!(
+            lines.line, b"012345678",
+            "one byte over, which a decoder refuses"
+        );
+        assert!(lines.next().await.unwrap());
+        assert_eq!(lines.line, b"ok");
+        assert!(
+            !lines.next().await.unwrap(),
+            "bytes with no newline are no line"
+        );
+    }
+}
