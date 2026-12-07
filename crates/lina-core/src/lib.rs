@@ -16,6 +16,7 @@ mod goal;
 mod goal_end;
 mod guidance;
 pub mod hooks;
+mod host;
 pub mod large_files;
 pub mod mcp;
 pub mod model;

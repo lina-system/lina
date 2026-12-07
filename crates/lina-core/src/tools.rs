@@ -228,6 +228,26 @@ impl Tools {
         tools
     }
 
+    /// The host tools of a turn on the engine in an app conversation: the record tools alone. The engine runs its own
+    /// file, terminal and search tools, and asks before each call (crate::policy::rule); no skill, checklist or MCP tool
+    /// is offered there yet.
+    pub fn host(needs: &Needs<'_>) -> Self {
+        let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
+        clarify::register(&mut tools);
+        goal_open::register(&mut tools, needs);
+        goal_tell::register(&mut tools, needs);
+        open::register(&mut tools, needs);
+        remember::register(&mut tools, needs);
+        report::register(&mut tools, needs);
+        routine_set::register(&mut tools, needs);
+        search::register(&mut tools, needs);
+        secrets::register(&mut tools, needs);
+        todo_close::register(&mut tools, needs);
+        todo_open::register(&mut tools, needs);
+        work_list::register(&mut tools, needs);
+        tools
+    }
+
     pub fn register(&mut self, name: impl Into<String>, entry: Entry) {
         self.entries.insert(name.into(), entry);
     }

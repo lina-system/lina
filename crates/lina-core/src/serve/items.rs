@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, Refusal, query, talk};
+use crate::ask::grant;
 use crate::ask::todo::{APPROVE, KEEP, Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Opener;
@@ -539,6 +540,9 @@ async fn answer_todo(
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
                 {
+                    // The engine's turns read the stored grant, the old loop the one in memory.
+                    grant::grant(transaction, keeper, *conversation, content_version, &told.what)
+                        .await?;
                     grant = Some((
                         *conversation,
                         content_version.clone(),
