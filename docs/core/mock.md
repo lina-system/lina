@@ -1,7 +1,7 @@
 # The mock model
 
 `lina-mock-magpie` (`crates/lina-mock-magpie`) plays magpie for a core that has no model outside. It answers each
-chat request, `POST <base>/chat/completions`, with the next step of a script file. A core uses it when
+model request, for the core `POST <base>/chat/completions`, with the next step of a script file. A core uses it when
 `MAGPIE_BASE_URL` points at it. Nothing else in the core changes. The core's tests use the same code as a library,
 and the engine's tests start the program ([Played steps](#played-steps)): it is the one helper that plays a model.
 
@@ -51,7 +51,8 @@ answer of about ten seconds, and a 400. Each `call` step is followed by the `say
 
 `lina-mock-magpie --play` reads no script file. Each model request carries its own step as its JSON body, and the
 mock answers with that step; a body that is no step gets a 400 that says why. This is for a test that decides each
-reply itself. The id of a played step's call is `call_0_<call>`, so the same step gives the same bytes in every run.
+reply itself. A played step counts as step 0, so the same step gives the same bytes in every run; the id of a call in a `parts`
+step, played or scripted, is `call_<step>_<part>`, its part counted from 0.
 The engine's tests use it: their stand-in for every outside address
 (`engine/lina/test/recorder.ts`) records each request the engine sends and passes a model request on with the step
 the test scripted for it. `LINA_MOCK_MAGPIE` names the program for those tests; without it they look in

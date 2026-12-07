@@ -89,7 +89,10 @@ async function startModel(): Promise<{ child: Bun.Subprocess; origin: string }> 
 		if (said.includes("\n")) break;
 	}
 	const origin = /^lina-mock-magpie: listening on (http:\/\/[^/\s]+)\/v1$/m.exec(said)?.[1];
-	if (!origin) throw new Error(`the scripted model did not start: ${JSON.stringify(said)}`);
+	if (!origin) {
+		child.kill();
+		throw new Error(`the scripted model did not start: ${JSON.stringify(said)}`);
+	}
 	return { child, origin };
 }
 
