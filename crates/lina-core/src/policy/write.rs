@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::file_policy::{Identity, is_device, normalize, resolve};
+use super::read::{Identity, is_device, normalize, resolve};
 use crate::redact;
 
 /// Credentials and keys under the person's own home. A directory denies everything under it. `.ssh/config` alone is

@@ -53,7 +53,7 @@ mod tests {
     use std::time::Duration;
 
     use super::super::{changed, read_page};
-    use crate::tools::file_policy::{self, Grant};
+    use crate::policy::read::{self, Grant};
 
     const TEXT: &str = "granted text\n";
 
@@ -87,7 +87,7 @@ mod tests {
         for (i, (name, swap)) in swaps.into_iter().enumerate() {
             let path = dir.join(i.to_string());
             fs::write(&path, TEXT).unwrap();
-            let mut grant = file_policy::authorize(path.to_str().unwrap(), None, &dir).unwrap();
+            let mut grant = read::authorize(path.to_str().unwrap(), None, &dir).unwrap();
             let (page, _) = read_page(&grant, 1, 1).unwrap();
             assert!(page["content"].as_str().unwrap().contains("granted text"));
 
