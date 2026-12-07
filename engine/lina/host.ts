@@ -11,6 +11,7 @@ import { Settings } from "../packages/coding-agent/src/config/settings";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
+import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import {
 	type CoreFrame,
@@ -29,7 +30,7 @@ import { FrameSessionStorage } from "./session-lines";
 /** The longest a timer can wait: a verdict waits for a person, not for the 30 s default budget. */
 const NO_HANDLER_TIMEOUT_MS = 2 ** 31 - 1;
 
-type FollowingFrame = Exclude<CoreFrame, { type: "open" }>;
+type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 
 /**
  * Where the one turn at a time stands. A `stop` moves a running turn to `stopping`, which holds the
@@ -72,7 +73,8 @@ export class Engine {
 		session.subscribe(event => this.#onEvent(event));
 	}
 
-	static async start(open: OpenFrame, agentDir: string): Promise<Engine> {
+	/** `stored` are the lines of the session being reopened, as the core sent them; none starts a new session. */
+	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
 		// A key such as `!cmd` would run a command; keys here are values the core sent.
 		setCommandConfigValuesEnabled(false);
 		const settings = Settings.isolated({
@@ -85,8 +87,8 @@ export class Engine {
 			"launch.enabled": false,
 			"eval.py": false,
 			"eval.js": false,
-			// Each of these would send a request the core did not ask for, or rewrite the session in memory
-			// where the core's copy is not told: the engine's own summary of a long session, the pruning of
+			// Each of these would send a request the core did not ask for or change the session by the
+			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, a model describing an image,
 			// and notices added to what the person said.
 			"compaction.enabled": false,
@@ -131,6 +133,34 @@ export class Engine {
 		const verdicts = new Replies<VerdictFrame>("a");
 		const hostTools = createHostTools(open.tools, results);
 		const cwd = process.cwd();
+		const storage = new FrameSessionStorage();
+		const sessionDir = path.join(agentDir, "sessions");
+		let sessionManager: SessionManager;
+		if (stored.length > 0) {
+			const file = path.join(sessionDir, "session.jsonl");
+			storage.seed(file, stored);
+			sessionManager = await SessionManager.open(file, sessionDir, storage, {
+				initialCwd: cwd,
+				suppressBreadcrumb: true,
+			});
+			// The core ends an engine by killing it, so no exit is recorded for a turn it cut off, and the
+			// other path that closes such a turn also sends a request. Here the old calls are closed with
+			// lines and the next `say` starts the turn.
+			const branch = sessionManager.getBranch();
+			const abort = createInterruptedTurnAbortMessage(
+				branch,
+				{ api: model.api, provider: model.provider, model: model.id },
+				{ assumeExit: true },
+			);
+			if (abort) {
+				for (const result of createInterruptedToolResults(branch)) sessionManager.appendMessage(result);
+				sessionManager.appendMessage(abort);
+			}
+		} else {
+			sessionManager = SessionManager.create(cwd, sessionDir, storage);
+			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
+			await sessionManager.ensureOnDisk();
+		}
 		const { session } = await createAgentSession({
 			cwd,
 			agentDir,
@@ -141,7 +171,7 @@ export class Engine {
 			systemPrompt: open.system_prompt,
 			customTools: hostTools,
 			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
-			sessionManager: SessionManager.create(cwd, path.join(agentDir, "sessions"), new FrameSessionStorage()),
+			sessionManager,
 			...DISKLESS_SESSION_OPTIONS,
 			hasUI: false,
 			autoTitle: false,
