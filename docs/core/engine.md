@@ -300,7 +300,9 @@ its home when the agent has none.
 
 One engine process runs one turn of the core. The core starts it on the conversation's stored lines and opens it with
 the conversation's stored prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's
-model gateway. It answers the engine's requests and closes the engine's input when the session is idle.
+model gateway. It answers the engine's requests and closes the engine's input when the session is idle. The turn
+ends only after the engine's session has: the engine writes a last line when its input closes, and a line it writes
+before its session ends is stored before the conversation's next turn reads the lines or a compaction replaces them.
 
 - **Notes.** When the turn starts the core stores its notes as the old loop does, in the same transaction: the skills
   the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
