@@ -486,6 +486,49 @@ describe("a turn crosses the wire", () => {
 		expect(listed).toContain("TEXT-OF-B");
 	}, 90_000);
 
+	test("an ask names the files every part of a list reads, as execution rewrites each part before it splits it", async () => {
+		// What the core would observe if it broke: an allowed read whose answer holds a file its targets did not name.
+		const layout = await makeLayout();
+		const x = path.join(layout.project, "x.md");
+		const y = path.join(layout.project, "y.md");
+		const z = path.join(layout.project, "z.json");
+		await Bun.write(x, "TEXT-OF-X\n");
+		await Bun.write(y, "TEXT-OF-Y\n");
+		await Bun.write(z, '{"z": "TEXT-OF-Z"}\n');
+		const b = path.join(layout.project, "b.md");
+		const reads = [
+			// The part is one missing file until `%3B` is expanded, then a list.
+			{ path: `a.md;file://${x}%3B${y}`, reads: [x, y], texts: ["TEXT-OF-X", "TEXT-OF-Y"] },
+			// The list is split once its outer quotes are stripped.
+			{ path: `"${x};${y}"`, reads: [x, y], texts: ["TEXT-OF-X", "TEXT-OF-Y"] },
+			// A question is cut off the whole path before the list is split.
+			{ path: `${x};none.md;${z}?q=what`, reads: [x, z], texts: ["TEXT-OF-X", "TEXT-OF-Z"] },
+			// The part is a conflict address once `%3A` is expanded.
+			{ path: `a.md;file://${b}%3Aconflict://1`, reads: ["conflict://1"], texts: [] },
+		];
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(
+			...reads.map(read => ({ toolCall: { name: "read", arguments: { path: read.path } } })),
+			{ text: "Done." },
+		);
+		engine.send(say("read them"));
+		const asked: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "ask") continue;
+			asked.push(frame);
+			engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+
+		expect(asked.map(frame => frame.targets)).toEqual(reads.map(read => expect.arrayContaining(read.reads)));
+		for (const [index, read] of reads.entries()) {
+			const answer = JSON.stringify(recorder.chatBodies[index + 1]!.messages.at(-1));
+			for (const text of read.texts) expect(answer).toContain(text);
+		}
+	}, 90_000);
+
 	test("the core's verdict decides whether a subagent's tool runs, however its task is run", async () => {
 		// What the core would observe if it broke: a subagent's request that carries the notes the core refused.
 		const root = "You are the build helper.";

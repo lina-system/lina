@@ -331,7 +331,13 @@ pub async fn run(
             // The handle drops here: the engine's input closes and the process ends, its last lines still stored.
         }
     };
-    let started = stream.started;
+    let Stream { started, calls, .. } = stream;
+    if !matches!(ended, Ended::Completed) {
+        // A call the engine never answered ends with the turn, so the app does not show it running.
+        for call in calls.into_values() {
+            send(&frames, Frame::ToolEnded { call, failed: true });
+        }
+    }
     match ended {
         Ended::Completed => completed(services, &turn, &frames, &started, usage).await,
         Ended::Failed(failure) => {

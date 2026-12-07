@@ -797,6 +797,45 @@ async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
     assert!(last_tool < completed, "{stream:?}");
 }
 
+#[tokio::test]
+async fn a_call_the_engine_never_answered_ends_failed_with_the_turn() {
+    let database = support::database("engine_turn_open_call");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("open-call");
+    let core = engine.core(&database, &magpie);
+    let call = json!({
+        "type": "message",
+        "id": "t1",
+        "message": {"role": "assistant", "timestamp": 1, "content": [
+            {"type": "toolCall", "id": "x-1", "name": "bash", "arguments": {"command": "make"}},
+        ]},
+    });
+    let frames = Value::Array(vec![json!({"type": "line", "line": call.to_string()})]);
+
+    let stream = post(&core, &format!("send-and-die:{frames}")).await;
+
+    let tools: Vec<(&str, &str)> = stream
+        .iter()
+        .filter(|(event, _)| event.starts_with("tool."))
+        .map(|(event, data)| (event.as_str(), data["call_id"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        tools,
+        [("tool.started", "x-1"), ("tool.failed", "x-1")],
+        "{stream:?}"
+    );
+    let ended = stream
+        .iter()
+        .position(|(event, _)| event == "tool.failed")
+        .unwrap();
+    let error = stream
+        .iter()
+        .position(|(event, _)| event == "error")
+        .expect("the turn failed");
+    assert!(ended < error, "{stream:?}");
+}
+
 fn events(stream: &[(String, Value)]) -> Vec<&str> {
     stream.iter().map(|(event, _)| event.as_str()).collect()
 }
@@ -887,7 +926,7 @@ fn skill(home: &Path, name: &str, description: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn the_skills_note_on_the_engine_names_each_skill_file_and_either_form_tells_a_skill_once() {
+async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_old_loop_told() {
     let database = support::database("engine_turn_skills_note");
     alpha(&database);
     let magpie = Magpie::answering(|_| magpie::Reply::Stream(vec!["Hi.".to_owned()], None));
@@ -897,13 +936,14 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_and_either_form_tel
     fs::create_dir_all(&home).unwrap();
     let lina_home = [("LINA_HOME", home.to_str().unwrap())];
     let engine_args = ["--engine", engine.script.to_str().unwrap()];
-    skill(&home, "tidy", "Tidies the notes.");
+    let tidy = skill(&home, "tidy", "Tidies the notes.");
     let mut core = Core::launch(&database, &magpie, &lina_home, &[]);
     post(&core, "First.").await;
     core.terminate();
     let sort = skill(&home, "sort", "Sorts the notes.");
 
     let mut core = Core::launch(&database, &magpie, &lina_home, &engine_args);
+    post(&core, &awaiting(&json!([]))).await;
     post(&core, &awaiting(&json!([]))).await;
     core.terminate();
 
@@ -913,17 +953,29 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_and_either_form_tel
         .expect("the opening say has notes");
     assert!(!notes.contains("skill_view"), "{notes}");
     assert!(notes.contains("with read"), "{notes}");
+    // The old loop's note named tidy without the file the engine's read needs.
+    for (line, file) in [
+        ("- tidy: Tidies the notes.", &tidy),
+        ("- sort: Sorts the notes.", &sort),
+    ] {
+        assert!(
+            notes.contains(&format!("{line} ({})", file.display())),
+            "{notes}"
+        );
+    }
+    let again = says[1]["notes"].as_str().unwrap_or_default();
     assert!(
-        notes.contains(&format!("- sort: Sorts the notes. ({})", sort.display())),
-        "{notes}"
-    );
-    assert!(
-        !notes.contains("tidy"),
-        "the old loop's note told it: {notes}"
+        !again.contains("tidy") && !again.contains("sort"),
+        "the engine's note told them: {again}"
     );
     let core = Core::launch(&database, &magpie, &lina_home, &[]);
     post(&core, "Third.").await;
     let last = magpie.requests().pop().unwrap().body.to_string();
+    assert_eq!(
+        last.matches("- tidy: Tidies the notes.").count(),
+        2,
+        "the old loop's note and the engine's note told it: {last}"
+    );
     assert_eq!(
         last.matches("- sort: Sorts the notes.").count(),
         1,

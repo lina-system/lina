@@ -136,20 +136,31 @@ fn readable(tool: &str, targets: &[String], home: &Path) -> Rule {
         })
 }
 
-/// Whether a web address names this machine or its private network by its host as written: `localhost`, or a
-/// loopback, private, link-local, unique-local or unspecified address. No name is looked up.
+/// Whether a web address names this machine or its private network by its host as written: an intranet name, or a
+/// loopback, private, shared (100.64/10), link-local, unique-local, unspecified, multicast or reserved address. No
+/// name is looked up. The engine's own gate (`isApprovalPublicUrl`) holds the same hosts private.
 fn private_address(target: &str) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
-        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        let [first, second, ..] = ip.octets();
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || (first == 100 && second & 0xc0 == 64)
+            || first >= 224
     }
     let Ok(url) = Url::parse(target) else {
         return false;
     };
     match url.host() {
-        // A name under `localhost` is this machine too (RFC 6761), and the parser leaves a final dot on.
+        // A single label resolves on the local network, and these suffixes are reserved for it (RFC 6761, 6762,
+        // 8375); the parser leaves a final dot on.
         Some(Host::Domain(name)) => {
             let name = name.trim_end_matches('.');
-            name == "localhost" || name.ends_with(".localhost")
+            !name.contains('.')
+                || [".localhost", ".local", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
         }
         Some(Host::Ipv4(ip)) => v4(ip),
         Some(Host::Ipv6(ip)) => {
@@ -421,6 +432,13 @@ mod tests {
             "http://[fe80::1]/x",
             "http://[fd00::1]/x",
             "http://[::ffff:127.0.0.1]/x",
+            "http://metadata.google.internal/x",
+            "http://100.100.100.200/x",
+            "http://224.0.0.1/x",
+            "http://255.255.255.255/x",
+            "http://nas.local/",
+            "http://printer.home.arpa/",
+            "http://router/",
         ] {
             let what = card(read(&place, &[address.to_owned()]));
             assert!(what.contains("private network"), "{address}: {what}");
@@ -431,6 +449,8 @@ mod tests {
             "http://8.8.8.8/x",
             "http://[2001:db8::1]/x",
             "http://localhost.example.com/x",
+            "http://100.63.0.1/x",
+            "http://100.128.0.1/x",
         ] {
             assert!(
                 matches!(read(&place, &[address.to_owned()]), Rule::Allow),

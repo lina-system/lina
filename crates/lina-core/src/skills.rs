@@ -258,8 +258,9 @@ fn frontmatter(text: &str) -> Option<Frontmatter> {
 
 /// Writes the turn's note: one user row, hidden from the person, that lists the skills the agent's `role` may start and
 /// the conversation has not been told of yet. The system prompt stays as the conversation was created, so its cached prefix holds; a skill
-/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. A skill is
-/// told by its line without the file's path, so a note of either loader tells it once.
+/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. The old
+/// loop's note tells a skill once, whichever loader's line told it; the engine's note tells it again until its line
+/// with the file's path has been told.
 pub async fn note(
     transaction: &Transaction<'_>,
     home: &Path,
@@ -274,11 +275,8 @@ pub async fn note(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    let told: HashSet<&str> = told
-        .iter()
-        .flat_map(|content| content.lines())
-        .map(unpathed)
-        .collect();
+    let told: HashSet<&str> = told.iter().flat_map(|content| content.lines()).collect();
+    let told_unpathed: HashSet<&str> = told.iter().copied().map(unpathed).collect();
     let fresh: Vec<String> = resolve(home, &turn.agent, role)
         .into_values()
         .filter_map(|found| match found {
@@ -287,10 +285,15 @@ pub async fn note(
         })
         .filter_map(|skill| {
             let line = line(&skill);
-            (!told.contains(line.as_str())).then(|| match loader {
-                Loader::SkillView => line,
-                Loader::Read => format!("{line} ({})", skill.dir.join("SKILL.md").display()),
-            })
+            match loader {
+                // skill_view takes the name, which a line of either form gave.
+                Loader::SkillView => (!told_unpathed.contains(line.as_str())).then_some(line),
+                // read needs the path, which a line of the skill_view form never gave.
+                Loader::Read => {
+                    let line = format!("{line} ({})", skill.dir.join("SKILL.md").display());
+                    (!told.contains(line.as_str())).then_some(line)
+                }
+            }
         })
         .collect();
     if fresh.is_empty() {

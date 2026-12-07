@@ -10,8 +10,6 @@ import type { ExtensionFactory } from "../packages/coding-agent/src/extensibilit
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
-import { recoverConflictUriPrefix } from "../packages/coding-agent/src/tools/conflict-detect";
-import { expandPath } from "../packages/coding-agent/src/tools/path-utils";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
 import {
 	type AskFrame,
@@ -85,30 +83,19 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
  */
 function touched(tool: AgentTool, input: Record<string, unknown>): Pick<AskFrame, "tier" | "targets"> {
 	const tier = resolveToolTier(tool, input);
-	const reported = tool.name === "read" ? asReadRuns(input) : input;
 	// Blank targets name nothing; the engine's own gate drops them too.
-	const targets = (tool.approvalCacheTargets?.(reported) ?? []).filter(target => target.length > 0);
+	const targets = (tool.approvalCacheTargets?.(input) ?? []).filter(target => target.length > 0);
 	// A read of a public page reports no target, since the engine's own gate leaves it ungated; the core judges
 	// it by its address, which the read's own classifier names.
 	if (
 		targets.length === 0 &&
 		tool.name === "read" &&
-		typeof reported.path === "string" &&
-		isReadableUrlPath(reported.path)
+		typeof input.path === "string" &&
+		isReadableUrlPath(input.path)
 	) {
-		targets.push(reported.path);
+		targets.push(input.path);
 	}
 	return targets.length > 0 ? { tier, targets } : { tier };
-}
-
-/**
- * The read's `path` as its execution rewrites it before it splits a list: a `file://` address expanded whole, and a
- * `<file>:conflict://N` address cut to the conflict. Its report splits first, so it could name other files.
- */
-function asReadRuns(input: Record<string, unknown>): Record<string, unknown> {
-	if (typeof input.path !== "string") return input;
-	const expanded = input.path.startsWith("file://") ? expandPath(input.path) : input.path;
-	return { ...input, path: recoverConflictUriPrefix(expanded).path };
 }
 
 /** Every tool call of the engine's own tools waits for the core's verdict; host tools are not asked about. */

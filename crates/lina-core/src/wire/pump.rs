@@ -106,14 +106,7 @@ impl Handle {
     /// The last lines the engine wrote to its standard error, redacted, for the core's own log and never a client: by
     /// the session's end they are all read.
     pub fn stderr(&self) -> String {
-        let tail = self.tail.lock().unwrap_or_else(PoisonError::into_inner);
-        let text = String::from_utf8_lossy(&tail);
-        // A tail cut in a line starts at the next whole one.
-        let text = match text.split_once('\n') {
-            Some((_, rest)) if tail.len() >= TAIL => rest,
-            _ => &text,
-        };
-        redact::file_content(&redact::key_blocks(text.trim_end()), true)
+        redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The engine's process id, for a test that kills it.
@@ -200,6 +193,45 @@ pub fn start(
 
 /// Reads the engine's standard error to its end, so the engine never waits on a full pipe, and keeps its last TAIL
 /// bytes.
+/// The kept tail of the engine's standard error as the core logs it.
+fn redacted_tail(tail: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    // A tail cut in a line starts at the next whole one.
+    let text = match text.split_once('\n') {
+        Some((_, rest)) if tail.len() >= TAIL => rest,
+        _ => &text,
+    };
+    redact::file_content(&cut_key_blocks(text.trim_end()), true)
+}
+
+/// [`redact::key_blocks`] for a tail, which can cut a private key block at either end: the lines before an END with
+/// no BEGIN before it, and the lines from a BEGIN with no END after it, are masked as well.
+fn cut_key_blocks(text: &str) -> String {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // The first line of a block that may still be open: the tail's first line until a marker shows otherwise.
+    let mut open = Some(0);
+    let mut leading = true;
+    for at in 0..lines.len() {
+        for marker in redact::KEY_MARKER.captures_iter(lines[at].as_bytes()) {
+            let begins = &marker[1] == b"BEGIN";
+            match open {
+                Some(from) if !begins => {
+                    lines[from..=at].fill(redact::KEY_MASK);
+                    open = None;
+                }
+                Some(_) if leading => open = Some(at),
+                None if begins => open = Some(at),
+                _ => {}
+            }
+            leading = false;
+        }
+    }
+    if let Some(from) = open.filter(|_| !leading) {
+        lines[from..].fill(redact::KEY_MASK);
+    }
+    lines.join("\n")
+}
+
 async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
     let mut chunk = [0; TAIL];
     while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
@@ -413,6 +445,30 @@ async fn drain<R: AsyncBufRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_key_block_the_tail_cuts_at_either_end_is_masked() {
+        let started =
+            redacted_tail(b"MIIEsecretbody\nmoresecret\n-----END PRIVATE KEY-----\nerror: boom\n");
+        assert_eq!(
+            started,
+            format!("{KEY}\n{KEY}\n{KEY}\nerror: boom", KEY = redact::KEY_MASK)
+        );
+        let ended = redacted_tail(
+            b"error: boom\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\nmoresecret",
+        );
+        assert_eq!(
+            ended,
+            format!("error: boom\n{KEY}\n{KEY}\n{KEY}", KEY = redact::KEY_MASK)
+        );
+        let whole = redacted_tail(
+            b"before\n-----BEGIN PRIVATE KEY-----\nMIIEsecretbody\n-----END PRIVATE KEY-----\nafter",
+        );
+        assert_eq!(
+            whole,
+            format!("before\n{KEY}\n{KEY}\n{KEY}\nafter", KEY = redact::KEY_MASK)
+        );
+    }
 
     #[tokio::test]
     async fn a_line_over_the_limit_is_cut_and_the_next_line_is_read_whole() {

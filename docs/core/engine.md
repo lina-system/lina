@@ -44,7 +44,8 @@ loop and its own tools.
 Every message is a frame: one JSON object on one line of UTF-8, ended by a newline, with a string `type`. A line is at
 most 64 MiB. The engine's standard error is not part of the protocol and is never read as frames. The core reads it
 to its end, so the engine never waits on it, and keeps its last 4 KiB: when a turn fails on the engine, that tail,
-redacted as the core redacts a file it reads, goes into the core's own log line for the failure and never to a client.
+redacted as the core redacts a file it reads, a private key block the tail cuts at either end masked too, goes into
+the core's own log line for the failure and never to a client.
 
 The protocol version is `1`. The first frame of each side carries it: the engine's `hello` and the core's `open`. The
 two sides are built from one tree, so there is no negotiation: a side that reads a version it does not speak ends the
@@ -306,7 +307,8 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
   one turn to the next. The engine has no `skill_view`, so its skills note says to load a skill by reading its
   `SKILL.md` with `read`, and each line ends with that file's absolute path; the core's read rules judge that read. A
-  skill is told by its line without the path, so a skill one loop's note told is not told again by the other's.
+  skill is told on the engine once its line with the path has been told: a skill the old loop's note told by name
+  only is told once more, with its path. The old loop's note tells a skill that a line of either form told.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
   that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn. A steer the
@@ -327,7 +329,8 @@ model gateway. It answers the engine's requests and closes the engine's input wh
   as `assistant.delta`. When the answer's line comes, what the splitter holds goes out. When the turn completes, each
   assistant row with text gets `assistant.completed`, after a `message.started` and one `assistant.delta` for a row the
   stream never started, then `run.completed`. Each tool call of an answer's line sends `tool.started` once the line
-  is stored, and the call's result line sends `tool.completed`, or `tool.failed` when the result is an error. A host
+  is stored, and the call's result line sends `tool.completed`, or `tool.failed` when the result is an error. A call
+  still open when the turn fails or stops sends `tool.failed` before the turn's last frames. A host
   tool's step and preview are the host table's; the engine's own tools are named by one table in `talk::run`: `bash`
   is running a command and shows the command, `read`, `ls`, `grep`, `glob` and `find` are reading a file and `edit`
   and `write` writing one, each showing its path or pattern; any other tool is `other` with no preview.
@@ -359,7 +362,7 @@ syntax of the engine: the tool resolved its paths as it will run them.
 |---|---|
 | `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. Any other command runs. |
 | `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
-| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: `localhost` or a name under it, a loopback, private (10/8, 172.16/12, 192.168/16), link-local (169.254/16, fe80::/10), unique-local (fc00::/7) or unspecified address, an IPv4 address inside IPv6 included. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks their values, and nothing masks what the engine reads yet. Any other form blocks. |
+| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks their values, and nothing masks what the engine reads yet. Any other form blocks. |
 | Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |
 | Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
 | Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |

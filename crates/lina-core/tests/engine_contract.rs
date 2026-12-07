@@ -965,6 +965,8 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
             Reply::Stream(vec!["I asked.".to_owned()], Some(usage())),
             command(),
             Reply::Stream(vec!["Done.".to_owned()], Some(usage())),
+            command(),
+            Reply::Stream(vec!["I asked again.".to_owned()], Some(usage())),
         ]);
         let core = served(&database, &magpie);
         let owner = owner_of(&database).await;
@@ -1024,6 +1026,32 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
         let ran = tool_results(&requests[3]);
         let last = ran.last().unwrap();
         assert!(last.contains("approved-run"), "the command ran: {ran:?}");
+
+        // The yes was used: the same command asks again.
+        let stream = say(&core, "Clean up the folder again.").await;
+        assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+        let requests = magpie.requests();
+        assert_eq!(requests.len(), 6);
+        let refused = tool_results(&requests[5]);
+        assert!(
+            refused
+                .last()
+                .unwrap()
+                .contains("This call did not run: it needs the person's yes."),
+            "{refused:?}"
+        );
+        let again: Value = client
+            .get(format!("{}/work/items?on_person=true", api(&core)))
+            .header("x-hermes-session-token", server::TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let again = again["items"].as_array().unwrap();
+        assert_eq!(again.len(), 1, "a new card: {again:?}");
+        assert_ne!(again[0]["id"], items[0]["id"], "{again:?}");
     })
     .await;
 }
