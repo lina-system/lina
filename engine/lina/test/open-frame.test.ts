@@ -12,6 +12,7 @@ const open = (...mcp_servers: unknown[]) =>
 		models: [],
 		model: "m",
 		effort: "none",
+		session: "conversation-1",
 		mcp_servers,
 	});
 const stdio = { name: "notes", command: "notes-mcp" };
