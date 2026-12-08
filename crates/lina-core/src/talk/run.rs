@@ -6,14 +6,15 @@
 //! usage row for each model call; the turn row goes through the states the old loop gives it (crate::talk). The answer
 //! streams in bubbles named as their rows are. A long app conversation is compacted by the core (crate::talk::compact),
 //! before the engine starts or while the turn runs: the core then ends the engine and starts another on the shortened
-//! lines, which goes on with the same turn.
+//! lines, which goes on with the same turn. What the engine's `read` tool read is kept as the turn's sources
+//! (crate::sources).
 //!
 //! Not yet on this path: images, hooks and MCP tools.
 
 use std::collections::{HashMap, HashSet};
 use std::future;
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
@@ -34,14 +35,17 @@ use crate::frames::{Frame, Step, ToolCall};
 use crate::goal;
 use crate::host::Host;
 use crate::model::{self, Call, Purpose};
+use crate::policy;
 use crate::prompt;
+use crate::redact;
 use crate::skills;
+use crate::sources::{self, Held, Original};
 use crate::split::{Piece, Splitter};
 use crate::steer;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, terminal};
 use crate::turn::{AppTools, Services, backoff};
-use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
+use crate::wire::frame::{self, Body, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
@@ -80,6 +84,10 @@ const GOAL_WORK: &str = "This call did not run: a goal session never does the wo
 
 /// What a call of the engine's own tools reads in a voice check's turn, which offers none.
 const NO_OWN_TOOLS: &str = "This tool is not available here.";
+
+/// The tool row of a call of the turn: the last one, should a call id come twice.
+const READ_ROW: &str = "SELECT message_id FROM memory.messages
+    WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
 
 /// The turn's messages with text, in the order they were stored.
 const SAID: &str = "SELECT uid, content FROM memory.messages
@@ -449,6 +457,7 @@ pub async fn run(
                 stream: &mut stream,
                 steered: Vec::new(),
                 usage: &mut usage,
+                reads: HashMap::new(),
             };
             let ended = conversing.converse(&host, stop).await;
             let Conversing {
@@ -702,6 +711,8 @@ struct Conversing<'a, 's> {
     stream: &'a mut Stream<'s>,
     /// The usage object of the last model call.
     usage: &'a mut Option<Value>,
+    /// What each call read, by call id, until the line that stores the call's tool row.
+    reads: HashMap<String, Vec<frame::Read>>,
     /// The steers said to an engine of the turn, as stored.
     steered: Vec<String>,
 }
@@ -827,7 +838,10 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.piece(answer, &text);
                     }
                     // The lines are stored before they are reported.
-                    Some(Report::Event(Event::Line(line))) => self.stream.line(&line, &host.tools),
+                    Some(Report::Event(Event::Line(line))) => {
+                        self.stream.line(&line, &host.tools);
+                        self.keep_reads(&line).await;
+                    }
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
                         self.usage(&usage).await;
@@ -855,6 +869,15 @@ impl<'a> Conversing<'a, '_> {
                             }
                         }
                     }
+                    // A tool result's line can come in a rewrite instead.
+                    Some(Report::Event(Event::Rewrite { lines, .. })) => {
+                        for line in &lines {
+                            self.keep_reads(line).await;
+                        }
+                    }
+                    Some(Report::Event(Event::Read(read))) => {
+                        self.reads.entry(read.call.clone()).or_default().push(read);
+                    }
                     // The engine waits for its session to end, whatever the core has made of the hold since.
                     Some(Report::Event(Event::Held)) => {
                         if course == Course::Stopping {
@@ -870,7 +893,6 @@ impl<'a> Conversing<'a, '_> {
                             Err(failure) => return Ended::Failed(failure),
                         };
                     }
-                    Some(Report::Event(Event::Rewrite { .. } | Event::Read(_))) => {}
                     Some(Report::End(end)) => {
                         return match course {
                             Course::Stopping => Ended::Stopped,
@@ -985,6 +1007,42 @@ impl<'a> Conversing<'a, '_> {
         Ok(said)
     }
 
+    /// Keeps what the call of a tool result's stored `line` read as the turn's sources, linked to that row. A read
+    /// whose line never comes goes with the turn. A row that cannot be written is reported and never fails the turn.
+    async fn keep_reads(&mut self, line: &str) {
+        if self.reads.is_empty() {
+            return;
+        }
+        for row in lines::derive(line, None) {
+            let Derived::Tool { call_id, .. } = row else {
+                continue;
+            };
+            let Some(reads) = self.reads.remove(&call_id) else {
+                continue;
+            };
+            let turn = self.turn;
+            for read in reads {
+                // Masking a large file's text is not work for the thread that serves the turn's stream.
+                let original = tokio::task::spawn_blocking(move || original(read))
+                    .await
+                    .expect("masking a text does not panic");
+                let written = self
+                    .services
+                    .store
+                    .scoped(&turn.agent, async |transaction| {
+                        let row = transaction
+                            .query_one(READ_ROW, &[&turn.id, &call_id])
+                            .await?;
+                        sources::keep(transaction, turn, row.get(0), &original).await
+                    })
+                    .await;
+                if let Err(error) = written {
+                    eprintln!("lina-core: a read's source is not written: {error}");
+                }
+            }
+        }
+    }
+
     /// Writes the call's row of `memory.model_calls` and keeps its usage as the turn's last. A row that cannot be
     /// written is reported and never fails the turn, as for the core's own calls.
     async fn usage(&mut self, usage: &Usage) {
@@ -1012,6 +1070,27 @@ impl<'a> Conversing<'a, '_> {
             eprintln!("lina-core: a model call's row is not written: {error}");
         }
         *self.usage = Some(object);
+    }
+}
+
+/// A `read` as the original kept of it: the path or address and the text masked as the core's own file read masks them,
+/// so no secret reaches the store as it is.
+fn original(read: frame::Read) -> Original {
+    let (origin, secret) = match read.kind {
+        sources::Kind::WebPage => (redact::url_credentials(&read.source), false),
+        _ => (
+            read.source.clone(),
+            policy::read::is_secret_file(Path::new(&read.source)),
+        ),
+    };
+    let held = match read.body {
+        Body::Text { text } => Held::text(redact::file_content(&redact::key_blocks(&text), secret)),
+        Body::Digest { sha256, bytes } => Held::Reference { sha256, bytes },
+    };
+    Original {
+        kind: read.kind,
+        origin: redact::file_content(&origin, false),
+        held,
     }
 }
 

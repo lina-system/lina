@@ -2,6 +2,9 @@
 //! it on its result as a `source` member, as an MCP tool leaves `images`; the round takes it off before the hooks, the
 //! guard or the model see the result, and keeps it in the transaction that stores the call's tool row. So the model
 //! reads exactly what it read before, and what was read is kept whole, whether an answer used it or not.
+//!
+//! On a turn on the engine the tools that read are the engine's own: its `read` frame says what one read, and
+//! crate::talk::run keeps it once the call's tool row is stored (docs/core/engine.md).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

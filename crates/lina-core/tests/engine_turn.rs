@@ -928,6 +928,54 @@ async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
     assert!(last_tool < completed, "{stream:?}");
 }
 
+/// The engine writes a session's lines again in a `rewrite` rather than appending one, a tool result's among them.
+#[tokio::test]
+async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
+    let database = support::database("engine_turn_read_rewrite");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("read-rewrite");
+    let core = engine.core(&database, &magpie);
+    let call = json!({
+        "type": "message",
+        "id": "t1",
+        "message": {"role": "assistant", "timestamp": 1, "content": [
+            {"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}},
+        ]},
+    })
+    .to_string();
+    let result = result_line("r1", "f-1", "read", false);
+    let size = call.len() + result.len() + 2;
+    let frames = [
+        json!({"type": "line", "line": call}),
+        json!({"type": "read", "tool": "read", "call": "f-1", "kind": "file",
+            "source": "/srv/work/plan.md", "text": "The plan.\n"}),
+        json!({"type": "rewrite", "from": 0, "lines": [call, result], "size": size}),
+    ];
+
+    post(&core, &sending(&frames)).await;
+
+    let owner = owner(&database).await;
+    assert_eq!(settled(&owner, 1).await[0].1, "complete");
+    let kept: Vec<(String, String, String)> = owner
+        .query(
+            "SELECT s.origin, s.body, m.tool_call_id FROM memory.sources s
+             JOIN memory.messages m USING (message_id) WHERE s.agent_id = 'alpha' AND s.kind = 'file'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    let expected = (
+        "/srv/work/plan.md".to_owned(),
+        "The plan.\n".to_owned(),
+        "f-1".to_owned(),
+    );
+    assert_eq!(kept, [expected]);
+}
+
 #[tokio::test]
 async fn a_call_the_engine_never_answered_ends_failed_with_the_turn() {
     let database = support::database("engine_turn_open_call");

@@ -366,8 +366,88 @@ describe("a turn crosses the wire", () => {
 		expect([asked.call, askedAgain.call]).toEqual(calledIn(engine.seen));
 		expect(JSON.stringify(recorder.chatBodies[3]!.messages.at(-1))).toContain("CANARY-CONTENT");
 		expect(engine.seen.filter(frame => frame.type === "read")).toEqual([
-			{ type: "read", tool: "read", source: "notes.txt" },
+			{
+				type: "read",
+				tool: "read",
+				call: expect.any(String),
+				kind: "file",
+				source: path.join(layout.project, "notes.txt"),
+				text: "CANARY-CONTENT\n",
+			},
 		]);
+	}, 90_000);
+
+	test("a read frame carries only what the tool held, and the digest of what is too large to keep", async () => {
+		// What the core would observe if it broke: a source with lines the tool never read, or a frame too long to send.
+		const layout = await makeLayout();
+		// Above the 4 MiB the tool buffers whole.
+		const large = Array.from({ length: 200_000 }, (_, n) => `entry ${n + 1} of a long log`).join("\n");
+		await Bun.write(path.join(layout.project, "long.txt"), large);
+		// Bytes that are no UTF-8 decode to three bytes each, which takes 3 MiB past the 8 MiB the core keeps whole.
+		await Bun.write(path.join(layout.project, "blob.txt"), Buffer.alloc(3 * 1024 * 1024, 0xff));
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		const read = (file: string) => ({ toolCall: { name: "read", arguments: { path: file } } });
+		recorder.script(
+			read("long.txt:3-4"),
+			read("long.txt:5-6,1000-1001"),
+			// Past the end: the tool shows no line, only a notice to the model.
+			read("long.txt:900000-900001"),
+			read("blob.txt:raw"),
+			{ text: "Read them." },
+		);
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2, 3, 4]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [part, ranges, blob, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(part!.text).toContain("entry 3 of a long log");
+		expect(part!.text).not.toContain("entry 1000 of a long log");
+		// The lines shown, without the header and line numbers the model reads.
+		expect(ranges!.text).toBe([5, 6, 1000, 1001].map(n => `entry ${n} of a long log`).join("\n"));
+		const stored = "\ufffd".repeat(3 * 1024 * 1024);
+		expect(blob).toMatchObject({
+			sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"),
+			bytes: Buffer.byteLength(stored),
+		});
+		expect(blob).not.toHaveProperty("text");
+	}, 90_000);
+
+	test("a read of an address carries what the tool rendered of it, and nothing for an image it could not show", async () => {
+		// What the core would observe if it broke: the tool's notice about an image kept as the page.
+		const layout = await makeLayout();
+		using server = Bun.serve({
+			port: 0,
+			fetch: request =>
+				new URL(request.url).pathname === "/a.json"
+					? Response.json({ name: "CANARY-NAME", other: "CANARY-OTHER" })
+					: new Response("not an image", { headers: { "content-type": "image/png" } }),
+		});
+		// Past the recorder, which stands as the proxy of every other request.
+		const engine = await start(layout, { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(recorder));
+		const read = (name: string) => ({
+			toolCall: { name: "read", arguments: { path: `http://127.0.0.1:${server.port}/${name}` } },
+		});
+		recorder.script(read("broken.png"), read("a.json?q=.name"), { text: "Read them." });
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [query, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name") });
+		expect(query!.text).toContain("CANARY-NAME");
+		expect(query!.text).not.toContain("CANARY-OTHER");
 	}, 90_000);
 
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {

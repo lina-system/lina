@@ -161,6 +161,15 @@ export interface SettledError {
 	model_call?: false;
 }
 
+/** One file or page a call read. `call` is the model's id of that call. */
+export type ReadFrame = {
+	type: "read";
+	tool: string;
+	call: string;
+	kind: "file" | "web_page";
+	source: string;
+} & ({ text: string } | { sha256: string; bytes: number });
+
 export type EngineFrame =
 	| { type: "hello"; version: number }
 	| LineFrame
@@ -173,7 +182,7 @@ export type EngineFrame =
 	/** `answer` is the decimal `timestamp` of the assistant message the text belongs to. */
 	| { type: "piece"; answer: string; text: string }
 	| UsageFrame
-	| { type: "read"; tool: string; source: string }
+	| ReadFrame
 	/** The turn stands before a model request it will not send; every line up to there is out. */
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }

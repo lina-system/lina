@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::sources;
+
 /// The protocol version. The two sides are built from one tree, so there is nothing to negotiate.
 pub const VERSION: u32 = 1;
 /// The longest line, in bytes, either side writes.
@@ -245,10 +247,25 @@ pub struct Usage {
     pub failed: bool,
 }
 
+/// A `read`: one file or page a call of an engine tool read, with what the tool held of it then.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Read {
     pub tool: String,
+    /// The model's id of the call.
+    pub call: String,
+    pub kind: sources::Kind,
+    /// The absolute path or the address.
     pub source: String,
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+/// The text of a `read`, or the digest and size of one too large to keep whole.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Body {
+    Text { text: String },
+    Digest { sha256: String, bytes: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
