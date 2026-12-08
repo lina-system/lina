@@ -135,7 +135,7 @@ async fn rows(database: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
-/// lina#115: the pages come through an MCP server of LINA_HOME/mcp.json, whose result a turn on the engine keeps as
+/// lina#356: the pages come through an MCP server of LINA_HOME/mcp.json, whose result a turn on the engine keeps as
 /// no source.
 #[tokio::test]
 async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
