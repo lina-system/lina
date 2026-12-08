@@ -90,7 +90,30 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
         .env("MAGPIE_BASE_URL", magpie.base_url());
+    // A core does not start without an engine. A target built without the `engine` feature builds no real one, so
+    // its cores get the stand-in, which is enough for a test that runs no turn. A later `--engine` wins.
+    #[cfg(not(feature = "engine"))]
+    command.arg("--engine").arg(stand_in());
     command
+}
+
+/// The stand-in engine (tests/fixtures/engine_stand_in.rs) as `--engine` names it: a script that starts it with the
+/// arguments it reads, whatever the core passes.
+#[cfg(not(feature = "engine"))]
+fn stand_in() -> PathBuf {
+    let dir = home();
+    let script = dir.join("engine");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' '{d}/env' '{d}/pids' hello '{d}/record'\n",
+            env!("CARGO_BIN_EXE_engine-stand-in"),
+            d = dir.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
 }
 
 /// A fresh, empty LINA_HOME.
