@@ -172,6 +172,9 @@ pub enum ToEngine {
     Stop,
     /// Run the turn that settled failed again, without a new user message. Counted by `settled.says` as a `say` is.
     Retry,
+    /// Stop before the next model request of the turn that runs and say `held`: the core then ends the session. A
+    /// turn that settles first drops it.
+    Hold,
     ToolResult {
         id: String,
         text: String,
@@ -373,6 +376,8 @@ pub enum FromEngine {
     Usage(Usage),
     Read(Read),
     Settled(Settled),
+    /// The turn waits before a model request, as `hold` asked, with every line up to it written.
+    Held,
     Error {
         name: String,
         message: String,
@@ -393,7 +398,7 @@ pub enum Broken {
 /// The frame in one line of the engine, without its newline. The type is read first so that an unknown one is told
 /// from a known one that is wrong.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 12] = [
         "hello",
         "line",
         "rewrite",
@@ -404,6 +409,7 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
         "usage",
         "read",
         "settled",
+        "held",
         "error",
     ];
     // The reader cuts a longer line at one byte over the limit.
