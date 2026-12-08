@@ -772,13 +772,21 @@ export function getTestTempDir(prefix: string): string {
 	return path.join(os.tmpdir(), `${prefix}-${uid}`);
 }
 
+let logsDirOverride: string | undefined;
+
+/** Point {@link getLogsDir} at `dir` until the process exits. */
+export function setLogsDir(dir: string): void {
+	logsDirOverride = dir;
+}
+
 /**
- * Get the logs directory (~/.omp/logs). `bun test` processes get
- * `<tmpdir>/omp-test-logs-<uid>` instead, so suites never write into the
- * developer's real logs; the uid suffix (as for the test session-owners dir)
- * keeps users of a shared `/tmp` from owning each other's directory.
+ * Get the logs directory (~/.omp/logs). {@link setLogsDir} wins over every fallback below.
+ * `bun test` processes get `<tmpdir>/omp-test-logs-<uid>` instead, so suites never
+ * write into the developer's real logs; the uid suffix (as for the test session-owners
+ * dir) keeps users of a shared `/tmp` from owning each other's directory.
  */
 export function getLogsDir(): string {
+	if (logsDirOverride) return logsDirOverride;
 	if (isBunTestRuntime()) {
 		return getTestTempDir("omp-test-logs");
 	}

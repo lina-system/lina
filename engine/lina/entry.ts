@@ -5,8 +5,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { setAgentDir } from "@oh-my-pi/pi-utils/dirs";
-import { setTransports } from "@oh-my-pi/pi-utils/logger";
+import { setAgentDir, setLogsDir } from "@oh-my-pi/pi-utils/dirs";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
 import { moveFramesOffStdout } from "./channel";
 import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
@@ -33,14 +32,13 @@ export async function runLinaEngine(): Promise<void> {
 		sendFrame({ type: "hello", version: PROTOCOL_VERSION });
 		const home = process.env.LINA_ENGINE_HOME;
 		if (!home) throw new FrameError("failed", "LINA_ENGINE_HOME is not set");
+		setLogsDir(path.join(home, "logs"));
 		// A session lease goes to `run/session-owners` under the home folder unless XDG_STATE_HOME holds an
 		// `omp` folder, which the engine's own state folder does.
 		const state = path.join(home, "state");
 		fs.mkdirSync(path.join(state, "omp"), { recursive: true });
 		process.env.XDG_STATE_HOME = state;
 		setAgentDir(home);
-		// The logger's default folder is under the user's home; its records stay with the rest of the state.
-		setTransports({ file: path.join(home, "logs") });
 		let engine: Engine | undefined;
 		const stored: string[] = [];
 		for await (const bytes of readLines(Bun.stdin.stream())) {
