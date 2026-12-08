@@ -21,6 +21,7 @@ import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from 
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
+import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import {
 	type CoreFrame,
 	type EngineFrame,
@@ -40,6 +41,7 @@ import {
 	createHostTools,
 	createMaskExtension,
 	createScratchNoteExtension,
+	createSearchGate,
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp } from "./mcp";
@@ -199,6 +201,8 @@ export class Engine {
 		const results = new Replies<ToolResultFrame>("c");
 		const verdicts = new Replies<VerdictFrame>("a");
 		const masks = new Replies<MaskedFrame>("m");
+		// A search's files go through the read rules one by one, as a read of each would.
+		setSearchGate(createSearchGate(verdicts));
 		const hostToolNames = new Set(open.tools.map(tool => tool.name));
 		const hostTools = createHostTools(open.tools, results);
 		const cwd = process.cwd();

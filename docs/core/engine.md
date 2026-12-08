@@ -529,10 +529,23 @@ syntax of the engine: the tool resolved its paths as it will run them.
 |---|---|
 | `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. In an app conversation where the operating system does not hold a command to its scratch folder (no Landlock), a command whose text writes outside that folder, builds or installs is a card too, with the sentence that the terminal writes only in its scratch folder. Any other command runs. |
 | `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
-| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks the values of its assignments, and the redaction of an engine result does not know which file a text came from. Any other form blocks. |
+| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder, and each file the search then finds a match in is judged too ([below](#a-search-file-by-file)). A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks the values of its assignments, and the redaction of an engine result does not know which file a text came from. Any other form blocks. |
 | Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |
 | Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
 | Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |
+
+### A search, file by file
+
+A search (`grep`, `ast_grep`) asks about the folder it walks, and then reads every file below it. So when it has run,
+and before it shows or reads again anything of a match, the entry sends the core one more `ask` of the same call, of
+tier `read`, whose `targets` are the files the search found a match in, each as an absolute path. The core answers it
+by the same table: a file a `read` may open is allowed, and a credential store, a secret-bearing environment file or a
+file whose assignments carry secrets blocks. An `allow` shows every file. On a `block` the entry halves the files and
+asks about each half, until it knows the blocked files one by one. Their matches, and their names among the binary
+files that match, stay out of the result, and the result says how many matches in how many files were left out
+(`engine/lina/search-left-out.md`). A file the search made itself, a fetched page or a member of an archive, is not
+asked about: its source was a target of the first `ask`. The lines that remain pass the redaction as every result
+does. A search with no gate set, which is the engine outside `lina`, shows what it found.
 
 ### The card
 
