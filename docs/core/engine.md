@@ -63,12 +63,12 @@ kept: the pump with the store behind it.
 | `hello` | `version` (number) | The engine has started. Always its first frame. |
 | `line` | `line` (string) | One line of the session to keep, after the last one. The core stores the string as it is. The engine writes it to the pipe at once and does not wait for an answer. |
 | `rewrite` | `from` (number), `lines` (list of strings), `size` (number) | The engine wrote the session as a whole. Every line from index `from` on (the first line is 0) is replaced by `lines`; the lines before `from` stay. `size` is the size of the whole session afterwards in bytes, each line counted with its newline. |
-| `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
-| `ask` | `id` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional), `server` (string, optional) | May the engine use this tool with these arguments? `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. `server` is there only for the tool of an MCP server: the server's `name` in `open`. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
+| `tool_call` | `id` (string), `call` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. `id` names this request; `call` is the model's id of the tool call, as the session's line carries it. |
+| `ask` | `id` (string), `call` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional), `server` (string, optional) | May the engine use this tool with these arguments? `call` is the model's id of the tool call, as in `tool_call`. `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. `server` is there only for the tool of an MCP server: the server's `name` in `open`. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
 | `mask` | `id` (string), `texts` (list of strings) | The text parts of one result of the engine's own tools, before the model reads it. The core answers with one `masked` of the same `id`, and the model reads the result with those texts in place of its own. |
 | `piece` | `answer` (string), `text` (string) | A piece of the answer, in the order it was written. `answer` is the `timestamp` of the assistant message the piece belongs to, in decimal: its line carries the same number as `message.timestamp`, so the core can name the message before the line comes. Before the text of a message's second text part the engine sends a piece `"\n"`, so the pieces of a message joined are exactly its text parts joined with a newline. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
-| `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
+| `read` | `tool` (string), `call` (string), `kind` (`file` or `web_page`), `source` (string), and either `text` (string) or `sha256` (string) and `bytes` (number) | A call of `tool` read this file or page, and this is what it held of it then. `call` is the model's id of the call, the `toolCallId` of its result's line. `source` is the file's absolute path or the page's address. A text above 8 MiB is not sent: `sha256` and `bytes` are the digest and size of the text as read, with each NUL as U+FFFD and nothing masked. A call that reads several targets sends one frame for each. |
 | `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional), `model_call` (`false`, optional) | The turn is over. `says` is how many `say` and `retry` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. `error.model_call` is there, as `false`, when no model call ended the turn: a `say` that could not start or go on, or a `retry` that ran nothing, whose error is then that of the turn it was to run. The core sends no `retry` for it. A failed model call carries no `model_call`, and without a `status` it got no answer. |
 | `held` | none | The answer to a `hold`: the engine stands before the next model request of the turn and has not sent it. Every line of the session up to that request is written before this frame. The engine then waits for the core to end the session, and sends nothing more but the `settled` of a `stop`. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
@@ -79,12 +79,12 @@ One invented example of each:
 {"type":"hello","version":1}
 {"type":"line","line":"{\"type\":\"message\",\"role\":\"user\",\"text\":\"Is the build green?\"}"}
 {"type":"rewrite","from":0,"lines":["{\"type\":\"message\"}"],"size":19}
-{"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
-{"type":"ask","id":"a1","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
+{"type":"tool_call","id":"c1","call":"call_1","tool":"search","arguments":{"query":"build status"}}
+{"type":"ask","id":"a1","call":"call_2","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
 {"type":"mask","id":"m1","texts":["1:db postgres://reader:invented@db.example/app"]}
 {"type":"piece","answer":"1767225600000","text":"The build is "}
 {"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049,"started_at":1767225600000,"duration_ms":2300,"first_token_ms":410,"failed":false}
-{"type":"read","tool":"read","source":"notes/plan.md"}
+{"type":"read","tool":"read","call":"call_1","kind":"file","source":"/srv/work/notes/plan.md","text":"The plan.\n"}
 {"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}
 {"type":"held"}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
@@ -219,7 +219,22 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - The engine does not retry a failed model call on its own: `settled` carries the failure, and the wait the gateway
   named, to the core, which sends `retry` ([A turn on the engine](#a-turn-on-the-engine)). For `openai-completions`, `openai-responses` and `anthropic-messages` the HTTP client sends a request once
   (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again.
-- `read` frames come from the engine's `read` tool, for a file path or an address. Its search tools send none.
+- `read` frames come from the engine's `read` tool, for a file or a page. Its search tools send none. `text` is not the
+  result the model reads, which numbers lines, pages and summarizes: it is the text the tool held when it read, and the
+  entry reads nothing again.
+  - Of a file of up to 4 MiB that is the whole file as the tool decoded it, also when the call asked for a few of its
+    lines. Above that it is only the lines shown, as the tool cut them, and a call that showed none, such as a range past
+    the end, sends no frame. Of a notebook or a document the tool converts it is the converted text.
+  - Of a page it is the page as the tool rendered it, before the cut for the model, as far as the 50 MiB it downloads,
+    also when the call asked for a few of its lines. An address with a JSON query (`?q=`) or an archive member keeps the
+    result: what the query selected, or the member's text or listing (for a binary member, the notice that it is one).
+  - A read that failed or was blocked, an empty file, and a page that is empty or could not be fetched send no frame.
+    Neither does an address of an image or of a binary the tool only describes, nor a file path that is a directory, a
+    video, an image or a binary read without `:raw`, a database, an archive or its member, a JSON query or a profiler
+    summary, nor an internal address such as `skill://`.
+
+  The text is on the tool result under a symbol key, so no session line and no model request carries it, and the entry
+  removes it once the frames are sent.
 - A read of a path that does not exist answers not found. The engine's `read` would otherwise read another file in
   its place, one whose path ends the same way or the file an approved plan names, and the core judged the path that
   was asked for, not that file.
@@ -382,6 +397,15 @@ stored before the conversation's next turn reads the lines or a compaction repla
   steer crossed it, and its run is part of the turn, whatever outcome the passed `settled` had: a call that failed
   before the steer's run is a `failed` row of `memory.model_calls` and nothing else. After a stop, the first `settled`
   ends the turn as interrupted.
+- **Sources.** Each `read` frame of a conversation's turn is a row of `memory.sources`: that turn, the frame's kind,
+  `source` as the origin, and the text as the body with its SHA-256 and size, or the frame's digest and size alone. The
+  row names the call's tool row, so the core holds a `read` until it has stored the line of the call's result, appended
+  or in a `rewrite`; one whose line never comes is dropped with the turn. Before it is kept, the text is masked as the
+  core's own file read masks it (private key blocks, known token forms, secret-named fields, and every assigned value in
+  a file that holds secrets), and the origin has known token forms and the credentials of a page's address masked. A key
+  block is masked only when its END line is there, so above the 4 MiB a private key block that the shown lines cut
+  through is not masked. A turn keeps an original once however often it reads it. A row that cannot be written is logged and the turn
+  goes on. What a subagent reads is not kept.
 - **Usage.** Each `usage` frame is one row of `memory.model_calls` with the purpose `turn`, the turn's id, `failed`,
   `started_at`, `duration_ms` and `first_token_ms`. Its `usage` object is in the gateway's shape: `prompt_tokens` is
   `input` + `cache_read` + `cache_write`, `completion_tokens` is `output`, `total_tokens` their sum,
@@ -504,6 +528,22 @@ the turn. A `clarify` call gets a result that says the question is a card and it
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
+
+### What the core records
+
+A `tool_call` of a conversation's turn has a row of `memory.tool_calls` under its `call`, with the agent, the turn and
+the tool's name. The row is `staged` before the tool runs, so a secret the tool uses is recorded with the agent
+(`work.secret_uses`), and `done` after the result. An `ask` has a row only when it became a card, `done` at once: the
+call did not run. A call the turn leaves with no result, stopped or failed, is `unknown`. No row of the engine says
+`writes`, so the recovery of a core that died adds no tool row: the reopened session closes the call with a line of its
+own. A call id the conversation has already keeps its first row.
+
+A card's question is kept on the row, with the content version its to-do is keyed by. The history shows it after the
+message that made the call ([questions.md](questions.md)), `unanswered` once the turn has ended. When the person
+answers, on the card or in words in the conversation, every call that asked it while that to-do was open gets the
+answer, and its entry reads `answered`. A to-do the agent or the core ends leaves the entry `unanswered`. A call made
+inside one of the engine's subagents has a row, and no message of the conversation carries its id, so the history
+shows its card and no entry.
 
 ## A subagent run on the engine
 

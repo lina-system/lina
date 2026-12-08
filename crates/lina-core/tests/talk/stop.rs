@@ -1,6 +1,7 @@
 //! The stop path, and what a stop or a kill of the core ends and keeps, on a turn on the engine. What the core's own
 //! loop does beyond this is held there, in tests/talk/not_on_engine_stop.rs, each test with its issue.
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -11,11 +12,12 @@ use std::time::{Duration, Instant};
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
+use crate::support::Database;
 use serde_json::{Value, json};
 
 use super::{
-    Frame, WAIT, alpha, data, events, frames, gone, heard, history, log, pid, post, read, requests,
-    results, runs, send, stop, stored, talk, text_of, turns,
+    Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, log, owner, pid,
+    post, read, requests, results, runs, send, stop, stored, talk, text_of, turns, workdir,
 };
 
 #[tokio::test]
@@ -568,4 +570,153 @@ async fn a_steer_the_stop_cut_reaches_the_next_turn() {
         sent[1].last().unwrap(),
         &third[1].data["user_message"]["content"],
     );
+}
+
+/// A stop ends its turn within this, however long the stall it meets lasts.
+const STOPPED_WITHIN: Duration = Duration::from_secs(5);
+
+/// Posts a stop, and waits for the store to show the turn interrupted; both within STOPPED_WITHIN.
+async fn stopped_within(core: &Core, database: &Database) {
+    tokio::time::timeout(STOPPED_WITHIN, async {
+        assert_eq!(stop(core, "alpha", Some(TOKEN)).await.status(), 204);
+        while turns(database).await != ["interrupted"] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stop did not end the turn within STOPPED_WITHIN");
+}
+
+/// lina#281.
+#[tokio::test]
+async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
+    let database = support::database("talk_stop_storing");
+    alpha(&database);
+    let workdir = workdir(&database, "talk_stop_storing");
+    for name in ["a", "b"] {
+        fs::write(
+            workdir.join(format!("{name}.txt")),
+            format!("file {name}\n"),
+        )
+        .unwrap();
+    }
+    let read_call = |id: &str, file: &str| {
+        let path = workdir.join(file);
+        (
+            id.to_owned(),
+            "read".to_owned(),
+            json!({"path": path.to_str().unwrap()}),
+        )
+    };
+    // The engine asks the model again as soon as the results are out: that call waits until the stop.
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            read_call("call_a", "a.txt"),
+            read_call("call_b", "b.txt"),
+        ]),
+        Reply::Hold(vec!["Waiting.".into()]),
+        Reply::Stream(vec!["Next answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    // The insert of the second tool row waits on an advisory lock this test holds.
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.tool_call_id = 'call_b'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    stopped_within(&core, &database).await;
+
+    let mut body = String::new();
+    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
+        .await
+        .expect("the stream did not end within STOPPED_WITHIN");
+    let first = frames(&body);
+    let events_of_first = events(&first);
+    assert_eq!(
+        events_of_first[events_of_first.len() - 2..],
+        ["run.cancelled", "done"]
+    );
+    // The stop cancelled the insert that waited on the lock, with its connection; the trigger goes.
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    let events = events(&second);
+    assert_eq!(
+        events[events.len() - 3..],
+        ["assistant.completed", "run.completed", "done"]
+    );
+    // The result whose insert the stop cancelled is not stored.
+    let (_, messages) = stored(&database).await;
+    assert!(
+        messages.iter().all(|message| !message.1.contains("file b")),
+        "{messages:?}"
+    );
+    // Nothing of the row that was never stored reaches the next request.
+    let sent = magpie.requests();
+    let last = &sent.last().unwrap().body;
+    let answered = results(last);
+    assert!(
+        answered.iter().all(|(_, text)| !text.contains("file b")),
+        "{answered:?}"
+    );
+    heard(
+        last["messages"].as_array().unwrap().last().unwrap(),
+        &second[1].data["user_message"]["content"],
+    );
+}
+
+/// lina#281.
+#[tokio::test]
+async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
+    let database = support::database("talk_stop_answering");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["A first answer.".into()], None),
+        Reply::Stream(vec!["A second answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    // The insert of the answer waits on an advisory lock this test holds.
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.role = 'assistant'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    stopped_within(&core, &database).await;
+
+    // The lock is still held, and the stream ends all the same.
+    let mut body = String::new();
+    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
+        .await
+        .expect("the stream did not end within STOPPED_WITHIN");
+    let first = frames(&body);
+    let first_events = events(&first);
+    assert_eq!(
+        first_events[first_events.len() - 2..],
+        ["run.cancelled", "done"]
+    );
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    assert_eq!(
+        data(&second, "assistant.completed")[0]["content"],
+        "A second answer."
+    );
+    let (turns, messages) = stored(&database).await;
+    assert_eq!(turns, ["interrupted", "complete"]);
+    // The answer the store never took is not kept, and the next request does not carry it.
+    let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
+    assert_eq!(roles, ["user", "user", "assistant"]);
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
+    let roles: Vec<&str> = sent[1][1..]
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "user"]);
 }

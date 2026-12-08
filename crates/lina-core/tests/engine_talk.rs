@@ -9,12 +9,16 @@ mod support;
 
 #[path = "talk/approval_card.rs"]
 mod approval_card;
+#[path = "talk/call_records.rs"]
+mod call_records;
 #[path = "talk/compact.rs"]
 mod compact;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
 #[path = "talk/engine_mentions.rs"]
 mod engine_mentions;
+#[path = "talk/engine_sources.rs"]
+mod engine_sources;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/failure.rs"]
