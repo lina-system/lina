@@ -149,6 +149,20 @@ itself keeps in its temporary folder, such as its shell snapshot, stays with the
 folder 30 days after its last write. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
 `PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home folder. The engine's environment holds no database address and no vault credential.
 
+In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder and to
+`/dev/null`, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
+core makes the ruleset (`wire::landlock`) and the engine inherits it as a descriptor, named in `LINA_LANDLOCK_FD`, with
+the folder in `LINA_WRITE_ROOT`. The engine's shell runs inside the engine's process, so the engine runs it on threads
+of its own and puts the rules on those threads: the shell's own redirections and built-in commands, every program it
+starts and whatever those start are held, and the engine's other tools, which the write rules judge, are not. A write
+elsewhere fails with the system's "Permission denied", and the result of that command also says that the terminal
+writes only in its scratch folder. With the variables set and no usable ruleset, no command runs. Reading and running
+stay as they are. Landlock has no rule for a file's mode, owner or times, so those can still be changed outside the
+folder. Where Landlock is not available the core sets neither variable and asks the person first
+([What the core answers](#what-the-core-answers)). A goal's turn and a subagent run have no scratch folder and no
+command of their own to hold: a goal's `ask` above the tier `read` is blocked, and a subagent run has none of the
+engine's tools.
+
 ## The `lina` entry
 
 `lina-engine lina` is the engine's side of the boundary and the only way the core starts it (`engine/lina/entry.ts`).

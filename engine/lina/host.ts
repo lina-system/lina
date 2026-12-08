@@ -28,7 +28,13 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, createMaskExtension, Replies } from "./host-tools";
+import {
+	createAskExtension,
+	createHostTools,
+	createMaskExtension,
+	createScratchNoteExtension,
+	Replies,
+} from "./host-tools";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -213,7 +219,11 @@ export class Engine {
 			systemPrompt: open.system_prompt,
 			thinkingLevel: THINKING[open.effort],
 			customTools: hostTools,
-			extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
+			extensions: [
+				createAskExtension(hostToolNames, verdicts),
+				createScratchNoteExtension(),
+				createMaskExtension(hostToolNames, masks),
+			],
 			sessionManager,
 			...DISKLESS_SESSION_OPTIONS,
 			hasUI: false,

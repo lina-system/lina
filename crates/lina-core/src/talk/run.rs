@@ -401,6 +401,10 @@ pub async fn run(
                 tools,
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
+                scratch: (setup.kind == Kind::App).then(|| {
+                    let folder = secrets::scratch(&services.home, turn.conversation);
+                    fs::canonicalize(&folder).unwrap_or(folder)
+                }),
             };
             let mut conversing = Conversing {
                 services,
@@ -524,6 +528,7 @@ async fn start(
     launch.args = vec!["lina".into()];
     if setup.kind == Kind::App {
         launch.tmp = Some(scratch(services, turn)?);
+        launch.held = true;
     }
     let session = Conversation {
         agent: turn.agent.clone(),
