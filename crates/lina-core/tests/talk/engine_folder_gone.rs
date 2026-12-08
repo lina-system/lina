@@ -48,7 +48,10 @@ async fn a_working_folder_that_is_gone_refuses_a_file_reference() {
         "{content:?}"
     );
     assert!(
-        !requests[0].body.to_string().contains("unchecked-marker-3318"),
+        !requests[0]
+            .body
+            .to_string()
+            .contains("unchecked-marker-3318"),
         "the file reached the model"
     );
 }
