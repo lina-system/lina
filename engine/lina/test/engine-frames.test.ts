@@ -993,7 +993,8 @@ async function listTree(dir: string, skip: readonly string[] = []): Promise<stri
 }
 
 describe("images", () => {
-	const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	// 200x200: an image the engine sends as it is.
+	const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA";
 	const sees = (body: ChatBody) => JSON.stringify(body.messages).includes(url);
 
 	// The core reads `error.images` to know a refusal may be about the images, and asks again without them.

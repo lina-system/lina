@@ -12,11 +12,12 @@ use crate::support;
 
 use super::{alpha, events, frames, owner, post, read, talk, text_of, whole};
 
-/// A 1x1 PNG with zero bytes after its end, long enough that the engine keeps it out of its session lines, in a file.
+/// A black 200x200 PNG with zero bytes after its end: within the sizes the engine sends as they are, and long enough
+/// that the engine keeps it out of its session lines, in a file.
 fn url() -> String {
     format!(
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg{}",
-        "A".repeat(2002)
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA{}",
+        "A".repeat(2000)
     )
 }
 
