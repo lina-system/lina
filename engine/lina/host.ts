@@ -15,6 +15,7 @@ import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
+import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import {
 	type CoreFrame,
 	type EngineFrame,
@@ -103,6 +104,9 @@ export class Engine {
 	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
 		// A key such as `!cmd` would run a command; keys here are values the core sent.
 		setCommandConfigValuesEnabled(false);
+		// The core judged the path a call names. The engine would otherwise also try that path with its shell
+		// escapes removed and in the spellings macOS gives a file name, and open whichever exists.
+		setReadPathVariantsEnabled(false);
 		const settings = Settings.isolated({
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
