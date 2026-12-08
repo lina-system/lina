@@ -1,7 +1,7 @@
 # feat(memory): move today's rules out of SOUL, user notes, Honcho conclusions, skills and job prompts with the owner's yes
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, claude
+Labels: enhancement, size/M
 
 ## Summary
 

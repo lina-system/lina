@@ -116,7 +116,7 @@ const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING
 const CLOSE: &str =
     "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
-    RETURNING goal_id, what, judgement";
+    RETURNING goal_id, what, judgement, once_key, created_at";
 
 const REOPEN: &str =
     "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
@@ -614,6 +614,13 @@ pub async fn todo_close(
         return Ok(false);
     };
     event(transaction, Kind::Todo, todo.0).await?;
+    // The person's words on a question's card are on the calls that asked it. A tick says nothing.
+    if matches!(ended_by, EndedBy::Person)
+        && let Some(words) = answer.filter(|words| !words.is_empty())
+        && let Some(once_key) = row.get::<_, Option<&str>>(3)
+    {
+        crate::ask::todo::answered(transaction, once_key, row.get(4), words).await?;
+    }
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         let goal = GoalId(goal);
         touch(transaction, goal).await?;

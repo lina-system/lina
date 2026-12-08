@@ -421,6 +421,7 @@ mod tests {
     fn call(id: &str) -> Call {
         Call {
             id: id.to_owned(),
+            call: "call_1".to_owned(),
             tool: "t".to_owned(),
             arguments: Default::default(),
         }
@@ -593,6 +594,7 @@ mod tests {
         session.frame(FromEngine::ToolCall(call("c1")));
         session.frame(FromEngine::Ask(Ask {
             id: "a1".to_owned(),
+            call: "call_2".to_owned(),
             tool: "t".to_owned(),
             arguments: Default::default(),
             tier: crate::wire::frame::Tier::Read,

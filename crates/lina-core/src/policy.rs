@@ -269,6 +269,7 @@ mod tests {
     fn asked(tool: &str, arguments: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
             id: "a1".to_owned(),
+            call: "call_1".to_owned(),
             tool: tool.to_owned(),
             arguments: arguments.as_object().unwrap().clone(),
             tier,

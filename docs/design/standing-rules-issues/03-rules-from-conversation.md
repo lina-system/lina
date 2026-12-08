@@ -1,7 +1,7 @@
 # feat(agents): make, change and end a standing rule from one sentence of the owner
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, claude-fable
+Labels: enhancement, size/M
 
 ## Summary
 
