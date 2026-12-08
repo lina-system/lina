@@ -41,6 +41,8 @@ pub struct Launch {
     pub dir: PathBuf,
     /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`. Must be absolute.
     pub home: PathBuf,
+    /// The folder the engine, and each command it runs, gets as `TMPDIR`; None for the core's own. Must be absolute.
+    pub tmp: Option<PathBuf>,
     /// How long the engine has to write `hello`.
     pub start_time: Duration,
     /// How long it has to settle after `stop`, and to exit once its input is closed.
@@ -54,6 +56,7 @@ impl Launch {
             args: Vec::new(),
             dir,
             home,
+            tmp: None,
             start_time: Duration::from_secs(60),
             stop_time: Duration::from_secs(5),
         }
@@ -157,7 +160,8 @@ pub fn start(
     lines: Vec<String>,
     launch: Launch,
 ) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
-    let mut child = Command::new(&launch.program)
+    let mut command = Command::new(&launch.program);
+    command
         .args(&launch.args)
         .current_dir(&launch.dir)
         .env_clear()
@@ -174,8 +178,11 @@ pub fn start(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    if let Some(tmp) = &launch.tmp {
+        command.env("TMPDIR", tmp);
+    }
+    let mut child = command.spawn()?;
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

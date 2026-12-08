@@ -12,6 +12,7 @@
 //! Not yet on this path: images, hooks and MCP tools.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::future;
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ use crate::sources::{self, Held, Original};
 use crate::split::{Piece, Splitter};
 use crate::steer;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
-use crate::tools::{Needs, Tools, terminal};
+use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{self, Body, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
 use crate::wire::kept;
@@ -609,6 +610,9 @@ async fn launch(
         engine.home.clone(),
     );
     launch.args = vec!["lina".into()];
+    if setup.kind == Kind::App {
+        launch.tmp = Some(scratch(services, turn)?);
+    }
     let session = Conversation {
         agent: turn.agent.clone(),
         id: turn.conversation,
@@ -626,6 +630,23 @@ async fn launch(
         cause: Cause::Unreachable,
         text: error.to_string(),
     })
+}
+
+/// The conversation's scratch folder, made when it is not there: the `TMPDIR` of the turn's engine, so a command writes
+/// where the secrets tool's `file` source reads (crate::tools::secrets). Absolute, as a command reads `TMPDIR` from its
+/// own folder, not the core's.
+fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
+    let folder = secrets::scratch(&services.home, turn.conversation);
+    fs::create_dir_all(&folder)
+        .and_then(|()| fs::canonicalize(&folder))
+        .map_err(|error| {
+            // The folder's path stays in the core's log.
+            eprintln!("lina-core: making {}: {error}", folder.display());
+            Failure {
+                cause: Cause::Store,
+                text: STORE_FAILED.to_owned(),
+            }
+        })
 }
 
 /// Starts the turn and stores its notes: the skills the session was not told of and the goals that changed, as the old
