@@ -26,7 +26,7 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::{App, Refusal, query, talk};
 use crate::ask::grant;
-use crate::ask::todo::{APPROVE, KEEP, Key, Kind};
+use crate::ask::todo::{APPROVE, KEEP, Key, Kind, Setting};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Opener;
 use crate::work::{
@@ -510,7 +510,7 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let (mut turns, mut grant, mut exports) = (Vec::new(), None, Vec::new());
+            let (mut turns, mut grant, mut settings) = (Vec::new(), None, Vec::new());
             for &ended in &todos {
                 let Some(told) = work::todo_told(transaction, ended).await? else {
                     continue;
@@ -560,14 +560,22 @@ async fn answer_todo(
                     }
                 };
                 // A secret answer goes only to the conversation's shell, so the turn it starts does not quote it.
-                let said = match (&key, answer) {
-                    (Some(Key::Question { secret: Some(variable), .. }), Answer::Text(value))
-                        if !value.trim().is_empty() =>
-                    {
-                        exports.push((conversation, variable.clone(), value.trim().to_owned()));
-                        format!("given. {variable} is set for this conversation's commands; its value is not shown")
+                let setting = match (told.once_key.as_deref(), answer) {
+                    (Some(once_key), Answer::Text(value)) => Setting::of(once_key, value),
+                    _ => None,
+                };
+                let said = match (&key, answer, setting) {
+                    (_, _, Some(setting)) => {
+                        let said = format!(
+                            "given. {} is set for this conversation's commands; its value is not shown",
+                            setting.variable
+                        );
+                        settings.push(setting);
+                        said
                     }
-                    (Some(Key::Question { secret: Some(_), .. }), Answer::Option(option)) => option.to_owned(),
+                    (Some(Key::Question { secret: Some(_), .. }), Answer::Option(option), None) => {
+                        option.to_owned()
+                    }
                     _ => told.answer.clone(),
                 };
                 let words = format!(
@@ -593,14 +601,14 @@ async fn answer_todo(
                 ended(transaction, todos, app.hold).await?,
                 turns,
                 grant,
-                exports,
+                settings,
             )))
         })
         .await
         .map_err(Refusal::store)?;
-    let (items, turns, grant, exports) = answered?;
-    for (conversation, variable, value) in exports {
-        app.services.shells.set(conversation, &variable, &value);
+    let (items, turns, grant, settings) = answered?;
+    for setting in settings {
+        setting.set(&app.services.shells);
     }
     if let Some((conversation, content_version, what)) = grant {
         app.services

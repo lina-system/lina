@@ -148,9 +148,17 @@ pub async fn ask(
     let mut ended = Ok(());
     let mut words = words;
     for _ in 0..=ANSWERS {
-        let admitted = talk::admit(&services.store, agent, target, Uuid::new_v4(), words, &[])
-            .await
-            .map_err(store::stored)?;
+        let admitted = talk::admit(
+            &services.store,
+            &services.shells,
+            agent,
+            target,
+            Uuid::new_v4(),
+            words,
+            &[],
+        )
+        .await
+        .map_err(store::stored)?;
         let Admission::Admitted(admitted) = admitted else {
             return Err("the store does not serve the agent the check made".to_owned());
         };

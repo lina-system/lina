@@ -349,9 +349,17 @@ async fn enqueue(
         return Ok((receiver, envelope));
     }
     let id = Uuid::new_v4();
-    let turn = match talk::admit(&app.services.store, &agent, target, id, words, &images)
-        .await
-        .map_err(Refusal::store)?
+    let turn = match talk::admit(
+        &app.services.store,
+        &app.services.shells,
+        &agent,
+        target,
+        id,
+        words,
+        &images,
+    )
+    .await
+    .map_err(Refusal::store)?
     {
         Admission::Admitted(turn) => turn,
         Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
@@ -508,6 +516,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
 async fn open(app: &App, steer: Steer) -> Option<Waiting> {
     let admitted = talk::admit(
         &app.services.store,
+        &app.services.shells,
         &steer.agent,
         steer.target,
         steer.id,

@@ -52,11 +52,9 @@ fn skill(folder: &Path) {
     .unwrap();
 }
 
-#[tokio::test]
-async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store() {
-    let database = support::database("talk_secret_todo");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
+/// The model views `deploy`, then, in the turn the answer starts, prints the length of the variable and is done.
+fn deploys() -> Magpie {
+    Magpie::start(vec![
         calls("call_view", "skill_view", json!({"name": "deploy"})),
         calls(
             "call_len",
@@ -64,11 +62,34 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
             json!({"command": r#"printf %s "${#LINA_TEST_SKILL_TOKEN}""#}),
         ),
         Reply::Stream(vec!["Deployed.".into()], None),
-    ]);
-    // Nobody answers inline, so the question's wait runs out after a second and it becomes the person's to-do.
-    let core = Core::launch(&database, &magpie, &[], &["--question-limit", "1"]);
+    ])
+}
+
+/// A core whose question waits a second, so nobody answers it inline and it becomes the person's to-do; the turn that
+/// asked, read whole.
+async fn asked(database: &support::Database, magpie: &Magpie) -> (Core, Vec<super::Frame>) {
+    let core = Core::launch(database, magpie, &[], &["--question-limit", "1"]);
     skill(&core.home.join("skills/deploy"));
     let first = post(&core, "alpha", "Deploy the site.").await;
+    (core, first)
+}
+
+/// The output of the command of the last request, which the turn the answer started made.
+fn length(magpie: &Magpie) -> Value {
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 3);
+    let (call, output) = results(&sent[2].body).pop().unwrap();
+    assert_eq!(call, "call_len");
+    let output: Value = serde_json::from_str(&output).unwrap();
+    output["output"].clone()
+}
+
+#[tokio::test]
+async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store() {
+    let database = support::database("talk_secret_todo");
+    alpha(&database);
+    let magpie = deploys();
+    let (core, first) = asked(&database, &magpie).await;
     let api = core.agents.strip_suffix("/agents").unwrap().to_owned();
     let (status, listed) = exchange(client().get(format!("{api}/work/items?on_person=true"))).await;
     assert_eq!(status, 200);
@@ -92,13 +113,8 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
     assert_eq!(status, 200);
     completed(&database, 2).await;
 
-    // The answer turn's command saw the value: its length, and nothing of it.
     let sent = magpie.requests();
     assert_eq!(sent.len(), 3);
-    let (call, output) = results(&sent[2].body).pop().unwrap();
-    assert_eq!(call, "call_len");
-    let output: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(output["output"], "21", "{output}");
     let owner = owner(&database).await;
     let todo = owner
         .query_one(
@@ -107,7 +123,11 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
         )
         .await
         .unwrap();
-    assert_eq!(todo.get::<_, Option<String>>(0), None);
+    // A fixed message, so a failure does not print the value it found.
+    assert!(
+        todo.get::<_, Option<String>>(0).is_none(),
+        "the to-do holds an answer"
+    );
     assert_eq!(todo.get::<_, Option<String>>(1).as_deref(), Some("person"));
     assert_eq!(todo.get::<_, String>(2), "done");
     let requests: Vec<String> = sent
@@ -145,4 +165,18 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
             .get(0);
         assert_eq!(found, 0, "{table} holds the value");
     }
+    // The answer turn's command saw the value: its length, and nothing of it.
+    assert_eq!(length(&magpie), "21");
+}
+
+#[tokio::test]
+async fn words_typed_to_the_conversation_set_the_variable_a_secret_todo_asked_for() {
+    let database = support::database("talk_secret_typed");
+    alpha(&database);
+    let magpie = deploys();
+    let (core, _) = asked(&database, &magpie).await;
+
+    post(&core, "alpha", SECRET).await;
+
+    assert_eq!(length(&magpie), "21");
 }

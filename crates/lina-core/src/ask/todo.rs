@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::{Asked, Question};
 use crate::point;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::tools::Shells;
 use crate::tools::guard::canonical;
 use crate::work::{self, NewTodo, OpenedBy};
 
@@ -65,6 +66,38 @@ pub fn secret(once_key: &str) -> Option<String> {
     match Key::parse(once_key)? {
         Key::Question { secret, .. } => secret,
         Key::Decision { .. } => None,
+    }
+}
+
+/// What the person's words to the to-do of this once_key set in the conversation's shell, on the item or typed to the
+/// conversation; None for a to-do whose question is not secret, and for words that are empty.
+pub struct Setting {
+    pub conversation: Uuid,
+    pub variable: String,
+    pub value: String,
+}
+
+impl Setting {
+    pub fn of(once_key: &str, words: &str) -> Option<Self> {
+        let Key::Question {
+            conversation,
+            secret: Some(variable),
+            ..
+        } = Key::parse(once_key)?
+        else {
+            return None;
+        };
+        let value = words.trim();
+        (!value.is_empty()).then(|| Self {
+            conversation,
+            variable,
+            value: value.to_owned(),
+        })
+    }
+
+    /// Sets the variable, once the to-do's end is committed.
+    pub fn set(self, shells: &Shells) {
+        shells.set(self.conversation, &self.variable, &self.value);
     }
 }
 
