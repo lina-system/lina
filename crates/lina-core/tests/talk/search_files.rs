@@ -134,7 +134,8 @@ async fn a_grep_that_names_a_denied_path_is_refused_with_the_read_rules_reason()
             home.join("vault").display()
         )
     );
-    // The old loop masks the values of such a file; nothing masks what the engine reads yet, so it is refused (#234).
+    // The old loop masks the values of such a file; the engine's masking does not know the file a text came from, so
+    // the file is refused (lina#297).
     assert_eq!(
         results[2].1,
         format!(

@@ -20,7 +20,7 @@ fn result(messages: &[Value]) -> &str {
     tools[0]["content"].as_str().unwrap()
 }
 
-/// lina#TBD: a turn on the engine sends an ended turn's result whole.
+/// lina#322: a turn on the engine sends an ended turn's result whole.
 #[tokio::test]
 async fn an_ended_turns_result_goes_out_cut_and_the_same_every_time() {
     let database = support::database("talk_ended_result");

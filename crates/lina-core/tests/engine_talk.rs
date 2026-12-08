@@ -7,26 +7,76 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "talk/brain.rs"]
+mod brain;
+#[path = "talk/channels.rs"]
+mod channels;
+#[path = "talk/clarify.rs"]
+mod clarify;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
+#[path = "talk/engine_masks.rs"]
+mod engine_masks;
+#[path = "talk/external.rs"]
+mod external;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/images.rs"]
+mod images;
+#[path = "talk/look_up.rs"]
+mod look_up;
+#[path = "talk/memory.rs"]
+mod memory;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
+#[path = "talk/nightly.rs"]
+mod nightly;
+#[path = "talk/pages.rs"]
+mod pages;
 #[path = "talk/patch.rs"]
 mod patch;
+#[path = "talk/point.rs"]
+mod point;
+#[path = "talk/question_limit.rs"]
+mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/references.rs"]
+mod references;
+#[path = "talk/remember.rs"]
+mod remember;
+#[path = "talk/roles.rs"]
+mod roles;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/search_files.rs"]
 mod search_files;
+#[path = "talk/secrets.rs"]
+mod secrets;
+#[path = "talk/skills.rs"]
+mod skills;
+#[path = "talk/steer.rs"]
+mod steer;
+#[path = "talk/stop.rs"]
+mod stop;
+#[path = "talk/telegram.rs"]
+mod telegram;
 #[path = "talk/terminal.rs"]
 mod terminal;
+#[path = "talk/todo_close.rs"]
+mod todo_close;
+#[path = "talk/todo_own.rs"]
+mod todo_own;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/vectors.rs"]
+mod vectors;
+#[path = "talk/work_list.rs"]
+mod work_list;
+#[path = "talk/work_search.rs"]
+mod work_search;
 #[path = "talk/write_file.rs"]
 mod write_file;
 

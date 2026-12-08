@@ -38,7 +38,7 @@ fn items(body: &Value, call: &str) -> Value {
     serde_json::from_str::<Value>(&content).unwrap()["items"].clone()
 }
 
-/// lina#TBD: the engine's checklist sends the model a request of its own while items are open. Each call
+/// lina#302: the engine's checklist sends the model a request of its own while items are open. Each call
 /// stored before it runs is lina#249.
 #[tokio::test]
 async fn a_checklist_is_written_then_read_then_answered() {
@@ -116,7 +116,7 @@ fn stored_items(messages: &[(String, String, Option<i32>, Option<String>)], call
     serde_json::from_str::<Value>(content).unwrap()["items"].clone()
 }
 
-/// lina#TBD: the engine's checklist is read back in the next turn.
+/// lina#302: the engine's checklist is read back in the next turn.
 #[tokio::test]
 async fn a_checklist_written_in_one_turn_is_empty_on_the_next() {
     let database = support::database("talk_checklist_next_turn");
@@ -138,7 +138,7 @@ async fn a_checklist_written_in_one_turn_is_empty_on_the_next() {
     assert_eq!(stored_items(&messages, "call_write"), three());
 }
 
-/// lina#TBD: the engine's checklist is read back after a restart.
+/// lina#302: the engine's checklist is read back after a restart.
 #[tokio::test]
 async fn a_restart_does_not_bring_a_checklist_back() {
     let database = support::database("talk_checklist_restart");

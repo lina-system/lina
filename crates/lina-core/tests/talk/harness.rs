@@ -300,58 +300,6 @@ pub fn folders(database: &Database, name: &str) -> (PathBuf, PathBuf) {
     (workdir, home)
 }
 
-/// A fresh, empty folder of this test under the target's temporary directory.
-pub fn scratch(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
-/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
-pub fn home(name: &str) -> PathBuf {
-    let home = scratch(&format!("{name}-home"));
-    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
-    home
-}
-
-/// A core with its LINA_HOME at `home`.
-pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
-    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
-}
-
-/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
-pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
-    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
-    Some(folders.next()?.unwrap().path().join(name))
-}
-
-/// The core's app paths, `http://<address>/api/lina`.
-pub fn api(core: &Core) -> String {
-    core.agents.strip_suffix("/agents").unwrap().to_owned()
-}
-
-/// Reads the stream until its whole approval.request frame, and returns that frame's data.
-pub async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
-    read(stream, body, Some("event: approval.request\n")).await;
-    while !body.ends_with("\n\n") {
-        read(stream, body, Some("\n\n")).await;
-    }
-    data(&frames(body), "approval.request")[0].clone()
-}
-
-pub async fn decide(api: &str, request: &Value, decision: &str) {
-    let id = request["request_id"].as_str().unwrap();
-    let response = client()
-        .post(format!("{api}/approvals/{id}"))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"decision": decision, "content_version": request["content_version"]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-}
-
 /// A connection as the store's owner, which row-level security does not limit.
 pub async fn owner(database: &Database) -> Client {
     let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
@@ -478,7 +426,7 @@ pub fn log(name: &str) -> PathBuf {
     log
 }
 
-/// The pid of the process a held probe started, once its log has it.
+/// The pid of the process a held call started, once its log has it.
 pub async fn pid(log: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -610,4 +558,86 @@ pub async fn failed(
         text,
         history: message,
     }
+}
+
+/// A fresh, empty folder of this test under the target's temporary directory.
+pub fn scratch(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
+pub fn home(name: &str) -> PathBuf {
+    let home = scratch(&format!("{name}-home"));
+    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    home
+}
+
+/// A core with its LINA_HOME at `home`.
+pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
+    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
+}
+
+/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
+pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
+    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
+    Some(folders.next()?.unwrap().path().join(name))
+}
+
+/// The core's app paths, `http://<address>/api/lina`.
+pub fn api(core: &Core) -> String {
+    core.agents.strip_suffix("/agents").unwrap().to_owned()
+}
+
+/// Reads the stream until its whole approval.request frame, and returns that frame's data.
+pub async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
+    read(stream, body, Some("event: approval.request\n")).await;
+    while !body.ends_with("\n\n") {
+        read(stream, body, Some("\n\n")).await;
+    }
+    data(&frames(body), "approval.request")[0].clone()
+}
+
+pub async fn decide(api: &str, request: &Value, decision: &str) {
+    let id = request["request_id"].as_str().unwrap();
+    let response = client()
+        .post(format!("{api}/approvals/{id}"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"decision": decision, "content_version": request["content_version"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+}
+
+/// A core that offers the probe tool beside the file tools.
+pub fn probing(database: &Database, magpie: &Magpie) -> Core {
+    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
+}
+
+/// How often a call that logs to `log` ran.
+pub fn runs(log: &Path) -> usize {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "run")
+        .count()
+}
+
+/// A file of this test under the target's temporary directory that is not there yet.
+pub fn absent(name: &str) -> PathBuf {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_file(&file);
+    file
+}
+
+/// The messages of each request magpie got.
+pub fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
+    magpie
+        .requests()
+        .iter()
+        .map(|request| request.body["messages"].as_array().unwrap().clone())
+        .collect()
 }

@@ -175,7 +175,7 @@ time.sleep(300)
     assert_eq!(result["code"], "outcome_unknown");
 }
 
-/// lina#TBD: the core's --tool-limit does not end a command of the engine.
+/// lina#300: the core's --tool-limit does not end a command of the engine.
 #[tokio::test]
 async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed() {
     let name = "terminal_limit";
@@ -204,7 +204,7 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
 }
 
 #[cfg(target_os = "linux")]
-/// lina#TBD: a command of the engine writes outside a scratch folder.
+/// lina#295: a command of the engine writes outside a scratch folder.
 #[tokio::test]
 async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder() {
     let name = "terminal_scratch";
@@ -229,7 +229,7 @@ async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder
     assert!(error.contains("hand it to a goal"), "{error}");
 }
 
-/// lina#TBD: a child a command of the engine left running outlives the core's shutdown.
+/// lina#301: a child a command of the engine left running outlives the core's shutdown.
 #[tokio::test]
 async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
     let name = "terminal_shutdown";

@@ -251,6 +251,7 @@ impl Reader<'_> {
             }],
             model: MODEL.to_owned(),
             effort: Effort::None,
+            session: self.conversation.to_string(),
         };
         let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
         handle.say("read-back", When::Now, None);

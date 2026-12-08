@@ -1,5 +1,5 @@
-//! What the engine's `read` is refused by the core's read rules (lina#117). What the old loop masks in a file it reads
-//! stays held in not_on_engine (lina#234).
+//! What the engine's `read` is refused by the core's read rules, and what the core masks in a file it reads (lina#117).
+//! A range of lines from inside a private key block stays held in not_on_engine (lina#297).
 
 use std::fs;
 use std::path::Path;
@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{alpha, events, post, results, workdir};
 
 #[tokio::test]
-async fn a_denied_path_is_refused_with_the_read_rules_reason() {
+async fn a_denied_path_is_refused_and_a_read_file_is_redacted() {
     let database = support::database("talk_tool_refusals");
     alpha(&database);
     let workdir = workdir(&database, "talk_tool_refusals");
@@ -21,11 +21,23 @@ async fn a_denied_path_is_refused_with_the_read_rules_reason() {
     fs::write(workdir.join(".env"), "ENV_MARKER=env-file-marker-4121\n").unwrap();
     let store = home.join("auth.json");
     fs::write(&store, r#"{"marker": "auth-store-marker-7730"}"#).unwrap();
-    fs::write(
-        workdir.join("notes.txt"),
-        "Plain line before.\nPlain line after.\n",
-    )
-    .unwrap();
+    // Built from parts, so no literal here has the shape a secret scanner flags.
+    let github = ["ghp", "_", "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTyUiOp"].concat();
+    let key = "c3ludGhldGljIGtleSBib2R5IG9ubHk";
+    let password = "synthetic-db-pass-5519";
+    let bearer = "synthetic-bearer-value-2264";
+    let notes = [
+        "Plain line before.".to_owned(),
+        format!("github {github}"),
+        ["-----BEGIN ", "PRIVATE KEY-----"].concat(),
+        key.to_owned(),
+        ["-----END ", "PRIVATE KEY-----"].concat(),
+        format!("db postgres://reader:{password}@db.example:5432/app"),
+        format!("Authorization: Bearer {bearer}"),
+        "Plain line after.".to_owned(),
+    ]
+    .join("\n");
+    fs::write(workdir.join("notes.txt"), notes).unwrap();
     let read = |id: &str, path: &str| (id.to_owned(), "read".to_owned(), json!({"path": path}));
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
@@ -104,7 +116,22 @@ async fn a_denied_path_is_refused_with_the_read_rules_reason() {
         }
     }
     let page = &results[3].1;
-    for kept in ["Plain line before.", "Plain line after."] {
+    for kept in [
+        "Plain line before.",
+        "Plain line after.",
+        "github «redacted:ghp_…»",
+        "[REDACTED PRIVATE KEY]",
+        "db postgres://reader:***@db.example:5432/app",
+        "Authorization: Bearer «redacted-secret»",
+    ] {
         assert!(page.contains(kept), "{kept:?} not in {page}");
+    }
+    for (name, secret) in [
+        ("the GitHub token", github.as_str()),
+        ("the private key body", key),
+        ("the database password", password),
+        ("the bearer value", bearer),
+    ] {
+        assert!(!page.contains(secret), "{name} is in the page");
     }
 }

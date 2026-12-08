@@ -217,7 +217,7 @@ async fn a_read_file_call_is_stored_then_read_then_answered() {
     );
 }
 
-/// lina#TBD: on the engine a call whose arguments are not JSON is answered with an error, not asked again.
+/// lina#319: on the engine a call whose arguments are not JSON is answered with an error, not asked again.
 #[tokio::test]
 async fn a_reply_whose_arguments_are_not_json_is_asked_again() {
     let database = support::database("talk_invalid_json");
@@ -407,7 +407,7 @@ async fn a_call_left_staged_by_a_dead_core_never_runs_again() {
     assert_eq!(turns, ["complete", "interrupted"]);
 }
 
-/// lina#TBD: the engine has no budget for the results of a round, and keeps no long result in the LINA home.
+/// lina#320: the engine has no budget for the results of a round, and keeps no long result in the LINA home.
 #[tokio::test]
 async fn the_results_of_a_round_stay_under_its_budget() {
     let database = support::database("talk_round_budget");

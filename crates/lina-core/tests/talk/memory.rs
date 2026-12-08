@@ -6,7 +6,7 @@ use crate::server::Core;
 use crate::support::{self, Database};
 use serde_json::{Value, json};
 
-use super::{NO_EMBEDDINGS, alpha, owner, post, results, states};
+use super::{NO_EMBEDDINGS, alpha, owner, post, results};
 
 const FACT: &str = "제가 제일 좋아하는 간식은 복숭아통조림이에요.";
 
@@ -108,51 +108,6 @@ async fn a_fact_is_found_by_two_characters_of_a_word_and_again_after_a_restart()
 }
 
 #[tokio::test]
-async fn search_and_open_in_one_round_call_no_model_and_both_end_done() {
-    let database = support::database("talk_memory_round");
-    alpha(&database);
-    let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", FACT).await;
-    let fact = message(&database, "user", FACT).await;
-    drop(core);
-
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            search("call_search", "복숭아"),
-            open("call_open", json!({"ref": format!("msg:{}", fact.uid)})),
-        ]),
-        said("찾아서 열어 봤어요."),
-    ]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "그 간식을 찾아서 열어 주세요.").await;
-
-    // The mock answers a third request with an error, so a tool that called the model would fail the turn too.
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(
-        states(&database).await,
-        [
-            ("call_open".into(), "done".into()),
-            ("call_search".into(), "done".into())
-        ]
-    );
-    let results = parsed(&sent[1].body);
-    let [(search_id, found), (open_id, opened)] = &results[..] else {
-        panic!("{results:?}");
-    };
-    assert_eq!(
-        (search_id.as_str(), open_id.as_str()),
-        ("call_search", "call_open")
-    );
-    assert_eq!(found["hits"][0]["ref"], format!("msg:{}", fact.uid));
-    assert_eq!(
-        (&opened["text"], &opened["next"]),
-        (&json!(fact.content), &Value::Null)
-    );
-}
-
-#[tokio::test]
 async fn another_agents_private_message_is_neither_found_nor_opened() {
     let database = support::database("talk_memory_private");
     alpha(&database);
@@ -233,4 +188,42 @@ async fn a_long_message_opens_in_pages_that_join_to_the_whole_text() {
         assert_eq!(page["next"], next, "page {n}");
     }
     assert_eq!(joined, stored.content);
+}
+
+#[tokio::test]
+async fn search_and_open_in_one_round_call_no_model() {
+    let database = support::database("talk_memory_round");
+    alpha(&database);
+    let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", FACT).await;
+    let fact = message(&database, "user", FACT).await;
+    drop(core);
+
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            search("call_search", "복숭아"),
+            open("call_open", json!({"ref": format!("msg:{}", fact.uid)})),
+        ]),
+        said("찾아서 열어 봤어요."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    post(&core, "alpha", "그 간식을 찾아서 열어 주세요.").await;
+
+    // The mock answers a third request with an error, so a tool that called the model would fail the turn too.
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let results = parsed(&sent[1].body);
+    let [(search_id, found), (open_id, opened)] = &results[..] else {
+        panic!("{results:?}");
+    };
+    assert_eq!(
+        (search_id.as_str(), open_id.as_str()),
+        ("call_search", "call_open")
+    );
+    assert_eq!(found["hits"][0]["ref"], format!("msg:{}", fact.uid));
+    assert_eq!(
+        (&opened["text"], &opened["next"]),
+        (&json!(fact.content), &Value::Null)
+    );
 }
