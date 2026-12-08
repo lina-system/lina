@@ -1,7 +1,16 @@
 /**
  * The core is the only store of a session's lines. The engine keeps the session in memory so the
  * session code can read it, and hands every change to the core as a frame before it applies it.
+ *
+ * The engine's session code writes a long image as a `blob:` reference to a file in the engine's home. The core
+ * must not depend on that folder, so the lines it gets hold the bytes. The copy in memory stays as the session
+ * code wrote it: the session code counts its bytes.
  */
+import { BLOB_PREFIX } from "@oh-my-pi/pi-ai/utils/blob-ref";
+import { getBlobsDir } from "@oh-my-pi/pi-utils";
+import { BlobStore } from "../packages/coding-agent/src/session/blob-store";
+import type { FileEntry } from "../packages/coding-agent/src/session/session-entries";
+import { resolveBlobRefsInEntriesSync } from "../packages/coding-agent/src/session/session-loader";
 import {
 	MemorySessionStorage,
 	SessionWriteConflictError,
@@ -32,6 +41,9 @@ function isSessionFile(path: string): boolean {
 export class FrameSessionStorage extends MemorySessionStorage {
 	/** The lines the core holds, in order: what was written to the pipe, and the authority for what to send next. */
 	#held: string[] = [];
+	/** What the core got for each line that held a reference, so a later write needs no file again. */
+	readonly #inlined = new Map<string, string>();
+	readonly #blobs = new BlobStore(getBlobsDir());
 	readonly #send: (frame: EngineFrame) => void;
 
 	/** `send` is where the frames go; a test reads them without a pipe. */
@@ -46,6 +58,19 @@ export class FrameSessionStorage extends MemorySessionStorage {
 		super.writeTextSync(path, contentOf(lines));
 	}
 
+	/** `line` as the core gets it. */
+	#inline(line: string): string {
+		if (!line.includes(BLOB_PREFIX)) return line;
+		let inlined = this.#inlined.get(line);
+		if (inlined === undefined) {
+			const entry = JSON.parse(line) as FileEntry;
+			resolveBlobRefsInEntriesSync([entry], this.#blobs);
+			inlined = JSON.stringify(entry);
+			this.#inlined.set(line, inlined);
+		}
+		return inlined;
+	}
+
 	override appendSync(path: string, chunk: string): void {
 		if (!isSessionFile(path)) {
 			super.appendSync(path, chunk);
@@ -54,8 +79,9 @@ export class FrameSessionStorage extends MemorySessionStorage {
 		const sent: string[] = [];
 		try {
 			for (const line of linesOf(chunk)) {
-				this.#send({ type: "line", line });
-				this.#held.push(line);
+				const inlined = this.#inline(line);
+				this.#send({ type: "line", line: inlined });
+				this.#held.push(inlined);
 				sent.push(line);
 			}
 		} finally {
@@ -78,11 +104,12 @@ export class FrameSessionStorage extends MemorySessionStorage {
 			throw new SessionWriteConflictError(path, options.expectedSize, actualSize);
 		}
 		const lines = linesOf(content);
+		const inlined = lines.map(line => this.#inline(line));
 		let from = 0;
-		while (from < lines.length && from < this.#held.length && lines[from] === this.#held[from]) from++;
-		if (from < lines.length || from < this.#held.length) {
-			this.#send({ type: "rewrite", from, lines: lines.slice(from), size: sizeOf(lines) });
-			this.#held = lines;
+		while (from < inlined.length && from < this.#held.length && inlined[from] === this.#held[from]) from++;
+		if (from < inlined.length || from < this.#held.length) {
+			this.#send({ type: "rewrite", from, lines: inlined.slice(from), size: sizeOf(inlined) });
+			this.#held = inlined;
 		}
 		super.writeTextSync(path, contentOf(lines));
 	}

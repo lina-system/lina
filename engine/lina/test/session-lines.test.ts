@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import { SessionManager } from "../../packages/coding-agent/src/session/session-manager";
 import type { EngineFrame } from "../frames";
 import { FrameSessionStorage } from "../session-lines";
@@ -69,6 +70,45 @@ function expectCoreHolds(storage: FrameSessionStorage, file: string, frames: rea
 	expect(lastRewriteSize(frames)).toBe(storage.statSync(file).size);
 	expect(bytesOf(held)).toBe(storage.statSync(file).size);
 }
+
+describe("an image's bytes are in the core's lines", () => {
+	test("also after a reopen, which rewrites no line and needs no file of the engine", async () => {
+		const root = await folder();
+		const agentDir = getAgentDir();
+		setAgentDir(path.join(root, "agent"));
+		try {
+			const data = "A".repeat(4000);
+			const { frames, send } = sender();
+			const storage = new FrameSessionStorage(send);
+			const manager = SessionManager.create(root, path.join(root, "sessions"), storage);
+			await manager.ensureOnDisk();
+			manager.appendMessage({
+				role: "user",
+				content: [{ type: "image", mimeType: "image/png", data }],
+				timestamp: Date.now(),
+			});
+			await manager.flush();
+			const held = replay(frames);
+			expect(held.some(line => line.includes(data))).toBe(true);
+			expect(held.some(line => line.includes("blob:sha256:"))).toBe(false);
+
+			await fs.rm(path.join(root, "agent"), { recursive: true });
+			const sent = frames.length;
+			await manager.rewriteEntries();
+			expect(frames).toHaveLength(sent);
+
+			const reopened = sender();
+			const next = new FrameSessionStorage(reopened.send);
+			const file = path.join(root, "sessions", "session.jsonl");
+			next.seed(file, held);
+			const again = await SessionManager.open(file, path.join(root, "sessions"), next);
+			await again.rewriteEntries();
+			expect(reopened.frames).toEqual([]);
+		} finally {
+			setAgentDir(agentDir);
+		}
+	});
+});
 
 describe("every whole write of the session reaches the core as one rewrite", () => {
 	test("the first write sends the title slot, the header and the entries so far", async () => {

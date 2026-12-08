@@ -2,6 +2,7 @@
 //! with a steer, and a model that refuses them gets a line of text in their place. The old loop's cases are in
 //! images.rs and parts.rs.
 
+use std::fs;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
@@ -73,6 +74,31 @@ async fn the_opening_message_carries_its_image_and_the_next_turn_sends_it_again_
     assert_eq!(first["content"][1]["image_url"]["url"], url());
     assert_eq!(sent[1][..sent[0].len()], sent[0][..]);
     assert_eq!(images(&sent[1]), [url()]);
+}
+
+#[tokio::test]
+async fn the_cores_lines_hold_the_image_so_the_engines_files_are_not_needed() {
+    let database = support::database("engine_images_stored");
+    alpha(&database);
+    let magpie = Magpie::start(vec![answer("A red dot."), answer("Still a red dot.")]);
+    let core = Core::start(&database, &magpie);
+
+    show(&core, "What is this?").await;
+    fs::remove_dir_all(core.home.join("engine/blobs")).unwrap();
+    post(&core, "alpha", "And now?").await;
+
+    assert_eq!(images(&requests(&magpie)[1]), [url()]);
+    let lines: Vec<String> = owner(&database)
+        .await
+        .query("SELECT line FROM memory.session_lines", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let data = url().split_once(',').unwrap().1.to_owned();
+    assert!(lines.iter().any(|line| line.contains(&data)));
+    assert!(!lines.iter().any(|line| line.contains("blob:sha256:")));
 }
 
 #[tokio::test]
