@@ -9,7 +9,7 @@
  */
 import { isBunTestRuntime, logger, postmortem } from "@oh-my-pi/pi-utils";
 import { spawnManagedChild } from "../../daemon/children";
-import type { ModuleClient, ModuleTunnel } from "../../daemon/module";
+import type { ChildSpawn, ManagedChild, ModuleClient, ModuleTunnel } from "../../daemon/module";
 import { moduleStateDir } from "../../daemon/paths";
 import {
 	MCP_MODULE_KIND,
@@ -26,12 +26,22 @@ import type { McpUpstreams } from "./peer";
 import { mcpUpstreams } from "./peers";
 import { McpStore } from "./store";
 
+type ChildSpawner = (spec: ChildSpawn) => ManagedChild;
+
 /** How often a released unit that is still finishing work is checked again. */
 const RELEASE_POLL_MS = 50;
 
 const LOCAL_CLIENT: ModuleClient = { connectionId: "local", pid: process.pid, build: "" };
 
 const encoder = new TextEncoder();
+
+// LINA: its entry keeps the servers in the engine's own process group.
+let spawnServer: ChildSpawner = spawnManagedChild;
+
+/** Replace how this process's hosts start servers; call before the first use. */
+export function setMcpSpawn(spawn: ChildSpawner): void {
+	spawnServer = spawn;
+}
 
 /**
  * One end of an in-memory tunnel. Bytes and the close reach the other end on
@@ -126,7 +136,7 @@ export class LocalMcpHost implements McpHostAccess {
 	constructor(options: LocalMcpHostOptions) {
 		this.#store = options.store;
 		this.#upstreams = options.upstreams;
-		this.#resolver = new McpEraResolver(options.store, options.upstreams, spawnManagedChild);
+		this.#resolver = new McpEraResolver(options.store, options.upstreams, spawnServer);
 	}
 
 	async resolve(spec: McpServerSpec, signal?: AbortSignal): Promise<McpResolveResult> {
@@ -147,7 +157,7 @@ export class LocalMcpHost implements McpHostAccess {
 				name: request.name,
 				store: this.#store,
 				upstreams: this.#upstreams,
-				deps: { spawn: spawnManagedChild },
+				deps: { spawn: spawnServer },
 				idleMs: request.idleMs,
 				changed: () => {},
 			});
