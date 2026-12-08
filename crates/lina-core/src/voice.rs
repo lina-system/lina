@@ -173,8 +173,8 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// order, which the test's mock plays its replies in: for each situation in file order, its turn, its comparison and,
 /// with a taste, the turn with the taste and the completeness comparison; then each scripted turn of the long
 /// conversation; then each situation again in that conversation, its turn and its comparison. A comparison whose reply
-/// does not parse is asked once more before the next call. A turn whose model asks for tools makes one call more for
-/// each round, and a compression one more for each summary. A turn that ends in an error skips its comparison and its
+/// does not parse is asked once more before the next call. A turn makes one call more after
+/// each reply that called tools, and a compression one more for each summary. A turn that ends in an error skips its comparison and its
 /// taste, and the check scores the next situation. Before a turn that has a card, its agent's page about the person is
 /// written; that costs no model call.
 async fn score<'a>(
