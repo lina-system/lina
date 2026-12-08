@@ -385,7 +385,7 @@ turn on one.
 `lina-core serve --engine <lina-engine>` runs each turn of a conversation on the engine (`talk::run`), a routine's
 fire and a goal's turn among them; every turn of a core started without the flag runs on the core's own loop. The flag
 is temporary: it goes when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
-its home when the agent has none.
+its home when the agent has none or its folder is gone: the turn still runs, and a file its message names is refused.
 
 One engine process runs one turn of the core. For an app conversation the core starts it on the conversation's stored
 lines; for a goal's it starts empty ([A goal's turn](#a-goals-turn)). It opens it with the conversation's stored

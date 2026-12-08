@@ -15,6 +15,8 @@ mod call_records;
 mod clarify;
 #[path = "talk/compact.rs"]
 mod compact;
+#[path = "talk/engine_folder_gone.rs"]
+mod engine_folder_gone;
 #[path = "talk/engine_images.rs"]
 mod engine_images;
 #[path = "talk/engine_masks.rs"]
