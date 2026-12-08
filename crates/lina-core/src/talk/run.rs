@@ -18,7 +18,6 @@ use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
 use chrono::NaiveDate;
-use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
@@ -777,17 +776,11 @@ impl<'a> Conversing<'a, '_> {
                             kept.into_iter().for_each(|answer| self.answer(answer));
                         }
                         Length::Refused { outcome, .. } => {
-                            match self.shorten().await {
-                                Ok(true) => {}
-                                Ok(false) => {
-                                    // No turn ran while the lines were read, so a stop that came meanwhile had no
-                                    // engine to reach: the person asked for it, and it wins over the failure.
-                                    if (&mut stop).now_or_never().is_some() {
-                                        return Ended::Stopped;
-                                    }
-                                    return settled(course, outcome, retries.heard);
-                                }
-                                Err(failure) => return Ended::Failed(failure),
+                            match self.shorten_or_stop(&mut stop).await {
+                                None => return Ended::Stopped,
+                                Some(Ok(true)) => {}
+                                Some(Ok(false)) => return settled(course, outcome, retries.heard),
+                                Some(Err(failure)) => return Ended::Failed(failure),
                             }
                             pending = match self.resume(&host.tools).await {
                                 Ok(said) => said,
@@ -860,8 +853,10 @@ impl<'a> Conversing<'a, '_> {
                         }
                         length = Length::Idle;
                         // The turn goes on whether or not the place changed the row.
-                        if let Err(failure) = self.shorten().await {
-                            return Ended::Failed(failure);
+                        match self.shorten_or_stop(&mut stop).await {
+                            None => return Ended::Stopped,
+                            Some(Err(failure)) => return Ended::Failed(failure),
+                            Some(Ok(_)) => {}
                         }
                         pending = match self.resume(&host.tools).await {
                             Ok(said) => said,
@@ -915,6 +910,24 @@ impl<'a> Conversing<'a, '_> {
             compact::cover(services, turn, window).await?;
             compact::due(services, turn).await
         })
+    }
+
+    /// [`Self::shorten`], unless a stop comes first: None. Dropping it cancels the place's writes with their connection
+    /// (crate::store), so the session stays as the old engine stored it, and the stop cuts the old engine's lines that
+    /// still wait for the store (crate::wire::kept).
+    async fn shorten_or_stop(
+        &mut self,
+        stop: &mut (impl Future<Output = ()> + Unpin),
+    ) -> Option<Result<bool, Failure>> {
+        let shortened = tokio::select! {
+            biased;
+            () = stop => None,
+            shortened = self.shorten() => Some(shortened),
+        };
+        if shortened.is_none() {
+            self.handle.stop();
+        }
+        shortened
     }
 
     /// Ends the engine's session and then shortens the one it stored: in this order, so no line of the old engine lands
