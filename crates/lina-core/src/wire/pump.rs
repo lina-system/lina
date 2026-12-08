@@ -213,35 +213,7 @@ fn redacted_tail(tail: &[u8]) -> String {
         Some((_, rest)) if tail.len() >= TAIL => rest,
         _ => &text,
     };
-    redact::file_content(&cut_key_blocks(text.trim_end()), true)
-}
-
-/// [`redact::key_blocks`] for a tail, which can cut a private key block at either end: the lines before an END with
-/// no BEGIN before it, and the lines from a BEGIN with no END after it, are masked as well.
-fn cut_key_blocks(text: &str) -> String {
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    // The first line of a block that may still be open: the tail's first line until a marker shows otherwise.
-    let mut open = Some(0);
-    let mut leading = true;
-    for at in 0..lines.len() {
-        for marker in redact::KEY_MARKER.captures_iter(lines[at].as_bytes()) {
-            let begins = &marker[1] == b"BEGIN";
-            match open {
-                Some(from) if !begins => {
-                    lines[from..=at].fill(redact::KEY_MASK);
-                    open = None;
-                }
-                Some(_) if leading => open = Some(at),
-                None if begins => open = Some(at),
-                _ => {}
-            }
-            leading = false;
-        }
-    }
-    if let Some(from) = open.filter(|_| !leading) {
-        lines[from..].fill(redact::KEY_MASK);
-    }
-    lines.join("\n")
+    redact::file_content(&redact::cut_key_blocks(text.trim_end()), true)
 }
 
 async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {

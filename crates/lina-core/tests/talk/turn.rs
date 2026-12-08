@@ -378,6 +378,33 @@ fn sent(magpie: &Magpie, count: usize, effort: &str) {
     }
 }
 
+/// Every model request of a turn names its conversation to the gateway, a retried call among them, and the next
+/// turn of the conversation names the same one (lina#276).
+#[tokio::test]
+async fn each_request_names_the_conversation_to_the_gateway() {
+    let database = support::database("talk_session_header");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Busy(0),
+        Reply::Stream(vec!["Here.".into()], None),
+        Reply::Stream(vec!["Still here.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let first = post(&core, "alpha", "Hello.").await;
+    let second = post(&core, "alpha", "And now?").await;
+
+    assert_eq!(turns(&database).await, ["complete", "complete"]);
+    let conversation = &first[0].data["session_id"];
+    assert_eq!(second[0].data["session_id"], *conversation);
+    let requests = magpie.requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        assert_eq!(request.headers["session-id"], *conversation);
+        assert_eq!(request.headers.get("x-session-id"), None);
+    }
+}
+
 /// A turn whose first call fails with `first` completes on the second.
 async fn completes_after(name: &str, first: Reply) {
     let database = support::database(name);

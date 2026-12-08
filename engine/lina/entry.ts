@@ -27,6 +27,7 @@ function fail(error: unknown): never {
 }
 
 export async function runLinaEngine(): Promise<void> {
+	let engine: Engine | undefined;
 	try {
 		keepStdoutForFrames();
 		sendFrame({ type: "hello", version: PROTOCOL_VERSION });
@@ -39,7 +40,6 @@ export async function runLinaEngine(): Promise<void> {
 		fs.mkdirSync(path.join(state, "omp"), { recursive: true });
 		process.env.XDG_STATE_HOME = state;
 		setAgentDir(home);
-		let engine: Engine | undefined;
 		const stored: string[] = [];
 		for await (const bytes of readLines(Bun.stdin.stream())) {
 			const frame = parseCoreFrame(new TextDecoder().decode(bytes));
@@ -57,6 +57,8 @@ export async function runLinaEngine(): Promise<void> {
 		}
 		await engine?.close();
 	} catch (error) {
+		// Before the `error` frame: the core kills the engine as soon as it reads one.
+		await engine?.endMcp();
 		fail(error);
 	}
 	process.exit(0);

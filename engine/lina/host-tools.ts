@@ -15,6 +15,7 @@ import {
 	type AskFrame,
 	type EngineFrame,
 	type HostToolSpec,
+	type MaskedFrame,
 	sendFrame,
 	type ToolResultFrame,
 	type VerdictFrame,
@@ -114,15 +115,49 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			// A throw here is a block: the runner turns a failed handler into one.
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
 			const input = event.input as unknown as Record<string, unknown>;
+			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask",
 				id,
 				tool: event.toolName,
 				arguments: input,
 				...touched(tool, input),
+				...(typeof server === "string" ? { server } : {}),
 			}));
 			if (answer.verdict === "allow") return undefined;
 			return { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
+		});
+	};
+}
+
+/**
+ * How long a result waits for the core's `masked`. Shorter than the engine's own limit for a result handler (30 s),
+ * after which the engine would hand the model the result as the tool wrote it.
+ */
+const MASK_WAIT_MS = 20_000;
+
+const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
+
+/**
+ * Every result of the engine's own tools reaches the model as the core redacted it, a subagent's too. A host
+ * tool's result is the core's own text. A result the core did not redact is replaced whole.
+ */
+export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>): ExtensionFactory {
+	return pi => {
+		pi.on("tool_result", async event => {
+			if (hostToolNames.has(event.toolName)) return undefined;
+			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
+			if (texts.length === 0) return undefined;
+			try {
+				const answer = await masks.request(id => ({ type: "mask", id, texts }), AbortSignal.timeout(MASK_WAIT_MS));
+				if (answer.texts.length !== texts.length) throw new Error("masked does not answer every text");
+				let next = 0;
+				return {
+					content: event.content.map(part => (part.type === "text" ? { ...part, text: answer.texts[next++]! } : part)),
+				};
+			} catch {
+				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
+			}
 		});
 	};
 }

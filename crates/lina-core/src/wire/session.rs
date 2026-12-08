@@ -5,6 +5,8 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
+use crate::redact;
+
 use super::frame::{
     Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
     When,
@@ -161,6 +163,13 @@ impl Unsettled {
     }
 }
 
+/// What the model reads of a result of the engine's own tools: the text as the core's own read of a file shows it. A
+/// result can be a range of lines or the head and tail of a long output, so a private key block it cuts at either end
+/// is masked too.
+fn masked(text: &str) -> String {
+    redact::file_content(&redact::cut_key_blocks(text), false)
+}
+
 pub struct Session {
     phase: Phase,
     unsettled: Unsettled,
@@ -215,6 +224,11 @@ impl Session {
                 self.asks.insert(ask.id.clone());
                 vec![Act::Emit(Event::Ask(ask))]
             }
+            // Answered here and not by the caller, so no session of the engine runs without the redaction.
+            FromEngine::Mask { id, texts } => vec![Act::Send(ToEngine::Masked {
+                id,
+                texts: texts.iter().map(|text| masked(text)).collect(),
+            })],
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
                 self.asks.clear();
@@ -379,6 +393,8 @@ mod tests {
             models: Vec::new(),
             model: "m".to_owned(),
             effort: Effort::None,
+            session: "conversation".to_owned(),
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -473,6 +489,27 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_is_answered_with_each_text_redacted_in_its_order() {
+        let (mut session, _) = Session::start(open(), Vec::new());
+        session.frame(FromEngine::Hello { version: VERSION });
+        let url = "db postgres://reader:synthetic-pass@db.example/app";
+        let acts = session.frame(FromEngine::Mask {
+            id: "m1".to_owned(),
+            texts: vec!["plain".to_owned(), url.to_owned()],
+        });
+        assert_eq!(
+            acts,
+            vec![Act::Send(ToEngine::Masked {
+                id: "m1".to_owned(),
+                texts: vec![
+                    "plain".to_owned(),
+                    "db postgres://reader:***@db.example/app".to_owned()
+                ],
+            })]
+        );
+    }
+
+    #[test]
     fn a_frame_before_hello_and_a_second_hello_are_out_of_order() {
         let (mut session, _) = Session::start(open(), Vec::new());
         assert_eq!(
@@ -503,6 +540,7 @@ mod tests {
             arguments: Default::default(),
             tier: crate::wire::frame::Tier::Read,
             targets: None,
+            server: None,
         }));
         assert_eq!(
             session
