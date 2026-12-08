@@ -1182,24 +1182,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lina-turn-host"
-version = "0.1.0"
-dependencies = [
- "eventsource-stream",
- "futures-util",
- "hyper",
- "jsonschema",
- "reqwest",
- "rustix",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
