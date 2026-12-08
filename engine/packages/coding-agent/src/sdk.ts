@@ -1981,6 +1981,7 @@ export function createAutoLearnCaptureRunner(
  * The options that keep a session from reading the home folder, the engine home or the project: no
  * extension, context file, skill, rule, prompt template, slash command, MCP server or language server.
  * A session of an engine the core started always takes them (see {@link createAgentSession}).
+ * LINA: except `enableMCP`, which stays on for a session whose caller supplies a manager.
  */
 export const DISKLESS_SESSION_OPTIONS = {
 	disableExtensionDiscovery: true,
@@ -2027,7 +2028,9 @@ export const DISKLESS_SESSION_OPTIONS = {
  */
 export async function createAgentSession(requested: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
 	// LINA: a subagent's session is built here too, where the `lina` entry cannot pass its options.
-	const options = discoversFromDisk ? requested : { ...requested, ...DISKLESS_SESSION_OPTIONS };
+	// A manager the caller supplies connects what the caller told it to and keeps the session from discovering.
+	const enableMCP = requested.mcpManager !== undefined && requested.enableMCP === true;
+	const options = discoversFromDisk ? requested : { ...requested, ...DISKLESS_SESSION_OPTIONS, enableMCP };
 	registerLocalInferenceApi();
 	const extensionRoots = options.extensionRoots?.();
 	const explicit = extensionRoots?.explicit ?? options.additionalExtensionPaths ?? [];
