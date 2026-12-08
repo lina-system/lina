@@ -5,6 +5,7 @@
  */
 import * as fs from "node:fs";
 import type { ToolTier } from "@oh-my-pi/pi-agent-core";
+import type { ImageContent } from "@oh-my-pi/pi-ai";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -34,6 +35,8 @@ export interface ModelSpec {
 	context_window: number;
 	max_output: number;
 	reasoning: boolean;
+	/** Whether requests to it carry image parts. */
+	images: boolean;
 }
 
 /** How hard the model reasons in the session; `none` turns reasoning off. */
@@ -65,6 +68,8 @@ export interface SayFrame {
 	when: "now" | "after";
 	/** What the core tells the model this turn; the user message is `notes`, a blank line, then `text`. */
 	notes?: string;
+	/** The images of the message, in order; on the wire each is a data URL. */
+	images?: ImageContent[];
 }
 
 export interface StopFrame {
@@ -73,6 +78,8 @@ export interface StopFrame {
 
 export interface RetryFrame {
 	type: "retry";
+	/** `false`: this run and every later request of the session carry no image part. */
+	images?: false;
 }
 
 /** Send no further model request of this turn: say `held` where the next one would go. */
@@ -159,6 +166,8 @@ export interface SettledError {
 	retry_after_ms?: number;
 	/** Present when no model call ended the turn: there is nothing to run again. */
 	model_call?: false;
+	/** The failed call's request carried image parts. */
+	images?: true;
 }
 
 /** One file or page a call read. `call` is the model's id of that call. */
@@ -226,6 +235,18 @@ function listField(frame: JsonObject, key: string): JsonObject[] {
 	return value;
 }
 
+function imagesField(frame: JsonObject): ImageContent[] | undefined {
+	const value = frame.images;
+	if (value === undefined) return undefined;
+	const type = String(frame.type);
+	if (!Array.isArray(value)) throw malformed(type, `"images" must be a list`);
+	return value.map(url => {
+		const match = typeof url === "string" ? /^data:([^;,]+);base64,/.exec(url) : null;
+		if (!match) throw malformed(type, `each of "images" is a base64 data URL`);
+		return { type: "image", mimeType: match[1], data: (url as string).slice(match[0].length) };
+	});
+}
+
 const isString = (value: unknown): value is string => typeof value === "string";
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
 const isStringMap = (value: unknown): value is Record<string, string> =>
@@ -286,6 +307,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		context_window: numberField(model, "context_window"),
 		max_output: numberField(model, "max_output"),
 		reasoning: booleanField(model, "reasoning"),
+		images: booleanField(model, "images"),
 	}));
 	const effort = stringField(frame, "effort");
 	if (!(EFFORTS as readonly string[]).includes(effort)) {
@@ -324,12 +346,14 @@ export function parseCoreFrame(line: string): CoreFrame {
 			const when = stringField(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);
 			const notes = frame.notes === undefined ? undefined : stringField(frame, "notes");
-			return { type: "say", text: stringField(frame, "text"), when, notes };
+			return { type: "say", text: stringField(frame, "text"), when, notes, images: imagesField(frame) };
 		}
 		case "stop":
 			return { type: "stop" };
 		case "retry":
-			return { type: "retry" };
+			if (frame.images === undefined) return { type: "retry" };
+			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
+			return { type: "retry", images: false };
 		case "hold":
 			return { type: "hold" };
 		case "tool_result":

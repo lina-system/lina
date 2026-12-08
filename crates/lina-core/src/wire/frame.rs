@@ -21,6 +21,22 @@ pub enum When {
     After,
 }
 
+/// What one `say` carries of a person's message: its text and its images, as data URLs in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Words {
+    pub text: String,
+    pub images: Vec<String>,
+}
+
+impl<T: Into<String>> From<T> for Words {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+}
+
 /// A host tool the engine may call, with the JSON Schema of its arguments.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Tool {
@@ -39,6 +55,8 @@ pub struct Model {
     pub context_window: u64,
     pub max_output: u64,
     pub reasoning: bool,
+    /// Whether requests to it carry image parts; the engine sends a model that takes none a line in place of each.
+    pub images: bool,
 }
 
 /// A model prints without its key, so no log of a frame holds one.
@@ -163,6 +181,8 @@ pub enum ToEngine {
     },
     Say {
         text: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<String>,
         when: When,
         /// What the engine puts before `text` in the user message, after a blank line. Only the say that opens a turn
         /// of the core carries it.
@@ -171,7 +191,11 @@ pub enum ToEngine {
     },
     Stop,
     /// Run the turn that settled failed again, without a new user message. Counted by `settled.says` as a `say` is.
-    Retry,
+    Retry {
+        /// `false` runs it, and every later request of the session, with no image part.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        images: Option<bool>,
+    },
     /// Stop before the next model request of the turn that runs and say `held`: the core then ends the session. A
     /// turn that settles first drops it.
     Hold,
@@ -275,6 +299,8 @@ pub struct Failed {
     pub retry_after: Option<Duration>,
     /// False when no model call ended the turn: there is nothing to run again.
     pub model_call: bool,
+    /// The failed call's request carried image parts.
+    pub images: bool,
 }
 
 /// How a turn ended. A failure with the status 429 is its own variant, with the wait the gateway named.
@@ -304,6 +330,7 @@ struct Cause {
     status: Option<u16>,
     retry_after_ms: Option<u64>,
     model_call: Option<bool>,
+    images: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -337,6 +364,7 @@ impl TryFrom<RawSettled> for Settled {
             },
             (Kind::Failed, Some(cause)) => Outcome::Failed(Failed {
                 model_call: cause.model_call.unwrap_or(true),
+                images: cause.images.unwrap_or(false),
                 message: cause.message,
                 status: cause.status,
                 retry_after: cause.retry_after_ms.map(Duration::from_millis),
@@ -445,6 +473,7 @@ mod tests {
             context_window: 200_000,
             max_output: 8192,
             reasoning: true,
+            images: true,
         };
         assert!(!format!("{model:?}").contains("invented-key"));
     }

@@ -120,8 +120,13 @@ fn entry(id: &str, parent: Option<&str>, carried: Carried, emptied: &mut usize) 
     let at = (carried.ts * 1000.0).round() as i64;
     let text = |text: String| json!([{"type": "text", "text": text}]);
     let message = match carried.message {
-        Message::User { content, .. } => {
-            json!({"role": "user", "content": text(content), "timestamp": at})
+        Message::User { content, parts } => {
+            let content = if parts.is_empty() {
+                text(content)
+            } else {
+                parts.into_iter().map(block).collect()
+            };
+            json!({"role": "user", "content": content, "timestamp": at})
         }
         Message::Assistant { content, calls } => {
             let stop = if calls.is_empty() { "stop" } else { "toolUse" };
@@ -152,6 +157,22 @@ fn entry(id: &str, parent: Option<&str>, carried: Carried, emptied: &mut usize) 
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
     json!({"type": "message", "id": id, "parentId": parent, "timestamp": timestamp, "message": message})
+}
+
+/// A stored part as a block of the engine's user message.
+fn block(part: Part) -> Value {
+    match part {
+        Part::Text { text } => json!({"type": "text", "text": text}),
+        Part::ImageUrl { image_url } => match image_url
+            .url
+            .strip_prefix("data:")
+            .and_then(|url| url.split_once(";base64,"))
+        {
+            Some((mime, data)) => json!({"type": "image", "data": data, "mimeType": mime}),
+            // Not the data URL the contract asks for, which the engine cannot hold.
+            None => json!({"type": "text", "text": "[image]"}),
+        },
+    }
 }
 
 /// `value` as JavaScript holds it after parsing, so that the engine writes back the bytes it was given: keys that are

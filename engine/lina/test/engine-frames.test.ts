@@ -1123,3 +1123,40 @@ async function listTree(dir: string, skip: readonly string[] = []): Promise<stri
 		.filter(entry => !skip.includes(entry.split(path.sep)[0]!))
 		.sort();
 }
+
+describe("images", () => {
+	// 200x200: an image the engine sends as it is.
+	const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA";
+	const sees = (body: ChatBody) => JSON.stringify(body.messages).includes(url);
+
+	// The core reads `error.images` to know a refusal may be about the images, and asks again without them.
+	test("a refused request with images says so, and its retry without them sends none", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ status: 400, body: JSON.stringify({ error: { message: "no images" } }) });
+		engine.send({ ...say("What is this?"), images: [url] });
+		expect(await engine.untilSettled()).toMatchObject({ outcome: "failed", error: { status: 400, images: true } });
+
+		engine.send({ type: "retry", images: false });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+
+	// A `say` and a `retry` can pass each other, so the engine may read the `retry` with a turn running.
+	test("a retry without images read during a turn holds for the requests after it", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ neverEnds: "Looking." }, { text: "Done." });
+		engine.send({ ...say("What is this?"), images: [url] });
+		await engine.nextOfType("piece");
+		engine.send({ type: "retry", images: false });
+		engine.send({ type: "stop" });
+		expect((await engine.untilSettled()).outcome).toBe("stopped");
+
+		engine.send(say("And now?"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+});
