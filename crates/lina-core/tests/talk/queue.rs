@@ -7,10 +7,11 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 use lina_core::store::{AgentId, Store};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
-    Frame, WAIT, alpha, client, data, events, frames, history, more, post, read, said, send, talk,
+    Frame, WAIT, alpha, client, data, events, frames, heard, history, more, post, read, said, send,
+    talk,
 };
 
 #[tokio::test]
@@ -87,14 +88,13 @@ async fn a_message_sent_after_this_while_a_turn_runs_waits_and_runs_next() {
     assert_eq!(sent.len(), 2);
     let messages = sent[1].body["messages"].as_array().unwrap();
     assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages.len(), 4);
+    heard(&messages[1], &owner(&first));
     assert_eq!(
-        messages[1..],
-        [
-            json!({"role": "user", "content": owner(&first)}),
-            json!({"role": "assistant", "content": "First answer."}),
-            json!({"role": "user", "content": owner(&second)}),
-        ]
+        messages[2],
+        json!({"role": "assistant", "content": "First answer."})
     );
+    heard(&messages[3], &owner(&second));
 }
 
 #[tokio::test]
@@ -157,13 +157,12 @@ async fn a_turn_killed_with_its_core_is_interrupted_at_the_next_start() {
     assert_eq!(turns, ["interrupted", "complete"]);
     let roles: Vec<&str> = messages.iter().map(|(role, _)| role.as_str()).collect();
     assert_eq!(roles, ["user", "user", "assistant"]);
-    let owner: Vec<Value> = messages[..2]
-        .iter()
-        .map(|(_, content)| json!({"role": "user", "content": content}))
-        .collect();
     let sent = magpie.requests()[1].body["messages"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(sent[1..], owner);
+    assert_eq!(sent.len(), 3);
+    for (sent, (_, content)) in sent[1..].iter().zip(&messages) {
+        heard(sent, &json!(content));
+    }
 }
