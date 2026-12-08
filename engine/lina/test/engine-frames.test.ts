@@ -375,18 +375,28 @@ describe("a turn crosses the wire", () => {
 		const engine = await start(layout);
 		engine.send(openFrame(recorder));
 		const read = (file: string) => ({ toolCall: { name: "read", arguments: { path: file } } });
-		recorder.script(read("long.txt:3-4"), read("blob.txt:raw"), { text: "Read them." });
+		recorder.script(
+			read("long.txt:3-4"),
+			read("long.txt:5-6,1000-1001"),
+			// Past the end: the tool shows no line, only a notice to the model.
+			read("long.txt:900000-900001"),
+			read("blob.txt:raw"),
+			{ text: "Read them." },
+		);
 
 		engine.send(say("read them"));
-		for (const _ of [1, 2]) {
+		for (const _ of [1, 2, 3, 4]) {
 			const asked = await engine.nextOfType("ask");
 			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
 		}
 		await engine.untilSettled();
 
-		const [part, blob] = engine.seen.filter(frame => frame.type === "read");
+		const [part, ranges, blob, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
 		expect(part!.text).toContain("entry 3 of a long log");
 		expect(part!.text).not.toContain("entry 1000 of a long log");
+		// The lines shown, without the header and line numbers the model reads.
+		expect(ranges!.text).toBe([5, 6, 1000, 1001].map(n => `entry ${n} of a long log`).join("\n"));
 		const stored = "\ufffd".repeat(3 * 1024 * 1024);
 		expect(blob).toMatchObject({
 			sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"),

@@ -1721,6 +1721,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		columnCut: ColumnCut | undefined;
 		details?: ReadToolDetails;
 		bridgeResult?: AgentToolResult<ReadToolDetails>;
+		/** The lines shown, with no header, number or notice. */
+		shown?: string;
 	}> {
 		const rawSelector = isRawSelector(parsed);
 
@@ -1750,6 +1752,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		const shouldAddLineNumbers = rawSelector ? false : shouldAddHashLines ? false : displayMode.lineNumbers;
 
 		const blocks: string[] = [];
+		const shown: string[] = [];
 		const notices: string[] = [];
 		const visibleSpans: Array<{ startLine: number; endLine: number }> = [];
 		const displayLineByNumber = new Map<number, string>();
@@ -1858,6 +1861,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			if (displayLines.length > 0) {
 				const endLine = range.startLine + displayLines.length - 1;
 				visibleSpans.push({ startLine: range.startLine, endLine });
+				shown.push(...displayLines);
 				for (let i = 0; i < displayLines.length; i++) {
 					displayLineByNumber.set(range.startLine + i, displayLines[i] ?? "");
 				}
@@ -1915,7 +1919,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			raw: rawSelector || undefined,
 		};
 		if (notices.length > 0) outputText = appendReadNotice(outputText, notices.join("\n"), details);
-		return { outputText, columnCut: cuts.cut, details };
+		return { outputText, columnCut: cuts.cut, details, shown: shown.join("\n") };
 	}
 
 	async execute(
@@ -2188,10 +2192,9 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		const media: { path?: string } = {};
 		const opened: OpenedFile = {};
 		let result = await this.#readFilesystemPipeline(readPath, options, media, opened);
-		if (opened.path !== undefined && !options.located && !result.isError) {
-			// Above the buffer cap the tool holds only what it showed.
-			const first = result.content[0];
-			const text = opened.text ?? result.details?.displayContent?.text ?? (first?.type === "text" ? first.text : "");
+		// Above the buffer cap the tool holds only what it showed, and a notice about a line it could not show is neither.
+		const text = opened.text ?? result.details?.displayContent?.text;
+		if (opened.path !== undefined && text !== undefined && !options.located && !result.isError) {
 			const original: ReadOriginal = { kind: "file", source: opened.path, text };
 			const details: ReadDetailsWithWindow = { ...result.details, [kReadOriginals]: [original] };
 			result = { ...result, details };
@@ -2765,6 +2768,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					);
 					if (multiResult.bridgeResult) return multiResult.bridgeResult;
 					content = [{ type: "text", text: multiResult.outputText }];
+					opened.text ??= multiResult.shown;
 					sourcePath = absolutePath;
 					details = multiResult.details ?? {};
 					cuts.cut = multiResult.columnCut;
