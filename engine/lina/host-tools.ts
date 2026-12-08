@@ -20,6 +20,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import scratchOnly from "./scratch-only.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
 export class Replies<T> {
@@ -165,6 +166,24 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch {
 				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
 			}
+		});
+	};
+}
+
+/** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */
+const SCRATCH_ONLY = scratchOnly.trim();
+
+/**
+ * Where the core holds a command's writes to its scratch folder (`LINA_WRITE_ROOT`), a refused write shows as the
+ * operating system's "Permission denied", which names no reason. The result of such a command says the reason too.
+ */
+export function createScratchNoteExtension(): ExtensionFactory {
+	return pi => {
+		if (!process.env.LINA_WRITE_ROOT) return;
+		pi.on("tool_result", event => {
+			if (event.toolName !== "bash") return undefined;
+			const refused = event.content.some(part => part.type === "text" && part.text.includes("Permission denied"));
+			return refused ? { content: [...event.content, { type: "text", text: SCRATCH_ONLY }] } : undefined;
 		});
 	};
 }

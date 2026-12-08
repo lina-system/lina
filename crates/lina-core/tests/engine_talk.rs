@@ -17,6 +17,8 @@ mod compact;
 mod engine_masks;
 #[path = "talk/engine_mentions.rs"]
 mod engine_mentions;
+#[path = "talk/engine_scratch.rs"]
+mod engine_scratch;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
 #[path = "talk/engine_variants.rs"]

@@ -66,6 +66,8 @@ pub struct Host<'a> {
     pub workdir: PathBuf,
     /// The LINA home, whose credential stores no tool reads.
     pub home: PathBuf,
+    /// The conversation's scratch folder, the one folder its commands may write to; None for a turn that has none.
+    pub scratch: Option<PathBuf>,
 }
 
 impl Host<'_> {
@@ -99,6 +101,7 @@ impl Host<'_> {
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,
+            scratch: self.scratch.as_deref(),
         };
         match policy::rule(ask, &roots) {
             Rule::Allow => Verdict::Allow,

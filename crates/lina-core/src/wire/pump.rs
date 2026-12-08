@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When};
+use super::landlock;
 use crate::redact;
 
 /// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
@@ -43,6 +44,9 @@ pub struct Launch {
     pub home: PathBuf,
     /// The folder the engine, and each command it runs, gets as `TMPDIR`; None for the core's own. Must be absolute.
     pub tmp: Option<PathBuf>,
+    /// Whether the commands the engine runs may write only in `tmp` and to `/dev/null`, where the operating system can
+    /// hold them to it ([`landlock`]). The engine's own writes stay free.
+    pub held: bool,
     /// How long the engine has to write `hello`.
     pub start_time: Duration,
     /// How long it has to settle after `stop`, and to exit once its input is closed.
@@ -57,6 +61,7 @@ impl Launch {
             dir,
             home,
             tmp: None,
+            held: false,
             start_time: Duration::from_secs(60),
             stop_time: Duration::from_secs(5),
         }
@@ -182,7 +187,22 @@ pub fn start(
     if let Some(tmp) = &launch.tmp {
         command.env("TMPDIR", tmp);
     }
+    // Kept until the engine has started: the engine inherits the descriptor and puts the rules on the threads its
+    // shell runs on, which holds the shell and every program it starts.
+    let ruleset = match &launch.tmp {
+        Some(tmp) if launch.held => landlock::ruleset(tmp)?,
+        _ => None,
+    };
+    if let (Some(ruleset), Some(tmp)) = (&ruleset, &launch.tmp) {
+        let (fd, inherit) = ruleset.inherited();
+        command
+            .env("LINA_LANDLOCK_FD", fd.to_string())
+            .env("LINA_WRITE_ROOT", tmp);
+        // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
+        unsafe { command.pre_exec(inherit) };
+    }
     let mut child = command.spawn()?;
+    drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
