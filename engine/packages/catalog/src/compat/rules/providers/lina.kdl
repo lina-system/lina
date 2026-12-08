@@ -4,6 +4,10 @@
 
 provider "lina" {
 	endpoint-type "gateway"
+	// The gateway keeps a conversation on one account, counts it against its caps and logs it by this
+	// header, and reads the generic `x-session-id` before it, so declaring it keeps that one off. The
+	// value is the core's `open.session`, set on each provider.
+	session-header "session-id"
 	on-api "openai-completions" {
 		// The core names the effort of each turn and the gateway forwards it to
 		// the model as top-level `reasoning_effort`, every level included;

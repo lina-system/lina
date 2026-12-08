@@ -13,29 +13,9 @@ use crate::server::Core;
 use crate::support;
 
 use super::{
-    absent, alpha, core_at, data, events, frames, history, home, in_scratch, post, read, requests,
+    absent, alpha, core_at, data, events, frames, history, home, in_scratch, read, requests,
     results, said, send,
 };
-
-/// Every model request of a turn names its conversation to the gateway, a call sent again among them (lina#276).
-#[tokio::test]
-async fn each_request_of_a_turn_carries_the_conversation_as_its_session_id() {
-    let database = support::database("talk_session_header");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Busy(0),
-        Reply::Stream(vec!["Here.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Hello.").await;
-
-    let requests = magpie.requests();
-    assert_eq!(requests.len(), 2);
-    for request in &requests {
-        assert_eq!(request.headers["session-id"], frames[0].data["session_id"]);
-    }
-}
 
 /// A turn that ran one round and ended with one final answer.
 const TURN: [&str; 9] = [
