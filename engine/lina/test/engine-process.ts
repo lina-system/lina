@@ -60,6 +60,7 @@ export function openFrame(recorder: Recorder, overrides: Record<string, unknown>
 		model: "recorded-model",
 		effort: "none",
 		session: "conversation-1",
+		mcp_servers: [],
 		...overrides,
 	};
 }

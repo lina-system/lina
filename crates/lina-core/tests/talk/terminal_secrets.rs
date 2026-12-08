@@ -10,8 +10,9 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::terminal::{answers, calls, core_at, home, in_scratch, result};
+use super::terminal::{answers, calls, result};
 use super::{alpha, client, events, owner, post, read, send};
+use super::{core_at, home, in_scratch};
 
 /// A value the generic redaction leaves as it is, so only the exact mask can hide it.
 const VALUE: &str = "plum-harbor-cobalt-ninety";
@@ -150,7 +151,7 @@ async fn a_read_that_fails_runs_nothing_and_records_nothing() {
     let name = "terminal_secrets_off";
     let database = support::database(name);
     alpha(&database);
-    let home = super::terminal::home(name);
+    let home = super::home(name);
     let magpie = Magpie::start(vec![
         uses("call_off", WRITES, "Service", "credential"),
         answers(),

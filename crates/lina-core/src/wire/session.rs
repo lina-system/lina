@@ -404,6 +404,7 @@ mod tests {
             model: "m".to_owned(),
             effort: Effort::None,
             session: "conversation".to_owned(),
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -549,6 +550,7 @@ mod tests {
             arguments: Default::default(),
             tier: crate::wire::frame::Tier::Read,
             targets: None,
+            server: None,
         }));
         assert_eq!(
             session

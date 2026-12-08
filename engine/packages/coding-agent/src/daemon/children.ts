@@ -3,6 +3,7 @@
  * plain file descriptors, so a child keeps running and stays reachable across
  * an in-place `execReplace` of the daemon.
  */
+import * as os from "node:os";
 import { FdStream, Process, reapChild, spawnRaw } from "@oh-my-pi/pi-natives";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState } from "./module";
@@ -67,8 +68,12 @@ class RawManagedChild implements ManagedChild {
 	readonly #stderr = new OutputChannel();
 	#done = false;
 	#inputClosed = false;
+	// LINA: a child left in this process's group has no group to signal, so what it started is found by parent.
+	readonly #sharesGroup: boolean;
+	readonly #started = new Map<number, Process>();
 
-	constructor(state: ManagedChildState) {
+	constructor(state: ManagedChildState, sharesGroup = false) {
+		this.#sharesGroup = sharesGroup;
 		this.pid = state.pid;
 		this.#startedAt = state.startedAt;
 		this.#fds = { stdin: state.stdin, stdout: state.stdout, stderr: state.stderr };
@@ -102,6 +107,8 @@ class RawManagedChild implements ManagedChild {
 				while (isSameProcess(pid, startedAt)) await Bun.sleep(250);
 				exit = {};
 			}
+			// LINA: what a stopped child started may ignore SIGTERM, and no group sweep reaches it.
+			for (const started of this.#started.values()) started.signal(os.constants.signals.SIGKILL);
 			// Output written right before exit is still in the pipes. The grace timer is cleared
 			// once they close: left pending it would hold an in-process host's exit for its full length.
 			const grace = Promise.withResolvers<void>();
@@ -127,6 +134,8 @@ class RawManagedChild implements ManagedChild {
 	closeInput(): void {
 		if (this.#inputClosed) return;
 		this.#inputClosed = true;
+		// LINA: noted while the child lives: once it exits, what it started has another parent.
+		if (this.#sharesGroup && !this.#done) this.#noteStarted(Process.fromPid(this.pid));
 		this.#stdin.close();
 	}
 
@@ -153,9 +162,13 @@ class RawManagedChild implements ManagedChild {
 
 	kill(signal: NodeJS.Signals = "SIGTERM"): void {
 		if (this.#done) return;
+		if (this.#sharesGroup) {
+			this.#noteStarted(Process.fromPid(this.pid));
+			for (const started of this.#started.values()) started.signal(os.constants.signals[signal]);
+		}
 		try {
 			if (process.platform === "win32") Process.fromPid(this.pid)?.killTree();
-			else process.kill(-this.pid, signal);
+			else process.kill(this.#sharesGroup ? this.pid : -this.pid, signal);
 		} catch {
 			try {
 				process.kill(this.pid, signal);
@@ -165,21 +178,40 @@ class RawManagedChild implements ManagedChild {
 		}
 	}
 
+	#noteStarted(parent: Process | null): void {
+		for (const child of parent?.children() ?? []) {
+			this.#started.set(child.pid, child);
+			this.#noteStarted(child);
+		}
+	}
+
 	state(): ManagedChildState {
 		return { pid: this.pid, startedAt: this.#startedAt, ...this.#fds };
 	}
 }
 
-/** Spawn `spec` in its own process group with three raw pipes. The env is used exactly as given. */
-export function spawnManagedChild(spec: ChildSpawn): ManagedChild {
-	const raw = spawnRaw({ application: spec.application, args: spec.args, env: spec.env, cwd: spec.cwd });
-	return new RawManagedChild({
-		pid: raw.pid,
-		startedAt: processStartTime(raw.pid) ?? Date.now(),
-		stdin: raw.stdin,
-		stdout: raw.stdout,
-		stderr: raw.stderr,
+/**
+ * Spawn `spec` with three raw pipes, in its own process group unless `ownProcessGroup` is false. The env is used
+ * exactly as given.
+ */
+export function spawnManagedChild(spec: ChildSpawn, { ownProcessGroup = true } = {}): ManagedChild {
+	const raw = spawnRaw({
+		application: spec.application,
+		args: spec.args,
+		env: spec.env,
+		cwd: spec.cwd,
+		ownProcessGroup,
 	});
+	return new RawManagedChild(
+		{
+			pid: raw.pid,
+			startedAt: processStartTime(raw.pid) ?? Date.now(),
+			stdin: raw.stdin,
+			stdout: raw.stdout,
+			stderr: raw.stderr,
+		},
+		!ownProcessGroup && process.platform !== "win32",
+	);
 }
 
 /** Re-attach to a child that survived a re-exec; undefined when the pid is gone or now names another process. */

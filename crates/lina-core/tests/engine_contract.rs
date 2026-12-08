@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::before;
-use lina_core::wire::frame::{Effort, Model, Open, Outcome, Tool, When};
+use lina_core::wire::frame::{Effort, McpServer, Model, Open, Outcome, Tool, Transport, When};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
-use lina_core::wire::session::Event;
+use lina_core::wire::session::{End, Event};
 use lina_mock_magpie::{Magpie, Reply};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
 use support::Database;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -83,6 +83,7 @@ fn open(magpie: &Magpie) -> Open {
         model: "scripted".to_owned(),
         effort: Effort::None,
         session: SESSION.to_owned(),
+        mcp_servers: Vec::new(),
     }
 }
 
@@ -342,6 +343,71 @@ fn replayed(events: &[Event]) -> Vec<String> {
         }
     }
     lines
+}
+
+/// No process, or one that was killed and only waits to be reaped.
+fn gone(pid: i32) -> bool {
+    let killed = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    });
+    killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+}
+
+#[tokio::test]
+async fn an_engine_the_core_kills_takes_its_mcp_server_and_what_that_started() {
+    bounded(async {
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec!["Hello.".to_owned()],
+            Some(usage()),
+        )]);
+        let launch = launch("mcp-killed");
+        let record = launch.dir.join("pids");
+        // It ignores the end of its input and has a background child that ignores SIGTERM.
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../engine/lina/test/mcp-fixture.ts"
+        );
+        let mut open = open(&magpie);
+        open.mcp_servers = vec![McpServer {
+            name: "stubborn".to_owned(),
+            transport: Transport::Stdio {
+                command: "bun".to_owned(),
+                args: vec![
+                    fixture.to_owned(),
+                    "stubborn".to_owned(),
+                    record.to_str().unwrap().to_owned(),
+                ],
+                env: Default::default(),
+            },
+            timeout_ms: None,
+        }];
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
+        handle.say("Hello.", When::Now, None);
+        until_settled(&mut reports).await;
+        let pids: Vec<i32> = fs::read_to_string(&record)
+            .unwrap()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        assert!(!pids.iter().any(|&pid| gone(pid)));
+
+        // An end with an error: the core kills the engine's group at once.
+        handle.ender().end(End::Store);
+        while !matches!(reports.recv().await, Some(Report::End(_))) {}
+        let by = Instant::now() + Duration::from_secs(5);
+        while !pids.iter().all(|&pid| gone(pid)) && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let left: Vec<i32> = pids.into_iter().filter(|&pid| !gone(pid)).collect();
+        for &pid in &left {
+            let _ = kill_process(Pid::from_raw(pid).unwrap(), Signal::KILL);
+        }
+        assert_eq!(left, Vec::<i32>::new(), "left running");
+    })
+    .await;
 }
 
 /// The first turn of a conversation, cut off: the model asks for the host tool and the engine is killed while the call
