@@ -127,7 +127,13 @@ impl Magpie {
             context_window,
             max_output: ENGINE_MAX_OUTPUT,
             reasoning,
+            images: !self.refused().contains(model),
         }
+    }
+
+    /// Remembers that `model` refuses image parts, after it took the same request without them.
+    pub(crate) fn refuse(&self, model: &str) {
+        self.refused().insert(model.to_owned());
     }
 
     /// The same client with `model` embedding in place of the default.
@@ -188,7 +194,7 @@ impl Magpie {
         match self.post(request, images).await {
             Err(ModelError::Final { .. }) if images => {
                 let response = self.post(request, false).await?;
-                self.refused().insert(request.model.to_owned());
+                self.refuse(request.model);
                 Ok(response)
             }
             answer => answer,

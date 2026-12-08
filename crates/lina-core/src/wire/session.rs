@@ -7,7 +7,7 @@ use std::mem;
 
 use super::frame::{
     Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
-    When,
+    When, Words,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -109,7 +109,7 @@ enum Phase {
 
 /// A `say` held until `hello`.
 struct Said {
-    text: String,
+    words: Words,
     when: When,
     notes: Option<String>,
 }
@@ -246,9 +246,9 @@ impl Session {
                     version: VERSION,
                     open,
                 }));
-                for Said { text, when, notes } in said {
+                for Said { words, when, notes } in said {
                     self.unsettled.say();
-                    acts.push(Act::Send(ToEngine::Say { text, when, notes }));
+                    acts.push(Act::Send(say(words, when, notes)));
                 }
                 acts
             }
@@ -268,27 +268,28 @@ impl Session {
         })
     }
 
-    pub fn say(&mut self, text: String, when: When, notes: Option<String>) -> Vec<Act> {
+    pub fn say(&mut self, words: impl Into<Words>, when: When, notes: Option<String>) -> Vec<Act> {
+        let words = words.into();
         match &mut self.phase {
             Phase::Ended => Vec::new(),
             Phase::Starting { said, .. } => {
-                said.push(Said { text, when, notes });
+                said.push(Said { words, when, notes });
                 Vec::new()
             }
             Phase::Open => {
                 self.unsettled.say();
-                vec![Act::Send(ToEngine::Say { text, when, notes })]
+                vec![Act::Send(say(words, when, notes))]
             }
         }
     }
 
     /// Runs the turn that settled failed again. It is a turn to come like a said one, so it is counted as a `say`: a
     /// `stop` reaches it and has its deadline.
-    pub fn retry(&mut self) -> Vec<Act> {
+    pub fn retry(&mut self, images: Option<bool>) -> Vec<Act> {
         match self.phase {
             Phase::Open => {
                 self.unsettled.say();
-                vec![Act::Send(ToEngine::Retry)]
+                vec![Act::Send(ToEngine::Retry { images })]
             }
             // No turn has run before `hello`.
             Phase::Starting { .. } | Phase::Ended => Vec::new(),
@@ -364,6 +365,15 @@ impl Session {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+fn say(Words { text, images }: Words, when: When, notes: Option<String>) -> ToEngine {
+    ToEngine::Say {
+        text,
+        images,
+        when,
+        notes,
     }
 }
 

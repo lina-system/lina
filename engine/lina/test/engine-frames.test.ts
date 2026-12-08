@@ -991,3 +991,22 @@ async function listTree(dir: string, skip: readonly string[] = []): Promise<stri
 		.filter(entry => !skip.includes(entry.split(path.sep)[0]!))
 		.sort();
 }
+
+describe("images", () => {
+	const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	const sees = (body: ChatBody) => JSON.stringify(body.messages).includes(url);
+
+	// The core reads `error.images` to know a refusal may be about the images, and asks again without them.
+	test("a refused request with images says so, and its retry without them sends none", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ status: 400, body: JSON.stringify({ error: { message: "no images" } }) });
+		engine.send({ ...say("What is this?"), images: [url] });
+		expect(await engine.untilSettled()).toMatchObject({ outcome: "failed", error: { status: 400, images: true } });
+
+		engine.send({ type: "retry", images: false });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+});

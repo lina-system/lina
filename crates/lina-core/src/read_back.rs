@@ -248,6 +248,7 @@ impl Reader<'_> {
                 context_window: 1_000_000,
                 max_output: 1024,
                 reasoning: false,
+                images: false,
             }],
             model: MODEL.to_owned(),
             effort: Effort::None,

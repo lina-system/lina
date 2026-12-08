@@ -56,6 +56,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     context_window: 200_000,
                     max_output: 8192,
                     reasoning: true,
+                    images: true,
                 }],
                 model: "example-large".to_owned(),
                 effort: Effort::Medium,
@@ -63,6 +64,7 @@ fn core_frame(kind: &str) -> ToEngine {
         },
         "say" => ToEngine::Say {
             text: "Is the build green?".to_owned(),
+            images: vec!["data:image/png;base64,aGVsbG8=".to_owned()],
             when: When::Now,
             notes: Some("Today: Thu 2026-01-01.".to_owned()),
         },
@@ -70,7 +72,9 @@ fn core_frame(kind: &str) -> ToEngine {
             line: "{\"type\":\"message\"}".to_owned(),
         },
         "stop" => ToEngine::Stop,
-        "retry" => ToEngine::Retry,
+        "retry" => ToEngine::Retry {
+            images: Some(false),
+        },
         "tool_result" => ToEngine::ToolResult {
             id: "c1".to_owned(),
             text: "The last build passed.".to_owned(),

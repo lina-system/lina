@@ -45,6 +45,7 @@ export function modelSpec(recorder: Recorder, overrides: Record<string, unknown>
 		context_window: 32000,
 		max_output: 4096,
 		reasoning: false,
+		images: false,
 		...overrides,
 	};
 }

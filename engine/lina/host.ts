@@ -5,10 +5,12 @@
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
+import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
+import { cfgImagesBlockImages } from "../packages/coding-agent/src/modes/settings";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
@@ -147,7 +149,7 @@ export class Engine {
 						id: spec.id,
 						name: spec.id,
 						reasoning: spec.reasoning,
-						input: ["text"],
+						input: spec.images ? ["text", "image"] : ["text"],
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						contextWindow: spec.context_window,
 						maxTokens: spec.max_output,
@@ -221,7 +223,7 @@ export class Engine {
 				return;
 			case "retry":
 				if (this.#turn.phase === "stopping") this.#turn.held.push(frame);
-				else this.#retry();
+				else this.#retry(frame);
 				return;
 			case "stop":
 				this.#stop();
@@ -246,22 +248,24 @@ export class Engine {
 			const id = this.#turn.id;
 			const queued =
 				frame.when === "now"
-					? this.#session.steer(text, undefined, { keepBytes: true })
-					: this.#session.followUp(text);
+					? this.#session.steer(text, frame.images, { keepBytes: true })
+					: this.#session.followUp(text, frame.images);
 			queued.catch(error => this.#failed(id, error));
 			return;
 		}
 		const id = this.#start();
-		this.#session.prompt(text).catch(error => this.#failed(id, error));
+		this.#session.prompt(text, { images: frame.images }).catch(error => this.#failed(id, error));
 	}
 
 	/**
 	 * Every `retry` is answered by a `settled` that counts it, so the core never waits for one that is not coming:
 	 * during a turn that turn's own, and with nothing to run again a failed one at once.
 	 */
-	#retry(): void {
+	#retry(frame: RetryFrame): void {
 		this.#says++;
 		if (this.#turn.phase !== "idle") return;
+		// Read at every request: the session keeps its images and sends a line of text in place of each.
+		if (frame.images === false) cfgImagesBlockImages.override(this.#session.settings, true);
 		const failure = this.#failure;
 		const id = this.#start();
 		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
@@ -403,12 +407,25 @@ export class Engine {
 			if (answer.errorStatus !== undefined) error.status = answer.errorStatus;
 			const retryAfter = extractRetryHint(undefined, message);
 			if (retryAfter !== undefined) error.retry_after_ms = retryAfter;
+			if (this.#sentImages()) error.images = true;
 			this.#failure = error;
 			this.#send({ type: "settled", says, outcome: "failed", error });
 		} else {
 			this.#send({ type: "settled", says, outcome: "completed" });
 		}
 		if (turn.phase === "stopping") for (const held of turn.held) this.handle(held);
+	}
+
+	/** Whether a request made of the session now carries an image part. */
+	#sentImages(): boolean {
+		const model = this.#session.model;
+		if (!model || !sendsImageInputOnWire(model) || cfgImagesBlockImages.get(this.#session.settings)) return false;
+		return this.#session.messages.some(
+			message =>
+				"content" in message &&
+				Array.isArray(message.content) &&
+				message.content.some(part => part.type === "image"),
+		);
 	}
 
 	/**
