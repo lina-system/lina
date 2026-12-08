@@ -54,6 +54,8 @@ mod memory;
 mod nightly;
 #[path = "talk/not_on_engine.rs"]
 mod not_on_engine;
+#[path = "talk/not_on_engine_stop.rs"]
+mod not_on_engine_stop;
 #[path = "talk/pages.rs"]
 mod pages;
 #[path = "talk/parts.rs"]
@@ -84,10 +86,6 @@ mod secrets;
 mod skills;
 #[path = "talk/sources.rs"]
 mod sources;
-#[path = "talk/steer.rs"]
-mod steer;
-#[path = "talk/stop.rs"]
-mod stop;
 #[path = "talk/telegram.rs"]
 mod telegram;
 #[path = "talk/terminal.rs"]

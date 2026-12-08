@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
 use crate::support::Database;
 pub use lina_core::store::{AgentId, Store};
@@ -540,4 +541,44 @@ pub async fn failed(
         text,
         history: message,
     }
+}
+
+/// A fresh, empty folder of this test under the target's temporary directory.
+pub fn scratch(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
+pub fn home(name: &str) -> PathBuf {
+    let home = scratch(&format!("{name}-home"));
+    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    home
+}
+
+/// A core with its LINA_HOME at `home`.
+pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
+    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
+}
+
+/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
+pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
+    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
+    Some(folders.next()?.unwrap().path().join(name))
+}
+
+/// A core that offers the probe tool beside the file tools.
+pub fn probing(database: &Database, magpie: &Magpie) -> Core {
+    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
+}
+
+/// How often the probe ran with this log.
+pub fn runs(log: &Path) -> usize {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "run")
+        .count()
 }
