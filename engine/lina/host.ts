@@ -212,6 +212,9 @@ export class Engine {
 			cacheWarming: "off",
 			noDateCwdReminder: true,
 		});
+		// A message the person sends during a round keeps the calls that wait for an earlier one from running, as on
+		// the core's former loop: they did not start, and the model reads the message first.
+		session.agent.setSteerSkipsWaitingCalls(true);
 		return new Engine(session, results, verdicts);
 	}
 
