@@ -43,6 +43,12 @@ async fn a_secret_in_a_file_or_in_a_commands_output_reaches_no_model_request() {
             "bash",
             json!({"command": "cat notes.txt; cat notes.txt >&2; exit 3"}),
         )]),
+        // From the key's body to the file's end: the block's END without its BEGIN.
+        Reply::Calls(vec![call(
+            "call_range",
+            "read",
+            json!({"path": "notes.txt:4-8"}),
+        )]),
         Reply::Calls(vec![call(
             "call_grep",
             "grep",
@@ -56,11 +62,11 @@ async fn a_secret_in_a_file_or_in_a_commands_output_reaches_no_model_request() {
 
     assert_eq!(events(&frames).last(), Some(&"done"), "{frames:?}");
     let sent = magpie.requests();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), 5);
     // Each tool ran and its result reached the model: the plain lines and the masks are there.
-    let results = results(&sent[3].body);
+    let results = results(&sent[4].body);
     let ids: Vec<&str> = results.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, ["call_read", "call_bash", "call_grep"]);
+    assert_eq!(ids, ["call_read", "call_bash", "call_range", "call_grep"]);
     for (id, text) in &results[..2] {
         for kept in [
             "Plain line before.",
@@ -73,7 +79,8 @@ async fn a_secret_in_a_file_or_in_a_commands_output_reaches_no_model_request() {
             assert!(text.contains(kept), "{id}: {kept:?} is not in the result");
         }
     }
-    assert!(results[2].1.contains("«redacted:ghp_…»"), "call_grep");
+    assert!(results[2].1.contains("Plain line after."), "call_range");
+    assert!(results[3].1.contains("«redacted:ghp_…»"), "call_grep");
     for (at, request) in sent.iter().enumerate() {
         let body = request.body.to_string();
         for (name, secret) in [

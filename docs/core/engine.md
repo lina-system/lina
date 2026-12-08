@@ -158,15 +158,16 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`approvalCacheTargets`), read from the tool object of the session that makes the call, which the entry finds in the
   engine's agent registry under the id of the hook's agent: a subagent's ask is read from the subagent's own tool.
 - The model reads every result of the engine's own tools, a subagent's too, as the core redacted it: when a tool
-  returns, the entry sends the result's texts as `mask` and puts the texts of `masked` in their place, so the session's
-  line and the request carry the redacted text. A result the core did not redact, because no fitting `masked` came
-  within 20 seconds or the turn was stopped, is replaced by one sentence that says so. A host tool's result is the
-  core's own text and is not sent back.
-- A tool's output reaches the model only in the call's result. What would bring it in a message of the engine's own
-  is off: a command does not run on in the background (`async.enabled` and `bash.autoBackground.enabled` are off, so
-  `bash` has no `async` and no `notify`, and there is no `wait` tool), and an edit or a write does not wait for a
-  language server's diagnostics (`lsp.diagnosticsOnEdit` and `lsp.diagnosticsOnWrite` are off), which could arrive
-  after the call returned.
+  returns, the entry sends the texts of its result as `mask` and puts the texts of `masked` in their place, so the
+  request carries the redacted text, and so does the result's text in the session's line. A result the core did not
+  redact, because no fitting `masked` came within 20 seconds or the turn was stopped, is replaced by one sentence that
+  says so. A host tool's result is the core's own text and is not sent back. The redaction reads the text alone: it
+  does not know which file a text came from, so it masks no plain assignment of a shell rc or environment file that a
+  command or a search prints, and a range of lines from the middle of a private key block, with neither of its marker
+  lines, is not masked.
+- A tool's output reaches the model only in the call's result. A command does not run on in the background, where its
+  output would come in a message of the engine's own: `async.enabled` and `bash.autoBackground.enabled` are off, so
+  `bash` has no `async` and no `notify`, and a task runs to its end inside its call.
 - The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
   still listed inside the engine, but no model in it has a key.
 - Nothing is read from the user's home folder, the engine's home or the project that could reach a request: no

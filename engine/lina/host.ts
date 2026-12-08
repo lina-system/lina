@@ -117,13 +117,10 @@ export class Engine {
 			"eval.js": false,
 			// The core judged the path a read names; a missing one must not be read as another file.
 			"read.recoverMissingPath": false,
-			// The model reads a tool's output only in the call's result, which the core redacts. Each of these
-			// would hand it output in a message of the engine's own: a command that runs on in the background and
-			// reports later, and the diagnostics a language server sends after an edit or a write has returned.
+			// The model reads a tool's output only in the call's result, which the core redacts. A command that
+			// runs on in the background would report in a message of the engine's own.
 			"async.enabled": false,
 			"bash.autoBackground.enabled": false,
-			"lsp.diagnosticsOnEdit": false,
-			"lsp.diagnosticsOnWrite": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself

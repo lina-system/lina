@@ -163,10 +163,11 @@ impl Unsettled {
     }
 }
 
-/// What the model reads of a result of the engine's own tools: the text as the core's own read of a file shows it,
-/// private key blocks masked whole.
+/// What the model reads of a result of the engine's own tools: the text as the core's own read of a file shows it. A
+/// result can be a range of lines or the head and tail of a long output, so a private key block it cuts at either end
+/// is masked too.
 fn masked(text: &str) -> String {
-    redact::file_content(&redact::key_blocks(text), false)
+    redact::file_content(&redact::cut_key_blocks(text), false)
 }
 
 pub struct Session {

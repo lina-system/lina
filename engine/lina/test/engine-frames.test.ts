@@ -456,10 +456,11 @@ describe("a turn crosses the wire", () => {
 			{ text: "Done." },
 		);
 		const masked: string[] = [];
-		// The fourth result gets an answer that does not fit it, as a core that failed would give.
+		let results = 0;
+		// The fourth result the core is asked about gets an answer that does not fit it, as a core that failed would give.
 		engine.masks = texts => {
 			masked.push(...texts);
-			return masked.length > 3 ? [] : texts.map(text => text.replace(/RAW/g, "MASKED"));
+			return ++results === 4 ? [] : texts.map(text => text.replace(/RAW/g, "MASKED"));
 		};
 		engine.send(say("read the notes"));
 		for (;;) {
@@ -470,12 +471,12 @@ describe("a turn crosses the wire", () => {
 
 		expect(masked.join("\n")).toContain("RAW-FILE-TEXT");
 		expect(masked.join("\n")).toContain("RAW-COMMAND-OUTPUT");
-		const results = recorder.chatBodies.slice(1).map(body => JSON.stringify(body.messages.at(-1)));
-		expect(results[0]).toContain("MASKED-FILE-TEXT");
-		expect(results[1]).toContain("MASKED-COMMAND-OUTPUT");
+		const read = recorder.chatBodies.slice(1).map(body => JSON.stringify(body.messages.at(-1)));
+		expect(read[0]).toContain("MASKED-FILE-TEXT");
+		expect(read[1]).toContain("MASKED-COMMAND-OUTPUT");
 		// A command does not run on in the background, where its output would reach the model in no result.
-		expect(results[2]).toContain("Async bash execution is disabled");
-		expect(results[3]).toContain("the core did not redact it");
+		expect(read[2]).toContain("Async bash execution is disabled");
+		expect(read[3]).toContain("the core did not redact it");
 		expect(JSON.stringify(recorder.chatBodies)).not.toContain("RAW-");
 	});
 
