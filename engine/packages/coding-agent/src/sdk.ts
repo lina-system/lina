@@ -1981,6 +1981,7 @@ export function createAutoLearnCaptureRunner(
  * The options that keep a session from reading the home folder, the engine home or the project: no
  * extension, context file, skill, rule, prompt template, slash command, MCP server or language server.
  * A session of an engine the core started always takes them (see {@link createAgentSession}).
+ * LINA: except `enableMCP`, which stays on for a session whose caller supplies a manager.
  */
 export const DISKLESS_SESSION_OPTIONS = {
 	disableExtensionDiscovery: true,
