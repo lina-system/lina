@@ -552,6 +552,16 @@ commit that ends the to-do. The next time the same call, same name and same argu
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
 
+A stop of the turn ends the cards its calls opened: each open to-do a call of that turn asked for ends as the core's
+(`ended_by` core), with no answer, in the commit that ends the turn as `interrupted`. It no longer waits for the
+person, and an answer sent for it afterwards is answered 409 `not_open`, so an `approve` writes no row of
+`memory.call_grants` and words start no turn. The same call made in a later turn asks again, with a new to-do.
+The result each of those calls got still says its answer comes as a new message, so the conversation's next turn says
+in its notes, beside the calendar, that the questions are withdrawn, that no answer to them will come and that they
+are not to be asked again unless the person brings them up, with each question's words. It names the questions of
+every stopped turn since the conversation's last turn that ended another way, so a turn after one that was not
+stopped says nothing of them.
+
 ### What the core records
 
 A `tool_call` of a conversation's turn has a row of `memory.tool_calls` under its `call`, with the agent, the turn and
