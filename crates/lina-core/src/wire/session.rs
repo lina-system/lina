@@ -282,6 +282,19 @@ impl Session {
         }
     }
 
+    /// Runs the turn that settled failed again. It is a turn to come like a said one, so it is counted as a `say`: a
+    /// `stop` reaches it and has its deadline.
+    pub fn retry(&mut self) -> Vec<Act> {
+        match self.phase {
+            Phase::Open => {
+                self.unsettled.say();
+                vec![Act::Send(ToEngine::Retry)]
+            }
+            // No turn has run before `hello`.
+            Phase::Starting { .. } | Phase::Ended => Vec::new(),
+        }
+    }
+
     /// Ends the turn that runs. Before `hello` it takes back what was said, since no turn has started yet. A stop
     /// with no say sent since the last one has nothing to end and sends nothing.
     pub fn stop(&mut self) -> Vec<Act> {

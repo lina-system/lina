@@ -24,6 +24,24 @@ pub struct Rows {
     /// The person opened the turn in their conversation with the agent, so a blank line between two blocks of an
     /// answer ends a bubble (crate::split), as it does on the stream.
     pub blank: bool,
+    /// The session keeps no lines (crate::wire::kept::start_fresh), so the next turn of the conversation is a new
+    /// session whose lines may repeat an id: the rows are named within the turn ([`named`]).
+    pub fresh: bool,
+}
+
+impl Rows {
+    /// The turn the row names are within, when the session keeps no lines.
+    pub fn scope(&self) -> Option<Uuid> {
+        self.fresh.then_some(self.turn)
+    }
+}
+
+/// The id [`uid`] takes for the id [`derive`] gave, within `scope` when there is one.
+pub fn named(scope: Option<Uuid>, id: &str) -> String {
+    match scope {
+        Some(turn) => format!("{}:{id}", turn.simple()),
+        None => id.to_owned(),
+    }
 }
 
 /// A message row a line says. With the conversation, `id` and `bubble` name the row (see [`uid`]), so a line sent
@@ -52,6 +70,9 @@ pub enum Derived {
 /// and every other line say none: the core stores the person's words when it sends them. With `blank`, an answer's
 /// text is cut into bubbles as the stream cuts it (crate::split), its calls on the last; an answer with calls and no
 /// bubble is one empty row. Without, the text is one row.
+///
+/// An answer that ended in an error says its text alone: its calls did not run, so neither they nor the results the
+/// engine closes them with are rows. A retried answer asks for them again.
 pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
     let Ok(entry) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
@@ -82,9 +103,10 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
     };
     match message["role"].as_str() {
         Some("assistant") => {
+            let failed = message["stopReason"] == "error";
             let calls: Vec<Call> = parts
                 .iter()
-                .filter(|part| part["type"] == "toolCall")
+                .filter(|part| !failed && part["type"] == "toolCall")
                 .filter_map(|part| {
                     Some(Call {
                         id: part["id"].as_str()?.to_owned(),
@@ -125,6 +147,9 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
                 .collect()
         }
         Some("toolResult") => {
+            if message["details"]["source"] == "assistant_stop_error" {
+                return Vec::new();
+            }
             let (Some(call_id), Some(name)) =
                 (message["toolCallId"].as_str(), message["toolName"].as_str())
             else {
@@ -202,7 +227,7 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
 }
 
 /// The rows carry the turn the engine wrote the lines in, when the caller runs one.
-async fn derived(
+pub(crate) async fn derived(
     transaction: &Transaction<'_>,
     session: &Conversation,
     rows: Option<Rows>,
@@ -213,6 +238,7 @@ async fn derived(
     let agent = session.agent.as_str();
     let turn = rows.map(|rows| rows.turn);
     let blank = rows.map(|rows| rows.blank);
+    let scope = rows.and_then(|rows| rows.scope());
     for row in lines.iter().flat_map(|line| derive(line, blank)) {
         match row {
             Derived::Assistant {
@@ -226,7 +252,7 @@ async fn derived(
                     .execute(
                         ASSISTANT,
                         &[
-                            &uid(&session.agent, session.id, &id, bubble),
+                            &uid(&session.agent, session.id, &named(scope, &id), bubble),
                             &agent,
                             &conversation,
                             &content,
@@ -247,7 +273,7 @@ async fn derived(
                     .execute(
                         TOOL,
                         &[
-                            &uid(&session.agent, session.id, &id, 0),
+                            &uid(&session.agent, session.id, &named(scope, &id), 0),
                             &agent,
                             &conversation,
                             &content,

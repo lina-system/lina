@@ -62,6 +62,10 @@ export interface StopFrame {
 	type: "stop";
 }
 
+export interface RetryFrame {
+	type: "retry";
+}
+
 export interface ToolResultFrame {
 	type: "tool_result";
 	id: string;
@@ -82,7 +86,7 @@ export interface LineFrame {
 	line: string;
 }
 
-export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | ToolResultFrame | VerdictFrame;
+export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | RetryFrame | ToolResultFrame | VerdictFrame;
 
 export interface UsageFrame {
 	type: "usage";
@@ -119,6 +123,8 @@ export interface SettledError {
 	message: string;
 	status?: number;
 	retry_after_ms?: number;
+	/** Present when no model call ended the turn: there is nothing to run again. */
+	model_call?: false;
 }
 
 export type EngineFrame =
@@ -233,6 +239,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 		}
 		case "stop":
 			return { type: "stop" };
+		case "retry":
+			return { type: "retry" };
 		case "tool_result":
 			return {
 				type: "tool_result",

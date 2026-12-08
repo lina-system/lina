@@ -716,6 +716,76 @@ async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lin
 }
 
 #[tokio::test]
+async fn a_busy_gateway_is_sent_retry_after_the_named_wait_and_a_refusal_is_not() {
+    let database = support::database("engine_turn_retry");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("retry");
+    let core = engine.core(&database, &magpie);
+    let owner = owner(&database).await;
+    let retries = || {
+        let sent = engine.sent();
+        sent.iter().filter(|frame| frame["type"] == "retry").count()
+    };
+
+    let asked = Instant::now();
+    post(&core, "refused:503").await;
+    assert!(asked.elapsed() >= Duration::from_secs(3), "the named wait");
+    assert_eq!(retries(), 1);
+
+    let stream = post(&core, "refused:400").await;
+    assert!(events(&stream).contains(&"error"), "{stream:?}");
+    assert_eq!(retries(), 1, "a refusal is final");
+    let states: Vec<String> = settled(&owner, 2)
+        .await
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect();
+    assert_eq!(states, ["complete", "failed"]);
+}
+
+#[tokio::test]
+async fn a_stop_while_a_retry_waits_ends_the_turn_as_interrupted() {
+    let database = support::database("engine_turn_retry_stop");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("retry-stop");
+    let core = engine.core(&database, &magpie);
+    let owner = owner(&database).await;
+    let talking = post(&core, "refused:503");
+    tokio::pin!(talking);
+    let deadline = Instant::now() + WAIT;
+    while !engine.sent().iter().any(|frame| frame["type"] == "say") {
+        assert!(
+            Instant::now() < deadline,
+            "the turn never reached the engine"
+        );
+        tokio::select! {
+            _ = &mut talking => panic!("the turn ended without waiting"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+    // The stand-in settles at once; the core then waits three seconds.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(stopped.status(), 204);
+    let stream = talking.await;
+    assert_eq!(
+        events(&stream)[events(&stream).len() - 2..],
+        ["run.cancelled", "done"]
+    );
+    assert_eq!(settled(&owner, 1).await[0].1, "interrupted");
+    assert!(engine.sent().iter().all(|frame| frame["type"] != "retry"));
+}
+
+#[tokio::test]
 async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_only() {
     let database = support::database("engine_turn_stderr");
     alpha(&database);
@@ -1303,4 +1373,63 @@ async fn an_answer_streams_in_bubbles_named_as_their_rows() {
     ];
     assert_eq!(streamed, expected);
     assert_eq!(shown, expected, "{history}");
+}
+
+/// A `settled` of a model call that failed with a 503 and names a wait of 10 ms.
+fn busy() -> Value {
+    json!({"type": "settled", "says": 1, "outcome": "failed",
+        "error": {"message": "busy", "status": 503, "retry_after_ms": 10}})
+}
+
+/// Posts a turn whose stand-in answers the say and then each `retry` with the next of `turns`: the error the failed
+/// turn stored, and how many `retry` frames the core sent.
+async fn scripted(name: &str, turns: Value) -> (String, usize) {
+    let database = support::database(&format!("engine_turn_{name}"));
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine(name);
+    let core = engine.core(&database, &magpie);
+    post(&core, &format!("script:{turns}")).await;
+    let sent = engine.sent();
+    let retries = sent.iter().filter(|frame| frame["type"] == "retry").count();
+    let owner = owner(&database).await;
+    let (turn, state) = settled(&owner, 1).await.remove(0);
+    assert_eq!(state, "failed");
+    let error = owner
+        .query_one(
+            "SELECT error FROM memory.turns WHERE turn_id = $1",
+            &[&turn],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    (error, retries)
+}
+
+#[tokio::test]
+async fn a_failure_that_is_no_model_calls_is_not_retried_and_keeps_its_text() {
+    let failed = json!({"type": "settled", "says": 1, "outcome": "failed",
+        "error": {"message": "no key for the model", "model_call": false}});
+    let (error, retries) = scripted("no_call", json!([[failed]])).await;
+    assert_eq!(retries, 0);
+    assert_eq!(error, "no key for the model");
+}
+
+#[tokio::test]
+async fn a_call_that_keeps_failing_is_attempted_three_times() {
+    let turns = json!([[busy()], [busy()], [busy()]]);
+    let (_, retries) = scripted("spent", turns).await;
+    assert_eq!(retries, 2);
+}
+
+#[tokio::test]
+async fn a_failed_call_that_already_wrote_text_is_not_asked_again() {
+    let frames = json!([
+        {"type": "piece", "answer": "1", "text": "The build"},
+        {"type": "usage", "model": "test-model", "input": 1, "output": 1, "cache_read": 0, "cache_write": 0,
+            "started_at": 1, "duration_ms": 2, "failed": true},
+        busy(),
+    ]);
+    let (_, retries) = scripted("heard", json!([frames])).await;
+    assert_eq!(retries, 0);
 }

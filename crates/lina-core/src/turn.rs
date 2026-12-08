@@ -68,6 +68,17 @@ const NUDGES: u32 = 3;
 /// out: a usage limit that resets in an hour is told now.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 
+/// The wait before another attempt at a model call that failed in a way worth retrying, after `tried` retries of it:
+/// the wait the gateway named, else the next of [`WAITS`]. None when no attempt is left, or the named wait is longer
+/// than the last of them: a usage limit is told now.
+pub(crate) fn backoff(tried: usize, after: Option<Duration>) -> Option<Duration> {
+    let wait = *WAITS.get(tried)?;
+    match after {
+        Some(after) => (after <= WAITS[WAITS.len() - 1]).then_some(after),
+        None => Some(wait),
+    }
+}
+
 /// Which tools an app turn offers. A goal turn offers the goal tools either way.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppTools {
@@ -693,18 +704,19 @@ async fn call(
     running.clear(turn.conversation);
     // A retry means no text reached the channel, so the splitter and the buffer start clean.
     let attempts = async move {
-        let mut waits = WAITS.iter();
+        let mut tried = 0;
         loop {
             match model.complete(request, text.clone()).await {
                 Err(ModelError::Retry {
                     after,
                     cause,
                     message,
-                }) => match waits.next() {
-                    Some(wait) if after.is_none_or(|after| after <= WAITS[WAITS.len() - 1]) => {
-                        tokio::time::sleep(after.unwrap_or(*wait)).await;
+                }) => match backoff(tried, after) {
+                    Some(wait) => {
+                        tried += 1;
+                        tokio::time::sleep(wait).await;
                     }
-                    _ => break Err(ModelError::Final { cause, message }),
+                    None => break Err(ModelError::Final { cause, message }),
                 },
                 result => break result,
             }

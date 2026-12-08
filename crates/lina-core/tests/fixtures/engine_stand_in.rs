@@ -9,7 +9,9 @@
 //! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
 //! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
-//! from `open` on is added, one to a line, to the same path with `.sent` after it. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
+//! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
+//! file is removed and read as `await:<frames>`; the same path with `.every` after it is read so at every `say` and stays.
+//! `script:<lists>` writes the first of a JSON list of frame lists, and each later one at the next `retry`. Any other text is a normal turn: a line, one tool_call whose result comes back in the pieces, a usage and settled.
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -93,6 +95,17 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             _ => said,
         }
         .to_owned();
+        let next = record
+            .map(|record| format!("{record}.next"))
+            .and_then(|next| Some((fs::read_to_string(&next).ok()?, next)));
+        let every = record.and_then(|record| fs::read_to_string(format!("{record}.every")).ok());
+        let text = match next {
+            Some((frames, next)) => {
+                fs::remove_file(next).unwrap();
+                format!("await:{frames}")
+            }
+            None => every.map_or(text, |frames| format!("await:{frames}")),
+        };
         match text.as_str() {
             "stoppable" => {
                 send(r#"{"type":"piece","answer":"1","text":"working"}"#);
@@ -121,6 +134,21 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             "limited" => send(
                 r#"{"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}"#,
             ),
+            refused if refused.starts_with("refused:") => {
+                // Fails with this status and a named wait, and completes the turn once told to run it again.
+                let status: u16 = refused["refused:".len()..].parse().unwrap();
+                send(
+                    &json!({"type": "settled", "says": 1, "outcome": "failed",
+                        "error": {"message": "refused", "status": status, "retry_after_ms": 3000}})
+                    .to_string(),
+                );
+                while let Some(frame) = next_frame(lines) {
+                    if frame["type"] == "retry" {
+                        send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
+                        break;
+                    }
+                }
+            }
             "hold" => {
                 // Waits for the next say, then settles the first turn before running it, as an engine whose
                 // `settled` crossed a steer in the pipes.
@@ -132,6 +160,27 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                     }
                 };
                 send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
+            }
+            script if script.starts_with("script:") => {
+                // A list of frame lists: the first answers the say, each later one the next `retry`.
+                let mut turns: Vec<Vec<Value>> =
+                    serde_json::from_str(&script["script:".len()..]).unwrap();
+                for frame in turns.remove(0) {
+                    send(&frame.to_string());
+                }
+                for turn in turns {
+                    loop {
+                        let Some(frame) = next_frame(lines) else {
+                            return;
+                        };
+                        if frame["type"] == "retry" {
+                            break;
+                        }
+                    }
+                    for frame in turn {
+                        send(&frame.to_string());
+                    }
+                }
             }
             "garbage" => send("this is not json"),
             "invented" => send(r#"{"type":"pause"}"#),

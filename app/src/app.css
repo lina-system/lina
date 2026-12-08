@@ -1477,7 +1477,7 @@ button:disabled {
 }
 
 @media (hover: hover) {
-  .choice:hover:not(:disabled) {
+  .choice:hover:not(:disabled):not([aria-pressed="true"]) {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
 

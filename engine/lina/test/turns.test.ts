@@ -36,6 +36,15 @@ class ScriptedSession {
 		return call.promise;
 	}
 
+	/** What `retry` answers; a run it says it scheduled never begins. */
+	retries = false;
+
+	async retry(): Promise<boolean> {
+		return this.retries;
+	}
+
+	async waitForIdle(): Promise<void> {}
+
 	abort(): Promise<void> {
 		const call = Promise.withResolvers<void>();
 		this.aborts.push(call);
@@ -54,9 +63,10 @@ class ScriptedSession {
 		this.#emit({ type: "agent_start" });
 	}
 
-	endRun(stopReason: "stop" | "aborted"): void {
+	endRun(stopReason: "stop" | "aborted" | "error"): void {
 		const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } };
-		this.#emit({ type: "message_end", message: { role: "assistant", stopReason, model: "m", usage } });
+		const failure = stopReason === "error" ? { errorMessage: "503 busy", errorStatus: 503 } : {};
+		this.#emit({ type: "message_end", message: { role: "assistant", stopReason, model: "m", usage, ...failure } });
 		this.isRunActive = false;
 		this.#emit({ type: "agent_end" });
 	}
@@ -127,4 +137,44 @@ describe("one settled for each turn, whatever order the frames and the awaits co
 			{ type: "settled", says: 1, outcome: "completed" },
 		]);
 	});
+});
+
+describe("a failure that is not a model call's says so, and a retry that runs nothing keeps the first cause", () => {
+	test("a prompt that rejects settles failed with no model call", async () => {
+		const { session, engine, settled, until } = setup();
+		engine.handle(say("first"));
+		session.prompts[0]!.reject(new Error("no key for the model"));
+		await until(() => settled().length === 1);
+
+		expect(settled()[0]).toEqual({
+			type: "settled",
+			says: 1,
+			outcome: "failed",
+			error: { message: "no key for the model", model_call: false },
+		});
+	});
+
+	for (const [name, retries] of [
+		["refuses", false],
+		["schedules a run that never begins", true],
+	] as const) {
+		test(`a retry the session ${name} settles with the failure it was to run again`, async () => {
+			const { session, engine, settled, until } = setup();
+			session.retries = retries;
+			engine.handle(say("first"));
+			session.startRun();
+			session.endRun("error");
+			await until(() => settled().length === 1);
+
+			engine.handle({ type: "retry" });
+			await until(() => settled().length === 2);
+
+			expect(settled()[1]).toEqual({
+				type: "settled",
+				says: 1,
+				outcome: "failed",
+				error: { message: "503 busy", status: 503, model_call: false },
+			});
+		}, 5_000);
+	}
 });

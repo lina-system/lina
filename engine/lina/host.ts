@@ -5,7 +5,7 @@
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
-import { extractRetryHint } from "@oh-my-pi/pi-utils";
+import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
@@ -20,6 +20,7 @@ import {
 	FrameError,
 	type Effort,
 	type OpenFrame,
+	type RetryFrame,
 	type SayFrame,
 	sendFrame,
 	type SettledError,
@@ -47,12 +48,12 @@ type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 
 /**
  * Where the one turn at a time stands. A `stop` moves a running turn to `stopping`, which holds the
- * says read since: they were not read before the stop, so they start a turn once its `settled` is out.
+ * says and retries read since: they were not read before the stop, so they run once its `settled` is out.
  */
 type Turn =
 	| { phase: "idle" }
 	| { phase: "running"; id: number }
-	| { phase: "stopping"; id: number; held: SayFrame[] };
+	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
 
 export class Engine {
 	readonly #session: AgentSession;
@@ -65,8 +66,10 @@ export class Engine {
 	#turnCount = 0;
 	/** Whether the open turn's agent run has begun: a settle seen before that belongs to an earlier turn. */
 	#agentStarted = false;
-	/** `say` frames read since the last `settled`; the core counts them to know when it is idle. */
+	/** `say` and `retry` frames read since the last `settled`; the core counts them to know when it is idle. */
 	#says = 0;
+	/** The failure the last `settled` carried, until another turn starts: what `retry` runs again. */
+	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	/** The assistant message streaming now, named by its `timestamp`, which its session line carries too. */
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
@@ -112,12 +115,14 @@ export class Engine {
 			"read.recoverMissingPath": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
-			// stale reads, a stream interrupted to inject a rule and sent again, a model describing an image,
-			// and notices added to what the person said.
+			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself
+			// cut and asked again (a second repeat fails the turn), a model describing an image, and notices
+			// added to what the person said.
 			"compaction.enabled": false,
 			"compaction.supersedeReads": false,
 			"compaction.dropUseless": false,
 			"ttsr.enabled": false,
+			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
 		});
@@ -214,6 +219,10 @@ export class Engine {
 				if (this.#turn.phase === "stopping") this.#turn.held.push(frame);
 				else this.#say(frame);
 				return;
+			case "retry":
+				if (this.#turn.phase === "stopping") this.#turn.held.push(frame);
+				else this.#retry();
+				return;
 			case "stop":
 				this.#stop();
 				return;
@@ -242,11 +251,46 @@ export class Engine {
 			queued.catch(error => this.#failed(id, error));
 			return;
 		}
+		const id = this.#start();
+		this.#session.prompt(text).catch(error => this.#failed(id, error));
+	}
+
+	/**
+	 * Every `retry` is answered by a `settled` that counts it, so the core never waits for one that is not coming:
+	 * during a turn that turn's own, and with nothing to run again a failed one at once.
+	 */
+	#retry(): void {
+		this.#says++;
+		if (this.#turn.phase !== "idle") return;
+		const failure = this.#failure;
+		const id = this.#start();
+		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
+		if (!failure) {
+			nothing();
+			return;
+		}
+		// A failed tool call is not run again: the model is asked again and nothing else.
+		this.#session
+			.retry({ replayTools: false })
+			.then(async started => {
+				// The session schedules the run, and says nothing when it skips it or it fails before it begins.
+				if (started) await this.#session.waitForIdle();
+				if (!this.#agentStarted) nothing();
+			})
+			// The failure to report stays the model call's, not what kept it from running again.
+			.catch(error => {
+				logger.error("lina: the retry did not run", { error: String(error) });
+				nothing();
+			});
+	}
+
+	#start(): number {
 		const id = ++this.#turnCount;
 		this.#turn = { phase: "running", id };
 		this.#agentStarted = false;
 		this.#lastAnswer = undefined;
-		this.#session.prompt(text).catch(error => this.#failed(id, error));
+		this.#failure = undefined;
+		return id;
 	}
 
 	/** A second `stop` while one is in progress drops the says held since the first. */
@@ -359,25 +403,26 @@ export class Engine {
 			if (answer.errorStatus !== undefined) error.status = answer.errorStatus;
 			const retryAfter = extractRetryHint(undefined, message);
 			if (retryAfter !== undefined) error.retry_after_ms = retryAfter;
+			this.#failure = error;
 			this.#send({ type: "settled", says, outcome: "failed", error });
 		} else {
 			this.#send({ type: "settled", says, outcome: "completed" });
 		}
-		if (turn.phase === "stopping") for (const held of turn.held) this.#say(held);
+		if (turn.phase === "stopping") for (const held of turn.held) this.handle(held);
 	}
 
-	/** A turn that could not start or go on, with no model answer to read the failure from. */
-	#failed(id: number, error: unknown): void {
+	/**
+	 * A turn that could not start or go on, with no model answer to read the failure from. `again` is the failure a
+	 * retry did not run, which is reported in place of `error`.
+	 */
+	#failed(id: number, error: unknown, again?: SettledError): void {
 		// A stopping turn ends as stopped, whatever its call threw on the way down.
 		if (this.#turn.phase !== "running" || this.#turn.id !== id) return;
 		this.#turn = { phase: "idle" };
 		const says = this.#says;
 		this.#says = 0;
-		this.#send({
-			type: "settled",
-			says,
-			outcome: "failed",
-			error: { message: error instanceof Error ? error.message : String(error) },
-		});
+		const failed = again ?? { message: error instanceof Error ? error.message : String(error) };
+		this.#failure = again;
+		this.#send({ type: "settled", says, outcome: "failed", error: { ...failed, model_call: false } });
 	}
 }

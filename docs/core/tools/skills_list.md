@@ -25,7 +25,8 @@ row as stored, and the history leaves it out. A goal turn stands alone and is of
 skills on a task, not `skill_view`, so it gets no such row ([goal.md](../goal.md)). A goal turn's list is not that
 index. It is the library `LINA_HOME/skills` only, each skill named by its folder, the name the claim looks up, with
 the description collapsed to one line. A profile skill is not in it, and a frontmatter `name` that differs from the
-folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them.
+folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them. On the
+engine a goal turn is not offered `skills_list`; its note holds the same list ([engine.md](../engine.md#a-goals-turn)).
 
 A turn the person opened stores no note of tools that fail their proof. Nothing is added beside the message the person
 wrote. The keeper learns of a failing tool in the goal session's digest, when a planned task names that tool

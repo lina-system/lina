@@ -231,6 +231,34 @@ async fn a_stop_ends_a_turn_that_does_not_end_and_the_next_say_runs() {
     .await;
 }
 
+#[tokio::test]
+async fn an_answer_that_repeats_itself_is_one_request_and_completes() {
+    bounded(async {
+        // The engine's loop guard would cut such an answer and ask again by itself, which takes the reply meant for
+        // whoever asks next. Here that is the second one.
+        let repeated = "The same line again, ok. ".repeat(1_000);
+        let magpie = Magpie::start(vec![
+            Reply::Stream(vec![repeated.clone()], Some(usage())),
+            Reply::Stream(vec!["Unasked.".to_owned()], Some(usage())),
+        ]);
+        let (handle, mut reports, _) = session("repeats", &magpie);
+
+        handle.say("repeat after me", When::Now, None);
+        let events = until_settled(&mut reports).await;
+        assert_eq!(magpie.requests().len(), 1);
+        assert_eq!(events.last(), Some(&settled(Outcome::Completed)));
+        let said: String = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Piece { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, repeated);
+    })
+    .await;
+}
+
 /// A throwaway database with one conversation, and the store the kept session writes to.
 struct Kept {
     _database: Database,
@@ -1255,6 +1283,184 @@ async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
         let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
         assert_eq!(states, ["complete", "complete", "failed", "complete"]);
         compacted(chats(&magpie).last().unwrap(), "A fourth request.");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_woken_goals_turn_plans_through_the_real_engine() {
+    bounded(async {
+        let database = support::database("contract_goal_plan");
+        let magpie = Magpie::answering(|request| {
+            let goals = request.body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan"));
+            if goals && tool_results(request).is_empty() {
+                Reply::Calls(vec![(
+                    "call-plan".to_owned(),
+                    "plan".to_owned(),
+                    json!({"add": [{
+                        "title": "Collect vendors",
+                        "purpose": "Vendors to choose from",
+                        "done_when": "RESULT.md names vendors.md, which lists five vendors",
+                        "kind": "other",
+                        "brief": "Collect vendors."
+                    }]}),
+                )])
+            } else {
+                Reply::Stream(vec!["Planned.".to_owned()], Some(usage()))
+            }
+        });
+        database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        let owner = owner_of(&database).await;
+        let conversation: Uuid = owner
+            .query_one(
+                "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.')
+                 RETURNING conversation_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+        store
+            .shared(async |transaction| {
+                let agent = AgentId::new("alpha");
+                lina_core::work::goal_open(
+                    transaction,
+                    &agent,
+                    conversation,
+                    "Find vendors",
+                    "Five vendors.",
+                    None,
+                    None,
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let engine = std::env::var("LINA_ENGINE")
+            .expect("LINA_ENGINE names the lina-engine binary built from engine/");
+        let mut args = vec!["--engine", engine.as_str()];
+        args.extend(server::GOAL_DRIVER_ON);
+        let _core = server::Core::start_with_args(&database, &magpie, &args);
+
+        loop {
+            let planned: i64 = owner
+                .query_one(
+                    "SELECT count(*) FROM work.tasks WHERE title = 'Collect vendors'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if planned == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // The core's own loop offers a goal `skills_list`, the engine's host table does not.
+        let first = magpie.requests().remove(0).body.to_string();
+        for offered in ["goal_set", "plan", "run_note", "search", "verify"] {
+            assert!(
+                first.contains(&format!("\"name\":\"{offered}\"")),
+                "{offered}: {first}"
+            );
+        }
+        assert!(!first.contains("\"name\":\"skills_list\""), "{first}");
+    })
+    .await;
+}
+
+/// The (state of the turn, `failed` of each of its model calls) once the one turn ended.
+async fn attempts(database: &Database) -> (String, Vec<bool>) {
+    let owner = owner_of(database).await;
+    let (turn, state) = ended_turns(&owner, 1).await.remove(0);
+    let calls = owner
+        .query(
+            "SELECT failed FROM memory.model_calls WHERE turn_id = $1 ORDER BY started_at",
+            &[&turn],
+        )
+        .await
+        .unwrap();
+    (state, calls.iter().map(|row| row.get(0)).collect())
+}
+
+/// One message to a core on the real engine whose gateway answers with `replies`.
+async fn answered_by(name: &str, replies: Vec<Reply>) -> (Vec<magpie::Request>, String, Vec<bool>) {
+    let database = support::database(name);
+    let magpie = Magpie::start(replies);
+    let core = served(&database, &magpie);
+    let stream = say(&core, "Hello.").await;
+    assert_eq!(stream.last().unwrap().0, "done", "{stream:?}");
+    let (state, failed) = attempts(&database).await;
+    (magpie.requests(), state, failed)
+}
+
+#[tokio::test]
+async fn a_busy_gateway_is_asked_again_with_the_one_user_message() {
+    bounded(async {
+        let busy = Reply::Status(503, json!({"error": {"message": "busy"}}).to_string());
+        let answer = Reply::Stream(vec!["Hi.".to_owned()], Some(usage()));
+        let (requests, state, failed) = answered_by("contract_retry", vec![busy, answer]).await;
+        assert_eq!((state.as_str(), failed), ("complete", vec![true, false]));
+        assert_eq!(requests.len(), 2);
+        assert_eq!(messages(&requests[1]), messages(&requests[0]));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn three_busy_answers_fail_the_turn_and_a_refusal_or_a_long_wait_fails_it_at_once() {
+    bounded(async {
+        let busy = vec![Reply::Busy(0), Reply::Busy(0), Reply::Busy(0)];
+        let (requests, state, failed) = answered_by("contract_retry_spent", busy).await;
+        assert_eq!((state.as_str(), requests.len()), ("failed", 3));
+        assert_eq!(failed, [true, true, true]);
+
+        let refused = Reply::Status(400, json!({"error": {"message": "no"}}).to_string());
+        let (requests, state, _) = answered_by("contract_retry_refused", vec![refused]).await;
+        assert_eq!((state.as_str(), requests.len()), ("failed", 1));
+
+        // The wait is named in the `Retry-After` header alone.
+        let limited = vec![Reply::Limited(60)];
+        let (requests, state, _) = answered_by("contract_retry_limited", limited).await;
+        assert_eq!((state.as_str(), requests.len()), ("failed", 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_cut_inside_a_tool_call_leaves_no_row_beside_the_retried_answer() {
+    bounded(async {
+        let database = support::database("contract_retry_cut_call");
+        let cut = Reply::BrokenCalls(vec![(
+            "call-cut".to_owned(),
+            "search".to_owned(),
+            json!({"query": "build"}),
+        )]);
+        let answer = Reply::Stream(vec!["Hi.".to_owned()], Some(usage()));
+        let magpie = Magpie::start(vec![cut, answer]);
+        let core = served(&database, &magpie);
+        say(&core, "Hello.").await;
+        assert_eq!(
+            attempts(&database).await,
+            ("complete".to_owned(), vec![true, false])
+        );
+        let rows: Vec<(String, String)> = owner_of(&database)
+            .await
+            .query(
+                "SELECT role, content FROM memory.messages WHERE role <> 'user' ORDER BY message_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(rows, [("assistant".to_owned(), "Hi.".to_owned())]);
     })
     .await;
 }

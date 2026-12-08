@@ -48,6 +48,28 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(await drawnContrast(chip)).toBeGreaterThanOrEqual(4.5);
     });
 
+    test("a selected chip under the pointer reaches 4.5:1", async ({ page }) => {
+      await page.goto("/app/?source=synthetic#/settings/rule-new");
+      const selected = page.getByRole("button", { name: "M", exact: true });
+      const other = page.getByRole("button", { name: "S", exact: true });
+      await selected.click();
+      await expect(selected).toHaveAttribute("aria-pressed", "true");
+      await expect(other).toHaveAttribute("aria-pressed", "false");
+      await selected.hover();
+      await selected.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+      expect(await drawnContrast(selected)).toBeGreaterThanOrEqual(4.5);
+      const canHover = await page.evaluate(() => matchMedia("(hover: hover)").matches);
+      if (canHover) {
+        const fill = await selected.evaluate((element) => getComputedStyle(element).backgroundColor);
+        const rest = await other.evaluate((element) => getComputedStyle(element).backgroundColor);
+        await other.hover();
+        await other.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+        const hovered = await other.evaluate((element) => getComputedStyle(element).backgroundColor);
+        expect(hovered).not.toBe(rest);
+        expect(hovered).not.toBe(fill);
+      }
+    });
+
     // lina-app#213: white on the red fill.
     test("a rule's remove mark reaches 4.5:1", async ({ page }) => {
       await page.goto("/app/?source=synthetic#/settings");
