@@ -38,7 +38,8 @@ name), modifies or changes the mode of it.
 
 - success: the pull request touches neither file, or carries the ``manifesto-approved`` label;
 - failure: it touches one and has no label. The label is added only after the
-  owner's yes is recorded in the ledger. Adding it later turns the status green without a push.
+  owner's yes is recorded in the ledger, and never by the pull request's author. Adding it later
+  turns the status green without a push.
 
 In the merge queue the four statuses must also report on the queue's merge commit, or the
 queue waits on them for good. ``--merge-group`` judges the pull request the queue ref names
