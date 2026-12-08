@@ -9,6 +9,8 @@ mod support;
 
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_masks.rs"]
+mod engine_masks;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/model_calls.rs"]
