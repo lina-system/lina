@@ -9,7 +9,7 @@ use crate::redact;
 
 use super::frame::{
     Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
-    When,
+    When, Words,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -43,6 +43,7 @@ pub enum Event {
         says: u32,
         outcome: Outcome,
     },
+    Held,
 }
 
 /// How a session ended: the normal end, or one of the named errors of the contract.
@@ -62,6 +63,9 @@ pub enum End {
     Size,
     /// The lines could not be kept. The caller that keeps them ends the session with it.
     Store,
+    /// The caller ends the session to open it again on other lines. The engine is killed where it stands and records no
+    /// exit, as after a crash, so the one opened next finds the turn unfinished and can go on with it.
+    Reopened,
     Engine {
         name: String,
         message: String,
@@ -82,6 +86,7 @@ impl End {
             Self::Unsettled => "unsettled",
             Self::Size => "size",
             Self::Store => "store",
+            Self::Reopened => "reopened",
             Self::Engine { .. } => "engine",
         }
     }
@@ -103,17 +108,11 @@ enum Phase {
         open: Open,
         /// The stored lines of a session that is reopened.
         lines: Vec<String>,
-        said: Vec<Said>,
+        /// The `say` and `retry` frames, in order.
+        said: Vec<ToEngine>,
     },
     Open,
     Ended,
-}
-
-/// A `say` held until `hello`.
-struct Said {
-    text: String,
-    when: When,
-    notes: Option<String>,
 }
 
 /// The `say` and `stop` frames the engine has not settled, in the order they were sent. A `say` and a `settled` can
@@ -216,6 +215,7 @@ impl Session {
             FromEngine::Piece { answer, text } => vec![Act::Emit(Event::Piece { answer, text })],
             FromEngine::Usage(usage) => vec![Act::Emit(Event::Usage(usage))],
             FromEngine::Read(read) => vec![Act::Emit(Event::Read(read))],
+            FromEngine::Held => vec![Act::Emit(Event::Held)],
             FromEngine::ToolCall(call) => {
                 self.calls.insert(call.id.clone());
                 vec![Act::Emit(Event::ToolCall(call))]
@@ -260,9 +260,9 @@ impl Session {
                     version: VERSION,
                     open,
                 }));
-                for Said { text, when, notes } in said {
+                for frame in said {
                     self.unsettled.say();
-                    acts.push(Act::Send(ToEngine::Say { text, when, notes }));
+                    acts.push(Act::Send(frame));
                 }
                 acts
             }
@@ -282,40 +282,51 @@ impl Session {
         })
     }
 
-    pub fn say(&mut self, text: String, when: When, notes: Option<String>) -> Vec<Act> {
+    pub fn say(&mut self, words: impl Into<Words>, when: When, notes: Option<String>) -> Vec<Act> {
+        self.turn(say(words.into(), when, notes))
+    }
+
+    /// Runs the turn that settled failed again, or in a reopened session the turn its stored lines end in. With
+    /// `images` `false`, with no image part in this or any later request of the session.
+    pub fn retry(&mut self, images: Option<bool>) -> Vec<Act> {
+        self.turn(ToEngine::Retry { images })
+    }
+
+    /// Sends a frame that is a turn to come, a `say` or a `retry`: it is counted, so a `stop` reaches it and has its
+    /// deadline.
+    fn turn(&mut self, frame: ToEngine) -> Vec<Act> {
         match &mut self.phase {
             Phase::Ended => Vec::new(),
             Phase::Starting { said, .. } => {
-                said.push(Said { text, when, notes });
+                said.push(frame);
                 Vec::new()
             }
             Phase::Open => {
                 self.unsettled.say();
-                vec![Act::Send(ToEngine::Say { text, when, notes })]
+                vec![Act::Send(frame)]
             }
         }
     }
 
-    /// Runs the turn that settled failed again. It is a turn to come like a said one, so it is counted as a `say`: a
-    /// `stop` reaches it and has its deadline.
-    pub fn retry(&mut self) -> Vec<Act> {
+    /// Asks the turn that runs to wait before its next model request. Before `hello` no turn runs.
+    pub fn hold(&mut self) -> Vec<Act> {
         match self.phase {
-            Phase::Open => {
-                self.unsettled.say();
-                vec![Act::Send(ToEngine::Retry)]
-            }
-            // No turn has run before `hello`.
+            Phase::Open => vec![Act::Send(ToEngine::Hold)],
             Phase::Starting { .. } | Phase::Ended => Vec::new(),
         }
     }
 
-    /// Ends the turn that runs. Before `hello` it takes back what was said, since no turn has started yet. A stop
-    /// with no say sent since the last one has nothing to end and sends nothing.
+    /// Ends the turn that runs. Before `hello` it takes back what was said, since no turn has started yet, and
+    /// settles it here: the engine never hears of it, and the caller waits for a `settled`. A stop with no say sent
+    /// since the last one has nothing to end and sends nothing.
     pub fn stop(&mut self) -> Vec<Act> {
         match &mut self.phase {
-            Phase::Starting { said, .. } => {
-                said.clear();
-                Vec::new()
+            Phase::Starting { said, .. } if !said.is_empty() => {
+                let says = u32::try_from(mem::take(said).len()).unwrap_or(u32::MAX);
+                vec![Act::Emit(Event::Settled {
+                    says,
+                    outcome: Outcome::Stopped,
+                })]
             }
             Phase::Open if self.unsettled.stop() => {
                 let mut acts = vec![Act::Send(ToEngine::Stop)];
@@ -325,7 +336,7 @@ impl Session {
                 }
                 acts
             }
-            Phase::Open | Phase::Ended => Vec::new(),
+            Phase::Starting { .. } | Phase::Open | Phase::Ended => Vec::new(),
         }
     }
 
@@ -381,6 +392,15 @@ impl Session {
     }
 }
 
+fn say(Words { text, images }: Words, when: When, notes: Option<String>) -> ToEngine {
+    ToEngine::Say {
+        text,
+        images,
+        when,
+        notes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,12 +414,14 @@ mod tests {
             model: "m".to_owned(),
             effort: Effort::None,
             session: "conversation".to_owned(),
+            mcp_servers: Vec::new(),
         }
     }
 
     fn call(id: &str) -> Call {
         Call {
             id: id.to_owned(),
+            call: "call_1".to_owned(),
             tool: "t".to_owned(),
             arguments: Default::default(),
         }
@@ -420,6 +442,43 @@ mod tests {
         assert!(matches!(sent[0], ToEngine::Open { .. }));
         assert!(matches!(sent[1], ToEngine::Say { .. }));
         assert_eq!(session.stop().len(), 2, "the say started a turn");
+    }
+
+    #[test]
+    fn a_retry_before_hello_waits_and_is_a_turn_to_come() {
+        let (mut session, _) = Session::start(open(), vec!["stored".to_owned()]);
+        assert!(session.retry(None).is_empty());
+        let acts = session.frame(FromEngine::Hello { version: VERSION });
+        assert!(matches!(
+            acts[..],
+            [
+                Act::Disarm,
+                Act::Send(ToEngine::Line { .. }),
+                Act::Send(ToEngine::Open { .. }),
+                Act::Send(ToEngine::Retry { images: None }),
+            ]
+        ));
+        assert_eq!(session.stop().len(), 2, "the retry started a turn");
+    }
+
+    #[test]
+    fn a_stop_before_hello_settles_what_was_said_and_sends_none_of_it() {
+        let (mut session, _) = Session::start(open(), Vec::new());
+        session.retry(None);
+        session.say("more".to_owned(), When::Now, None);
+        assert_eq!(
+            session.stop(),
+            vec![Act::Emit(Event::Settled {
+                says: 2,
+                outcome: Outcome::Stopped,
+            })]
+        );
+        assert_eq!(
+            session.frame(FromEngine::Hello { version: VERSION }).len(),
+            2,
+            "no more than the disarm and the open"
+        );
+        assert!(session.stop().is_empty());
     }
 
     #[test]
@@ -535,10 +594,12 @@ mod tests {
         session.frame(FromEngine::ToolCall(call("c1")));
         session.frame(FromEngine::Ask(Ask {
             id: "a1".to_owned(),
+            call: "call_2".to_owned(),
             tool: "t".to_owned(),
             arguments: Default::default(),
             tier: crate::wire::frame::Tier::Read,
             targets: None,
+            server: None,
         }));
         assert_eq!(
             session

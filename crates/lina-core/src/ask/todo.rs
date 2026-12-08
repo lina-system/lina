@@ -4,6 +4,8 @@
 //! conversation is one open to-do, with one card in that conversation. A goal's end uses the same parse for a
 //! decision it opens after the fact: `decision:<decision_id>`.
 
+use std::time::SystemTime;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -50,6 +52,8 @@ pub struct Todo {
     /// The Clarify's `recommend`, or "" for none.
     recommend: String,
     judgement: bool,
+    /// What an approval asks the person's yes for, as the card shows it: its target, masked, its code and its data.
+    approval: Option<Value>,
     key: Key,
 }
 
@@ -133,13 +137,26 @@ impl Todo {
             options,
             recommend,
             judgement,
-            ..
+            target,
+            code,
+            data,
         } = question.asked();
+        let approval = target.map(|target| {
+            let mut approval = json!({"target": target});
+            if let Some(code) = code {
+                approval["code"] = json!(code);
+            }
+            if let Some(data) = data {
+                approval["data"] = data;
+            }
+            approval
+        });
         Self {
             what,
             options,
             recommend: recommend.unwrap_or_default(),
             judgement,
+            approval,
             key: Key::Question {
                 kind,
                 conversation,
@@ -174,8 +191,37 @@ impl Todo {
             return Ok(());
         };
         if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
+            if let Some(approval) = &self.approval {
+                work::todo_approval(transaction, todo, approval).await?;
+            }
             point::card(transaction, *conversation, todo.0).await?;
         }
         Ok(())
     }
+}
+
+/// The calls of the conversation that asked this question while its to-do, made at `$4`, was open
+/// (crate::host).
+const ANSWERED: &str = "UPDATE memory.tool_calls SET answer = $3, answered_at = now()
+    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
+
+/// Keeps the person's answer on the calls the to-do of this once_key stands for, for the history; nothing for the
+/// to-do of anything else. The transaction is the keeper's.
+pub async fn answered(
+    transaction: &Transaction<'_>,
+    once_key: &str,
+    made: SystemTime,
+    answer: &str,
+) -> Result<(), StoreError> {
+    if let Some(Key::Question {
+        conversation,
+        content_version,
+        ..
+    }) = Key::parse(once_key)
+    {
+        transaction
+            .execute(ANSWERED, &[&conversation, &content_version, &answer, &made])
+            .await?;
+    }
+    Ok(())
 }

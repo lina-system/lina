@@ -45,6 +45,7 @@ export function modelSpec(recorder: Recorder, overrides: Record<string, unknown>
 		context_window: 32000,
 		max_output: 4096,
 		reasoning: false,
+		images: false,
 		...overrides,
 	};
 }
@@ -59,6 +60,7 @@ export function openFrame(recorder: Recorder, overrides: Record<string, unknown>
 		model: "recorded-model",
 		effort: "none",
 		session: "conversation-1",
+		mcp_servers: [],
 		...overrides,
 	};
 }

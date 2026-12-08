@@ -20,6 +20,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import scratchOnly from "./scratch-only.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
 export class Replies<T> {
@@ -70,9 +71,15 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
 		// which the core's prompt replaces.
 		loadMode: "essential",
-		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
+		async execute(toolCallId, params, _onUpdate, _ctx, signal) {
 			const result = await results.request(
-				id => ({ type: "tool_call", id, tool: spec.name, arguments: params as unknown as Record<string, unknown> }),
+				id => ({
+					type: "tool_call",
+					id,
+					call: toolCallId,
+					tool: spec.name,
+					arguments: params as unknown as Record<string, unknown>,
+				}),
 				signal,
 			);
 			return { content: [{ type: "text", text: result.text }], isError: result.is_error };
@@ -115,12 +122,15 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			// A throw here is a block: the runner turns a failed handler into one.
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
 			const input = event.input as unknown as Record<string, unknown>;
+			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask",
 				id,
+				call: event.toolCallId,
 				tool: event.toolName,
 				arguments: input,
 				...touched(tool, input),
+				...(typeof server === "string" ? { server } : {}),
 			}));
 			if (answer.verdict === "allow") return undefined;
 			return { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
@@ -156,6 +166,24 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch {
 				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
 			}
+		});
+	};
+}
+
+/** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */
+const SCRATCH_ONLY = scratchOnly.trim();
+
+/**
+ * Where the core holds a command's writes to its scratch folder (`LINA_WRITE_ROOT`), a refused write shows as the
+ * operating system's "Permission denied", which names no reason. The result of such a command says the reason too.
+ */
+export function createScratchNoteExtension(): ExtensionFactory {
+	return pi => {
+		if (!process.env.LINA_WRITE_ROOT) return;
+		pi.on("tool_result", event => {
+			if (event.toolName !== "bash") return undefined;
+			const refused = event.content.some(part => part.type === "text" && part.text.includes("Permission denied"));
+			return refused ? { content: [...event.content, { type: "text", text: SCRATCH_ONLY }] } : undefined;
 		});
 	};
 }

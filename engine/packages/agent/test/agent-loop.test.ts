@@ -1412,6 +1412,34 @@ describe("agentLoop with AgentMessage", () => {
 			},
 		);
 
+		it("keeps a non-interruptible call waiting on an earlier one from running when steerSkipsWaitingCalls is set", async () => {
+			const after: string[] = [];
+			const { events, executed, ends, mock } = await runSteeredBatch(false, executed => ({
+				...steerOnce(() => executed.length >= 1),
+				steerSkipsWaitingCalls: true,
+				afterToolCall: async ({ toolCall }) => {
+					after.push(toolCall.id);
+					return undefined;
+				},
+			}));
+
+			expect(executed).toEqual(["first"]);
+			// No hook sees a call that never ran.
+			expect(after).toEqual(["tool-1"]);
+			expect(ends.map(end => end.isError)).toEqual([false, true]);
+			expect(ends[1].result.details).toEqual({ __synthetic: true, source: "interrupt_skipped", executed: false });
+			expect(toolResultText(ends[1].result)).toContain("Skipped due to queued user message");
+			const sequence = messageSequence(events);
+			expect(sequence.indexOf("tool:tool-2")).toBeLessThan(sequence.indexOf("interrupt"));
+			expect(mock.calls[1].context.messages.map(textOf)).toContain("interrupt");
+		});
+
+		it("runs a non-interruptible call waiting on an earlier one after a steer by default", async () => {
+			const { executed } = await runSteeredBatch(false, executed => steerOnce(() => executed.length >= 1));
+
+			expect(executed).toEqual(["first", "second"]);
+		});
+
 		it("runs already-emitted non-interruptible tools when steering is queued and injects the steer after the batch (#10439)", async () => {
 			// The generation cost of a finished `edit`/`write` call is sunk; skipping it only makes
 			// the model re-emit it. Steering is queued before anything executes (the streaming case).

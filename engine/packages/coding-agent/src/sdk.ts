@@ -1138,6 +1138,11 @@ export interface CreateAgentSessionOptions {
 	 */
 	autoTitle?: boolean;
 	/**
+	 * Read each file or folder a prompt names after `@` and add it to the request. A host that judges every
+	 * read before it runs turns this off: a mention is read with no tool call. Default: true.
+	 */
+	fileMentions?: boolean;
+	/**
 	 * Hold background routing-hint compression (MCP namespace hints) until
 	 * {@link AgentSession.startHintCompression}: resolving its model composes the
 	 * whole model catalog. The interactive TUI sets this and starts it after the first frame.
@@ -1981,6 +1986,7 @@ export function createAutoLearnCaptureRunner(
  * The options that keep a session from reading the home folder, the engine home or the project: no
  * extension, context file, skill, rule, prompt template, slash command, MCP server or language server.
  * A session of an engine the core started always takes them (see {@link createAgentSession}).
+ * LINA: except `enableMCP`, which stays on for a session whose caller supplies a manager.
  */
 export const DISKLESS_SESSION_OPTIONS = {
 	disableExtensionDiscovery: true,
@@ -1991,6 +1997,7 @@ export const DISKLESS_SESSION_OPTIONS = {
 	slashCommands: [],
 	enableMCP: false,
 	enableLsp: false,
+	fileMentions: false,
 } satisfies CreateAgentSessionOptions;
 
 /**
@@ -2027,7 +2034,9 @@ export const DISKLESS_SESSION_OPTIONS = {
  */
 export async function createAgentSession(requested: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
 	// LINA: a subagent's session is built here too, where the `lina` entry cannot pass its options.
-	const options = discoversFromDisk ? requested : { ...requested, ...DISKLESS_SESSION_OPTIONS };
+	// A manager the caller supplies connects what the caller told it to and keeps the session from discovering.
+	const enableMCP = requested.mcpManager !== undefined && requested.enableMCP === true;
+	const options = discoversFromDisk ? requested : { ...requested, ...DISKLESS_SESSION_OPTIONS, enableMCP };
 	registerLocalInferenceApi();
 	const extensionRoots = options.extensionRoots?.();
 	const explicit = extensionRoots?.explicit ?? options.additionalExtensionPaths ?? [];
@@ -5933,6 +5942,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			advisorMcpResources: cursorMcpResources,
 			titleSystemPrompt: options.titleSystemPrompt,
 			autoTitle: options.autoTitle === true && !isSubagentSession,
+			fileMentions: options.fileMentions,
 		});
 		hasSession = true;
 		// The session now owns its cost gate; the interactive TUI starts compression after its first frame.

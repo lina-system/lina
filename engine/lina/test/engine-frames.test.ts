@@ -57,6 +57,17 @@ function answerOf(frames: readonly Frame[]): string {
 		.join("");
 }
 
+/** The ids of the tool calls the session's lines carry: the model's own. */
+function calledIn(frames: readonly Frame[]): string[] {
+	return frames
+		.filter(frame => frame.type === "line")
+		.map(frame => JSON.parse(String(frame.line)))
+		.filter(line => line.message?.role === "assistant")
+		.flatMap(line => line.message.content)
+		.filter(part => part.type === "toolCall")
+		.map(part => part.id);
+}
+
 /** What one run of the scripted conversation left behind for the core and for the folders. */
 interface Conversation {
 	bodies: ChatBody[];
@@ -322,6 +333,7 @@ describe("a turn crosses the wire", () => {
 		});
 		const lines = engine.seen.filter(frame => frame.type === "line").map(frame => JSON.parse(String(frame.line)));
 		expect(lines.some(line => line.type === "message" && line.message?.role === "user")).toBe(true);
+		expect(call.call).toBe(calledIn(engine.seen)[0]);
 		expect(recorder.chatBodies).toHaveLength(2);
 		expect(recorder.chatBodies[1]!.messages.at(-1)).toMatchObject({
 			role: "tool",
@@ -351,10 +363,91 @@ describe("a turn crosses the wire", () => {
 		const askedAgain = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: askedAgain.id, verdict: "allow" });
 		await engine.untilSettled();
+		expect([asked.call, askedAgain.call]).toEqual(calledIn(engine.seen));
 		expect(JSON.stringify(recorder.chatBodies[3]!.messages.at(-1))).toContain("CANARY-CONTENT");
 		expect(engine.seen.filter(frame => frame.type === "read")).toEqual([
-			{ type: "read", tool: "read", source: "notes.txt" },
+			{
+				type: "read",
+				tool: "read",
+				call: expect.any(String),
+				kind: "file",
+				source: path.join(layout.project, "notes.txt"),
+				text: "CANARY-CONTENT\n",
+			},
 		]);
+	}, 90_000);
+
+	test("a read frame carries only what the tool held, and the digest of what is too large to keep", async () => {
+		// What the core would observe if it broke: a source with lines the tool never read, or a frame too long to send.
+		const layout = await makeLayout();
+		// Above the 4 MiB the tool buffers whole.
+		const large = Array.from({ length: 200_000 }, (_, n) => `entry ${n + 1} of a long log`).join("\n");
+		await Bun.write(path.join(layout.project, "long.txt"), large);
+		// Bytes that are no UTF-8 decode to three bytes each, which takes 3 MiB past the 8 MiB the core keeps whole.
+		await Bun.write(path.join(layout.project, "blob.txt"), Buffer.alloc(3 * 1024 * 1024, 0xff));
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		const read = (file: string) => ({ toolCall: { name: "read", arguments: { path: file } } });
+		recorder.script(
+			read("long.txt:3-4"),
+			read("long.txt:5-6,1000-1001"),
+			// Past the end: the tool shows no line, only a notice to the model.
+			read("long.txt:900000-900001"),
+			read("blob.txt:raw"),
+			{ text: "Read them." },
+		);
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2, 3, 4]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [part, ranges, blob, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(part!.text).toContain("entry 3 of a long log");
+		expect(part!.text).not.toContain("entry 1000 of a long log");
+		// The lines shown, without the header and line numbers the model reads.
+		expect(ranges!.text).toBe([5, 6, 1000, 1001].map(n => `entry ${n} of a long log`).join("\n"));
+		const stored = "\ufffd".repeat(3 * 1024 * 1024);
+		expect(blob).toMatchObject({
+			sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"),
+			bytes: Buffer.byteLength(stored),
+		});
+		expect(blob).not.toHaveProperty("text");
+	}, 90_000);
+
+	test("a read of an address carries what the tool rendered of it, and nothing for an image it could not show", async () => {
+		// What the core would observe if it broke: the tool's notice about an image kept as the page.
+		const layout = await makeLayout();
+		using server = Bun.serve({
+			port: 0,
+			fetch: request =>
+				new URL(request.url).pathname === "/a.json"
+					? Response.json({ name: "CANARY-NAME", other: "CANARY-OTHER" })
+					: new Response("not an image", { headers: { "content-type": "image/png" } }),
+		});
+		// Past the recorder, which stands as the proxy of every other request.
+		const engine = await start(layout, { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(recorder));
+		const read = (name: string) => ({
+			toolCall: { name: "read", arguments: { path: `http://127.0.0.1:${server.port}/${name}` } },
+		});
+		recorder.script(read("broken.png"), read("a.json?q=.name"), { text: "Read them." });
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [query, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name") });
+		expect(query!.text).toContain("CANARY-NAME");
+		expect(query!.text).not.toContain("CANARY-OTHER");
 	}, 90_000);
 
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
@@ -1030,3 +1123,40 @@ async function listTree(dir: string, skip: readonly string[] = []): Promise<stri
 		.filter(entry => !skip.includes(entry.split(path.sep)[0]!))
 		.sort();
 }
+
+describe("images", () => {
+	// 200x200: an image the engine sends as it is.
+	const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA";
+	const sees = (body: ChatBody) => JSON.stringify(body.messages).includes(url);
+
+	// The core reads `error.images` to know a refusal may be about the images, and asks again without them.
+	test("a refused request with images says so, and its retry without them sends none", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ status: 400, body: JSON.stringify({ error: { message: "no images" } }) });
+		engine.send({ ...say("What is this?"), images: [url] });
+		expect(await engine.untilSettled()).toMatchObject({ outcome: "failed", error: { status: 400, images: true } });
+
+		engine.send({ type: "retry", images: false });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+
+	// A `say` and a `retry` can pass each other, so the engine may read the `retry` with a turn running.
+	test("a retry without images read during a turn holds for the requests after it", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ neverEnds: "Looking." }, { text: "Done." });
+		engine.send({ ...say("What is this?"), images: [url] });
+		await engine.nextOfType("piece");
+		engine.send({ type: "retry", images: false });
+		engine.send({ type: "stop" });
+		expect((await engine.untilSettled()).outcome).toBe("stopped");
+
+		engine.send(say("And now?"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+});

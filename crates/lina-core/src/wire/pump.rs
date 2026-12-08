@@ -16,11 +16,12 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
-use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When};
+use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
+use super::landlock;
 use crate::redact;
 
 /// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
@@ -41,6 +42,11 @@ pub struct Launch {
     pub dir: PathBuf,
     /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`. Must be absolute.
     pub home: PathBuf,
+    /// The folder the engine, and each command it runs, gets as `TMPDIR`; None for the core's own. Must be absolute.
+    pub tmp: Option<PathBuf>,
+    /// Whether the commands the engine runs may write only in `tmp` and to `/dev/null`, where the operating system can
+    /// hold them to it ([`landlock`]). The engine's own writes stay free.
+    pub held: bool,
     /// How long the engine has to write `hello`.
     pub start_time: Duration,
     /// How long it has to settle after `stop`, and to exit once its input is closed.
@@ -54,6 +60,8 @@ impl Launch {
             args: Vec::new(),
             dir,
             home,
+            tmp: None,
+            held: false,
             start_time: Duration::from_secs(60),
             stop_time: Duration::from_secs(5),
         }
@@ -68,9 +76,10 @@ pub enum Report {
 }
 
 enum Order {
-    Say(String, When, Option<String>),
+    Say(Words, When, Option<String>),
     Stop,
-    Retry,
+    Retry(Option<bool>),
+    Hold,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
     End(End),
@@ -82,20 +91,37 @@ pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
     tail: Arc<Mutex<Vec<u8>>>,
+    /// Set by the first stop, for the caller that keeps the lines (crate::wire::kept).
+    stopped: watch::Sender<bool>,
 }
 
 impl Handle {
     /// `notes` go before `text` in the user message the engine makes of it.
-    pub fn say(&self, text: impl Into<String>, when: When, notes: Option<String>) {
-        let _ = self.commands.send(Order::Say(text.into(), when, notes));
+    pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
+        let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
 
     pub fn retry(&self) {
-        let _ = self.commands.send(Order::Retry);
+        let _ = self.commands.send(Order::Retry(None));
+    }
+
+    /// As [`Handle::retry`], with no image part in this or any later request of the session.
+    pub fn retry_without_images(&self) {
+        let _ = self.commands.send(Order::Retry(Some(false)));
+    }
+
+    pub fn hold(&self) {
+        let _ = self.commands.send(Order::Hold);
     }
 
     pub fn stop(&self) {
+        self.stopped.send_replace(true);
         let _ = self.commands.send(Order::Stop);
+    }
+
+    /// Turns true once the caller asked for a stop.
+    pub fn stopped(&self) -> watch::Receiver<bool> {
+        self.stopped.subscribe()
     }
 
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
@@ -144,7 +170,8 @@ pub fn start(
     lines: Vec<String>,
     launch: Launch,
 ) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
-    let mut child = Command::new(&launch.program)
+    let mut command = Command::new(&launch.program);
+    command
         .args(&launch.args)
         .current_dir(&launch.dir)
         .env_clear()
@@ -161,8 +188,26 @@ pub fn start(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    if let Some(tmp) = &launch.tmp {
+        command.env("TMPDIR", tmp);
+    }
+    // Kept until the engine has started: the engine inherits the descriptor and puts the rules on the threads its
+    // shell runs on, which holds the shell and every program it starts.
+    let ruleset = match &launch.tmp {
+        Some(tmp) if launch.held => landlock::ruleset(tmp)?,
+        _ => None,
+    };
+    if let (Some(ruleset), Some(tmp)) = (&ruleset, &launch.tmp) {
+        let (fd, inherit) = ruleset.inherited();
+        command
+            .env("LINA_LANDLOCK_FD", fd.to_string())
+            .env("LINA_WRITE_ROOT", tmp);
+        // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
+        unsafe { command.pre_exec(inherit) };
+    }
+    let mut child = command.spawn()?;
+    drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -191,6 +236,7 @@ pub fn start(
             commands,
             pid,
             tail,
+            stopped: watch::Sender::new(false),
         },
         heard,
     ))
@@ -347,9 +393,10 @@ impl Pump {
                 // Nobody reads the reports any more, so no ask or tool call would ever be answered.
                 () = reports.closed() => session.hang_up(),
                 command = commands.recv() => match command {
-                    Some(Order::Say(text, when, notes)) => session.say(text, when, notes),
+                    Some(Order::Say(words, when, notes)) => session.say(words, when, notes),
                     Some(Order::Stop) => session.stop(),
-                    Some(Order::Retry) => session.retry(),
+                    Some(Order::Retry(images)) => session.retry(images),
+                    Some(Order::Hold) => session.hold(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)
                     }
@@ -388,10 +435,12 @@ async fn reap(
     end: &End,
     stop_time: Duration,
 ) {
-    drop(writes);
     if *end == End::Closed {
+        drop(writes);
         let _ = time::timeout(stop_time, child.wait()).await;
     }
+    // Any other end kills before the input closes: an engine that read the end of its input would start to exit
+    // by itself and could write a line on the way.
     if let Some(group) = group {
         let _ = kill_process_group(group, Signal::KILL);
     }

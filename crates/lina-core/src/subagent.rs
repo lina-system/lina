@@ -275,6 +275,7 @@ async fn on_engine(
         model: worker.model.clone(),
         effort,
         session: claimed.run.0.to_string(),
+        mcp_servers: Vec::new(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -349,7 +350,7 @@ async fn on_engine(
                 retries.piece(&answer, &text);
                 continue;
             }
-            Some(Report::Event(Event::Read(_))) => continue,
+            Some(Report::Event(Event::Read(_) | Event::Held)) => continue,
             Some(Report::Event(Event::Settled { outcome, .. })) => {
                 if let Some(wait) = retries.wait(&outcome) {
                     again = Some(Instant::now() + wait);

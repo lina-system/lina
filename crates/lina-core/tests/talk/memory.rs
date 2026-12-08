@@ -6,7 +6,7 @@ use crate::server::Core;
 use crate::support::{self, Database};
 use serde_json::{Value, json};
 
-use super::{NO_EMBEDDINGS, alpha, owner, post, results};
+use super::{NO_EMBEDDINGS, alpha, owner, post, results, states};
 
 const FACT: &str = "제가 제일 좋아하는 간식은 복숭아통조림이에요.";
 
@@ -191,7 +191,7 @@ async fn a_long_message_opens_in_pages_that_join_to_the_whole_text() {
 }
 
 #[tokio::test]
-async fn search_and_open_in_one_round_call_no_model() {
+async fn search_and_open_in_one_round_call_no_model_and_both_end_done() {
     let database = support::database("talk_memory_round");
     alpha(&database);
     let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
@@ -213,6 +213,13 @@ async fn search_and_open_in_one_round_call_no_model() {
     // The mock answers a third request with an error, so a tool that called the model would fail the turn too.
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
+    assert_eq!(
+        states(&database).await,
+        [
+            ("call_open".into(), "done".into()),
+            ("call_search".into(), "done".into())
+        ]
+    );
     let results = parsed(&sent[1].body);
     let [(search_id, found), (open_id, opened)] = &results[..] else {
         panic!("{results:?}");

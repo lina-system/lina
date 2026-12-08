@@ -23,10 +23,18 @@ pub fn summary(parts: &[Part]) -> String {
         .iter()
         .map(|part| match part {
             Part::Text { text } => text.as_str(),
-            Part::ImageUrl { .. } => "[image]",
+            Part::ImageUrl { .. } => IMAGE,
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+const IMAGE: &str = "[image]";
+
+/// The text of a message [`with_images`] stored with `images` images: its content without their lines.
+pub fn text(content: &str, images: usize) -> &str {
+    let lines = format!("\n{IMAGE}").repeat(images);
+    content.strip_suffix(lines.as_str()).unwrap_or(content)
 }
 
 /// A message row's content and native column, for a tool result and an owner's message alike. One with images is

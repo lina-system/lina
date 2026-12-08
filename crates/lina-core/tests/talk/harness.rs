@@ -419,7 +419,8 @@ pub async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
         .unwrap()
 }
 
-/// An empty probe log of this name under the target's temporary directory.
+/// An empty probe log of this name under the target's temporary directory. Not for a `bash` command of a turn on the
+/// engine, which writes only in its scratch folder: [`written`] gives the file such a command wrote.
 pub fn log(name: &str) -> PathBuf {
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
     fs::write(&log, "").unwrap();
@@ -612,6 +613,19 @@ pub async fn decide(api: &str, request: &Value, decision: &str) {
     assert_eq!(response.status(), 200);
 }
 
+/// That file once a command wrote it as `"$TMPDIR/<name>"`, within 30 seconds. A command of a turn on the engine writes
+/// only in its scratch folder (lina#295), so this is the one way a test gets the path of a file its command leaves.
+pub async fn written(home: &Path, name: &str) -> PathBuf {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(file) = in_scratch(home, name).filter(|file| file.exists()) {
+            return file;
+        }
+        assert!(Instant::now() < deadline, "no {name} in a scratch folder");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// A core that offers the probe tool beside the file tools.
 pub fn probing(database: &Database, magpie: &Magpie) -> Core {
     Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
@@ -626,7 +640,8 @@ pub fn runs(log: &Path) -> usize {
         .count()
 }
 
-/// A file of this test under the target's temporary directory that is not there yet.
+/// A file of this test under the target's temporary directory that is not there yet. Not for a `bash` command of a
+/// turn on the engine: see [`written`].
 pub fn absent(name: &str) -> PathBuf {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_file(&file);

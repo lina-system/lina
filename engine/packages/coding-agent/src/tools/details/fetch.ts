@@ -1,8 +1,9 @@
 import { isReadableUrlPath, readSelectorRangeStart } from "./read";
 import type { OutputMeta } from "../output-meta-format";
+import type { WithReadOriginals } from "./read-originals";
 
 /** Display metadata for fetch tool results. */
-export interface ReadUrlToolDetails {
+export interface ReadUrlToolDetails extends WithReadOriginals {
 	kind: "url";
 	url: string;
 	finalUrl: string;
