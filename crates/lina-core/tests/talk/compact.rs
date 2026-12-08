@@ -454,7 +454,10 @@ async fn a_stop_while_a_refused_request_is_shortened_ends_the_turn_as_interrupte
         .unwrap()
         .get::<_, bool>(0)
     {
-        assert!(Instant::now() < deadline, "the place never waited on the row");
+        assert!(
+            Instant::now() < deadline,
+            "the place never waited on the row"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
