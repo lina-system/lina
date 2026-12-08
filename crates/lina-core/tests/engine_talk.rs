@@ -31,6 +31,8 @@ mod engine_tool_limit;
 mod engine_variants;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/mcp_servers.rs"]
+mod mcp_servers;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
 #[path = "talk/question_limit.rs"]
