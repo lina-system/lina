@@ -10,9 +10,8 @@ use crate::server::Core;
 use crate::support;
 use serde_json::{Value, json};
 
-use super::terminal::{home, in_scratch};
-use super::write_file::{api, asked, decide};
 use super::{alpha, owner, post, read, results, send};
+use super::{api, asked, decide, home, in_scratch};
 
 const VAULT: &str = "test-vault";
 

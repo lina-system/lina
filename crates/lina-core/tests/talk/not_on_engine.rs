@@ -10,6 +10,26 @@ use crate::support;
 
 use super::{alpha, events, failed, owner, post};
 
+// The tests of a talk module that stay here, each in a file of its own module's name.
+#[path = "not_on_engine/checklist.rs"]
+mod checklist;
+#[path = "not_on_engine/desk_inbox.rs"]
+mod desk_inbox;
+#[path = "not_on_engine/ended.rs"]
+mod ended;
+#[path = "not_on_engine/patch.rs"]
+mod patch;
+#[path = "not_on_engine/read_file.rs"]
+mod read_file;
+#[path = "not_on_engine/round.rs"]
+mod round;
+#[path = "not_on_engine/search_files.rs"]
+mod search_files;
+#[path = "not_on_engine/sources.rs"]
+mod sources;
+#[path = "not_on_engine/terminal.rs"]
+mod terminal;
+
 /// The frames of a turn that failed after its reply began to stream.
 const MID_REPLY: [&str; 6] = [
     "talk.started",

@@ -7,14 +7,28 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "talk/desk_inbox.rs"]
+mod desk_inbox;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
+#[path = "talk/patch.rs"]
+mod patch;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/read_file.rs"]
+mod read_file;
+#[path = "talk/round.rs"]
+mod round;
+#[path = "talk/search_files.rs"]
+mod search_files;
+#[path = "talk/terminal.rs"]
+mod terminal;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/write_file.rs"]
+mod write_file;
 
 // What both talk targets share. A target uses the helpers its modules need.
 #[allow(

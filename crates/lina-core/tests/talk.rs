@@ -14,18 +14,12 @@ mod brain;
 mod briefing;
 #[path = "talk/channels.rs"]
 mod channels;
-#[path = "talk/checklist.rs"]
-mod checklist;
 #[path = "talk/clarify.rs"]
 mod clarify;
 #[path = "talk/compress.rs"]
 mod compress;
 #[path = "talk/compress_order.rs"]
 mod compress_order;
-#[path = "talk/desk_inbox.rs"]
-mod desk_inbox;
-#[path = "talk/ended.rs"]
-mod ended;
 #[path = "talk/external.rs"]
 mod external;
 #[path = "talk/hooks.rs"]
@@ -58,14 +52,10 @@ mod not_on_engine;
 mod pages;
 #[path = "talk/parts.rs"]
 mod parts;
-#[path = "talk/patch.rs"]
-mod patch;
 #[path = "talk/point.rs"]
 mod point;
 #[path = "talk/question_limit.rs"]
 mod question_limit;
-#[path = "talk/read_file.rs"]
-mod read_file;
 #[path = "talk/references.rs"]
 mod references;
 #[path = "talk/refine.rs"]
@@ -74,26 +64,16 @@ mod refine;
 mod remember;
 #[path = "talk/roles.rs"]
 mod roles;
-#[path = "talk/round.rs"]
-mod round;
-#[path = "talk/search_files.rs"]
-mod search_files;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
-#[path = "talk/sources.rs"]
-mod sources;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
 #[path = "talk/telegram.rs"]
 mod telegram;
-#[path = "talk/terminal.rs"]
-mod terminal;
-#[path = "talk/terminal_secrets.rs"]
-mod terminal_secrets;
 #[path = "talk/todo_close.rs"]
 mod todo_close;
 #[path = "talk/todo_own.rs"]
@@ -106,8 +86,6 @@ mod web;
 mod work_list;
 #[path = "talk/work_search.rs"]
 mod work_search;
-#[path = "talk/write_file.rs"]
-mod write_file;
 
 // What both talk targets share. A target uses the helpers its modules need.
 #[allow(

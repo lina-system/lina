@@ -16,8 +16,8 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::mcp::{call, content, core, home, post_raw, read_request, respond};
-use super::{AgentId, Store, alpha, owner, turns, workdir};
+use crate::mcp::{call, content, core, home, post_raw, read_request, respond};
+use crate::{AgentId, Store, alpha, owner, turns, workdir};
 
 const FETCH: &str = "mcp__exa__web_fetch_exa";
 
@@ -136,6 +136,7 @@ async fn rows(database: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
+/// lina#258.
 #[tokio::test]
 async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
     let database = support::database("sources_whole");
@@ -282,6 +283,7 @@ async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
     assert_eq!(digest, sha256(&selected));
 }
 
+/// lina#258.
 #[tokio::test]
 async fn a_file_above_eight_mebibytes_is_kept_by_its_digest_alone() {
     let database = support::database("sources_large");
@@ -311,6 +313,7 @@ async fn a_file_above_eight_mebibytes_is_kept_by_its_digest_alone() {
     assert_eq!(kept[0].sha256, sha256(&file));
 }
 
+/// lina#258.
 #[tokio::test]
 async fn a_failed_call_keeps_nothing_and_a_file_read_twice_is_kept_once() {
     let database = support::database("sources_once");

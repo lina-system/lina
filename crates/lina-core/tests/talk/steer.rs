@@ -11,10 +11,10 @@ use crate::support;
 use serde_json::{Value, json};
 
 use super::stop::{probing, runs};
-use super::terminal::{core_at, home, in_scratch};
 use super::{
     Frame, alpha, data, events, frames, history, log, read, results, said, send, stored, whole,
 };
+use super::{core_at, home, in_scratch};
 
 /// A turn that ran one round and ended with one final answer.
 const TURN: [&str; 9] = [

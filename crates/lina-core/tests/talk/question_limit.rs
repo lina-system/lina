@@ -11,7 +11,7 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::patch::folders;
+use super::folders;
 use super::stop::runs;
 use super::{alpha, client, data, events, frames, history, log, post, read, results, send};
 
