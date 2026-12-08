@@ -6,6 +6,7 @@
 //! the first, and the answer to either ends both.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -116,7 +117,7 @@ fn told_the_answer(magpie: &Magpie) {
     let messages = request.body["messages"].as_array().unwrap();
     assert!(
         messages.iter().any(|message| {
-            let content = message["content"].as_str().unwrap_or_default();
+            let content = opening::text(message);
             message["role"] == "user"
                 && content.contains("The person answered:")
                 && content.contains(&words)
@@ -863,10 +864,7 @@ async fn an_agents_to_do_with_choices_and_no_recommendation_opens_holds_its_twin
         .unwrap();
     assert!(
         messages.iter().any(|message| {
-            message["role"] == "user"
-                && message["content"]
-                    .as_str()
-                    .is_some_and(|content| content.contains(&words))
+            message["role"] == "user" && opening::text(message).contains(&words)
         }),
         "{messages:?}"
     );

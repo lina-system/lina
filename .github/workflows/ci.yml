@@ -213,7 +213,7 @@ jobs:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk --test channel_passes --test goal --test goal_answer --test goal_area --test goal_ask --test goal_card --test goal_close --test goal_close_source --test goal_decision --test goal_end --test goal_files --test goal_ground --test goal_no_machine --test goal_owner --test goal_proven_tool --test goal_purpose --test goal_read --test goal_reask --test goal_rename --test goal_title --test goal_watch --test goal_web --test handoff --test run_brief --test task_purpose --test task_secrets --test tick --test todo_ceiling --test todo_endable --test todo_twin --test tool_row_needs --test verify --test voice
 
   rust-arm64:
     # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so

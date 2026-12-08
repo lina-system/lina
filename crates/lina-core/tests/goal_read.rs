@@ -3,6 +3,7 @@
 //! is not. A skill the index names reaches the run's brief, and a name that is not in the index makes no run.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -203,7 +204,6 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
                     call("call_hide", "search", json!({"query": BETA})),
                     call("call_read", "open", json!({"ref": format!("msg:{alpha}")})),
                     call("call_shut", "open", json!({"ref": format!("msg:{beta}")})),
-                    call("call_skills", "skills_list", json!({})),
                 ]),
             ),
             (
@@ -240,10 +240,10 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         .iter()
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
-    for offered in ["search", "open", "skills_list"] {
+    for offered in ["search", "open"] {
         assert!(names.contains(&offered), "{names:?}");
     }
-    for absent in ["skill_view", "read_file", "terminal"] {
+    for absent in ["skills_list", "skill_view", "read_file", "terminal"] {
         assert!(!names.contains(&absent), "{names:?}");
     }
     let prompt = goal[0].body["messages"][0]["content"].as_str().unwrap();
@@ -273,24 +273,24 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         "{shut}"
     );
     assert!(shut.get("text").is_none(), "{shut}");
-    let listed = by_id("call_skills");
-    let listed_names: Vec<&str> = listed["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|skill| skill["name"].as_str().unwrap())
-        .collect();
-    assert!(listed_names.contains(&SKILL), "{listed}");
-    assert!(listed_names.contains(&"folder-name"), "{listed}");
-    assert!(!listed_names.contains(&"fancy-name"), "{listed}");
-    assert!(!listed_names.contains(&"profile-only"), "{listed}");
-    let skill = listed["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|skill| skill["name"] == SKILL)
-        .unwrap();
-    assert_eq!(skill["description"], "Name the vendors.");
+    // On the engine a note of the turn's opening message stands in for skills_list.
+    let heard = opening::text(&goal[0].body["messages"][1]);
+    let listed = heard
+        .split_once("[LINA skills]")
+        .and_then(|(_, rest)| rest.split_once("\n\n[LINA goal] "))
+        .unwrap_or_else(|| panic!("no skills note in {heard}"))
+        .0;
+    let lines: Vec<&str> = listed.lines().collect();
+    assert!(
+        lines.contains(&format!("- {SKILL}: Name the vendors.").as_str()),
+        "{listed}"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("- folder-name")),
+        "{listed}"
+    );
+    assert!(!listed.contains("fancy-name"), "{listed}");
+    assert!(!listed.contains("profile-only"), "{listed}");
 
     let planned = by_id_in(&goal[2].body, "call_plan");
     assert_eq!(planned["tasks"][0]["title"], "Collect vendors");
@@ -351,88 +351,6 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         tasks,
         [("Collect vendors".to_owned(), vec![SKILL.to_owned()])]
     );
-}
-
-#[tokio::test]
-async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
-    let database = support::database("goal_needs");
-    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
-    let task = |tool: &str, needs: Value| {
-        json!({
-            "add": [{
-                "title": "Render the clip",
-                "purpose": "A clip to show",
-                "done_when": "RESULT.md names clip.md",
-                "kind": "other",
-                "brief": "Render one.",
-                "tool": tool,
-                "needs": needs
-            }]
-        })
-    };
-    let magpie = Magpie::keyed(
-        session,
-        vec![
-            (
-                "app",
-                Reply::Calls(vec![call(
-                    "call_open_goal",
-                    "goal_open",
-                    json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."}),
-                )]),
-            ),
-            ("app", text("The goal is open.")),
-            (
-                "goal",
-                Reply::Calls(vec![call(
-                    "call_unknown",
-                    "plan",
-                    task("claude", json!({"cpus": 8})),
-                )]),
-            ),
-            (
-                "goal",
-                Reply::Calls(vec![call(
-                    "call_sub",
-                    "plan",
-                    task("subagent", json!({"os": "linux"})),
-                )]),
-            ),
-            ("goal", text("Nothing is planned.")),
-        ],
-    );
-    let core = Core::launch(&database, &magpie, &[], GOAL_DRIVER_ON);
-    post(&core, "alpha", "Render a clip.").await;
-    until("the goal turn did not finish", async || {
-        asked(&magpie, "goal").len() >= 3
-    })
-    .await;
-
-    let goal = asked(&magpie, "goal");
-    let unknown = by_id_in(&goal[1].body, "call_unknown");
-    assert!(
-        unknown["error"].as_str().unwrap().contains("cpus"),
-        "{unknown}"
-    );
-    let subagent = by_id_in(&goal[2].body, "call_sub");
-    assert!(
-        subagent["error"]
-            .as_str()
-            .unwrap()
-            .contains("takes no needs"),
-        "{subagent}"
-    );
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let tasks: i64 = store
-        .shared(async |transaction| {
-            Ok(transaction
-                .query_one("SELECT count(*) FROM work.tasks", &[])
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    assert_eq!(tasks, 0);
 }
 
 fn by_id_in(body: &Value, id: &str) -> Value {

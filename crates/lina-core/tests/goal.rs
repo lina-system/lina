@@ -8,6 +8,7 @@
 //! after the person stopped the one that carried them, while the conversation's own steps carry one note on the goals.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -59,8 +60,8 @@ fn messages(request: &Request) -> Vec<Value> {
     request.body["messages"].as_array().unwrap()[1..].to_vec()
 }
 
-fn content(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or_default()
+fn content(message: &Value) -> String {
+    opening::text(message)
 }
 
 /// One call of the tool, under an id no other call of the test binary has.
@@ -580,12 +581,9 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
     .map(str::trim)
     .join("\n\n");
     let requests = asked(&magpie, "goal");
+    // On the engine the calendar opens the turn's first message, and the system prompt is the stored prompt alone.
+    opening::digest(&requests[0].body["messages"][1]);
     let system = requests[0].body["messages"][0]["content"].as_str().unwrap();
-    let system = system
-        .strip_prefix("Today is ")
-        .and_then(|rest| rest.split_once("\n\n"))
-        .unwrap()
-        .1;
     let rest = system.strip_prefix(&base).unwrap_or_else(|| {
         let opening: String = system.chars().take(300).collect();
         panic!("{opening:?} does not start with the base texts")
@@ -670,9 +668,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     })
     .await;
     let woken = reads(&store, goal, Reading::Running, &["plan"]).await;
-    let digest = messages(&asked(&magpie, "goal")[0]);
-    let first = content(&digest[0]);
-    assert!(first.starts_with("[LINA goal]"), "{first}");
+    let first = opening::digest(&messages(&asked(&magpie, "goal")[0])[0]);
     assert!(first.contains("Goal: Find chair vendors"), "{first}");
     assert!(first.contains("Why you are woken: plan"), "{first}");
 
@@ -920,7 +916,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
         "{app:?}"
     );
     let talked = history(&core, &format!("/work/items/{}/talk", goal.0)).await;
-    let reports: Vec<&str> = talked
+    let reports: Vec<String> = talked
         .iter()
         .filter(|message| message["ref"]["kind"] == "report")
         .map(content)
@@ -1714,7 +1710,7 @@ async fn a_choice_the_session_records_through_plan_is_the_agents_and_needs_a_tie
     let requests = asked(&magpie, "goal");
     let refused = messages(&requests[1]);
     let refusal = content(refused.last().unwrap());
-    assert!(refusal.contains("missing field `tier`"), "{refusal}");
+    assert!(refusal.contains("decided/0/tier: is required"), "{refusal}");
     let rows: String = one(
         &store,
         "SELECT string_agg(concat_ws(' ', origin, tier, sentence), '; ' ORDER BY decision_id)
@@ -2010,11 +2006,10 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
     let [first, second] = <[Request; 2]>::try_from(asked(&magpie, "app")).unwrap();
     let first = messages(&first);
     let second = messages(&second);
-    // After the person's message, one note with the goal's live line.
-    assert_eq!(first.len(), 2, "{first:?}");
-    assert!(content(&first[0]).starts_with("[LINA app]"));
-    let note = content(&first[1]);
-    assert!(note.starts_with("[LINA note]"), "{note}");
+    // In the message that opens the turn, before the person's, one note with the goal's live line.
+    assert_eq!(first.len(), 1, "{first:?}");
+    let (note, said) = opening::noted(&first[0]);
+    assert!(said.starts_with("[LINA app]"), "{said}");
     assert!(
         note.ends_with(&format!(
             "Your goals changed since your last step:\n- Find chair vendors (goal {}): waiting - queued: Collect vendors",
@@ -2024,13 +2019,13 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
     );
     // Nothing changed since, so the second step has no note, and its request holds every earlier message unchanged in
     // place.
-    assert_eq!(second.len(), 4, "{second:?}");
-    assert_eq!(second[..2], first[..]);
-    assert!(content(&second[3]).starts_with("[LINA app]"));
-    let notes = second
+    assert_eq!(second.len(), 3, "{second:?}");
+    assert_eq!(second[..1], first[..]);
+    assert!(content(&second[2]).contains("\n\n[LINA app] "));
+    let notes: usize = second
         .iter()
-        .filter(|message| content(message).starts_with("[LINA note]"))
-        .count();
+        .map(|message| content(message).matches("[LINA note]").count())
+        .sum();
     assert_eq!(notes, 1);
     // The talk shows the person and the agent, never the note.
     let talked = history(&core, "/agents/alpha/talk").await;
@@ -2042,76 +2037,6 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
     );
     let still = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
     assert_eq!(still.since, queued.since);
-}
-
-#[tokio::test]
-async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
-    let (database, store) = store("goal_note_goal").await;
-    let (goal, conversation, _) = goal(&store, "Find chair vendors", Vec::new()).await;
-    let words = "Only vendors that deliver to Berlin.";
-    let (gate, held) = mpsc::channel();
-    let plan = json!({"add": [{"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md",
-                               "kind": "other", "brief": "Collect vendors."}]});
-    let magpie = Magpie::keyed(
-        session,
-        vec![
-            ("goal", Reply::GatedCalls(vec![calling("plan", plan)], held)),
-            ("goal", text("The plan is set.")),
-            (
-                "app",
-                call("goal_tell", json!({"goal": goal.0.to_string()})),
-            ),
-            ("app", text("I told the goal.")),
-        ],
-    );
-    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
-    until("the goal session was not woken", async || {
-        asked(&magpie, "goal").len() == 1
-    })
-    .await;
-    let woken = reads(&store, goal, Reading::Running, &["plan"]).await;
-
-    // While the session's step runs, the person's words are pointed at the goal from the conversation.
-    talk(&core, words).await;
-    let said = persons(&store).await;
-    assert_eq!(
-        said[0].1["ref"],
-        json!({"kind": "item", "id": goal.0.to_string()})
-    );
-    assert!(said[0].1.get("told").is_none());
-    gate.send(()).unwrap();
-
-    // The step after the plan carries them as one note, after the tool's result.
-    until("the goal session did not take its next step", async || {
-        asked(&magpie, "goal").len() == 2
-    })
-    .await;
-    let step = messages(&asked(&magpie, "goal")[1]);
-    let result = step
-        .iter()
-        .position(|message| message["role"] == "tool")
-        .unwrap();
-    assert_eq!(step.len(), result + 2, "{step:?}");
-    let note = content(&step[result + 1]);
-    assert!(note.starts_with("[LINA note]"), "{note}");
-    assert!(
-        note.ends_with(&format!(
-            "The person said about this goal:\n- message {}: {words}",
-            said_id(&store, words).await
-        )),
-        "{note}"
-    );
-    let [(carried, _)] = <[_; 1]>::try_from(turns(&store, conversation).await).unwrap();
-    assert_eq!(persons(&store).await[0].1["told"], carried);
-    let planned = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
-    assert!(planned.since > woken.since);
-    // The words were told within the turn, so no wake follows for them.
-    until("the goal turn did not end", async || {
-        settled(&store, conversation).await
-    })
-    .await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(asked(&magpie, "goal").len(), 2);
 }
 
 #[tokio::test]

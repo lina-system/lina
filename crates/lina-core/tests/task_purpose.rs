@@ -2,6 +2,7 @@
 //! run is verified by (lina#1699).
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -88,15 +89,18 @@ fn task_fields(request: &Request) -> Value {
     tool["function"]["parameters"]["properties"]["add"]["items"].clone()
 }
 
-fn tool_result(request: &Request, id: &str) -> Value {
+fn result_text(request: &Request, id: &str) -> String {
     request.body["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|message| message["role"] == "tool" && message["tool_call_id"] == id)
-        .map(|message| serde_json::from_str(message["content"].as_str().unwrap()).unwrap())
-        .next()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+        .map(opening::text)
         .unwrap_or_else(|| panic!("{}", request.body))
+}
+
+fn tool_result(request: &Request, id: &str) -> Value {
+    serde_json::from_str(&result_text(request, id)).unwrap()
 }
 
 async fn task_count(database: &support::Database) -> i64 {
@@ -208,12 +212,11 @@ async fn plan_refuses_a_task_with_no_purpose() {
     .await;
 
     let goal = asked(&magpie);
-    let omitted = tool_result(&goal[1], "call_omit");
+    // The engine checks a call against the tool's schema before the core sees it, and says which field is missing.
+    let omitted = result_text(&goal[1], "call_omit");
     assert!(
-        omitted["error"]
-            .as_str()
-            .unwrap()
-            .contains("missing field `purpose`"),
+        omitted
+            .starts_with("Validation failed for tool \"plan\":\n  - add/0/purpose: is required\n"),
         "{omitted}"
     );
     let blanks = tool_result(&goal[2], "call_blank");

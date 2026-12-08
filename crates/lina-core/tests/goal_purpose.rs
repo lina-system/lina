@@ -2,6 +2,7 @@
 //! working direction of its session (lina#1792).
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -80,15 +81,18 @@ fn goal_open_tool(request: &Request) -> Value {
         .clone()
 }
 
-fn tool_result(request: &Request, id: &str) -> Value {
+fn result_text(request: &Request, id: &str) -> String {
     request.body["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|message| message["role"] == "tool" && message["tool_call_id"] == id)
-        .map(|message| serde_json::from_str(message["content"].as_str().unwrap()).unwrap())
-        .next()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+        .map(opening::text)
         .unwrap_or_else(|| panic!("{}", request.body))
+}
+
+fn tool_result(request: &Request, id: &str) -> Value {
+    serde_json::from_str(&result_text(request, id)).unwrap()
 }
 
 async fn goal_count(database: &support::Database) -> i64 {
@@ -190,9 +194,11 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
     .await;
 
     let app = asked(&magpie, "app");
-    let omitted = tool_result(&app[1], "call_omit");
-    assert_eq!(
-        omitted["error"], "goal_open needs a purpose: why the person wants it",
+    // The engine checks a call against the tool's schema before the core sees it, and says which field is missing.
+    let omitted = result_text(&app[1], "call_omit");
+    assert!(
+        omitted
+            .starts_with("Validation failed for tool \"goal_open\":\n  - purpose: is required\n"),
         "{omitted}"
     );
     let blanks = tool_result(&app[2], "call_blank");
