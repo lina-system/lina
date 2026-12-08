@@ -41,6 +41,8 @@ mod secrets_file;
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/stop_cards.rs"]
+mod stop_cards;
 #[path = "talk/turn.rs"]
 mod turn;
 
