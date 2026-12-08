@@ -12,8 +12,8 @@ use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
 
 use super::{
-    Frame, WAIT, alpha, data, events, frames, heard, held, history, hold, owner, post, read, said,
-    send, stop, stored, text_of, usage,
+    Frame, WAIT, alpha, data, events, frames, heard, held, history, hold, owner, post, read,
+    read_within, said, send, stop, stored, text_of, usage,
 };
 
 /// A window whose compaction tail is 3,000 characters and whose trigger is 3,000 prompt tokens.
@@ -419,9 +419,9 @@ async fn a_steer_after_the_turn_was_shortened_joins_it() {
     assert_eq!(one_chain(&owner(&database).await).await, 1);
 }
 
-/// A stop that comes while the core reads the lines of a refused request ends the turn as interrupted, also when
-/// nothing could be shortened: the person asked for the stop. The test holds the conversation's row, which the place
-/// locks, so the stop arrives while the place waits.
+/// A stop that comes while the core reads the lines of a refused request ends the turn as interrupted within 5 s, while
+/// the place still waits: the person asked for the stop. The test holds the conversation's row, which the place locks,
+/// until the turn ended.
 #[tokio::test]
 async fn a_stop_while_a_refused_request_is_shortened_ends_the_turn_as_interrupted() {
     let database = support::database("talk_compact_refused_stop");
@@ -467,8 +467,14 @@ async fn a_stop_while_a_refused_request_is_shortened_ends_the_turn_as_interrupte
             .status()
             .is_success()
     );
+    read_within(
+        &mut first,
+        &mut body,
+        None,
+        std::time::Duration::from_secs(5),
+    )
+    .await;
     owner.batch_execute("COMMIT").await.unwrap();
-    read(&mut first, &mut body, None).await;
 
     let first = frames(&body);
     assert_eq!(
