@@ -106,7 +106,7 @@ tests="not run here; the engine lane runs them on this pull request"
 if ((run_tests)); then
     tests=""
     for step in "bun lina/checks/bun-version.ts" "bun install --frozen-lockfile" "bun run build:native" "bun run check:ts" \
-        "bun run ci:test:ts" "bun test lina/test"; do
+        "bun run ci:test:ts" "cargo build --locked --manifest-path ../Cargo.toml -p lina-mock-magpie" "bun test lina/test"; do
         if (cd engine && $step) >"$work/step.log" 2>&1; then
             tests+=$'\n'"- \`$step\`: passed"
         else
