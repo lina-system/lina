@@ -38,14 +38,14 @@ use crate::prompt;
 use crate::skills;
 use crate::split::{Piece, Splitter};
 use crate::steer;
-use crate::store::{StoreError, Transaction};
+use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When, Words};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
-use crate::wire::session::Event;
+use crate::wire::session::{End, Event};
 
 /// The engine program `serve --engine` names, and its home: one folder for the install, `<LINA home>/engine`.
 pub struct Engine {
@@ -757,13 +757,18 @@ impl Conversing<'_, '_> {
                             {
                                 self.stale().await;
                             }
-                            return settled(course, outcome);
+                            return settled(course, outcome, retries.heard);
                         }
                     }
                     Some(Report::Event(Event::Rewrite { .. } | Event::Read(_))) => {}
                     Some(Report::End(end)) => {
                         return match course {
                             Course::Stopping => Ended::Stopped,
+                            // The store's own words went to the core's log when the line was refused.
+                            Course::Running if end == End::Store => Ended::Failed(Failure {
+                                cause: Cause::Store,
+                                text: STORE_FAILED.to_owned(),
+                            }),
                             Course::Running => Ended::Failed(Failure {
                                 cause: Cause::EndedEarly,
                                 text: format!("the engine session ended: {}", end.name()),
@@ -873,13 +878,16 @@ fn too_long(failed: &frame::Failed) -> bool {
 }
 
 /// A stop the core sent ends the turn as interrupted whatever the engine settled it as: the person asked for the stop.
-fn settled(course: Course, outcome: Outcome) -> Ended {
+/// A model call that failed after its text went out (`heard`) broke off: the model was reached. A turn that could not
+/// go on ended no call, so what an earlier call said does not count.
+fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping, _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
         (Course::Running, Outcome::Failed(failed)) => Ended::Failed(Failure {
             cause: match failed.status {
                 Some(400..=499) => Cause::Refused,
+                _ if heard && failed.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             },
             text: failed.message,
