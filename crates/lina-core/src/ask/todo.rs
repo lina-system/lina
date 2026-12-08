@@ -4,6 +4,8 @@
 //! conversation is one open to-do, with one card in that conversation. A goal's end uses the same parse for a
 //! decision it opens after the fact: `decision:<decision_id>`.
 
+use std::time::SystemTime;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -178,4 +180,30 @@ impl Todo {
         }
         Ok(())
     }
+}
+
+/// The calls of the conversation that asked this question while its to-do, made at `$4`, was open
+/// (crate::host).
+const ANSWERED: &str = "UPDATE memory.tool_calls SET answer = $3, answered_at = now()
+    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
+
+/// Keeps the person's answer on the calls the to-do of this once_key stands for, for the history; nothing for the
+/// to-do of anything else. The transaction is the keeper's.
+pub async fn answered(
+    transaction: &Transaction<'_>,
+    once_key: &str,
+    made: SystemTime,
+    answer: &str,
+) -> Result<(), StoreError> {
+    if let Some(Key::Question {
+        conversation,
+        content_version,
+        ..
+    }) = Key::parse(once_key)
+    {
+        transaction
+            .execute(ANSWERED, &[&conversation, &content_version, &answer, &made])
+            .await?;
+    }
+    Ok(())
 }

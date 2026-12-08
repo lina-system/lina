@@ -397,6 +397,7 @@ pub async fn run(
                 store: &services.store,
                 agent: &turn.agent,
                 conversation: turn.conversation,
+                turn: turn.id,
                 tools,
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
@@ -419,6 +420,7 @@ pub async fn run(
             // them, without it.
             drop(handle);
             while reports.recv().await.is_some() {}
+            host.close().await;
             ended
         }
     };
