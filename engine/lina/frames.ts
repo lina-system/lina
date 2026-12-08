@@ -143,6 +143,8 @@ export interface UsageFrame {
 export interface AskFrame {
 	type: "ask";
 	id: string;
+	/** The model's id of the tool call, as the session's line carries it. */
+	call: string;
 	tool: string;
 	arguments: Record<string, unknown>;
 	tier: ToolTier;
@@ -163,7 +165,8 @@ export type EngineFrame =
 	| { type: "hello"; version: number }
 	| LineFrame
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
-	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
+	/** `call` is the model's id of the tool call, as the session's line carries it. */
+	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
 	/** The texts of one result of the engine's own tools, which the model reads only as the core's `masked` returns them. */
 	| { type: "mask"; id: string; texts: string[] }
