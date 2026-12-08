@@ -142,7 +142,11 @@ the status 429 is typed as a rate limit and carries the wait the gateway named, 
 ## The engine's environment
 
 The core starts the engine in a process group of its own, with a cleared environment: only `PATH`, `HOME`, `USER`,
-`LANG`, `LC_ALL` and `TMPDIR` are inherited. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
+`LANG`, `LC_ALL` and `TMPDIR` are inherited. For a turn of an app conversation `TMPDIR` is instead that conversation's
+scratch folder, `scratch/<conversation>` in the LINA home, which the core makes before it starts the engine: a command
+the engine runs writes there, where the [`secrets`](tools/secrets.md) tool's `file` source reads, and what the engine
+itself keeps in its temporary folder, such as its shell snapshot, stays with the conversation. The core removes the
+folder 30 days after its last write. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
 `PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home folder. The engine's environment holds no database address and no vault credential.
 
 ## The `lina` entry
