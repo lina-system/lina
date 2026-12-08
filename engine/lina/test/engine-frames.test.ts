@@ -441,6 +441,44 @@ describe("a turn crosses the wire", () => {
 		);
 	}, 120_000);
 
+	test("the model reads a tool's result as the core masked it, and none the core did not mask", async () => {
+		// What the core would observe if it broke: a request that holds a file's text or a command's output as the
+		// tool wrote it. The command prints its marker in two parts, so the call's own text does not hold it.
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.md"), "RAW-FILE-TEXT\n");
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(
+			{ toolCall: { name: "read", arguments: { path: "notes.md" } } },
+			{ toolCall: { name: "bash", arguments: { command: "printf RA; echo W-COMMAND-OUTPUT; exit 3" } } },
+			{ toolCall: { name: "bash", arguments: { command: "echo later", async: true } } },
+			{ toolCall: { name: "read", arguments: { path: "notes.md" } } },
+			{ text: "Done." },
+		);
+		const masked: string[] = [];
+		// The fourth result gets an answer that does not fit it, as a core that failed would give.
+		engine.masks = texts => {
+			masked.push(...texts);
+			return masked.length > 3 ? [] : texts.map(text => text.replace(/RAW/g, "MASKED"));
+		};
+		engine.send(say("read the notes"));
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type === "ask") engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+
+		expect(masked.join("\n")).toContain("RAW-FILE-TEXT");
+		expect(masked.join("\n")).toContain("RAW-COMMAND-OUTPUT");
+		const results = recorder.chatBodies.slice(1).map(body => JSON.stringify(body.messages.at(-1)));
+		expect(results[0]).toContain("MASKED-FILE-TEXT");
+		expect(results[1]).toContain("MASKED-COMMAND-OUTPUT");
+		// A command does not run on in the background, where its output would reach the model in no result.
+		expect(results[2]).toContain("Async bash execution is disabled");
+		expect(results[3]).toContain("the core did not redact it");
+		expect(JSON.stringify(recorder.chatBodies)).not.toContain("RAW-");
+	});
+
 	test("a read of a missing path answers not found, never another file than the one the core judged", async () => {
 		// What the core would observe if it broke: the text of `sub/notes.md` in the answer to a read of `notes.md`.
 		const layout = await makeLayout();
