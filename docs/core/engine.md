@@ -67,7 +67,7 @@ kept: the pump with the store behind it.
 | `ask` | `id` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional) | May the engine use this tool with these arguments? `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
 | `piece` | `answer` (string), `text` (string) | A piece of the answer, in the order it was written. `answer` is the `timestamp` of the assistant message the piece belongs to, in decimal: its line carries the same number as `message.timestamp`, so the core can name the message before the line comes. Before the text of a message's second text part the engine sends a piece `"\n"`, so the pieces of a message joined are exactly its text parts joined with a newline. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
-| `read` | `tool` (string), `call` (string), `kind` (`file` or `web_page`), `source` (string), and either `text` (string) or `sha256` (string) and `bytes` (number) | A call of `tool` read this file or page, and this is what it held of it then. `call` is the model's id of the call, the `toolCallId` of its result's line. `source` is the file's absolute path or the page's address. A text above 8 MiB is not sent: its SHA-256 and size are. A call that reads several targets sends one frame for each. |
+| `read` | `tool` (string), `call` (string), `kind` (`file` or `web_page`), `source` (string), and either `text` (string) or `sha256` (string) and `bytes` (number) | A call of `tool` read this file or page, and this is what it held of it then. `call` is the model's id of the call, the `toolCallId` of its result's line. `source` is the file's absolute path or the page's address. A text above 8 MiB is not sent: `sha256` and `bytes` are the digest and size of the text as read, with each NUL as U+FFFD and nothing masked. A call that reads several targets sends one frame for each. |
 | `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional), `model_call` (`false`, optional) | The turn is over. `says` is how many `say` and `retry` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. `error.model_call` is there, as `false`, when no model call ended the turn: a `say` that could not start or go on, or a `retry` that ran nothing, whose error is then that of the turn it was to run. The core sends no `retry` for it. A failed model call carries no `model_call`, and without a `status` it got no answer. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
 
@@ -183,13 +183,20 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`retry.maxHttpAttempts` is 1), and only an answer that came back empty is asked for again.
 - `read` frames come from the engine's `read` tool, for a file or a page. Its search tools send none. `text` is not the
   result the model reads, which numbers lines, pages and summarizes: it is the text the tool held when it read, and the
-  entry reads nothing again. Of a file that is the whole file, also when the call asked for a few of its lines; for a
-  notebook or a document the tool converts, the converted text; and above the 4 MiB the tool holds whole, only the
-  lines it showed. Of a page it is the page as the tool rendered it, before the cut for the model, as far as the
-  50 MiB it downloads. A read that failed or was blocked, an empty file and a page that could not be fetched send no
-  frame. Neither do a directory, an image or other binary, a database, an archive member, a JSON query
-  (`?q=`), a profiler summary and an internal address such as `skill://`. The text is on the tool result under a
-  symbol key, so no session line and no model request carries it.
+  entry reads nothing again.
+  - Of a file of up to 4 MiB that is the whole file as the tool decoded it, also when the call asked for a few of its
+    lines. Above that it is only the lines shown, as the tool cut them, and a call that showed none, such as a range past
+    the end, sends no frame. Of a notebook or a document the tool converts it is the converted text.
+  - Of a page it is the page as the tool rendered it, before the cut for the model, as far as the 50 MiB it downloads,
+    also when the call asked for a few of its lines. An address with a JSON query (`?q=`) or an archive member keeps the
+    result: what the query selected, or the member's text or listing (for a binary member, the notice that it is one).
+  - A read that failed or was blocked, an empty file, and a page that is empty or could not be fetched send no frame.
+    Neither does an address of an image or of a binary the tool only describes, nor a file path that is a directory, a
+    video, an image or a binary read without `:raw`, a database, an archive or its member, a JSON query or a profiler
+    summary, nor an internal address such as `skill://`.
+
+  The text is on the tool result under a symbol key, so no session line and no model request carries it, and the entry
+  removes it once the frames are sent.
 - A read of a path that does not exist answers not found. The engine's `read` would otherwise read another file in
   its place, one whose path ends the same way or the file an approved plan names, and the core judged the path that
   was asked for, not that file.
@@ -339,10 +346,12 @@ stored before the conversation's next turn reads the lines or a compaction repla
   ends the turn as interrupted.
 - **Sources.** Each `read` frame of a conversation's turn is a row of `memory.sources`: that turn, the frame's kind,
   `source` as the origin, and the text as the body with its SHA-256 and size, or the frame's digest and size alone. The
-  row names the call's tool row, so the core holds a `read` until it has stored the line of the call's result; one whose
-  line never comes is dropped with the turn. Before it is kept, the origin and the text are masked as the core's own
-  file read masks them: private key blocks, known token forms and secret-named fields, and the credentials of an
-  address. A turn keeps an original once however often it reads it. A row that cannot be written is logged and the turn
+  row names the call's tool row, so the core holds a `read` until it has stored the line of the call's result, appended
+  or in a `rewrite`; one whose line never comes is dropped with the turn. Before it is kept, the text is masked as the
+  core's own file read masks it (private key blocks, known token forms, secret-named fields, and every assigned value in
+  a file that holds secrets), and the origin has known token forms and the credentials of a page's address masked. A key
+  block is masked only when its END line is there, so above the 4 MiB a private key block that the shown lines cut
+  through is not masked. A turn keeps an original once however often it reads it. A row that cannot be written is logged and the turn
   goes on. What a subagent reads is not kept.
 - **Usage.** Each `usage` frame is one row of `memory.model_calls` with the purpose `turn`, the turn's id, `failed`,
   `started_at`, `duration_ms` and `first_token_ms`. Its `usage` object is in the gateway's shape: `prompt_tokens` is
