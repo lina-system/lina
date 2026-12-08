@@ -2,7 +2,7 @@
 
 Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`, `0038_agent_workdir.sql` and
 `0063_agent_context_window.sql` add the settings of `memory.agents`, `0190_agent_color.sql` adds `color`, and
-`0200_agent_mcp_servers.sql` adds `mcp_servers`.
+`0201_agent_mcp_servers.sql` adds `mcp_servers`.
 
 | Table | What it holds |
 | --- | --- |
