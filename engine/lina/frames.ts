@@ -89,13 +89,20 @@ export interface VerdictFrame {
 	reason?: string;
 }
 
+/** The texts of the `mask` with this `id`, each as the core redacted it, in the order they were sent. */
+export interface MaskedFrame {
+	type: "masked";
+	id: string;
+	texts: string[];
+}
+
 /** One stored line of the session being reopened; the core sends them, in order, before `open`. */
 export interface LineFrame {
 	type: "line";
 	line: string;
 }
 
-export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | RetryFrame | ToolResultFrame | VerdictFrame;
+export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | RetryFrame | ToolResultFrame | VerdictFrame | MaskedFrame;
 
 export interface UsageFrame {
 	type: "usage";
@@ -144,6 +151,8 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
+	/** The texts of one result of the engine's own tools, which the model reads only as the core's `masked` returns them. */
+	| { type: "mask"; id: string; texts: string[] }
 	/** `answer` is the decimal `timestamp` of the assistant message the text belongs to. */
 	| { type: "piece"; answer: string; text: string }
 	| UsageFrame
@@ -280,6 +289,13 @@ export function parseCoreFrame(line: string): CoreFrame {
 			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
 			const reason = frame.reason === undefined ? undefined : stringField(frame, "reason");
 			return { type: "verdict", id: stringField(frame, "id"), verdict, reason };
+		}
+		case "masked": {
+			const texts = frame.texts;
+			if (!Array.isArray(texts) || !texts.every(text => typeof text === "string")) {
+				throw malformed("masked", `"texts" must be a list of strings`);
+			}
+			return { type: "masked", id: stringField(frame, "id"), texts };
 		}
 		default:
 			throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
