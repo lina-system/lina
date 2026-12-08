@@ -22,7 +22,7 @@ fn result(magpie: &Magpie) -> Value {
     serde_json::from_str(&results[0].1).unwrap()
 }
 
-/// A call stored before it runs (lina#TBD-call-row-before-run): on the engine the edit runs while its row waits. The edit itself
+/// A call stored before it runs (lina#348): on the engine the edit runs while its row waits. The edit itself
 /// holds on the engine: engine_talk's patch::an_edit_changes_the_file_it_names.
 #[tokio::test]
 async fn a_replace_edits_the_file_once_after_its_call_row_is_stored() {

@@ -104,7 +104,7 @@ impl Drop for Stop {
     }
 }
 
-/// The call's process group and its unknown outcome recorded in the store (lina#TBD-bash-process-group-record). The command and its child
+/// The call's process group and its unknown outcome recorded in the store (lina#348). The command and its child
 /// end on the engine: engine_talk's terminal::a_crash_ends_the_command_and_the_child_it_left_running.
 #[tokio::test]
 async fn a_crash_ends_the_command_and_the_child_it_left_running() {
