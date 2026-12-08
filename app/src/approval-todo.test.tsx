@@ -12,7 +12,7 @@ const VALUE = "pw-7Hq2-never-drawn";
 const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
 const DELETE: Approval = { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } };
 const FIND: Approval = { code: "find_delete", target: COMMAND };
-const SHARE: Approval = { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["friend@example.com"], expires_in: 604_800, once: true } };
+const SHARE: Approval = { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } };
 
 function todo(id: string, title: string, approval: Approval): TodoItem {
   return {
@@ -43,7 +43,7 @@ afterEach(() => {
 
 test.each([
   ["a secret delete", todo("ap-del", "secret_delete", DELETE), "비밀 정보 삭제", "mail", / · test-vault$/],
-  ["a secret share", todo("ap-share", "secret_share", SHARE), "비밀 정보 공유", "mail", / · test-vault · friend@example\.com · 7일 유효 · 한 번만 열림$/],
+  ["a secret share", todo("ap-share", "secret_share", SHARE), "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
   ["a dangerous command", todo("ap-find", "find -delete", FIND), "찾은 파일 삭제", COMMAND, /^[^·]+$/],
 ])("%s's to-do card reads in words, and a tap sends the code", async (_name, row, label, line, status) => {
   const { source, card } = await openCard(row);
