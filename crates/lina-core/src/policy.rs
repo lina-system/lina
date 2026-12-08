@@ -193,7 +193,8 @@ fn read_refusal(target: &str, home: &Path) -> Option<String> {
         if let Some(block) = read::blocked(path, home) {
             return Some(error(&block.refusal(&display)));
         }
-        // The core's own read masks the values of such a file; nothing masks what the engine reads yet (#234).
+        // The core's own read masks the values of such a file's assignments. The redaction of an engine result
+        // (`wire::session`) does not know which file a text came from, so it does not.
         if read::is_secret_file(path) {
             return Some(format!(
                 "Access denied: {display} holds secrets in its assignments, and their values are not shown here."

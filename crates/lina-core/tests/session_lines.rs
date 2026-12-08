@@ -327,6 +327,7 @@ fn engine_open() -> Open {
         models: Vec::new(),
         model: "example-large".to_owned(),
         effort: Effort::None,
+        session: "conversation".to_owned(),
     }
 }
 
