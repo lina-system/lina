@@ -9,6 +9,8 @@ import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
+import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-executor";
+import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
@@ -53,10 +55,11 @@ type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 /**
  * Where the one turn at a time stands. A `stop` moves a running turn to `stopping`, which holds the
  * says and retries read since: they were not read before the stop, so they run once its `settled` is out.
+ * A `hold` is `armed` until a model request is refused (`reached`), and `sent` once `held` is out.
  */
 type Turn =
 	| { phase: "idle" }
-	| { phase: "running"; id: number }
+	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent" }
 	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
 
 export class Engine {
@@ -98,6 +101,10 @@ export class Engine {
 		this.#masks = masks;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
+		// The gate of this session's agent alone, so a subagent's request is never held. Unlike an extension's
+		// `context` handler it has no time budget after which the request goes out anyway, and the loop ends the
+		// run having recorded the messages it had already taken in. Installed now: a gate added mid-run is not read.
+		session.agent.addBeforeModelCall(() => this.#gate());
 	}
 
 	/** `stored` are the lines of the session being reopened, as the core sent them; none starts a new session. */
@@ -240,6 +247,9 @@ export class Engine {
 			if (mcp) await endMcp(mcp);
 			throw error;
 		}
+		// A message the person sends during a round keeps the calls that wait for an earlier one from running, as on
+		// the core's former loop: they did not start, and the model reads the message first.
+		session.agent.setSteerSkipsWaitingCalls(true);
 		const engine = new Engine(session, results, verdicts, masks);
 		if (mcp) {
 			// The session follows and closes only a manager it made itself.
@@ -261,6 +271,9 @@ export class Engine {
 				return;
 			case "stop":
 				this.#stop();
+				return;
+			case "hold":
+				if (this.#turn.phase === "running") this.#turn.hold ??= "armed";
 				return;
 			case "tool_result":
 				this.#results.deliver(frame.id, frame);
@@ -289,6 +302,8 @@ export class Engine {
 		this.#says++;
 		const text = frame.notes === undefined ? frame.text : `${frame.notes}\n\n${frame.text}`;
 		if (this.#turn.phase === "running") {
+			// A held turn takes in nothing: its lines are what the core reopens.
+			if (this.#turn.hold === "reached" || this.#turn.hold === "sent") return;
 			const id = this.#turn.id;
 			const queued =
 				frame.when === "now"
@@ -309,9 +324,11 @@ export class Engine {
 		this.#says++;
 		if (this.#turn.phase !== "idle") return;
 		const failure = this.#failure;
+		// Before the first turn of this process, what there is to run again is in the stored lines.
+		const reopened = this.#turnCount === 0;
 		const id = this.#start();
 		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
-		if (!failure) {
+		if (!failure && !reopened) {
 			nothing();
 			return;
 		}
@@ -328,6 +345,37 @@ export class Engine {
 				logger.error("lina: the retry did not run", { error: String(error) });
 				nothing();
 			});
+	}
+
+	/** Asked before each model request of the session's agent. */
+	#gate(): { stop: true } | undefined {
+		const turn = this.#turn;
+		if (turn.phase !== "running" || !turn.hold) return undefined;
+		if (turn.hold === "armed") {
+			// The core ends a held engine, which would end the work too: ask again before the next request.
+			if (this.#backgroundWork()) return undefined;
+			turn.hold = "reached";
+			// A queued follow-up would start a run of its own and enter the lines unanswered.
+			this.#session.clearQueue();
+		}
+		return { stop: true };
+	}
+
+	/**
+	 * A process a bash call of the session left running with `&` or `nohup`. Nothing else outlives a tool round
+	 * here: background jobs are off under this entry, and a subagent ends with the call that started it.
+	 */
+	#backgroundWork(): boolean {
+		const id = this.#session.sessionManager.getSessionId();
+		return listLeftoverProcesses(id, heldShellProcesses(id), []).length > 0;
+	}
+
+	async #held(id: number): Promise<void> {
+		await this.#session.settleInFlightMessagePersistence();
+		const turn = this.#turn;
+		if (turn.phase !== "running" || turn.id !== id || turn.hold !== "reached") return;
+		turn.hold = "sent";
+		this.#send({ type: "held" });
 	}
 
 	#start(): number {
@@ -431,7 +479,11 @@ export class Engine {
 
 	/** The watcher saw the session go quiet: that ends the open turn, if its own run has begun. */
 	#agentSettled(): void {
-		if (this.#turn.phase !== "idle" && this.#agentStarted) this.#settled(this.#turn.id);
+		const turn = this.#turn;
+		if (turn.phase === "idle" || !this.#agentStarted) return;
+		// A held turn is not over: it has no `settled` unless the core stops it.
+		if (turn.phase === "running" && (turn.hold === "reached" || turn.hold === "sent")) void this.#held(turn.id);
+		else this.#settled(turn.id);
 	}
 
 	/** Ends turn `id` with its one `settled`; a continuation of an earlier turn finds it over and does nothing. */

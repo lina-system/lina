@@ -385,6 +385,15 @@ pub async fn replace(
     Ok(())
 }
 
+/// How many lines the session holds.
+pub(crate) async fn count(
+    transaction: &Transaction<'_>,
+    session: &Conversation,
+) -> Result<usize, StoreError> {
+    let row = transaction.query_one(COUNT, &[&session.id, &0_i64]).await?;
+    Ok(usize::try_from(row.get::<_, i64>(0)).expect("a count is not negative"))
+}
+
 /// The lines of the session in order: what a reopened session sends before `open`.
 pub async fn read(
     transaction: &Transaction<'_>,

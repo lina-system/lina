@@ -3443,6 +3443,7 @@ async function executeToolCalls(
 		hasBackgroundCompletions,
 		hasQueuedAsides,
 		interruptMode = "immediate",
+		steerSkipsWaitingCalls = false,
 		getToolContext,
 
 		transformToolCallArguments,
@@ -3537,6 +3538,7 @@ async function executeToolCalls(
 			reportedContext: [] as string[],
 			rewrittenArgs: prepared.rewrittenArgs,
 			transformError: prepared.transformError,
+			steerSkipped: false,
 		};
 	});
 
@@ -3557,7 +3559,15 @@ async function executeToolCalls(
 		for (let earlier = 0; earlier < index; earlier++) {
 			if (matches(earlierCalls[earlier])) waits.push(settled[earlier].promise);
 		}
-		return waits.length === 0 ? undefined : Promise.all(waits).then(() => undefined);
+		if (waits.length === 0) return undefined;
+		return Promise.all(waits).then(() => {
+			// The tool has not done its work yet: a steer that came while it waited keeps it from starting. An
+			// interruptible call has its own skip, and one that drains the wake keeps its result.
+			if (steerSkipsWaitingCalls && steeringAbortController.signal.aborted && !records[index].interruptible) {
+				records[index].steerSkipped = true;
+				throw new Error("skipped for a steering message");
+			}
+		});
 	};
 
 	// Derive batch readiness from existing dispatch records, not extra participants.
@@ -3886,7 +3896,7 @@ async function executeToolCalls(
 				isError = true;
 			}
 
-			if (afterToolCall && (!record.signal.aborted || completedToolExecution)) {
+			if (afterToolCall && !record.steerSkipped && (!record.signal.aborted || completedToolExecution)) {
 				try {
 					const after = await afterToolCall(
 						{
@@ -3934,7 +3944,11 @@ async function executeToolCalls(
 		const interrupted = interruptState.triggered;
 		const perToolAborted = record.signal.aborted;
 		const abortedDuringExecution = perToolAborted && isError && !completedToolExecution;
-		if (record.interruptible && interrupted && abortedDuringExecution && !signal?.aborted) {
+		if (record.steerSkipped && !signal?.aborted) {
+			record.skipped = true;
+			recordSkippedTool(telemetry, { toolCallId: toolCall.id, toolName: toolCall.name, status: "skipped" });
+			emitToolResult(record, transformResult(createSkippedToolResult(interruptState.source, false)), true);
+		} else if (record.interruptible && interrupted && abortedDuringExecution && !signal?.aborted) {
 			// Queued steering/asides abort only interruptible tools. An external
 			// user abort takes priority even if a queued interrupt fixed the
 			// combined signal's reason first; keep the actual cancellation error.

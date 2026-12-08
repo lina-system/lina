@@ -437,6 +437,7 @@ export class Agent {
 	#steeringMode: "all" | "one-at-a-time";
 	#followUpMode: "all" | "one-at-a-time";
 	#interruptMode: "immediate" | "wait";
+	#steerSkipsWaitingCalls = false;
 	#sessionId?: string;
 	#deadline?: number;
 	#promptCacheKey?: string;
@@ -1386,6 +1387,11 @@ export class Agent {
 		return this.#interruptMode;
 	}
 
+	/** See {@link AgentLoopConfig.steerSkipsWaitingCalls}. */
+	setSteerSkipsWaitingCalls(skips: boolean) {
+		this.#steerSkipsWaitingCalls = skips;
+	}
+
 	setTools(t: AgentTool<any>[]) {
 		this.#state.tools = t;
 	}
@@ -2081,6 +2087,7 @@ export class Agent {
 			serviceTier: this.#serviceTier,
 			hideThinkingSummary: this.#hideThinkingSummary,
 			interruptMode: this.#interruptMode,
+			steerSkipsWaitingCalls: this.#steerSkipsWaitingCalls,
 			detachSignal: detachController.signal,
 			sessionId: this.#sessionId,
 			deadline: this.#deadline,
