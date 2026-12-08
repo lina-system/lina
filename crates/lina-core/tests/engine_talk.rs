@@ -25,6 +25,8 @@ mod engine_mentions;
 mod engine_scratch;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_todo.rs"]
+mod engine_todo;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/failure.rs"]
