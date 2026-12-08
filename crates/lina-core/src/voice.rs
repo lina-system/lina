@@ -50,8 +50,8 @@ pub struct Run {
     /// The owner's connection, the only writer of `memory.agents`.
     pub owner: Config,
     pub model: Magpie,
-    /// The engine program the turns run on, as `serve`'s `--engine` names it; None runs them on the core's own loop.
-    pub engine: Option<PathBuf>,
+    /// The engine program the turns run on, as `serve`'s `--engine` names it.
+    pub engine: PathBuf,
     /// The LINA home. With [`Run::all_tools`], the turns offer its MCP servers.
     pub home: PathBuf,
     /// The longest a question waits; the check answers a question at once or stops its turn, so no wait reaches it.
@@ -124,13 +124,11 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         AppTools::Cards => Servers::none(&run.home),
     };
     // As in `serve`: the engine runs in its home when the agent has no working folder.
-    let engine = match run.engine {
-        Some(program) => {
-            let home = run.home.join("engine");
-            fs::create_dir_all(&home)?;
-            Some(Engine { program, home })
-        }
-        None => None,
+    let engine_home = run.home.join("engine");
+    fs::create_dir_all(&engine_home)?;
+    let engine = Engine {
+        program: run.engine,
+        home: engine_home,
     };
     let services = Services {
         app_tools,
@@ -155,7 +153,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     };
     let mut transcript = Transcript::new(run.transcripts);
     let scored = tokio::select! {
-        scored = score(&services, engine.as_ref(), &owner, &persona, &set, &mut transcript) => scored,
+        scored = score(&services, &engine, &owner, &persona, &set, &mut transcript) => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
     let agent = set.agent.id.as_str();
@@ -188,7 +186,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// written; that costs no model call.
 async fn score<'a>(
     services: &Services,
-    engine: Option<&Engine>,
+    engine: &Engine,
     owner: &Client,
     persona: &str,
     set: &'a Set,

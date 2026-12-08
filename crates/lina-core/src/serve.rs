@@ -76,9 +76,8 @@ pub struct Core {
     /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
     /// home and indexes no page.
     pub forge: Option<Git>,
-    /// The engine program every turn and subagent run runs on; None runs them on the core's own loop. Temporary: it goes
-    /// when that loop is deleted (docs/core/engine.md).
-    pub engine: Option<PathBuf>,
+    /// The engine program every turn and subagent run runs on (docs/core/engine.md).
+    pub engine: PathBuf,
     /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     /// How long a silent machine's run waits for it before another machine may take it.
@@ -113,8 +112,8 @@ pub struct Core {
 }
 
 struct App {
-    /// The engine every turn and subagent run runs on; None runs them on the core's own loop.
-    engine: Option<Engine>,
+    /// The engine every turn and subagent run runs on.
+    engine: Engine,
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
@@ -199,13 +198,11 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
     // The engine runs in its home when the agent has no working folder, so the folder is there before a turn.
-    let engine = match core.engine {
-        Some(program) => {
-            let home = core.home.join("engine");
-            std::fs::create_dir_all(&home)?;
-            Some(Engine { program, home })
-        }
-        None => None,
+    let home = core.home.join("engine");
+    std::fs::create_dir_all(&home)?;
+    let engine = Engine {
+        program: core.engine,
+        home,
     };
     let app = Arc::new(App {
         engine,

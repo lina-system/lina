@@ -58,7 +58,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
-       lina-core serve --listen <addr> [--cors-origin <origin>] [--engine <lina-engine>]
+       lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
@@ -68,7 +68,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check [--transcripts] [--secrets <vault>] [--engine <lina-engine>] <set folder> <output folder> [--all-tools on|off]";
+       lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -211,8 +211,8 @@ fn home() -> Result<PathBuf, Error> {
 struct ServeFlags<'a> {
     /// The one origin CORS answers for.
     cors: Option<Origin>,
-    /// The engine program every turn and subagent run runs on. Temporary: it goes when the core's own loop is deleted.
-    engine: Option<&'a str>,
+    /// The engine program every turn and subagent run runs on.
+    engine: &'a str,
     /// The git URL of each area's repository, with `{repo}` for its name.
     forge: Option<&'a str>,
     /// Whether the core drives the goals (crate::drive).
@@ -334,7 +334,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     }
     Ok(ServeFlags {
         cors,
-        engine,
+        engine: engine.ok_or(Error::Usage)?,
         forge,
         goal_driver,
         hold,
@@ -447,7 +447,7 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let forge = flags.forge.map(|url| Git::new(url, &home));
     let core = Core {
         cors: flags.cors,
-        engine: flags.engine.map(PathBuf::from),
+        engine: PathBuf::from(flags.engine),
         forge,
         goal_driver: flags.goal_driver,
         hold: flags.hold,
@@ -481,7 +481,7 @@ struct VoiceFlags<'a> {
     transcripts: bool,
     all_tools: bool,
     vault: Option<&'a str>,
-    engine: Option<&'a str>,
+    engine: &'a str,
 }
 
 fn voice_args<'a>(args: &'a [&'a str]) -> Result<VoiceFlags<'a>, Error> {
@@ -507,7 +507,7 @@ fn voice_args<'a>(args: &'a [&'a str]) -> Result<VoiceFlags<'a>, Error> {
             transcripts,
             all_tools,
             vault,
-            engine,
+            engine: engine.ok_or(Error::Usage)?,
         }),
         _ => Err(Error::Usage),
     }
@@ -535,7 +535,7 @@ async fn voice_check(flags: VoiceFlags<'_>) -> Result<(), Error> {
         dsn: required("LINA_STORE_DSN")?,
         owner: owner_config()?,
         model: magpie()?,
-        engine: engine.map(PathBuf::from),
+        engine: PathBuf::from(engine),
         home: home()?,
         question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,

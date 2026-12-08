@@ -437,7 +437,7 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
     let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
-        engine: None,
+        engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
         forge: None,
         goal_driver: true,
         hold: Duration::from_secs(1800),

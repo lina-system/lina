@@ -892,7 +892,7 @@ pub(super) async fn verifying(app: Arc<App>) {
         for claimed in subagent::claim(&app.services.store, app.lease).await {
             let app = Arc::clone(&app);
             tokio::spawn(async move {
-                subagent::run(&app.services, app.engine.as_ref(), claimed, app.lease).await;
+                subagent::run(&app.services, &app.engine, claimed, app.lease).await;
             });
         }
     }

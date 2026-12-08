@@ -33,7 +33,6 @@ use crate::store::AgentId;
 use crate::talk::history::History;
 use crate::talk::{self, Admission, Target, Turn};
 use crate::tick;
-use crate::turn;
 use crate::work::Job;
 
 const MAX_CHARS: usize = 4000;
@@ -473,10 +472,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         drop(waiting);
         let (turn, frames, stops) = next;
         let stop = stopped(stops, turn.agent.clone());
-        match &app.engine {
-            Some(engine) => talk::run::run(&app.services, engine, turn, frames, stop).await,
-            None => turn::run(&app.services, turn, frames, stop).await,
-        }
+        talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
         // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
         app.services.refine.notify_one();
     }
