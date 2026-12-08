@@ -138,4 +138,5 @@ and `code` were stored has neither. The entry's `question` holds `options`, `rec
 An approval's answer is `approve`, `reject` or the person's words. A skill variable's value is never stored
 ([skill_view.md](tools/skill_view.md)): its question is `answered` with a null `answer`. A question whose wait ran
 out is also the person's to-do ([When nobody answers](#when-nobody-answers)). An answer to that to-do does not change
-the entry.
+the entry. A turn on the engine asks by the to-do alone, so there the answer on it is the entry's answer
+([engine.md](engine.md#what-the-core-records)).

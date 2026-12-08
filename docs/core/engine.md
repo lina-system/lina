@@ -63,8 +63,8 @@ kept: the pump with the store behind it.
 | `hello` | `version` (number) | The engine has started. Always its first frame. |
 | `line` | `line` (string) | One line of the session to keep, after the last one. The core stores the string as it is. The engine writes it to the pipe at once and does not wait for an answer. |
 | `rewrite` | `from` (number), `lines` (list of strings), `size` (number) | The engine wrote the session as a whole. Every line from index `from` on (the first line is 0) is replaced by `lines`; the lines before `from` stay. `size` is the size of the whole session afterwards in bytes, each line counted with its newline. |
-| `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
-| `ask` | `id` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional) | May the engine use this tool with these arguments? `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
+| `tool_call` | `id` (string), `call` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. `id` names this request; `call` is the model's id of the tool call, as the session's line carries it. |
+| `ask` | `id` (string), `call` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional) | May the engine use this tool with these arguments? `call` is the model's id of the tool call, as in `tool_call`. `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
 | `piece` | `answer` (string), `text` (string) | A piece of the answer, in the order it was written. `answer` is the `timestamp` of the assistant message the piece belongs to, in decimal: its line carries the same number as `message.timestamp`, so the core can name the message before the line comes. Before the text of a message's second text part the engine sends a piece `"\n"`, so the pieces of a message joined are exactly its text parts joined with a newline. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
@@ -77,8 +77,8 @@ One invented example of each:
 {"type":"hello","version":1}
 {"type":"line","line":"{\"type\":\"message\",\"role\":\"user\",\"text\":\"Is the build green?\"}"}
 {"type":"rewrite","from":0,"lines":["{\"type\":\"message\"}"],"size":19}
-{"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
-{"type":"ask","id":"a1","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
+{"type":"tool_call","id":"c1","call":"call_1","tool":"search","arguments":{"query":"build status"}}
+{"type":"ask","id":"a1","call":"call_2","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
 {"type":"piece","answer":"1767225600000","text":"The build is "}
 {"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049,"started_at":1767225600000,"duration_ms":2300,"first_token_ms":410,"failed":false}
 {"type":"read","tool":"read","source":"notes/plan.md"}
@@ -431,6 +431,22 @@ card and its answer comes as a new message.
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
+
+### What the core records
+
+A `tool_call` of a conversation's turn has a row of `memory.tool_calls` under its `call`, with the agent, the turn and
+the tool's name. The row is `staged` before the tool runs, so a secret the tool uses is recorded with the agent
+(`work.secret_uses`), and `done` after the result. An `ask` has a row only when it became a card, `done` at once: the
+call did not run. A call the turn leaves with no result, stopped or failed, is `unknown`. No row of the engine says
+`writes`, so the recovery of a core that died adds no tool row: the reopened session closes the call with a line of its
+own. A call id the conversation has already keeps its first row.
+
+A card's question is kept on the row, with the content version its to-do is keyed by. The history shows it after the
+message that made the call ([questions.md](questions.md)), `unanswered` once the turn has ended. When the person
+answers, on the card or in words in the conversation, every call that asked it while that to-do was open gets the
+answer, and its entry reads `answered`. A to-do the agent or the core ends leaves the entry `unanswered`. A call made
+inside one of the engine's subagents has a row, and no message of the conversation carries its id, so the history
+shows its card and no entry.
 
 ## A subagent run on the engine
 
