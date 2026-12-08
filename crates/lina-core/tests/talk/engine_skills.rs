@@ -1,6 +1,7 @@
 //! A skill's variable on a turn on the engine (lina#298): the person answers a secret question's to-do on its item,
 //! and the value reaches the commands `bash` runs for that conversation through their environment alone. It is in
-//! no row, no session line, no file of the core's home and not in the engine's own environment.
+//! no row, no session line, no file of the core's home and not in the engine's own environment, and a command that
+//! prints it shows the model a mask.
 
 use std::fs;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, NewTodo, OpenedBy};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::magpie::{Magpie, Reply};
@@ -208,4 +209,37 @@ async fn an_answer_to_a_secret_todo_reaches_later_commands_and_nothing_else() {
 
     assert_eq!(result(&magpie, "call_again").trim(), "21 0");
     held_nowhere(&database, &magpie, &core).await;
+}
+
+#[tokio::test]
+async fn a_command_that_prints_the_value_shows_the_model_a_mask() {
+    let database = support::database("engine_skills_mask");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        says("Hi."),
+        bash("call_print", &format!("printenv {VARIABLE}")),
+        says("Printed."),
+    ]);
+    let core = answered(&database, &magpie, 3).await;
+
+    let printed = result(&magpie, "call_print");
+    assert!(
+        printed.contains(lina_core::redact::SECRET),
+        "the result shows no mask"
+    );
+    held_nowhere(&database, &magpie, &core).await;
+    let lines: Vec<Value> = owner(&database)
+        .await
+        .query("SELECT to_jsonb(l) FROM memory.session_lines l", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.to_string().contains(lina_core::redact::SECRET)),
+        "no session line holds the masked result"
+    );
 }

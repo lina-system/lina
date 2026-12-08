@@ -2,6 +2,7 @@
 //! the end of the engine's output and of the two deadlines, and answers each with what to do: a frame to send, an event
 //! for the caller, a deadline to run, or the end. It does no I/O and reads no clock, so the pump is a loop around it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
@@ -162,11 +163,11 @@ impl Unsettled {
     }
 }
 
-/// What the model reads of a result of the engine's own tools: the text as the core's own read of a file shows it. A
-/// result can be a range of lines or the head and tail of a long output, so a private key block it cuts at either end
-/// is masked too.
-fn masked(text: &str) -> String {
-    redact::file_content(&redact::cut_key_blocks(text), false)
+/// What the model reads of a result of the engine's own tools: each value the session's commands were given masked, as
+/// the core's own terminal masks them, then the text as the core's own read of a file shows it. A result can be a range
+/// of lines or the head and tail of a long output, so a private key block it cuts at either end is masked too.
+fn masked(given: &[String], text: &str) -> String {
+    redact::file_content(&redact::cut_key_blocks(&redact::exact(given, text)), false)
 }
 
 pub struct Session {
@@ -175,11 +176,15 @@ pub struct Session {
     /// The ids of the `tool_call` and `ask` frames that have no answer yet: nothing else is ever answered.
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
+    /// The values of `open`'s env, longest first, so a value that holds another is masked whole.
+    given: Vec<String>,
 }
 
 impl Session {
     /// `lines` are the stored lines of a session that is reopened, in order; a new session has none.
     pub fn start(open: Open, lines: Vec<String>) -> (Self, Vec<Act>) {
+        let mut given: Vec<String> = open.env.0.values().cloned().collect();
+        given.sort_by_key(|value| Reverse(value.len()));
         let session = Self {
             phase: Phase::Starting {
                 open: Box::new(open),
@@ -189,6 +194,7 @@ impl Session {
             unsettled: Unsettled::default(),
             calls: BTreeSet::new(),
             asks: BTreeSet::new(),
+            given,
         };
         (session, vec![Act::Arm(Timer::Start)])
     }
@@ -227,7 +233,7 @@ impl Session {
             // Answered here and not by the caller, so no session of the engine runs without the redaction.
             FromEngine::Mask { id, texts } => vec![Act::Send(ToEngine::Masked {
                 id,
-                texts: texts.iter().map(|text| masked(text)).collect(),
+                texts: texts.iter().map(|text| masked(&self.given, text)).collect(),
             })],
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
@@ -564,6 +570,26 @@ mod tests {
                     "plain".to_owned(),
                     "db postgres://reader:***@db.example/app".to_owned()
                 ],
+            })]
+        );
+    }
+
+    #[test]
+    fn a_mask_hides_each_value_the_sessions_commands_were_given() {
+        let mut opened = open();
+        opened.env =
+            CommandEnv([("DEPLOY_TOKEN".to_owned(), "invented-token-77".to_owned())].into());
+        let (mut session, _) = Session::start(opened, Vec::new());
+        session.frame(FromEngine::Hello { version: VERSION });
+        let acts = session.frame(FromEngine::Mask {
+            id: "m1".to_owned(),
+            texts: vec!["token invented-token-77 set".to_owned()],
+        });
+        assert_eq!(
+            acts,
+            vec![Act::Send(ToEngine::Masked {
+                id: "m1".to_owned(),
+                texts: vec![format!("token {} set", redact::SECRET)],
             })]
         );
     }

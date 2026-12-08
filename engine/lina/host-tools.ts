@@ -156,18 +156,41 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) return undefined;
+			// A command's details stay in the session's lines, which the core stores, and its trace there can hold
+			// what it printed, so they are masked with the texts, as one more text. Other tools' details are what
+			// the core's read frames are made from, and stay as they are.
+			const details =
+				event.toolName === "bash" && event.details !== undefined ? JSON.stringify(event.details) : undefined;
+			const sent = details === undefined ? texts : [...texts, details];
 			try {
-				const answer = await masks.request(id => ({ type: "mask", id, texts }), AbortSignal.timeout(MASK_WAIT_MS));
-				if (answer.texts.length !== texts.length) throw new Error("masked does not answer every text");
+				const answer = await masks.request(
+					id => ({ type: "mask", id, texts: sent }),
+					AbortSignal.timeout(MASK_WAIT_MS),
+				);
+				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
 				let next = 0;
 				return {
 					content: event.content.map(part => (part.type === "text" ? { ...part, text: answer.texts[next++]! } : part)),
+					...(details !== undefined && { details: maskedDetails(answer.texts[next]!) }),
 				};
 			} catch {
-				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
+				return {
+					content: [{ type: "text", text: NOT_MASKED }],
+					...(details !== undefined && { details: {} }),
+					isError: true,
+				};
 			}
 		});
 	};
+}
+
+/** The details as the core masked them; none when the mask left no JSON, so nothing unmasked stays. */
+function maskedDetails(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return {};
+	}
 }
 
 /** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */
