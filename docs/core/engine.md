@@ -189,7 +189,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   a conflict address to the whole path before it asks the tool for its targets, as the read does before it splits a
   list.
 
-`engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder that plays the model:
+`engine/lina/test/engine-frames.test.ts` drives the entry over frames against a local recorder of every outside
+address, which passes each model request on to the scripted model the core's tests use, `lina-mock-magpie`
+([mock.md](mock.md#played-steps)):
 the bytes of the request, one turn with a host tool, `ask` and `verdict` for the session and for its subagents (one
 task, an isolated task and twelve tasks at once), `stop`, the named errors, and no request before the first model call.
 One test runs the same conversation twice, once with empty folders and once with the home folder, the engine's home,
@@ -498,7 +500,7 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   then `lina-engine`, and starts it once. An add-on built from the same Rust sources, lockfile, toolchain and build
   scripts is restored from the cache instead of being built again.
 - **Engine checks**: the provider sign-in check (below) and the type-check, `bun run check:ts`.
-- **Engine tests**: on Linux x64 with the add-on from the first job, one job for `bun test lina/test` and one for each of
+- **Engine tests**: on Linux x64 with the add-on from the first job, one job for `bun test lina/test`, which first builds the scripted model `lina-mock-magpie` with cargo, and one for each of
   upstream's test buckets (`engine/scripts/ci-test-ts.ts`): the fast workspace packages, the native packages, and the
   coding-agent singleton, UI, runtime and native buckets, the last in three shards. Run as one job, the buckets go one
   after another and stop at the first failing chunk. A few of upstream's tests fail one run in a few on GitHub's runners and skip

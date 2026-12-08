@@ -1,8 +1,9 @@
 # The mock model
 
 `lina-mock-magpie` (`crates/lina-mock-magpie`) plays magpie for a core that has no model outside. It answers each
-chat request, `POST <base>/chat/completions`, with the next step of a script file. A core uses it when
-`MAGPIE_BASE_URL` points at it. Nothing else in the core changes. The core's tests use the same code as a library.
+model request, for the core `POST <base>/chat/completions`, with the next step of a script file. A core uses it when
+`MAGPIE_BASE_URL` points at it. Nothing else in the core changes. The core's tests use the same code as a library,
+and the engine's tests start the program ([Played steps](#played-steps)): it is the one helper that plays a model.
 
 `lina-mock-magpie <script.json>` listens on a free loopback port, prints
 `lina-mock-magpie: listening on http://127.0.0.1:<port>/v1` on stdout, and runs until it is killed. That address is
@@ -22,13 +23,18 @@ A script file is a JSON array of steps. Each step is an object with one key:
 | `{"call": [{"name": "terminal", "arguments": {"command": "mkdir -p d && rm -r d"}}]}` | An approval. The danger scan finds the recursive `rm`, so the core asks the person first. |
 | `{"slow": {"chunks": ["One ", "word ", "a time."], "pause_ms": 500}}` | A text reply with a pause after each chunk, long enough to steer or stop. |
 | `{"fail": 400}` | That HTTP status with a JSON error body. |
+| `{"refuse": {"status": 429, "body": "{}", "headers": {"retry-after": "120"}}}` | That HTTP status with that body and those headers; `headers` may be left out. |
+| `{"parts": {"parts": [{"text": "Looking."}, {"call": {"name": "search", "arguments": {}}}], "usage": {"prompt_tokens": 11}}}` | One message whose text and calls come in that order, each in a delta of its own, then the usage when there is one. |
+| `{"hold": ["Thinking"]}` | A text reply that sends its chunks and then stays open with no end. |
+| `"cut"` | HTTP 200 and an event stream that has begun and ends with no terminal event, in the shape of the API asked: chat completions, `/v1/messages` or `/responses`. |
 
 A script author needs these rules:
 
 - A request for embeddings, `POST <base>/embeddings`, takes no step: the binary answers it 404, and a test of the
   library sets what embeds with `Magpie::embeddings`.
-- Only chat requests take steps, in order. Any other request, such as the `GET <base>/models` of the app's model
-  reads, gets a 404 and takes no step.
+- Only model requests take steps, in order: a `POST` to `/chat/completions`, `/v1/messages` or `/responses`. Every
+  text and call is streamed in the chat-completions shape, whichever of the three was asked. Any other request, such
+  as the `GET <base>/models` of the app's model reads, gets a 404 and takes no step.
 - A `call` step needs a step after it. Once the calls run, or the person declines them, the core sends the results in
   a new chat request, and that request takes the next step.
 - The core retries a `fail` of 408, 429 or 5xx, up to three requests for one model step, and each retry takes the
@@ -40,6 +46,18 @@ A script author needs these rules:
 [`crates/lina-mock-magpie/script.example.json`](../../crates/lina-mock-magpie/script.example.json) plays seven cases in
 order: a plain answer, an answer in three bubbles, a terminal call, a question with options, an approval, a slow
 answer of about ten seconds, and a 400. Each `call` step is followed by the `say` that the core's next request gets.
+
+## Played steps
+
+`lina-mock-magpie --play` reads no script file. Each model request carries its own step as its JSON body, and the
+mock answers with that step; a body that is no step gets a 400 that says why. It exits when its standard input ends,
+so a test that starts it holds a pipe to it and the mock never outlives the test. This is for a test that decides each
+reply itself. A played step counts as step 0, so the same step gives the same bytes in every run; the id of a call in a `parts`
+step, played or scripted, is `call_<step>_<part>`, its part counted from 0.
+The engine's tests use it: their stand-in for every outside address
+(`engine/lina/test/recorder.ts`) records each request the engine sends and passes a model request on with the step
+the test scripted for it. `LINA_MOCK_MAGPIE` names the program for those tests; without it they look in
+`target/debug/`, where `cargo build -p lina-mock-magpie` puts it.
 
 ## Run a core against the mock
 

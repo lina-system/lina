@@ -53,6 +53,45 @@ pub enum Reply {
     GatedCalls(Vec<(String, String, Value)>, Receiver<()>),
     /// The tool-call deltas of `Calls` with no content, no finish and no `[DONE]`, so the stream ends early.
     BrokenCalls(Vec<(String, String, Value)>),
+    /// This HTTP status with these headers and this body, sent as JSON.
+    Headed(u16, Vec<(String, String)>, String),
+    /// One message whose text and calls come in this order, each in a delta of its own; then the finish, which is
+    /// `tool_calls` when the message has a call, the usage event when there is one, and `[DONE]`.
+    Mixed(Vec<Part>, Option<Value>),
+    /// HTTP 200 and this body as an event stream, sent as it is.
+    Raw(String),
+}
+
+/// One part of a [`Reply::Mixed`] message.
+pub enum Part {
+    Text(String),
+    /// `(id, name, arguments)`.
+    Call(String, String, Value),
+}
+
+/// A reply to a model request at `path` that starts its event stream and ends with no terminal event, in the shape
+/// of the API the path belongs to: chat completions, `/v1/messages` or `/responses`.
+pub fn started(path: &str) -> Reply {
+    let path = path.split('?').next().unwrap_or(path);
+    let (name, event) = if path.ends_with("/responses") {
+        (
+            None,
+            json!({"type": "response.created", "response": {"id": "resp_cut", "status": "in_progress"}}),
+        )
+    } else if path.ends_with("/v1/messages") {
+        (
+            Some("message_start"),
+            json!({"type": "message_start",
+                "message": {"id": "msg_cut", "usage": {"input_tokens": 1, "output_tokens": 0}}}),
+        )
+    } else {
+        (
+            None,
+            json!({"choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": null}]}),
+        )
+    };
+    let name = name.map_or_else(String::new, |name| format!("event: {name}\n"));
+    Reply::Raw(format!("{name}data: {event}\n\n"))
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +522,15 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             return Ok(None);
         }
         Reply::Status(status, body) => (status, "application/json", vec![body]),
+        Reply::Headed(status, headers, body) => {
+            extra = headers
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}\r\n"))
+                .collect();
+            (status, "application/json", vec![body])
+        }
+        Reply::Mixed(parts, usage) => (200, "text/event-stream", stream(mixed(parts, usage))),
+        Reply::Raw(body) => (200, "text/event-stream", vec![body]),
         Reply::Busy(seconds) => {
             extra = format!("Retry-After: {seconds}\r\n");
             let body = json!({"error": {"message": "magpie is busy"}});
@@ -566,6 +614,30 @@ fn said(chunks: Vec<String>, calls: Vec<(String, String, String)>) -> Vec<Value>
         }
     }
     events.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}));
+    events
+}
+
+/// The events of one message of these parts, then its finish and the usage event when there is one.
+fn mixed(parts: Vec<Part>, usage: Option<Value>) -> Vec<Value> {
+    let mut calls = 0;
+    let mut events: Vec<Value> = parts
+        .into_iter()
+        .map(|part| {
+            let delta = match part {
+                Part::Text(text) => json!({"content": text}),
+                Part::Call(id, name, arguments) => {
+                    let call = json!({"index": calls, "id": id, "type": "function",
+                        "function": {"name": name, "arguments": arguments.to_string()}});
+                    calls += 1;
+                    json!({"tool_calls": [call]})
+                }
+            };
+            json!({"choices": [{"index": 0, "delta": delta}]})
+        })
+        .collect();
+    let finish = if calls > 0 { "tool_calls" } else { "stop" };
+    events.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}));
+    events.extend(usage.map(|usage| json!({"choices": [], "usage": usage})));
     events
 }
 
