@@ -140,6 +140,11 @@ pub enum ToEngine {
         #[serde(flatten)]
         verdict: Verdict,
     },
+    /// The texts of the `mask` with this `id`, each redacted, in its order.
+    Masked {
+        id: String,
+        texts: Vec<String>,
+    },
 }
 
 /// A `tool_call`: the engine wants a host tool.
@@ -295,6 +300,11 @@ pub enum FromEngine {
     },
     ToolCall(Call),
     Ask(Ask),
+    /// The texts of a result of one of the engine's own tools, which the model reads only as the core redacts them.
+    Mask {
+        id: String,
+        texts: Vec<String>,
+    },
     /// Streamed text of the assistant message whose `timestamp` is `answer`, in decimal: the same number its line
     /// carries as `message.timestamp`.
     Piece {
@@ -332,6 +342,7 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
         "rewrite",
         "tool_call",
         "ask",
+        "mask",
         "piece",
         "usage",
         "read",

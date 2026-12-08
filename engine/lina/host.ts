@@ -24,6 +24,7 @@ import {
 	type EngineFrame,
 	FrameError,
 	type Effort,
+	type MaskedFrame,
 	type OpenFrame,
 	type RetryFrame,
 	type SayFrame,
@@ -32,7 +33,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, Replies } from "./host-tools";
+import { createAskExtension, createHostTools, createMaskExtension, Replies } from "./host-tools";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -65,6 +66,7 @@ export class Engine {
 	readonly #session: AgentSession;
 	readonly #results: Replies<ToolResultFrame>;
 	readonly #verdicts: Replies<VerdictFrame>;
+	readonly #masks: Replies<MaskedFrame>;
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
 	#turn: Turn = { phase: "idle" };
@@ -87,12 +89,14 @@ export class Engine {
 		session: AgentSession,
 		results: Replies<ToolResultFrame>,
 		verdicts: Replies<VerdictFrame>,
+		masks: Replies<MaskedFrame>,
 		send: (frame: EngineFrame) => void = sendFrame,
 	) {
 		this.#send = send;
 		this.#session = session;
 		this.#results = results;
 		this.#verdicts = verdicts;
+		this.#masks = masks;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
 		// The gate of this session's agent alone, so a subagent's request is never held. Unlike an extension's
@@ -123,6 +127,10 @@ export class Engine {
 			"eval.js": false,
 			// The core judged the path a read names; a missing one must not be read as another file.
 			"read.recoverMissingPath": false,
+			// The model reads a tool's output only in the call's result, which the core redacts. A command that
+			// runs on in the background would report in a message of the engine's own.
+			"async.enabled": false,
+			"bash.autoBackground.enabled": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself
@@ -173,6 +181,8 @@ export class Engine {
 
 		const results = new Replies<ToolResultFrame>("c");
 		const verdicts = new Replies<VerdictFrame>("a");
+		const masks = new Replies<MaskedFrame>("m");
+		const hostToolNames = new Set(open.tools.map(tool => tool.name));
 		const hostTools = createHostTools(open.tools, results);
 		const cwd = process.cwd();
 		const storage = new FrameSessionStorage();
@@ -213,7 +223,7 @@ export class Engine {
 			systemPrompt: open.system_prompt,
 			thinkingLevel: THINKING[open.effort],
 			customTools: hostTools,
-			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
+			extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
 			sessionManager,
 			...DISKLESS_SESSION_OPTIONS,
 			hasUI: false,
@@ -222,7 +232,7 @@ export class Engine {
 			cacheWarming: "off",
 			noDateCwdReminder: true,
 		});
-		return new Engine(session, results, verdicts);
+		return new Engine(session, results, verdicts, masks);
 	}
 
 	handle(frame: FollowingFrame): void {
@@ -246,6 +256,9 @@ export class Engine {
 				return;
 			case "verdict":
 				this.#verdicts.deliver(frame.id, frame);
+				return;
+			case "masked":
+				this.#masks.deliver(frame.id, frame);
 				return;
 		}
 	}
@@ -365,6 +378,7 @@ export class Engine {
 	async #abort(id: number): Promise<void> {
 		this.#results.cancelAll(new Error("stopped"));
 		this.#verdicts.cancelAll(new Error("stopped"));
+		this.#masks.cancelAll(new Error("stopped"));
 		this.#session.clearQueue();
 		await this.#session.abort();
 		await this.#settle.check();
