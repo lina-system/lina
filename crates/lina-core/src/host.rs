@@ -68,6 +68,8 @@ pub struct Host<'a> {
     pub home: PathBuf,
     /// The conversation's scratch folder, the one folder its commands may write to; None for a turn that has none.
     pub scratch: Option<PathBuf>,
+    /// The agent's role, whose skills are the ones the engine's tools may read.
+    pub role: String,
 }
 
 impl Host<'_> {
@@ -102,6 +104,7 @@ impl Host<'_> {
             workdir: &self.workdir,
             home: &self.home,
             scratch: self.scratch.as_deref(),
+            role: &self.role,
         };
         match policy::rule(ask, &roots) {
             Rule::Allow => Verdict::Allow,
