@@ -147,7 +147,8 @@ The core starts the engine in a process group of its own, with a cleared environ
 It writes `hello`, reads `open`, and builds the session from that frame alone:
 
 - The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
-  no date or folder reminder (`noDateCwdReminder`, the one option this entry added to the engine's session builder).
+  no date or folder reminder (`noDateCwdReminder`, one of the two options this entry added to the engine's session
+  builder; the other is `fileMentions`, below).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
