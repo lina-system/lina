@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     Frame, WAIT, alpha, data, events, frames, gone, heard, history, log, pid, post, read, requests,
-    results, runs, send, stop, stored, talk, turns,
+    results, runs, send, stop, stored, talk, text_of, turns,
 };
 
 #[tokio::test]
@@ -77,7 +77,16 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
     );
     let sent = requests(&magpie);
     assert_eq!(sent.len(), 2);
+    // What the stop cut reaches the next turn as the history shows it: the answer the person read, and the message
+    // of the turn that waited (lina#282).
+    let roles: Vec<&str> = sent[1][1..]
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user", "user"]);
     heard(&sent[1][1], &json!(messages[0].1));
+    assert_eq!(text_of(&sent[1][2]), "Half of an answer");
+    assert_eq!(text_of(&sent[1][3]), messages[2].1);
     heard(
         sent[1].last().unwrap(),
         &third[1].data["user_message"]["content"],
@@ -280,6 +289,11 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
     if kill {
         // A kill leaves the core no time to keep what the cut answer said.
         assert_eq!(sent[2].len(), sent[1].len() + 1);
+    } else {
+        // The answer the stop cut, as the person read it (lina#282).
+        assert_eq!(sent[2].len(), sent[1].len() + 2);
+        assert_eq!(sent[2][sent[1].len()]["role"], "assistant");
+        assert_eq!(text_of(&sent[2][sent[1].len()]), "Half of an answer");
     }
     assert_eq!(runs(&log), 1);
 }
@@ -510,4 +524,48 @@ async fn a_stop_sent_while_a_url_is_fetched_ends_the_turn_before_the_model() {
         messages[0].1
     );
     assert!(magpie.requests().is_empty());
+}
+
+/// A message sent to steer a turn that the stop then cut, before the engine took it in, reaches the next turn as the
+/// history shows it (lina#282, lina#251).
+#[tokio::test]
+async fn a_steer_the_stop_cut_reaches_the_next_turn() {
+    let database = support::database("talk_stop_steer");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
+        Reply::Stream(vec!["A whole answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut first = send(&core, "alpha", "First.").await;
+    let mut first_body = String::new();
+    read(&mut first, &mut first_body, Some("an answer")).await;
+    let mut second = talk(&core, "alpha", json!({"message": "Wait, one more thing."})).await;
+    let mut second_body = String::new();
+    read(&mut second, &mut second_body, Some("event: talk.started")).await;
+
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+    let third = post(&core, "alpha", "Third.").await;
+
+    let (_, messages) = stored(&database).await;
+    let steering = &messages
+        .iter()
+        .find(|message| message.0 == "user" && message.1.ends_with("Wait, one more thing."))
+        .expect("the steer is stored")
+        .1;
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[1]
+            .iter()
+            .any(|message| message["role"] == "user" && text_of(message) == *steering),
+        "{:?}",
+        sent[1]
+    );
+    heard(
+        sent[1].last().unwrap(),
+        &third[1].data["user_message"]["content"],
+    );
 }
