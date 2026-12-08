@@ -96,7 +96,10 @@ async fn a_file_a_command_wrote_in_the_scratch_folder_is_stored_and_removed() {
         wrote.contains(&format!("wrote in {}", scratch.display())),
         "{wrote}"
     );
-    // The vault holds the field the file gave: the write's own result also needs the record of the call (lina#249).
+    assert_eq!(
+        serde_json::from_str::<Value>(&result(&magpie, "call_add")).unwrap(),
+        json!({"action": "add", "title": "mail", "fields": ["token"], "vault": VAULT})
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&result(&magpie, "call_labels")).unwrap(),
         json!({"title": "mail", "fields": ["token"]})
