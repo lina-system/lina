@@ -460,7 +460,11 @@ pub fn heard(message: &Value, content: &Value) -> String {
     let notes = text
         .strip_suffix(content.as_str().unwrap())
         .unwrap_or_else(|| panic!("{text:?} does not end with {content}"));
-    assert!(notes.is_empty() || notes.ends_with("\n\n"), "{text:?}");
+    // Notes open with the calendar, so a message that came twice, or anything else before it, is not taken for them.
+    assert!(
+        notes.is_empty() || (notes.starts_with("Today is ") && notes.ends_with("\n\n")),
+        "{text:?}"
+    );
     notes.trim_end_matches('\n').to_owned()
 }
 
