@@ -36,7 +36,11 @@ async fn a_path_named_after_an_at_sign_is_not_read_into_the_request() {
     assert!(content.as_str().unwrap().ends_with(&said), "{content}");
     heard(&messages[1], content);
     let body = sent[0].body.to_string();
-    for marker in ["env-file-marker-4121", "notes-marker-3308", "vault-marker-7730"] {
+    for marker in [
+        "env-file-marker-4121",
+        "notes-marker-3308",
+        "vault-marker-7730",
+    ] {
         assert!(!body.contains(marker), "the request holds {marker}");
     }
 }
