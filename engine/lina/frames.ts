@@ -48,6 +48,8 @@ export interface OpenFrame {
 	models: ModelSpec[];
 	model: string;
 	effort: Effort;
+	/** What the session belongs to, which every model request names to the gateway as `session-id`. */
+	session: string;
 }
 
 export interface SayFrame {
@@ -227,6 +229,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		models,
 		model: stringField(frame, "model"),
 		effort: effort as Effort,
+		session: stringField(frame, "session"),
 	};
 }
 
