@@ -122,6 +122,12 @@ impl Shells {
         shell.env.retain(|(key, _)| key != name);
         shell.env.push((name.into(), value.into()));
     }
+
+    /// Sets `name` in the conversation's shell from the person's answer to a secret question's to-do, which comes with
+    /// no command and so no folder: a shell this starts has none, and its first command starts where any first one does.
+    pub fn set(&self, conversation: Uuid, name: &str, value: &str) {
+        self.export(conversation, PathBuf::new(), name, value);
+    }
 }
 
 /// Where a conversation's shell starts: the agent's working folder, else the home folder.

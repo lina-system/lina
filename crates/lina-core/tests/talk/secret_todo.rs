@@ -1,0 +1,148 @@
+//! A secret question left unanswered (lina#298): skill_view asks for a variable its skill needs, the wait runs out and
+//! the question becomes the person's to-do. Their answer on the item reaches the conversation's terminal and is stored
+//! nowhere: not on the to-do, not on the call, not in the history and not in the message of the turn it starts.
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::magpie::{Magpie, Reply};
+use crate::server::{Core, TOKEN};
+use crate::support;
+use serde_json::{Value, json};
+
+use super::{alpha, client, history, owner, post, results, stored};
+
+/// The value the person gives; nothing but the conversation's terminal may hold it.
+const SECRET: &str = "synthetic-secret-5530";
+
+fn calls(id: &str, name: &str, arguments: Value) -> Reply {
+    Reply::Calls(vec![(id.to_owned(), name.to_owned(), arguments)])
+}
+
+/// Sends a request with the session token: the response's status and JSON body.
+async fn exchange(request: reqwest::RequestBuilder) -> (u16, Value) {
+    let response = request
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+/// Until the conversation holds `count` complete turns.
+async fn completed(database: &support::Database, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (turns, _) = stored(database).await;
+        if turns.iter().filter(|state| *state == "complete").count() >= count {
+            return;
+        }
+        assert!(Instant::now() < deadline, "turns: {turns:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn skill(folder: &Path) {
+    fs::create_dir_all(folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Deploys the site.\nrequired_environment_variables:\n  - name: LINA_TEST_SKILL_TOKEN\n    prompt: The deploy token\n---\n# Deploy\n\nRun the deploy script.\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store() {
+    let database = support::database("talk_secret_todo");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        calls("call_view", "skill_view", json!({"name": "deploy"})),
+        calls(
+            "call_len",
+            "terminal",
+            json!({"command": r#"printf %s "${#LINA_TEST_SKILL_TOKEN}""#}),
+        ),
+        Reply::Stream(vec!["Deployed.".into()], None),
+    ]);
+    // Nobody answers inline, so the question's wait runs out after a second and it becomes the person's to-do.
+    let core = Core::launch(&database, &magpie, &[], &["--question-limit", "1"]);
+    skill(&core.home.join("skills/deploy"));
+    let first = post(&core, "alpha", "Deploy the site.").await;
+    let api = core.agents.strip_suffix("/agents").unwrap().to_owned();
+    let (status, listed) = exchange(client().get(format!("{api}/work/items?on_person=true"))).await;
+    assert_eq!(status, 200);
+    let todos = listed["items"].as_array().unwrap().clone();
+    assert_eq!(todos.len(), 1, "{listed}");
+    assert!(
+        todos[0]["title"]
+            .as_str()
+            .unwrap()
+            .contains("LINA_TEST_SKILL_TOKEN"),
+        "{listed}"
+    );
+
+    let id = todos[0]["id"].as_str().unwrap();
+    let (status, _) = exchange(
+        client()
+            .post(format!("{api}/work/items/{id}/answer"))
+            .json(&json!({"text": SECRET})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    completed(&database, 2).await;
+
+    // The answer turn's command saw the value: its length, and nothing of it.
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 3);
+    let (call, output) = results(&sent[2].body).pop().unwrap();
+    assert_eq!(call, "call_len");
+    let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(output["output"], "21", "{output}");
+    let owner = owner(&database).await;
+    let todo = owner
+        .query_one(
+            "SELECT answer, ended_by, state FROM work.todos WHERE todo_id = $1::text::uuid",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(todo.get::<_, Option<String>>(0), None);
+    assert_eq!(todo.get::<_, Option<String>>(1).as_deref(), Some("person"));
+    assert_eq!(todo.get::<_, String>(2), "done");
+    let requests: Vec<String> = sent
+        .iter()
+        .map(|request| request.body.to_string())
+        .collect();
+    let history = history(&core, "alpha").await.to_string();
+    let logged = core.stderr().join("\n");
+    let streamed = format!("{first:?}");
+    for (place, text) in [
+        ("a request to magpie", requests.join("\n")),
+        ("the history", history),
+        ("the core's stderr", logged),
+        ("the first turn's stream", streamed),
+    ] {
+        // A fixed message, so a failure does not print the value it found.
+        assert!(!text.contains(SECRET), "{place} shows the value");
+    }
+    for table in [
+        "work.todos",
+        "memory.messages",
+        "memory.tool_calls",
+        "memory.turns",
+    ] {
+        let found: i64 = owner
+            .query_one(
+                format!(
+                    "SELECT count(*) FROM {table} AS kept WHERE strpos(to_jsonb(kept)::text, $1) > 0"
+                )
+                .as_str(),
+                &[&SECRET],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(found, 0, "{table} holds the value");
+    }
+}

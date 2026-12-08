@@ -148,7 +148,7 @@ impl View {
             choices: vec![SKIP.to_owned()],
             recommend: None,
             judgement: false,
-            secret: true,
+            secret: Some(variable.name.clone()),
         })
     }
 

@@ -510,7 +510,7 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let (mut turns, mut grant) = (Vec::new(), None);
+            let (mut turns, mut grant, mut exports) = (Vec::new(), None, Vec::new());
             for &ended in &todos {
                 let Some(told) = work::todo_told(transaction, ended).await? else {
                     continue;
@@ -536,6 +536,7 @@ async fn answer_todo(
                         kind: Kind::Approval,
                         conversation,
                         content_version,
+                        ..
                     }),
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
@@ -558,9 +559,20 @@ async fn answer_todo(
                         crate::talk::app_conversation(transaction, keeper, row).await?
                     }
                 };
+                // A secret answer goes only to the conversation's shell, so the turn it starts does not quote it.
+                let said = match (&key, answer) {
+                    (Some(Key::Question { secret: Some(variable), .. }), Answer::Text(value))
+                        if !value.trim().is_empty() =>
+                    {
+                        exports.push((conversation, variable.clone(), value.trim().to_owned()));
+                        format!("given. {variable} is set for this conversation's commands; its value is not shown")
+                    }
+                    (Some(Key::Question { secret: Some(_), .. }), Answer::Option(option)) => option.to_owned(),
+                    _ => told.answer.clone(),
+                };
                 let words = format!(
-                    "My answer to \"{}\": {}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
-                    told.what, told.answer
+                    "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
+                    told.what
                 );
                 turns.push(
                     crate::talk::queue(
@@ -581,11 +593,15 @@ async fn answer_todo(
                 ended(transaction, todos, app.hold).await?,
                 turns,
                 grant,
+                exports,
             )))
         })
         .await
         .map_err(Refusal::store)?;
-    let (items, turns, grant) = answered?;
+    let (items, turns, grant, exports) = answered?;
+    for (conversation, variable, value) in exports {
+        app.services.shells.set(conversation, &variable, &value);
+    }
     if let Some((conversation, content_version, what)) = grant {
         app.services
             .questions
