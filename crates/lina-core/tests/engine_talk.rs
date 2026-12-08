@@ -17,6 +17,8 @@ mod clarify;
 mod compact;
 #[path = "talk/engine_images.rs"]
 mod engine_images;
+#[path = "talk/engine_left_running.rs"]
+mod engine_left_running;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
 #[path = "talk/engine_mentions.rs"]

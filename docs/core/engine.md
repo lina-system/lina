@@ -227,8 +227,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
   off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, the loop
   guard that cuts an answer which repeats itself and asks again, describing an image with a second model, notices added
-  to the person's words, and the request that keeps a cache warm. A `say` with `now` during a turn is sent as the core
-  wrote it, with no notice wrapped around those bytes.
+  to the person's words, the reminder of processes a command left running (`bash.remindBackground`), and the request
+  that keeps a cache warm. A `say` with `now` during a turn is sent as the core wrote it, with no notice wrapped around
+  those bytes.
+- A process a command left running with `&` is killed, with what it started, when the session ends
+  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn.
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
