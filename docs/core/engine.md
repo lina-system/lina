@@ -360,7 +360,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, once, when
-  a turn starts and before its engine does (`talk::compact`). The trigger is that of ([compress.md](compress.md#the-trigger)): the
+  a turn starts and before its engine does (`talk::compact`). The trigger is the one in [compress.md](compress.md#the-trigger): the
   conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
   of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction places the
   block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines with the image of
@@ -377,7 +377,7 @@ path yet ([#115](https://github.com/lina-system/lina/issues/115) covers hooks an
 
 The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
 from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine
-([Conversations from before the engine](#the-sessions-lines)); without them the engine starts it as
+("Conversations from before the engine" under [The session's lines](#the-sessions-lines)); without them the engine starts it as
 a new session and its history is not in the request.
 
 ### A goal's turn
@@ -395,7 +395,7 @@ goal's session. It differs from an app conversation's turn in this:
   a worker of the agent's role is given, as its folder name and one line, or that there is none. The note says these are
   the names a task in `plan` may carry.
 - **Tools.** The goal's host tools: `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`,
-  `todo_close`, `todo_open`, `verify` and `work_list`.  A goal session never does the work
+  `todo_close`, `todo_open`, `verify` and `work_list`. A goal session never does the work
   itself, so an `ask` above the tier `read` is blocked; a read goes through the table below.
 - **Usage and rows.** Each `usage` row has the purpose `goal_turn`, and an answer is not cut at blank lines.
 - **No compaction.** A goal's turn has no stored line to shorten.

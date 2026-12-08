@@ -17,7 +17,7 @@ use crate::work::secrets::Vault;
 /// Which tools an app turn offers. A goal turn offers the goal tools either way.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppTools {
-    /// Every app tool, and the home's MCP servers.
+    /// Every app tool of `Tools::host`.
     All,
     /// `goal_open`, `todo_open`, `search` and `open`, and `secrets` when [`Services::secrets`] is some, since
     /// `--secrets <vault>` is the switch that names a vault for the check to write to.

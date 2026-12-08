@@ -259,8 +259,8 @@ fn blocked(name: &OsString) -> bool {
         || name.starts_with("_HERMES_FORCE_")
 }
 
-/// bash on the core's own PATH, completed. A conversation's PATH is not asked: a command may export one without bash,
-/// and its next command must still start. The bare name when there is none, so the spawn fails and says why.
+/// The PATH's own entries in order, empty and repeated ones dropped, then the missing usual ones, then ~/.local/bin
+/// when it is a folder.
 fn completed(path: Option<&[u8]>) -> OsString {
     let local = std::env::home_dir()
         .map(|home| home.join(".local/bin"))

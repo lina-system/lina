@@ -124,7 +124,7 @@ fn decision_id(suffix: &str) -> Option<i64> {
 
 impl Todo {
     /// The to-do of a call's question: a Clarify's question, choices, recommendation and judgement mark, or an
-    /// approval's summary masked as its approval.request shows it, with the options approve and reject.
+    /// approval's summary, masked, with the options approve and reject.
     pub fn new(conversation: Uuid, name: &str, arguments: &Value, question: &Question) -> Self {
         let Asked {
             kind,

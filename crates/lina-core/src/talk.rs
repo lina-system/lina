@@ -57,6 +57,8 @@ const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(),
             $7)";
 
+/// The stored prompt of the conversation `$1` when none of its turns ended within the cache life of `$2` seconds. A
+/// turn ends right after its last answer, so its end bounds the conversation's last model request.
 const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
     WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM memory.turns AS t
         WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";

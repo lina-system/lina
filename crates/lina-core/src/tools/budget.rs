@@ -12,7 +12,7 @@ use uuid::Uuid;
 const ROUND: usize = 200_000;
 const PREVIEW: usize = 1_500;
 
-/// Each result shortened when it is over its own budget, then the largest left whole until the round fits.
+/// Each result shortened when it is over its own budget, then the largest left whole until they fit together.
 pub fn fit(home: &Path, results: Vec<(Option<usize>, String)>) -> Vec<String> {
     let mut shortened = Vec::with_capacity(results.len());
     let mut texts: Vec<String> = results
@@ -64,7 +64,7 @@ fn shorten(home: &Path, text: &str) -> String {
 }
 
 /// The text in lines a reader can page: a result's strings keep their own newlines, where its JSON text has them
-/// escaped on one line that read_file would cut.
+/// escaped on one line that the engine's `read` would cut.
 fn pageable(text: &str) -> Cow<'_, str> {
     match serde_json::from_str(text) {
         Ok(Value::String(string)) => string.into(),

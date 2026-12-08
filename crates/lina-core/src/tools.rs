@@ -1,4 +1,4 @@
-//! The tools the core runs itself: one table from a tool's name to what the round needs of it.
+//! The tools the core runs itself: one table from a tool's name to what a call of it needs.
 
 mod budget;
 mod clarify;
@@ -38,12 +38,12 @@ use crate::talk::{Kind, Turn};
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
 /// where it leaves what it has so far, and the call's id, to the result object. It never fails: a refusal is an
-/// object with an "error" string. A result's `images` member, a list of data URLs, is not part of its text: the
-/// round stores each as an image part.
+/// object with an "error" string. A result's `images` member, a list of data URLs, is what an MCP tool leaves, which
+/// no turn calls (issue #115).
 pub type Body =
     Box<dyn Fn(Value, Option<String>, Sofar, String) -> BoxFuture<'static, Value> + Send + Sync>;
 
-/// What a call has when the round ends it at the limit: a body with something to keep leaves here how to read it, and
+/// What a call has when the limit ends it: a body with something to keep leaves here how to read it, and
 /// the timed-out result carries that object's members.
 pub type Sofar = Arc<Mutex<Option<Box<dyn FnOnce() -> Value + Send>>>>;
 
@@ -160,7 +160,7 @@ impl Tools {
     /// The host tools of a turn, by the kind of its conversation and [`AppTools`]. Each tool registers from its own
     /// file; a new tool adds its file and one line here, in name order. An app conversation gets the record tools alone:
     /// the engine runs its own file, terminal and search tools, and asks before each call (crate::policy::rule). No
-    /// skill, checklist or MCP tool is offered there yet.
+    /// MCP tool is offered there yet (issue #115).
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match (needs.kind, needs.services.app_tools) {
@@ -306,8 +306,8 @@ impl Tools {
         Ok(entry)
     }
 
-    /// What the model reads of one round's results, given in reply order with their tool names: a result over its
-    /// tool's budget is saved and shortened, then the largest are until the round fits its own.
+    /// What the model reads of results given together, in reply order with their tool names: a result over its tool's
+    /// budget is saved and shortened, then the largest are until all of them fit.
     pub fn fit(&self, results: Vec<(&str, String)>) -> Vec<String> {
         let budgeted = results
             .into_iter()

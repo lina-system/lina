@@ -35,7 +35,7 @@ pub enum Question {
 #[derive(Debug, Serialize)]
 pub struct Asked {
     pub kind: todo::Kind,
-    /// A clarify question's words, or an approval's summary masked as its approval.request shows it.
+    /// A clarify question's words, or an approval's summary, masked.
     pub what: String,
     /// A clarify question's choices, or approve and reject for an approval.
     pub options: Vec<String>,

@@ -184,7 +184,7 @@ impl Secrets for Vault {
     }
 
     /// Refuses a value shorter than 8 characters, which cannot be told apart from ordinary text in a result, so the
-    /// claim and `terminal` share the one refusal whatever the backend.
+    /// refusal is the same whatever the backend.
     async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
         let used: Vec<Used> = match self {
             Vault::Op(op) => op.r#use(pairs).await,

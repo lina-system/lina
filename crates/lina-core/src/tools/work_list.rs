@@ -11,8 +11,7 @@ use crate::store::{self, AgentId, Store, StoreError, Transaction};
 /// Each list is at most this many lines. The `LIMIT` in each read is this number.
 const LINES: i64 = 20;
 
-/// A full list fits under this, so the round does not page it out. A goal turn has no `read_file`, and the paged
-/// result tells the agent to open the saved file with that tool.
+/// A full list fits under this, so it is not saved and shortened: the agent reads it whole.
 const BUDGET: usize = 16_000;
 
 /// Forty lines of this length still fit [`BUDGET`] when every character is escaped to two in the JSON.

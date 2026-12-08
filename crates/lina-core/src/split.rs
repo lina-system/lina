@@ -1,5 +1,5 @@
 //! Splits a streamed reply into messages at a `[next]` outside code and, in a turn the person opened, at a blank line
-//! between two blocks. Holds back a reply that may be only a bare marker such as `[read_file]`, which a model sometimes
+//! between two blocks. Holds back a reply that may be only a bare marker such as `[read]`, which a model sometimes
 //! says before its tool calls.
 
 pub const MARKER: &str = "[next]";

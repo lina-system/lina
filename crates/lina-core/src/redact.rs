@@ -318,7 +318,8 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// `NAME=value` at the start of a line, behind the `12|` gutter read_file renders.
+/// `NAME=value` at the start of a line, behind a `12|` line-number gutter, as the stored results of the earlier
+/// `read_file` tool hold.
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^((?:\d+\|)?[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=)([^\n]*)")
         .unwrap()
@@ -419,7 +420,7 @@ fn secret_fields(text: &str) -> String {
 
 /// `name=value` pairs joined by an unescaped `&`. The whole name is classified, so `monkey` is
 /// not `key` and `accessToken` is. A pair may also start after a newline or the `12|` gutter
-/// `read_file` writes. An empty value still makes a pair. A run is only the pairs joined to each
+/// that the stored results of the earlier `read_file` tool hold. An empty value still makes a pair. A run is only the pairs joined to each
 /// other, so one shell assignment stays whole.
 fn form_fields(text: &str) -> String {
     if !text.contains('&') {

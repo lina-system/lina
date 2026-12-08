@@ -50,11 +50,12 @@ pub struct Run {
     pub model: Magpie,
     /// The engine program the turns run on, as `serve`'s `--engine` names it.
     pub engine: PathBuf,
-    /// The LINA home. With [`Run::all_tools`], the turns offer its MCP servers.
+    /// The LINA home. With [`Run::all_tools`], its MCP servers are started; no turn calls their tools.
     pub home: PathBuf,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
-    /// When set, an app turn offers every tool `serve` offers, including the terminal, file writes and MCP servers.
+    /// When set, an app turn is offered what one of `serve` is, and the engine's own tools may run; without it every
+    /// call of those is blocked.
     pub all_tools: bool,
     /// The vault a situation's writes reach, as `serve`'s `--secrets` names it; None answers every secrets operation
     /// `secrets_off`.

@@ -61,7 +61,6 @@ INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_
 - `POST /api/lina/agents/{agent}/talk/stop` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `GET /api/lina/work/items/{item_id}/talk` and `POST /api/lina/work/items/{item_id}/talk` of
   [`docs/api/talk-client.yaml`](../api/talk-client.yaml) ([goal.md](goal.md))
-
 - `POST /api/lina/events/ticket` ([events.md](events.md))
 - the events socket ([events.md](events.md))
 - `POST /api/lina/devices/{name}/restart` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([devices.md](devices.md))

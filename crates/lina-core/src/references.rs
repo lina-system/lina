@@ -185,7 +185,7 @@ pub async fn expand(words: &str, scope: &Scope<'_>) -> Result<String, TooLarge> 
     Ok(message)
 }
 
-/// The text of a file inside the working folder that read_file's rules let the model read, redacted as its pages are.
+/// The text of a file inside the working folder that the file read rules let the model read, redacted.
 fn file(target: &str, scope: &Scope<'_>, most: usize) -> Result<String, Missed> {
     let Some(workdir) = &scope.workdir else {
         return Err(refused(
