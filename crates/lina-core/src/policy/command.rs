@@ -71,9 +71,12 @@ pub fn verdict(command: &str, declared: &[&str]) -> Verdict {
 pub fn leaves_scratch(command: &str, scratch: &Path) -> bool {
     let scratch = scratch.to_string_lossy();
     let scratch = scratch.trim_end_matches('/');
+    // A variant spells a path under the home folder as `~/...` (normalize), so the folder is read in that spelling
+    // too: a write leaves it only when it is outside in both.
+    let folded = normalize(scratch);
     variants(command)
         .iter()
-        .any(|variant| writes::leaves(variant, scratch))
+        .any(|variant| writes::leaves(variant, scratch) && writes::leaves(variant, &folded))
 }
 
 /// Bound all parsing work up front, failing closed: a command too big to inspect does not run.

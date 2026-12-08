@@ -371,22 +371,27 @@ mod tests {
 
     #[test]
     fn a_command_that_writes_outside_the_scratch_folder_is_a_card_where_nothing_holds_it() {
-        let place = place("scratch");
-        let scratch = place.home.join("scratch/c1");
-        let outside = format!("echo x > {}/note", place.workdir.display());
-        let inside = format!("echo x > {}/note", scratch.display());
-        let what = card(command_rule(&outside, Some(&scratch), false));
-        assert_eq!(what, SCRATCH_ONLY);
-        assert!(matches!(
-            command_rule(&inside, Some(&scratch), false),
-            Rule::Allow
-        ));
-        // Held by the operating system, the write fails as the command runs; a turn with no scratch folder has no rule.
-        assert!(matches!(
-            command_rule(&outside, Some(&scratch), true),
-            Rule::Allow
-        ));
-        assert!(matches!(command_rule(&outside, None, false), Rule::Allow));
+        let outside = "echo x > /srv/elsewhere/note";
+        // A LINA home is under the user's home folder, which the scan reads as `~/...`; one elsewhere is read as it is.
+        let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
+        for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
+            let inside = format!("echo x > {}/note", scratch.display());
+            assert_eq!(
+                card(command_rule(outside, Some(scratch), false)),
+                SCRATCH_ONLY
+            );
+            assert!(
+                matches!(command_rule(&inside, Some(scratch), false), Rule::Allow),
+                "{inside}"
+            );
+            // Held by the operating system, the write fails as the command runs.
+            assert!(matches!(
+                command_rule(outside, Some(scratch), true),
+                Rule::Allow
+            ));
+        }
+        // A turn with no scratch folder has no such rule.
+        assert!(matches!(command_rule(outside, None, false), Rule::Allow));
     }
 
     /// `{"path": "src,<home>/vault"}` for grep and glob: the engine splits the list and reports each folder it searches.
