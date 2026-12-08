@@ -470,6 +470,8 @@ mod tests {
             "notes.md",
             "ssh://host/etc/passwd",
             "www.example.com/a",
+            // A resource of an MCP server, whose `ask` names no server: no trust would answer it.
+            "mcp://notes/today",
         ] {
             let why = blocked(read(&place, &[target.to_owned()]));
             assert!(why.contains("rules here can judge"), "{target}: {why}");
