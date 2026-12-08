@@ -74,6 +74,7 @@ enum Order {
     Say(String, When, Option<String>),
     Stop,
     Retry,
+    Hold,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
     End(End),
@@ -95,6 +96,10 @@ impl Handle {
 
     pub fn retry(&self) {
         let _ = self.commands.send(Order::Retry);
+    }
+
+    pub fn hold(&self) {
+        let _ = self.commands.send(Order::Hold);
     }
 
     pub fn stop(&self) {
@@ -357,6 +362,7 @@ impl Pump {
                     Some(Order::Say(text, when, notes)) => session.say(text, when, notes),
                     Some(Order::Stop) => session.stop(),
                     Some(Order::Retry) => session.retry(),
+                    Some(Order::Hold) => session.hold(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)
                     }
@@ -395,10 +401,12 @@ async fn reap(
     end: &End,
     stop_time: Duration,
 ) {
-    drop(writes);
     if *end == End::Closed {
+        drop(writes);
         let _ = time::timeout(stop_time, child.wait()).await;
     }
+    // Any other end kills before the input closes: an engine that read the end of its input would start to exit
+    // by itself and could write a line on the way.
     if let Some(group) = group {
         let _ = kill_process_group(group, Signal::KILL);
     }

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{
     absent, alpha, client, data, events, frames, heard, history, post, read, requests, results,
-    said, send, stored, text_of,
+    said, send, stored, text_of, workdir,
 };
 
 /// Returns once `ready` holds, within 30 seconds.
@@ -310,4 +310,71 @@ async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running()
     assert_eq!(old["todo"]["answer"], "Send it on Friday instead.");
     let again = self::card(&core).await;
     assert_ne!(again["id"], card["id"]);
+}
+
+/// A message sent while a command runs keeps the call that waits behind it from starting: it did not run, and the model
+/// reads the message next (lina#283).
+#[tokio::test]
+async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
+    let database = support::database("talk_steer_calls");
+    alpha(&database);
+    let folder = workdir(&database, "talk_steer_calls");
+    let marker = folder.join("marker");
+    let _ = fs::remove_file(&marker);
+    let (running, release) = (
+        absent("talk_steer_calls_running"),
+        absent("talk_steer_calls_release"),
+    );
+    let command = format!(
+        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; printf '%s%s\\n' rel eased",
+        running.display(),
+        release.display()
+    );
+    // A write waits for every earlier call that may touch its file, a command among them.
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            (
+                "call_wait".into(),
+                "bash".into(),
+                json!({"command": command}),
+            ),
+            (
+                "call_next".into(),
+                "write".into(),
+                json!({"path": marker.to_str().unwrap(), "content": "ran"}),
+            ),
+        ]),
+        Reply::Stream(vec!["Reading your message.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut first = send(&core, "alpha", "Run both.").await;
+    let mut first_body = String::new();
+    until("the command never ran", || running.exists()).await;
+
+    let (mut second, mut second_body) = steer(&core, "Skip the second.").await;
+    fs::write(&release, "").unwrap();
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+
+    assert!(!marker.exists(), "the write ran after the steer");
+    let second = frames(&second_body);
+    let history = history(&core, "alpha").await;
+    let steering = content(&history, &second[0].data["message_id"]);
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
+    let roles: Vec<&str> = sent[1][1..]
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
+    let answered = results(&magpie.requests()[1].body);
+    assert_eq!(answered[1].0, "call_next");
+    assert!(
+        answered[1]
+            .1
+            .starts_with("Skipped due to queued user message"),
+        "{}",
+        answered[1].1
+    );
+    assert_eq!(json!(text_of(&sent[1][5])), steering);
 }
