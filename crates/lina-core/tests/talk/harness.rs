@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
 use crate::support::Database;
 pub use lina_core::store::{AgentId, Store};
@@ -408,7 +409,7 @@ pub fn log(name: &str) -> PathBuf {
     log
 }
 
-/// The pid of the process a held probe started, once its log has it.
+/// The pid of the process a held call started, once its log has it.
 pub async fn pid(log: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -549,4 +550,51 @@ pub async fn failed(
         text,
         history: message,
     }
+}
+
+/// A fresh, empty folder of this test under the target's temporary directory.
+pub fn scratch(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
+pub fn home(name: &str) -> PathBuf {
+    let home = scratch(&format!("{name}-home"));
+    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    home
+}
+
+/// A core with its LINA_HOME at `home`.
+pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
+    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
+}
+
+/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
+pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
+    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
+    Some(folders.next()?.unwrap().path().join(name))
+}
+
+/// A core that offers the probe tool beside the file tools.
+pub fn probing(database: &Database, magpie: &Magpie) -> Core {
+    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
+}
+
+/// A file of this test under the target's temporary directory that is not there yet.
+pub fn absent(name: &str) -> PathBuf {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_file(&file);
+    file
+}
+
+/// The messages of each request magpie got.
+pub fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
+    magpie
+        .requests()
+        .iter()
+        .map(|request| request.body["messages"].as_array().unwrap().clone())
+        .collect()
 }

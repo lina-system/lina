@@ -9,6 +9,8 @@ mod support;
 
 #[path = "talk/clarify.rs"]
 mod clarify;
+#[path = "talk/engine_masks.rs"]
+mod engine_masks;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/model_calls.rs"]
@@ -17,6 +19,10 @@ mod model_calls;
 mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/steer.rs"]
+mod steer;
+#[path = "talk/stop.rs"]
+mod stop;
 #[path = "talk/turn.rs"]
 mod turn;
 
