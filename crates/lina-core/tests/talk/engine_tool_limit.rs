@@ -34,7 +34,7 @@ async fn pid(core: &Core, name: &str) -> String {
 async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed() {
     let database = support::database("engine_tool_limit");
     alpha(&database);
-    let command = r#"echo printed; sleep 60 & echo $! > "$TMPDIR/child"; sh -c 'echo $$ > "$TMPDIR/pid"; exec sleep 30'"#;
+    let command = r#"echo printed; sleep 120 & echo $! > "$TMPDIR/child"; sh -c 'echo $$ > "$TMPDIR/pid"; exec sleep 60'"#;
     let magpie = Magpie::start(vec![
         bash("call_sleep", json!({"command": command})),
         Reply::Stream(vec!["Done.".into()], None),
@@ -45,7 +45,7 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
     let frames = post(&core, "alpha", "Wait a while.").await;
 
     assert!(
-        began.elapsed() < Duration::from_secs(20),
+        began.elapsed() < Duration::from_secs(30),
         "{:?}",
         began.elapsed()
     );
@@ -66,7 +66,7 @@ async fn a_timeout_the_model_asks_for_holds_only_below_the_limit() {
     let database = support::database("engine_tool_limit_asked");
     alpha(&database);
     let magpie = Magpie::start(vec![
-        bash("call_long", json!({"command": "sleep 30", "timeout": 600})),
+        bash("call_long", json!({"command": "sleep 60", "timeout": 600})),
         bash("call_short", json!({"command": "sleep 30", "timeout": 1})),
         Reply::Stream(vec!["Done.".into()], None),
     ]);
@@ -76,7 +76,7 @@ async fn a_timeout_the_model_asks_for_holds_only_below_the_limit() {
     let frames = post(&core, "alpha", "Wait twice.").await;
 
     assert!(
-        began.elapsed() < Duration::from_secs(20),
+        began.elapsed() < Duration::from_secs(30),
         "{:?}",
         began.elapsed()
     );

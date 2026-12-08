@@ -194,16 +194,16 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - A tool's output reaches the model only in the call's result. A command does not run on in the background, where its
   output would come in a message of the engine's own: `async.enabled` and `bash.autoBackground.enabled` are off, so
   `bash` has no `async` and no `notify`, and a task runs to its end inside its call.
-- The `tool_limit` of `open` caps every deadline an engine tool resolves (`tools.maxTimeout`). A `bash` command, a
-  subagent's too, runs at most that long: one with no `timeout` and one that asks for more end at the limit, and a
-  shorter `timeout` holds. A command the limit ends is ended with what it started, and its result carries what it
-  printed, the engine's `timed out after N s`, and a sentence that the limit ended it and that long work is handed on
-  (`engine/lina/past-the-limit.md`), as on the core's own loop. The same cap shortens the fetch of a `read` of an
-  address, `browser`, `lsp` and `debug`, and the engine cuts a numeric `timeout` argument of any call, an MCP tool's
-  among them, to the limit. It does not bound the search tools (`grep`, `glob`), which keep short deadlines of their
-  own; an MCP call with no `timeout` argument, which waits as its server's `timeout_ms` says; a host tool, which the
-  core runs under its own limit; or a `task` call as a whole, which runs to its end while each command in it keeps the
-  limit.
+- The `tool_limit` of `open` bounds a `bash` command of the session's agent and of its subagents, and nothing else
+  (`createToolLimitExtension`, `engine/lina/host-tools.ts`). The call runs with a `timeout` of the limit when it asks
+  for more, for 0 (no deadline), or for none while the engine's own default (300 s) is longer; a shorter `timeout`
+  holds. The `ask` carries the arguments the model wrote, and the call's line the `timeout` it ran with. A command the
+  limit ends is ended with what it started, and its result carries what it printed, the engine's
+  `timed out after N s`, and a sentence that the limit ended it and that long work is handed on
+  (`engine/lina/past-the-limit.md`), as on the core's own loop. A process a command leaves running with `&` or `nohup` after it returns is not bounded. The
+  other tools keep the engine's own deadlines: the fetch of a `read` of an address, `browser`, `lsp`, the search
+  tools, an MCP call, and a `task` call as a whole, whose commands each keep the limit. A host tool runs in the core,
+  under the core's own limit.
 - A path the person writes after `@` is their text and nothing else. The engine would otherwise read each such file,
   or list the folder, and add it to the request before the turn starts, with no tool call and so no `ask`
   (`fileMentions`, off for every session of an engine the core started, a subagent's too).

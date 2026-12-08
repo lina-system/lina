@@ -2270,8 +2270,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			? undefined
 			: clampTimeout("bash", requestedTimeoutSec === 0 ? maxTimeout : requestedTimeoutSec, maxTimeout);
 		const timeoutMs = timeoutSec === undefined ? undefined : timeoutSec * 1000;
-		// Only a timeout the call asked for was clamped; an omitted one was never requested, as in `eval`.
-		if (rawTimeout !== undefined && timeoutSec !== undefined && timeoutSec !== requestedTimeoutSec) {
+		if (timeoutSec !== undefined && timeoutSec !== requestedTimeoutSec) {
 			pendingNotices.push(formatTimeoutClampNotice(requestedTimeoutSec, timeoutSec));
 		}
 

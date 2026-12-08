@@ -12,6 +12,7 @@ import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-regis
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
+import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import {
 	type AskFrame,
 	type EngineFrame,
@@ -176,12 +177,30 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 const PAST_THE_LIMIT = pastTheLimit.trim();
 
 /**
- * A command the tool limit (`open.tool_limit`) ended says only that it timed out. Its result also says that the limit
- * ended it and where long work goes. A shorter timeout the model asked for is its own and gets no such note.
+ * The `timeout` a `bash` call runs with under the tool limit, or `undefined` to run it as asked: one above the limit,
+ * or 0 (no deadline), becomes the limit, and so does none when the engine's own default is longer. A shorter one
+ * stays the model's.
  */
-export function createLimitNoteExtension(limit: number): ExtensionFactory {
+export function limitedTimeout(asked: unknown, limit: number): number | undefined {
+	if (asked === undefined) return TOOL_TIMEOUTS.bash.default > limit ? limit : undefined;
+	if (typeof asked !== "number") return undefined;
+	return asked === 0 || asked > limit ? limit : undefined;
+}
+
+/**
+ * The core's tool limit (`open.tool_limit`) bounds every `bash` command of the session and of its subagents, and
+ * nothing else. The call runs with the bounded `timeout`; every `tool_call` handler sees the model's own arguments,
+ * so the `ask` the core judges shows what the model asked. A command the limit ended says only that it timed out:
+ * its result also says that the limit ended it and where long work goes.
+ */
+export function createToolLimitExtension(limit: number): ExtensionFactory {
 	return pi => {
 		if (limit === 0) return;
+		pi.on("tool_call", event => {
+			if (event.toolName !== "bash") return undefined;
+			const timeout = limitedTimeout(event.input.timeout, limit);
+			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };
+		});
 		pi.on("tool_result", event => {
 			if (event.toolName !== "bash") return undefined;
 			const { details } = event as BashToolResultEvent;
