@@ -20,7 +20,6 @@ mod magpie;
 mod notices;
 mod pairings;
 mod push;
-mod questions;
 mod reports;
 mod runner;
 mod settings;
@@ -46,7 +45,6 @@ use tokio::sync::{Mutex, Notify, broadcast};
 use tokio::time::Instant;
 use url::form_urlencoded;
 
-use crate::ask::Questions;
 use crate::forge::Git;
 use crate::hooks::Hooks;
 use crate::large_files::LargeFiles;
@@ -54,15 +52,14 @@ use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
-use crate::steer::Steers;
 use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
-use crate::tools::Shells;
+use crate::talk::steer::Steers;
 use crate::work;
 
+/// Ends every running hook with its process group; `main` calls it as the core shuts down.
+pub use crate::process::end_terminals;
+use crate::services::{AppTools, Services};
 use crate::talk::run::Engine;
-/// Ends every running terminal command with its group; `main` calls it as the core shuts down.
-pub use crate::tools::end_terminals;
-use crate::turn::{AppTools, Running, Services};
 use crate::work::secrets::Vault;
 
 pub use cors::Origin;
@@ -95,11 +92,9 @@ pub struct Core {
     pub owner: Owner,
     /// The owner's connection, for the writes `lina_app` cannot make.
     pub owner_store: OwnerStore,
-    /// The longest a question to the person holds a turn; then it becomes their to-do.
-    pub question_limit: Duration,
     /// The install's vault; None answers every secrets operation `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The MCP servers of the home; every turn offers their tools.
+    /// The MCP servers of the home.
     pub servers: Servers,
     /// The collectors' spool the keep job reads; None stores nothing.
     pub spool: Option<PathBuf>,
@@ -220,12 +215,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             home: core.home,
             hooks: core.hooks,
             model: core.model.recording(core.store.clone()),
-            questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
-            running: Running::default(),
             secrets: core.secrets,
             servers: core.servers,
-            shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,
             tool_limit: core.tool_limit,
@@ -252,7 +244,6 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(notices::routes())
         .merge(pairings::routes())
         .merge(push::routes())
-        .merge(questions::routes())
         .merge(connections::routes())
         .merge(reports::routes())
         .merge(settings::routes())

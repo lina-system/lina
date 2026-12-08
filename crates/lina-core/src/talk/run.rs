@@ -1,9 +1,8 @@
-//! A conversation's turn on the engine (docs/core/engine.md), with `lina-core serve --engine`. The switch is
-//! temporary: it goes when the old loop (crate::turn) is deleted. One engine process runs the turn: it starts on an app
+//! A conversation's turn on the engine (docs/core/engine.md). One engine process runs the turn: it starts on an app
 //! conversation's stored lines, or empty for a goal's, hears the turn's opening messages as one `say` with the turn's
 //! notes, takes each message that steers the turn as another `say`, and ends when the session is idle. The core keeps
 //! the prompt and an app conversation's lines, runs the host tools, answers every "may I" (crate::host) and writes a
-//! usage row for each model call; the turn row goes through the states the old loop gives it (crate::talk). The answer
+//! usage row for each model call; the turn row goes through the states of crate::talk. The answer
 //! streams in bubbles named as their rows are. A long app conversation is compacted by the core before the engine
 //! starts (crate::talk::compact).
 //!
@@ -31,12 +30,13 @@ use crate::goal;
 use crate::host::Host;
 use crate::model::{self, Call, Purpose};
 use crate::prompt;
+use crate::redact;
+use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::split::{Piece, Splitter};
-use crate::steer;
 use crate::store::{StoreError, Transaction};
-use crate::tools::{Needs, Tools, terminal};
-use crate::turn::{AppTools, Services, backoff};
+use crate::talk::steer;
+use crate::tools::{Needs, Tools};
 use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -49,8 +49,7 @@ pub struct Engine {
     pub home: PathBuf,
 }
 
-/// What the turn reads of its rows when it starts, after its stored prompt is kept: as crate::turn's REQUEST and
-/// PROMPT read them, with the stored prompt alone.
+/// What the turn reads of its rows when it starts, after its stored prompt is kept.
 const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
@@ -98,7 +97,35 @@ enum Ended {
     Stopped,
 }
 
-/// The core's retries of a failed model call in one engine session, by the rules of the old loop's (crate::turn):
+/// The waits before the second and the third attempt when magpie names none. A longer one that it names is not waited
+/// out: a usage limit that resets in an hour is told now.
+const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
+
+/// The wait before another attempt at a model call that failed in a way worth retrying, after `tried` retries of it:
+/// the wait the gateway named, else the next of [`WAITS`]. None when no attempt is left, or the named wait is longer
+/// than the last of them: a usage limit is told now.
+fn backoff(tried: usize, after: Option<Duration>) -> Option<Duration> {
+    let wait = *WAITS.get(tried)?;
+    match after {
+        Some(after) => (after <= WAITS[WAITS.len() - 1]).then_some(after),
+        None => Some(wait),
+    }
+}
+
+/// The longest preview line of a command, in characters.
+const PREVIEW: usize = 120;
+
+/// The command's first line, secrets masked, cut to PREVIEW characters.
+fn preview(command: &str) -> String {
+    let masked = redact::file_content(command, true);
+    let line = masked.lines().next().unwrap_or_default();
+    match line.char_indices().nth(PREVIEW) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_owned(),
+    }
+}
+
+/// The core's retries of a failed model call in one engine session, by [`backoff`]:
 /// the engine does not retry. Of a model call's failure, no status stands for a call that got no answer.
 #[derive(Default)]
 pub(crate) struct Retries {
@@ -221,10 +248,7 @@ fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let (preview, step) = match ENGINE_TOOLS.iter().find(|(name, ..)| *name == call.name) {
         Some((_, step, key)) => (
-            arguments[*key]
-                .as_str()
-                .map(terminal::preview)
-                .unwrap_or_default(),
+            arguments[*key].as_str().map(preview).unwrap_or_default(),
             *step,
         ),
         None => (
@@ -574,8 +598,7 @@ async fn setup(
     let person: Option<String> = row.get(8);
     match kind {
         Kind::App => {
-            let loader = skills::Loader::Read;
-            skills::note(transaction, &services.home, turn, &role, loader).await?;
+            skills::note(transaction, &services.home, turn, &role).await?;
         }
         // A goal loads no skill: it names them on a task.
         Kind::Goal => skills::library_note(transaction, &services.home, turn, &role).await?,
@@ -736,9 +759,8 @@ impl Conversing<'_, '_> {
         }
     }
 
-    /// Why a call of the engine's own tools does not reach the rule table, when the turn's kind does not offer it, as
-    /// the old loop's tables do not (crate::tools::Tools::offered): a voice check offers none, and a goal's turn only
-    /// those that read.
+    /// Why a call of the engine's own tools does not reach the rule table, when the turn's kind does not offer it: a
+    /// voice check offers none, and a goal's turn only those that read.
     fn refused(&self, tier: Tier) -> Option<&'static str> {
         match (self.kind, self.services.app_tools) {
             (Kind::App, AppTools::All) => None,

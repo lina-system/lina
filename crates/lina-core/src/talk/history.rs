@@ -1,17 +1,14 @@
 //! What the history of a conversation shows: its stored messages in the order they were said, the questions its calls
 //! put to the person, and what its running turn has said and not stored yet.
 
-use std::collections::HashSet;
-
 use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{AGENT, CONVERSATION, Said};
+use super::{AGENT, CONVERSATION};
 use crate::point::Pointer;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::turn::Running;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
 /// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
@@ -20,7 +17,7 @@ use crate::turn::Running;
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
 /// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
 /// the model only and stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
-/// The messages the history shows, and each question a call put to the person (crate::round), after the message that
+/// The messages the history shows, and each question a call put to the person (`memory.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
@@ -135,11 +132,7 @@ pub(crate) struct Entry {
 /// owner's, what complete and interrupted turns said, the messages that point, and each question a call put to the
 /// person in its place; a call row with no text and the tool rows stay out. `reply` is what the running turn has said
 /// that this list does not show yet.
-pub async fn history(
-    store: &Store,
-    agent: &AgentId,
-    running: &Running,
-) -> Result<Option<History>, StoreError> {
+pub async fn history(store: &Store, agent: &AgentId) -> Result<Option<History>, StoreError> {
     store
         .scoped(agent, async |transaction| {
             if transaction
@@ -155,7 +148,7 @@ pub async fn history(
                 .map(|row| row.get(0));
             let (session_id, messages, reply) = match conversation {
                 Some(id) => {
-                    let (messages, reply) = shown(transaction, agent, id, running).await?;
+                    let (messages, reply) = shown(transaction, agent, id).await?;
                     (Some(id.to_string()), messages, reply)
                 }
                 None => (None, entries(transaction, agent, None).await?, None),
@@ -175,11 +168,10 @@ pub async fn history_of(
     store: &Store,
     agent: &AgentId,
     conversation: Uuid,
-    running: &Running,
 ) -> Result<History, StoreError> {
     store
         .scoped(agent, async |transaction| {
-            let (messages, reply) = shown(transaction, agent, conversation, running).await?;
+            let (messages, reply) = shown(transaction, agent, conversation).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
@@ -190,28 +182,24 @@ pub async fn history_of(
         .await
 }
 
-/// The messages and `reply` of one conversation. The stream is copied before the store is read, so a turn that ends
-/// during the read cannot drop its words between the two queries. When the messages still say the turn is running
-/// and it has ended, the read is done once more and that read sees the stored rows.
+/// The messages and `reply` of one conversation. When the messages say the turn is running and it has ended before
+/// `reply` was read, the read is done once more and that read sees the stored rows.
 async fn shown(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
-    running: &Running,
 ) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
     let session = conversation.to_string();
-    let mut streamed = running.snapshot(conversation);
     let mut messages = entries(transaction, agent, Some(&session)).await?;
-    let mut reply = draft(transaction, &session, &messages, &streamed).await?;
+    let mut reply = draft(transaction, &session).await?;
     if says_running(&messages)
         && transaction
             .query_opt(STILL_RUNNING, &[&conversation])
             .await?
             .is_none()
     {
-        streamed = running.snapshot(conversation);
         messages = entries(transaction, agent, Some(&session)).await?;
-        reply = draft(transaction, &session, &messages, &streamed).await?;
+        reply = draft(transaction, &session).await?;
     }
     Ok((messages, reply))
 }
@@ -222,14 +210,12 @@ fn says_running(messages: &[Entry]) -> bool {
         .any(|entry| entry.state.as_deref() == Some("running"))
 }
 
-/// Stored assistant text of the running turn, then `streamed`. Empty is absent.
+/// Stored assistant text of the running turn. Empty is absent.
 async fn draft(
     transaction: &Transaction<'_>,
     session: &str,
-    messages: &[Entry],
-    streamed: &[Said],
 ) -> Result<Option<Vec<Draft>>, StoreError> {
-    let mut reply: Vec<Draft> = transaction
+    let reply: Vec<Draft> = transaction
         .query(RUNNING_REPLY, &[&session])
         .await?
         .iter()
@@ -238,17 +224,6 @@ async fn draft(
             content: row.get("content"),
         })
         .collect();
-    let stored: HashSet<String> = reply
-        .iter()
-        .map(|item| item.id.clone())
-        .chain(messages.iter().map(|entry| entry.id.clone()))
-        .collect();
-    reply.extend(streamed.iter().filter_map(|said| {
-        (!said.content.is_empty() && !stored.contains(&said.uid)).then_some(Draft {
-            id: said.uid.clone(),
-            content: said.content.clone(),
-        })
-    }));
     Ok((!reply.is_empty()).then_some(reply))
 }
 

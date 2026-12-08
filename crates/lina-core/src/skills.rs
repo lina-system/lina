@@ -17,27 +17,16 @@ use crate::talk::{self, Turn};
 const TOLD: &str =
     "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'";
 
-const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load each one \
-                    that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \
-                    for its kind of work.\n";
-
-/// The note of a turn on the engine, which has no skill_view: its `read` takes the SKILL.md each line ends with.
-const ENGINE_NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load \
+/// The note of a conversation's turn: the engine's `read` takes the SKILL.md each line ends with.
+const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load \
                            each one that fits the task, even partly, by reading the SKILL.md its line ends with, \
                            with read: a skill holds the steps and conventions for its kind of work.\n";
 
-/// The note of a goal's turn on the engine, which has no skills_list: the list that tool returns for a goal.
+/// The note of a goal's turn: the library skills, which stand for `skills_list` in the stored rules.
 const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is given, each as its folder name and one \
                             line. These are the names a task in plan may carry: a name that is not here is refused, \
                             and no run is made. A subagent task names none. This list stands in for skills_list, \
                             which this session does not have.\n";
-
-/// Who loads a skill the note names: the core's own loop with skill_view, or the engine with its `read` of the file.
-#[derive(Clone, Copy)]
-pub enum Loader {
-    SkillView,
-    Read,
-}
 
 /// The longest description of a note line, in characters.
 const NOTE_DESCRIPTION: usize = 60;
@@ -264,15 +253,13 @@ fn frontmatter(text: &str) -> Option<Frontmatter> {
 
 /// Writes the turn's note: one user row, hidden from the person, that lists the skills the agent's `role` may start and
 /// the conversation has not been told of yet. The system prompt stays as the conversation was created, so its cached prefix holds; a skill
-/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. The old
-/// loop's note tells a skill once, whichever loader's line told it; the engine's note tells it again until its line
-/// with the file's path has been told.
+/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. A skill is
+/// told again until its line with the file's path has been told, as a note stored without paths is not enough to read it.
 pub async fn note(
     transaction: &Transaction<'_>,
     home: &Path,
     turn: &Turn,
     role: &str,
-    loader: Loader,
 ) -> Result<(), StoreError> {
     let conversation = turn.conversation.to_string();
     let told: Vec<String> = transaction
@@ -282,7 +269,6 @@ pub async fn note(
         .map(|row| row.get(0))
         .collect();
     let told: HashSet<&str> = told.iter().flat_map(|content| content.lines()).collect();
-    let told_unpathed: HashSet<&str> = told.iter().copied().map(unpathed).collect();
     let fresh: Vec<String> = resolve(home, &turn.agent, role)
         .into_values()
         .filter_map(|found| match found {
@@ -290,26 +276,18 @@ pub async fn note(
             Found::Many(_) => None,
         })
         .filter_map(|skill| {
-            let line = line(&skill);
-            match loader {
-                // skill_view takes the name, which a line of either form gave.
-                Loader::SkillView => (!told_unpathed.contains(line.as_str())).then_some(line),
-                // read needs the path, which a line of the skill_view form never gave.
-                Loader::Read => {
-                    let line = format!("{line} ({})", skill.dir.join("SKILL.md").display());
-                    (!told.contains(line.as_str())).then_some(line)
-                }
-            }
+            let line = format!(
+                "{} ({})",
+                line(&skill),
+                skill.dir.join("SKILL.md").display()
+            );
+            (!told.contains(line.as_str())).then_some(line)
         })
         .collect();
     if fresh.is_empty() {
         return Ok(());
     }
-    let head = match loader {
-        Loader::SkillView => NOTE,
-        Loader::Read => ENGINE_NOTE,
-    };
-    let content = format!("{head}{}", fresh.join("\n"));
+    let content = format!("{NOTE}{}", fresh.join("\n"));
     talk::insert_note(transaction, turn, &content, json!({"skills": true})).await
 }
 
@@ -334,13 +312,6 @@ pub async fn library_note(
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// A note line without the ` (<folder>/SKILL.md)` a note of [`Loader::Read`] ends it with.
-fn unpathed(line: &str) -> &str {
-    line.strip_suffix("/SKILL.md)")
-        .and_then(|line| line.rsplit_once(" (/"))
-        .map_or(line, |(line, _)| line)
 }
 
 /// `- name: description`, the description on one line and cut to NOTE_DESCRIPTION characters.

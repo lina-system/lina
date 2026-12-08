@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools, terminal};
+use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::Question;
 use crate::goal;
 use crate::store::{self, AgentId, Store};
@@ -89,11 +89,20 @@ struct Scope {
     vault: Option<Arc<Vault>>,
 }
 
+/// The conversation's scratch folder, where a `file` source is read from.
+fn scratch(needs: &Needs) -> PathBuf {
+    needs
+        .services
+        .home
+        .join("scratch")
+        .join(needs.conversation.to_string())
+}
+
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let scope = Arc::new(Scope {
         agent: needs.agent.clone(),
         conversation: needs.conversation,
-        scratch: terminal::scratch(needs),
+        scratch: scratch(needs),
         store: needs.services.store.clone(),
         vault: needs.services.secrets.clone(),
     });

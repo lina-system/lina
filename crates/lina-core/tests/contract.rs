@@ -1,5 +1,5 @@
 //! The client contract the core serves (lina#1365, design on lina#1099): the real `lina-core serve` against a test
-//! store and a mock magpie. One test holds every operation of the seven `docs/api/*-client.yaml` files, served or
+//! store and a mock magpie. One test holds every operation of the six `docs/api/*-client.yaml` files, served or
 //! not yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
 
 #[path = "contract/desk.rs"]
@@ -53,11 +53,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 7] = [
-    (
-        "approval",
-        include_str!("../../../docs/api/approval-client.yaml"),
-    ),
+const FILES: [(&str, &str); 6] = [
     ("board", include_str!("../../../docs/api/board-client.yaml")),
     ("desk", include_str!("../../../docs/api/desk-client.yaml")),
     ("push", include_str!("../../../docs/api/push-client.yaml")),
@@ -69,7 +65,7 @@ const FILES: [(&str, &str); 7] = [
     ("work", include_str!("../../../docs/api/work-client.yaml")),
 ];
 
-/// The operations of the seven files the core does not serve yet, each with the issue that brings it.
+/// The operations of the six files the core does not serve yet, each with the issue that brings it.
 const NOT_YET: &[(&str, &str, u32)] = &[];
 
 /// A VAPID private key no core uses: 32 bytes of 1 as base64url.
@@ -102,7 +98,7 @@ fn json_schema(node: &Value) -> Value {
     }
 }
 
-/// One of the seven files by its short name, nullable turned into JSON Schema.
+/// One of the six files by its short name, nullable turned into JSON Schema.
 fn contract(file: &str) -> &'static Value {
     static CONTRACTS: OnceLock<Vec<(&str, Value)>> = OnceLock::new();
     let contracts = CONTRACTS.get_or_init(|| {
@@ -121,7 +117,7 @@ fn contract(file: &str) -> &'static Value {
         .1
 }
 
-/// Every operation of the seven files, as (file, "METHOD /path").
+/// Every operation of the six files, as (file, "METHOD /path").
 fn operations() -> BTreeSet<(String, String)> {
     let methods = ["get", "put", "post", "delete", "patch", "head", "options"];
     let mut operations = BTreeSet::new();
@@ -310,32 +306,6 @@ async fn talk(core: &Core, agent: &str, message: &str) {
         events.ends_with(&["run.completed", "done"]),
         "the turn of {agent} did not complete: {frames:?}"
     );
-}
-
-/// Posts a message whose turn asks the person, and returns the data of the frame that asks. The turn waits on: a
-/// client that left does not stop it.
-async fn asked(core: &Core, agent: &str, event: &str) -> Value {
-    let mut response = client()
-        .post(url(core, &format!("/agents/{agent}/talk")))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"message": "Ask me."}))
-        .send()
-        .await
-        .unwrap();
-    let mut body = String::new();
-    loop {
-        // Only the frames that arrived whole.
-        let whole = body.rsplit_once("\n\n").map_or("", |(whole, _)| whole);
-        if let Some(frame) = frames(whole)
-            .into_iter()
-            .find(|frame| frame["event"] == event)
-        {
-            return frame["data"].clone();
-        }
-        let chunk = response.chunk().await.unwrap();
-        let chunk = chunk.unwrap_or_else(|| panic!("the turn of {agent} ended with no {event}"));
-        body.push_str(&String::from_utf8_lossy(&chunk));
-    }
 }
 
 /// alpha and beta, each with a name and a specialty.
@@ -700,24 +670,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let forge = desk::forge(&output);
     let large_files = desk::empty_store().await;
     let (stdout, stderr) = (output.join("stdout"), output.join("stderr"));
-    // beta's turn asks for approval and gamma's asks a question, through the probe tool of the test builds; each waits
-    // until its row answers it. The two talk rows consume a stream each, the agent's and then the goal's; each magpie
-    // read after them takes the next reply, the model check two. The question rows come last: an answered turn goes
-    // back to the model, for one of the two streams at the end.
+    // The two talk rows consume a stream each, the agent's and then the goal's; each magpie read after them takes the
+    // next reply, the model check two.
     database.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
-    let log = output.join("probe");
-    let probe = |id: &str, question: Value| {
-        let mut arguments = question;
-        arguments["log"] = json!(log);
-        Reply::Calls(vec![(id.into(), "probe".into(), arguments)])
-    };
     let stream = || Reply::Stream(vec!["Hello.".into()], None);
     let magpie = Magpie::start(vec![
-        probe("call_approval", json!({"approve": "Send the report."})),
-        probe(
-            "call_clarify",
-            json!({"ask": "Which day suits you?", "choices": ["Friday", "Monday"]}),
-        ),
         stream(),
         stream(),
         magpie_reads::quotas(),
@@ -740,7 +697,6 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             "--large-files",
             &large_files,
         ])
-        .env("LINA_CORE_PROBE", "1")
         .env("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id")
         .env("LINA_LARGE_FILES_SECRET", "synthetic-secret")
         .env("LINA_HOME", &home)
@@ -750,10 +706,6 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .spawn()
         .unwrap();
     let core = Core::listening(child, &first_line(&stdout));
-    let approval = asked(&core, "beta", "approval.request").await;
-    let decision = json!({"decision": "approve", "content_version": approval["content_version"]});
-    let clarify = asked(&core, "gamma", "clarify.request").await;
-    let answer = json!({"answer": "Friday"});
     // A device's key is any P-256 point, and the core's own public key is one.
     let push_key = get(&core, "push", "GET /push/key", "/push/key")
         .await
@@ -1098,31 +1050,6 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 "/devices/box/sign-in",
                 json!({"runner": "nothing"}),
             )),
-        },
-        Row {
-            file: "approval",
-            operation: "GET /approvals",
-            succeeds: Call::to("/approvals"),
-            // It takes no input, so with the token it cannot fail.
-            fails: None,
-        },
-        Row {
-            file: "approval",
-            operation: "POST /approvals/{request_id}",
-            succeeds: Call::with(
-                format!("/approvals/{}", approval["request_id"].as_str().unwrap()),
-                decision.clone(),
-            ),
-            fails: Some(Call::with("/approvals/nothing", decision)),
-        },
-        Row {
-            file: "approval",
-            operation: "POST /clarify/{request_id}",
-            succeeds: Call::with(
-                format!("/clarify/{}", clarify["request_id"].as_str().unwrap()),
-                answer.clone(),
-            ),
-            fails: Some(Call::with("/clarify/nothing", answer)),
         },
         Row {
             file: "desk",

@@ -1,26 +1,11 @@
-//! The originals an agent read in a turn (lina#1899): a web page, a file, a tool's result. A tool that read one leaves
-//! it on its result as a `source` member, as an MCP tool leaves `images`; the round takes it off before the hooks, the
-//! guard or the model see the result, and keeps it in the transaction that stores the call's tool row. So the model
-//! reads exactly what it read before, and what was read is kept whole, whether an answer used it or not.
+//! The originals a tool read (lina#1899): a tool that read one leaves it on its result as a `source` member, as an MCP
+//! tool leaves `images`. No turn keeps them yet.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::large_files::POINTER_LIMIT;
-use crate::store::{StoreError, Transaction};
-use crate::talk::Turn;
-
-/// A turn keeps an original once however often it reads it (the unique index sources_once), so a repeat adds nothing.
-/// The database takes the digest and size of a body itself, so the row can never disagree with the text it holds.
-const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
-    VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text)
-    ON CONFLICT DO NOTHING";
-
-const KEEP_REFERENCE: &str =
-    "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
-    ON CONFLICT DO NOTHING";
 
 const MEMBER: &str = "source";
 
@@ -31,16 +16,6 @@ pub enum Kind {
     WebPage,
     File,
     ToolResult,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WebPage => "web_page",
-            Self::File => "file",
-            Self::ToolResult => "tool_result",
-        }
-    }
 }
 
 /// What is kept of an original.
@@ -93,85 +68,11 @@ impl Original {
             );
         }
     }
-
-    /// Takes the `source` member off a result; None when the tool left none.
-    pub fn take(result: &mut Value) -> Option<Self> {
-        let member = result.as_object_mut()?.remove(MEMBER)?;
-        serde_json::from_value(member).ok()
-    }
-}
-
-/// Leaves a result as the original its own tool read: the text the model would read of it with no budget.
-pub fn leave_result(result: &mut Value, tool: &str) {
-    let held = Held::text(result.to_string());
-    Original {
-        kind: Kind::ToolResult,
-        origin: tool.to_owned(),
-        held,
-    }
-    .leave(result);
-}
-
-/// Keeps an original, linked to the stored message that carried it into the conversation. An original the turn kept
-/// already adds nothing.
-pub async fn keep(
-    transaction: &Transaction<'_>,
-    turn: &Turn,
-    message_id: i64,
-    original: &Original,
-) -> Result<(), StoreError> {
-    let (agent, kind) = (turn.agent.as_str(), original.kind.as_str());
-    match &original.held {
-        Held::Whole(text) => {
-            transaction
-                .execute(
-                    KEEP_WHOLE,
-                    &[&agent, &turn.id, &message_id, &kind, &original.origin, text],
-                )
-                .await?;
-        }
-        Held::Reference { sha256, bytes } => {
-            transaction
-                .execute(
-                    KEEP_REFERENCE,
-                    &[
-                        &agent,
-                        &turn.id,
-                        &message_id,
-                        &kind,
-                        &original.origin,
-                        sha256,
-                        &(*bytes as i64),
-                    ],
-                )
-                .await?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    #[test]
-    fn an_original_left_on_a_result_is_taken_off_whole() {
-        let original = Original {
-            kind: Kind::WebPage,
-            origin: "https://example.test/a".to_owned(),
-            held: Held::Whole("the page".to_owned()),
-        };
-        let mut result = json!({"result": "the page"});
-
-        original.clone().leave(&mut result);
-        let taken = Original::take(&mut result);
-
-        assert_eq!(taken, Some(original));
-        assert_eq!(result, json!({"result": "the page"}));
-        assert_eq!(Original::take(&mut result), None);
-    }
 
     #[test]
     fn a_text_above_the_limit_is_kept_by_its_digest_and_never_whole() {

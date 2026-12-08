@@ -22,11 +22,11 @@ use futures_util::future;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::ask::{Question, Questions};
-use crate::frames::{Frame, Step};
+use crate::ask::Question;
+use crate::frames::Step;
 use crate::redact;
 use crate::sources::{Held, Kind, Original};
 use crate::tools::{Entry, Needs, Sharing, Tools};
@@ -170,33 +170,17 @@ struct Server {
 /// A tool with the name the model calls it by.
 type Named = (String, Listed);
 
-/// What a call asks the person through: the core's questions, and the conversation and frames of the turn it runs in.
+/// What a call asks the person through.
 #[derive(Clone)]
 struct Asker {
-    /// Where the person can also answer by writing.
-    conversation: Uuid,
-    questions: Arc<Questions>,
-    frames: UnboundedSender<Frame>,
-    /// Held while a form is asked, so the calls of a turn ask their forms one after another and the person's words
-    /// answer the one form open.
+    /// Held while a form is asked, so the calls of a turn ask their forms one after another.
     form: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Asker {
-    /// Asks a clarify question and waits for the answer; None when the turn's stream is closed, now or while the
-    /// question waits, since nobody can see the question then, or when the question limit ran out.
-    async fn ask(&self, question: String, choices: Vec<String>) -> Option<String> {
-        tokio::select! {
-            biased;
-            () = self.frames.closed() => None,
-            answer = self.questions.clarify(
-                self.conversation,
-                question,
-                choices,
-                None,
-                &self.frames,
-            ) => answer,
-        }
+    /// A turn never waits for the person, so nothing can answer a question: every form is declined.
+    async fn ask(&self, _question: String, _choices: Vec<String>) -> Option<String> {
+        None
     }
 }
 
@@ -251,14 +235,10 @@ impl Servers {
         }
     }
 
-    /// Adds to a turn's table the tools of every live server as the turn's conversation was first offered them, whose
-    /// calls ask the person through the turn's frames.
-    pub(crate) async fn register(&self, tools: &mut Tools, needs: &Needs<'_>) {
+    /// Adds to a turn's table the tools of every live server as the turn's conversation was first offered them.
+    pub async fn register(&self, tools: &mut Tools, needs: &Needs<'_>) {
         let offer = self.offer(needs.conversation).await;
         let asker = Asker {
-            conversation: needs.conversation,
-            questions: Arc::clone(&needs.services.questions),
-            frames: needs.frames.clone(),
             form: Arc::default(),
         };
         for (server, listed) in offer.iter() {

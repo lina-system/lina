@@ -19,15 +19,13 @@ use tokio::sync::Notify;
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
-use crate::ask::Questions;
 use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::Magpie;
-use crate::steer::Steers;
+use crate::services::{AppTools, Services};
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::talk::run::Engine;
-use crate::tools::Shells;
-use crate::turn::{AppTools, Running, Services};
+use crate::talk::steer::Steers;
 use crate::work::secrets::Vault;
 use checks::Check;
 use compare::Compare;
@@ -54,8 +52,6 @@ pub struct Run {
     pub engine: PathBuf,
     /// The LINA home. With [`Run::all_tools`], the turns offer its MCP servers.
     pub home: PathBuf,
-    /// The longest a question waits; the check answers a question at once or stops its turn, so no wait reaches it.
-    pub question_limit: Duration,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
     /// When set, an app turn offers every tool `serve` offers, including the terminal, file writes and MCP servers.
@@ -140,13 +136,10 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         forge: None,
         home: run.home,
         model: run.model.recording(store.clone()),
-        questions: Arc::new(Questions::new(run.question_limit)),
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
         // compression runs the summary refiner itself.
         refine: Notify::new(),
-        running: Running::default(),
         secrets: run.secrets.map(Arc::new),
-        shells: Shells::default(),
         steers: Steers::default(),
         store,
         tool_limit: run.tool_limit,

@@ -12,7 +12,6 @@ use uuid::Uuid;
 use super::{Asked, Question};
 use crate::point;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::tools::guard::canonical;
 use crate::work::{self, NewTodo, OpenedBy};
 
 /// The option that approves an approval's to-do.
@@ -177,5 +176,26 @@ impl Todo {
             point::card(transaction, *conversation, todo.0).await?;
         }
         Ok(())
+    }
+}
+
+/// The JSON text of a value with every object's keys sorted, so two arguments that differ only in key order are one.
+fn canonical(value: &Value) -> String {
+    sorted(value).to_string()
+}
+
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|key| (key.clone(), sorted(&map[key])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
     }
 }

@@ -5,7 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::response::sse::Event;
 use serde_json::{Value, json};
 
-use crate::ask::Approval;
 use crate::failure::Failure;
 use crate::point::Pointer;
 
@@ -85,8 +84,6 @@ pub enum Delivery {
     Steered,
     /// It waits for the turns before it, as the person asked.
     Queued,
-    /// It is the answer to the question the turn put to the person.
-    Answered,
 }
 
 pub enum Frame {
@@ -124,23 +121,10 @@ pub enum Frame {
         message_id: String,
     },
     ToolStarted(ToolCall),
-    /// A `report` call's title and line so far. Nothing is stored for it.
-    ReportCard {
-        call_id: String,
-        title: String,
-        line: String,
-    },
     /// `failed` when the tool's result is a refusal or an error.
     ToolEnded {
         call: ToolCall,
         failed: bool,
-    },
-    ApprovalRequest(Approval),
-    ClarifyRequest {
-        request_id: String,
-        question: String,
-        choices: Vec<String>,
-        recommend: Option<String>,
     },
     /// The client is told the cause alone, never the failure's text.
     Error(Failure),
@@ -158,11 +142,8 @@ impl Frame {
             Self::RunCompleted { .. } => "run.completed",
             Self::RunCancelled { .. } => "run.cancelled",
             Self::ToolStarted(_) => "tool.started",
-            Self::ReportCard { .. } => "report.card",
             Self::ToolEnded { failed: false, .. } => "tool.completed",
             Self::ToolEnded { failed: true, .. } => "tool.failed",
-            Self::ApprovalRequest(_) => "approval.request",
-            Self::ClarifyRequest { .. } => "clarify.request",
             Self::Error(_) => "error",
             Self::Done => "done",
         }
@@ -184,7 +165,6 @@ impl Frame {
                     data["delivery"] = json!(match delivery {
                         Delivery::Steered => "steered",
                         Delivery::Queued => "queued",
-                        Delivery::Answered => "answered",
                     });
                 }
                 data
@@ -207,11 +187,6 @@ impl Frame {
                 }
                 data
             }
-            Self::ReportCard {
-                call_id,
-                title,
-                line,
-            } => json!({"call_id": call_id, "title": title, "line": line}),
             Self::AssistantDelta { message_id, delta } => {
                 json!({"message_id": message_id, "delta": delta})
             }
@@ -234,22 +209,6 @@ impl Frame {
                 "preview": call.preview,
                 "step": call.step.as_str(),
             }),
-            Self::ApprovalRequest(approval) => {
-                serde_json::to_value(approval).expect("an approval is strings and a finite number")
-            }
-            Self::ClarifyRequest {
-                request_id,
-                question,
-                choices,
-                recommend,
-            } => {
-                let mut data =
-                    json!({"request_id": request_id, "question": question, "choices": choices});
-                if let Some(recommend) = recommend {
-                    data["recommend"] = json!(recommend);
-                }
-                data
-            }
             Self::Error(failure) => {
                 let mut data = json!({"cause": failure.cause.name()});
                 if let Some(resets) = failure.cause.resets() {

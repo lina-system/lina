@@ -64,7 +64,6 @@ async fn core(
         )
         .await
         .unwrap(),
-        question_limit: Duration::from_secs(600),
         secrets: vault,
         servers,
         spool: None,

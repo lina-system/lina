@@ -77,7 +77,6 @@ async fn core(name: &str, database: &Database, magpie: &Magpie) -> String {
         )
         .await
         .unwrap(),
-        question_limit: Duration::from_secs(600),
         secrets: Some(Arc::new(vault)),
         servers,
         spool: None,

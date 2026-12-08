@@ -113,10 +113,9 @@ impl Identity {
     }
 }
 
-/// A read the policy allowed: the canonical path, the path as the model may see it, and the checked file.
+/// A read the policy allowed: the canonical path and the checked file.
 pub struct Grant {
     pub resolved: PathBuf,
-    pub display: String,
     pub identity: Identity,
 }
 
@@ -202,7 +201,6 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant
     }
     Ok(Grant {
         resolved,
-        display,
         identity: Identity::of(&metadata),
     })
 }

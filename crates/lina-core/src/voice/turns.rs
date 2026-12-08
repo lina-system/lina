@@ -14,10 +14,10 @@ use super::set::{Agent, CardLine};
 use crate::ask::todo;
 use crate::frames::Frame;
 use crate::point::{Pointer, PointerKind};
+use crate::services::Services;
 use crate::store::{self, AgentId};
 use crate::talk::run::Engine;
 use crate::talk::{self, Admission, Target};
-use crate::turn::Services;
 
 const AGENT: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";

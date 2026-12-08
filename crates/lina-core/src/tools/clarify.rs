@@ -1,5 +1,5 @@
-//! clarify: one question to the person, with choices or open-ended. The round asks it and waits (crate::ask); this
-//! file only says what to ask and turns the answer into the result.
+//! clarify: one question to the person, with choices or open-ended. It becomes the person's
+//! card (crate::host); this file says what to ask.
 
 use std::future;
 

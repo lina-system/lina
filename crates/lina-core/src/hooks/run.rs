@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::tools::terminal::{Running, env, follow, group};
+use crate::process::{Running, env, follow, group};
 
 /// How one run of a hook ended.
 pub enum Ran {
