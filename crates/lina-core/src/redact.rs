@@ -420,8 +420,8 @@ fn secret_fields(text: &str) -> String {
 
 /// `name=value` pairs joined by an unescaped `&`. The whole name is classified, so `monkey` is
 /// not `key` and `accessToken` is. A pair may also start after a newline or the `12|` gutter
-/// that the stored results of the earlier `read_file` tool hold. An empty value still makes a pair. A run is only the pairs joined to each
-/// other, so one shell assignment stays whole.
+/// that the stored results of the earlier `read_file` tool hold. An empty value still
+/// makes a pair. A run is only the pairs joined to each other, so one shell assignment stays whole.
 fn form_fields(text: &str) -> String {
     if !text.contains('&') {
         return text.to_owned();

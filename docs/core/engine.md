@@ -360,8 +360,8 @@ stored before the conversation's next turn reads the lines or a compaction repla
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, once, when
-  a turn starts and before its engine does (`talk::compact`). The trigger is the one in [compress.md](compress.md#the-trigger): the
-  conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
+  a turn starts and before its engine does (`talk::compact`). The trigger is the one in [compress.md](compress.md#the-trigger):
+  the conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
   of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction places the
   block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines with the image of
   the shortened history: the lines `lina-core data lines` would write ("Conversations from before the engine" under [The
@@ -377,8 +377,8 @@ path yet ([#115](https://github.com/lina-system/lina/issues/115) covers hooks an
 
 The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
 from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine
-("Conversations from before the engine" under [The session's lines](#the-sessions-lines)); without them the engine starts it as
-a new session and its history is not in the request.
+("Conversations from before the engine" under [The session's lines](#the-sessions-lines)); without them
+the engine starts it as a new session and its history is not in the request.
 
 ### A goal's turn
 
