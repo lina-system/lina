@@ -14,6 +14,7 @@ use crate::support;
 use crate::support::Database;
 use serde_json::{Value, json};
 
+use super::engine_images::{images, url};
 use super::{
     Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
     read, requests, results, runs, send, stop, stored, talk, text_of, turns, workdir, written,
@@ -543,7 +544,12 @@ async fn a_steer_the_stop_cut_reaches_the_next_turn() {
     let mut first = send(&core, "alpha", "First.").await;
     let mut first_body = String::new();
     read(&mut first, &mut first_body, Some("an answer")).await;
-    let mut second = talk(&core, "alpha", json!({"message": "Wait, one more thing."})).await;
+    let mut second = talk(
+        &core,
+        "alpha",
+        json!({"message": "Wait, one more thing.", "images": [url()]}),
+    )
+    .await;
     let mut second_body = String::new();
     read(&mut second, &mut second_body, Some("event: talk.started")).await;
 
@@ -553,20 +559,32 @@ async fn a_steer_the_stop_cut_reaches_the_next_turn() {
     let third = post(&core, "alpha", "Third.").await;
 
     let (_, messages) = stored(&database).await;
-    let steering = &messages
+    // A message with an image is stored with a line in its place, which the request carries as the image itself.
+    let steering = messages
         .iter()
-        .find(|message| message.0 == "user" && message.1.ends_with("Wait, one more thing."))
+        .find(|message| message.0 == "user" && message.1.contains("Wait, one more thing."))
         .expect("the steer is stored")
-        .1;
+        .1
+        .strip_suffix("\n[image]")
+        .expect("the steer is stored with its image");
+    let words = |message: &Value| -> String {
+        message["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect()
+    };
     let sent = requests(&magpie);
     assert_eq!(sent.len(), 2);
     assert!(
         sent[1]
             .iter()
-            .any(|message| message["role"] == "user" && text_of(message) == *steering),
+            .any(|message| message["role"] == "user" && words(message) == steering),
         "{:?}",
         sent[1]
     );
+    assert_eq!(images(&sent[1]), [url()], "the steer's image goes with it");
     heard(
         sent[1].last().unwrap(),
         &third[1].data["user_message"]["content"],

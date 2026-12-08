@@ -30,6 +30,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
+use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
@@ -451,7 +452,7 @@ pub async fn run(
     // The engine's last standard error, redacted, when the turn failed on it: for the core's log only.
     let mut stderr = String::new();
     // What an app turn said to its engines, and where its own lines start.
-    let mut said: Option<(usize, Vec<String>)> = None;
+    let mut said: Option<(usize, Vec<Words>)> = None;
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -502,13 +503,11 @@ pub async fn run(
             } = conversing;
             if setup.kind == Kind::App {
                 // The opening `say` as the engine makes its user message of it.
-                let opening = format!("{}\n\n{}", setup.notes, setup.said.text);
-                said = Some((
-                    base,
-                    iter::once(opening)
-                        .chain(steered.into_iter().map(|words| words.text))
-                        .collect(),
-                ));
+                let opening = Words {
+                    text: format!("{}\n\n{}", setup.notes, setup.said.text),
+                    images: setup.said.images,
+                };
+                said = Some((base, iter::once(opening).chain(steered).collect()));
             }
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
@@ -697,6 +696,23 @@ fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
         })
 }
 
+/// A row of [`OPENING`] as the engine is said it: its text, and its images in order.
+fn words(row: &Row) -> Words {
+    let parts: Option<Json<Vec<Part>>> = row.get(2);
+    let images: Vec<String> = parts
+        .into_iter()
+        .flat_map(|Json(parts)| parts)
+        .filter_map(|part| match part {
+            Part::ImageUrl { image_url } => Some(image_url.url),
+            Part::Text { .. } => None,
+        })
+        .collect();
+    Words {
+        text: model::text(row.get(1), images.len()).to_owned(),
+        images,
+    }
+}
+
 /// Starts the turn and stores its notes: the skills the session was not told of and the goals that changed, as the old
 /// loop does, or in a goal's turn the library its tasks may name and what the person said about it elsewhere. Those
 /// rows are how a later turn of a conversation knows what was told.
@@ -712,19 +728,11 @@ async fn setup(
         Kind::Goal => goal::keep_rules(transaction, turn).await?,
     }
     let opening = transaction.query(OPENING, &[&turn.id]).await?;
-    let mut texts = Vec::new();
-    let mut images = Vec::new();
-    for row in &opening {
-        let parts: Option<Json<Vec<Part>>> = row.get(2);
-        let before = images.len();
-        images.extend(parts.into_iter().flat_map(|Json(parts)| parts).filter_map(
-            |part| match part {
-                Part::ImageUrl { image_url } => Some(image_url.url),
-                Part::Text { .. } => None,
-            },
-        ));
-        texts.push(model::text(row.get(1), images.len() - before).to_owned());
-    }
+    let (texts, images): (Vec<String>, Vec<Vec<String>>) = opening
+        .iter()
+        .map(words)
+        .map(|words| (words.text, words.images))
+        .unzip();
     let opened: i64 = opening.last().map_or(0, |row| row.get(0));
     let row = transaction
         .query_one(SETUP, &[&turn.id, &turn.message])
@@ -761,7 +769,7 @@ async fn setup(
         kind,
         said: Words {
             text: texts.join("\n\n"),
-            images,
+            images: images.concat(),
         },
         model,
         effort,
@@ -1357,12 +1365,7 @@ async fn completed(
 /// when no engine started: the turn's opening messages are then carried as they are stored. Nothing for a goal's turn,
 /// whose session stands alone. Runs after the last engine of the turn is gone. A failure to keep them is reported:
 /// the turn has ended already.
-async fn carry(
-    services: &Services,
-    turn: &Turn,
-    said: Option<(usize, Vec<String>)>,
-    stopped: bool,
-) {
+async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>)>, stopped: bool) {
     let session = Conversation {
         agent: turn.agent.clone(),
         id: turn.conversation,
@@ -1393,7 +1396,7 @@ async fn carry(
                         .query(OPENING, &[&turn.id])
                         .await?
                         .iter()
-                        .map(|row| row.get(1))
+                        .map(words)
                         .collect(),
                 ),
             };
@@ -1419,11 +1422,15 @@ async fn carry(
                 .to_string();
             let mut messages: Vec<Value> = Vec::new();
             for say in says {
-                match heard.iter().position(|text| *text == say) {
+                match heard.iter().position(|text| *text == say.text) {
                     Some(at) => drop(heard.swap_remove(at)),
-                    None => messages.push(
-                        json!({"role": "user", "content": [{"type": "text", "text": say}], "timestamp": at}),
-                    ),
+                    None => {
+                        let content: Vec<Value> =
+                            iter::once(json!({"type": "text", "text": say.text}))
+                                .chain(say.images.iter().map(|url| before::image_block(url)))
+                                .collect();
+                        messages.push(json!({"role": "user", "content": content, "timestamp": at}));
+                    }
                 }
             }
             // The copy keeps the answer's own time, which names its row (crate::wire::lines::derive).
