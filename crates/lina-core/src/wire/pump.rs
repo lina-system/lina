@@ -71,6 +71,7 @@ enum Order {
     Say(Words, When, Option<String>),
     Stop,
     Retry(Option<bool>),
+    Hold,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
     End(End),
@@ -97,6 +98,10 @@ impl Handle {
     /// As [`Handle::retry`], with no image part in this or any later request of the session.
     pub fn retry_without_images(&self) {
         let _ = self.commands.send(Order::Retry(Some(false)));
+    }
+
+    pub fn hold(&self) {
+        let _ = self.commands.send(Order::Hold);
     }
 
     pub fn stop(&self) {
@@ -355,6 +360,7 @@ impl Pump {
                     Some(Order::Say(words, when, notes)) => session.say(words, when, notes),
                     Some(Order::Stop) => session.stop(),
                     Some(Order::Retry(images)) => session.retry(images),
+                    Some(Order::Hold) => session.hold(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)
                     }
@@ -393,10 +399,12 @@ async fn reap(
     end: &End,
     stop_time: Duration,
 ) {
-    drop(writes);
     if *end == End::Closed {
+        drop(writes);
         let _ = time::timeout(stop_time, child.wait()).await;
     }
+    // Any other end kills before the input closes: an engine that read the end of its input would start to exit
+    // by itself and could write a line on the way.
     if let Some(group) = group {
         let _ = kill_process_group(group, Signal::KILL);
     }

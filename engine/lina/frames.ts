@@ -82,6 +82,11 @@ export interface RetryFrame {
 	images?: false;
 }
 
+/** Send no further model request of this turn: say `held` where the next one would go. */
+export interface HoldFrame {
+	type: "hold";
+}
+
 export interface ToolResultFrame {
 	type: "tool_result";
 	id: string;
@@ -109,7 +114,16 @@ export interface LineFrame {
 	line: string;
 }
 
-export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | RetryFrame | ToolResultFrame | VerdictFrame | MaskedFrame;
+export type CoreFrame =
+	| LineFrame
+	| OpenFrame
+	| SayFrame
+	| StopFrame
+	| RetryFrame
+	| HoldFrame
+	| ToolResultFrame
+	| VerdictFrame
+	| MaskedFrame;
 
 export interface UsageFrame {
 	type: "usage";
@@ -166,6 +180,8 @@ export type EngineFrame =
 	| { type: "piece"; answer: string; text: string }
 	| UsageFrame
 	| { type: "read"; tool: string; source: string }
+	/** The turn stands before a model request it will not send; every line up to there is out. */
+	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
 	| { type: "error"; name: ErrorName; message: string };
 
@@ -326,6 +342,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 			if (frame.images === undefined) return { type: "retry" };
 			if (frame.images !== false) throw malformed("retry", `"images" is false when present`);
 			return { type: "retry", images: false };
+		case "hold":
+			return { type: "hold" };
 		case "tool_result":
 			return {
 				type: "tool_result",

@@ -103,6 +103,7 @@ fn core_frame(kind: &str) -> ToEngine {
         "retry" => ToEngine::Retry {
             images: Some(false),
         },
+        "hold" => ToEngine::Hold,
         "tool_result" => ToEngine::ToolResult {
             id: "c1".to_owned(),
             text: "The last build passed.".to_owned(),
@@ -146,6 +147,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
+        FromEngine::Held => "held",
         FromEngine::Error { .. } => "error",
     }
 }
@@ -153,7 +155,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 11);
+    assert_eq!(engine.len(), 12);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -180,7 +182,7 @@ fn the_doc_examples_are_the_frames() {
             );
         }
     }
-    assert_eq!(core.len(), 8);
+    assert_eq!(core.len(), 9);
     for line in &core {
         let wanted: Value = serde_json::from_str(line).unwrap();
         let built = serde_json::to_value(core_frame(wanted["type"].as_str().unwrap())).unwrap();
