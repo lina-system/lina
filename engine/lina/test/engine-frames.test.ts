@@ -353,8 +353,46 @@ describe("a turn crosses the wire", () => {
 		await engine.untilSettled();
 		expect(JSON.stringify(recorder.chatBodies[3]!.messages.at(-1))).toContain("CANARY-CONTENT");
 		expect(engine.seen.filter(frame => frame.type === "read")).toEqual([
-			{ type: "read", tool: "read", source: "notes.txt" },
+			{
+				type: "read",
+				tool: "read",
+				call: expect.any(String),
+				kind: "file",
+				source: path.join(layout.project, "notes.txt"),
+				text: "CANARY-CONTENT\n",
+			},
 		]);
+	}, 90_000);
+
+	test("a read frame carries only what the tool held, and the digest of what is too large to keep", async () => {
+		// What the core would observe if it broke: a source with lines the tool never read, or a frame too long to send.
+		const layout = await makeLayout();
+		// Above the 4 MiB the tool buffers whole.
+		const large = Array.from({ length: 200_000 }, (_, n) => `entry ${n + 1} of a long log`).join("\n");
+		await Bun.write(path.join(layout.project, "long.txt"), large);
+		// Bytes that are no UTF-8 decode to three bytes each, which takes 3 MiB past the 8 MiB the core keeps whole.
+		await Bun.write(path.join(layout.project, "blob.txt"), Buffer.alloc(3 * 1024 * 1024, 0xff));
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		const read = (file: string) => ({ toolCall: { name: "read", arguments: { path: file } } });
+		recorder.script(read("long.txt:3-4"), read("blob.txt:raw"), { text: "Read them." });
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [part, blob] = engine.seen.filter(frame => frame.type === "read");
+		expect(part!.text).toContain("entry 3 of a long log");
+		expect(part!.text).not.toContain("entry 1000 of a long log");
+		const stored = "\ufffd".repeat(3 * 1024 * 1024);
+		expect(blob).toMatchObject({
+			sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"),
+			bytes: Buffer.byteLength(stored),
+		});
+		expect(blob).not.toHaveProperty("text");
 	}, 90_000);
 
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
