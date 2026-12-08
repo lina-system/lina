@@ -263,9 +263,10 @@ export class Engine {
 	 */
 	#retry(frame: RetryFrame): void {
 		this.#says++;
-		if (this.#turn.phase !== "idle") return;
-		// Read at every request: the session keeps its images and sends a line of text in place of each.
+		// Read at every request: the session keeps its images and sends a line of text in place of each. It holds
+		// for the session, so a turn that is running takes it too.
 		if (frame.images === false) cfgImagesBlockImages.override(this.#session.settings, true);
+		if (this.#turn.phase !== "idle") return;
 		const failure = this.#failure;
 		const id = this.#start();
 		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
