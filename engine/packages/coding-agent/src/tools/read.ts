@@ -1266,6 +1266,10 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	#entryTargets(rawPath: string): readonly string[] | undefined {
 		const withoutImageQuestion = splitImageQuestionTarget(rawPath).path;
 		const router = InternalUrlRouter.instance();
+		// LINA: a scheme with no handler of its own reads an MCP server's resource. Keyed as a path under the
+		// working folder, the core would allow it.
+		const resource = router.normalize(withoutImageQuestion);
+		if (!router.canHandle(resource) && router.canResolve(resource)) return [resource];
 		// Authorization must key what execution reads: an existing literal file like `notes:1` is
 		// read literally, so its grant belongs to `notes:1`, not to `notes`.
 		const { path: selectorless, sel } = router.canHandle(withoutImageQuestion)
