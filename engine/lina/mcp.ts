@@ -2,7 +2,8 @@
  * The MCP servers of a session are the ones `open` lists. The engine's manager discovers nothing, mounts
  * nothing a tool asks it to, and offers each listed server's tools to the model by name.
  */
-import { disposeLocalMcpHost } from "../packages/coding-agent/src/mcp/host/local";
+import { spawnManagedChild } from "../packages/coding-agent/src/daemon/children";
+import { disposeLocalMcpHost, setMcpSpawn } from "../packages/coding-agent/src/mcp/host/local";
 import { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import type { MCPServerConfig } from "../packages/coding-agent/src/mcp/types";
 import type { McpServerSpec } from "./frames";
@@ -56,6 +57,10 @@ function masked(text: string, server: McpServerSpec): string {
 		.reduce((out, secret) => out.replaceAll(secret, "[masked]"), text);
 }
 
+// The core ends an engine by killing its process group (crates/lina-core/src/wire/pump.rs): a server in that
+// group, and what it started, ends with it.
+setMcpSpawn(spec => spawnManagedChild(spec, { ownProcessGroup: false }));
+
 /** Connects the listed servers and waits for each; one that fails is named on stderr and left out. */
 export async function connectMcp(servers: readonly McpServerSpec[], cwd: string): Promise<MCPManager> {
 	const manager = new FrameMcpManager(cwd);
@@ -73,10 +78,7 @@ export async function connectMcp(servers: readonly McpServerSpec[], cwd: string)
 /** Under the 5 s the core gives an engine whose input it closed before it kills it. */
 const END_MS = 4_000;
 
-/**
- * Stops every server and what it started. Each runs in a process group of its own, which the core's kill of
- * the engine does not reach, so the engine waits for this before it exits.
- */
+/** Stops every server and what it started in the order MCP gives, before the engine exits. */
 export async function endMcp(manager: MCPManager): Promise<void> {
 	// The host also holds the servers that were left out and may still be stopping.
 	await Promise.race([manager.disconnectAll().then(disposeLocalMcpHost), Bun.sleep(END_MS)]);

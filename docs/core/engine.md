@@ -158,9 +158,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   standard error, with its URL, header and variable values masked, and left out: it is not tried again, and the
   session has none of its tools. A connection lost later is made again. Their values are used as sent:
   no variable is looked up and no command is run to get one. Each server runs in the engine's own process tree, not in
-  a shared daemon (`mcp.shared` is off), and in a process group of its own. The servers end with the session: when
-  the engine's input closes or it fails, it stops each one and its process group before it exits. An engine the
-  core kills at once cannot, and a server that does not exit when its input closes is then left running. The model is offered each of their tools as `mcp__<server>_<tool>`, and a call
+  a shared daemon (`mcp.shared` is off), and in the engine's own process group. The servers end with the session: when
+  the engine's input closes or it fails, it stops each one and what it started before it exits. The core's kill of the
+  engine's group ends them and what they started too, so an engine the core kills at once leaves none running (except a
+  process that starts a new session of its own, which nothing here follows). On Windows each server has a group of its
+  own, as before. The model is offered each of their tools as `mcp__<server>_<tool>`, and a call
   is asked about like one of the engine's own tools, with the `ask`'s `server`. A subagent has the same servers and runs their tools as
   commands of its `bash`, asked about the same way.
 - A server cannot be added while the session runs: `o2ctl mcp mount` in `bash` is refused. With no user interface, a

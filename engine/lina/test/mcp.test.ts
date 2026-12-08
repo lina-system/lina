@@ -147,8 +147,8 @@ const alive = (pid: number) => {
 	}
 };
 
-// The core closes the input of an engine and kills what is left after 5 s (crates/lina-core/src/wire/pump.rs). A
-// server runs in a process group of its own, which that kill does not reach.
+// The core closes the input of an engine and kills what is left after 5 s (crates/lina-core/src/wire/pump.rs).
+// Here no core kills anything: the engine stops its servers itself.
 for (const [ending, end] of [
 	["its input is closed", (engine: EngineProcess) => engine.endInput()],
 	["it fails on a frame", (engine: EngineProcess) => engine.sendLine("no frame")],
