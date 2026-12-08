@@ -25,6 +25,7 @@ use tokio::time::{self, Instant};
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use crate::redact;
+use crate::tools::terminal::kill_trees;
 
 /// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
 /// ever, so its end cannot be waited for.
@@ -61,16 +62,16 @@ impl Drop for Listed {
     }
 }
 
-/// Kills the process group of every engine that runs, with the commands it runs and what they started, and lets no
-/// engine start after. `main` calls it as the core shuts down: the engines are the core's children, each in a group of
-/// its own, so a signal that ends the core reaches none of them, and an engine that then reads the end of its input
-/// exits without the children its commands left in the background.
+/// Kills every engine that runs with its process group and everything it started, and lets no engine start after. It
+/// blocks; `main` calls it as the core shuts down. The engines are the core's children, each in a group of its own,
+/// so a signal that ends the core reaches none of them. A command an engine runs is a session of its own, outside that
+/// group, and only the engine knows it: an engine that died, or read the end of its input, with the core gone leaves
+/// such a command running, so each is found below its engine before the engine is killed.
 pub fn end_engines() {
     let mut running = running();
     running.ended = true;
-    for group in &running.groups {
-        let _ = kill_process_group(*group, Signal::KILL);
-    }
+    let groups: Vec<Pid> = running.groups.iter().copied().collect();
+    kill_trees(&groups);
 }
 
 pub struct Launch {

@@ -122,8 +122,10 @@ The model gateway's address and key reach the engine only in `open`. The core cl
 end a session, and the engine exits. It has the stop time to do so. Then the core kills the engine's whole process group,
 as at every end of a session, so nothing the engine started outlives it.
 
-A core that shuts down on SIGTERM or SIGINT kills the process group of every engine that still runs, before it exits,
-and starts no engine after: a command of a running turn ends with the children it left in the background.
+A core that shuts down on SIGTERM or SIGINT kills every engine that still runs before it exits, with its process group
+and every process below it, and starts no engine after. A command the engine runs is a session of its own, outside
+the engine's group, so the core finds it in the process table before it kills the engine: a command of a running turn
+ends with the children it left in the background.
 
 ## How a session ends in an error
 
