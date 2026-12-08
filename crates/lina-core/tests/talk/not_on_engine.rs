@@ -2,8 +2,6 @@
 //! behaviour to the engine; it moves to tests/engine_talk.rs when that issue lands, and until then it holds the
 //! behaviour here, on the loop that still serves a core started without `--engine`.
 
-use std::fs;
-use std::path::Path;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
@@ -12,15 +10,10 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 
-use super::{
-    absent, alpha, core_at, data, events, frames, history, home, in_scratch, read, requests,
-    results, said, send,
-};
+use super::{alpha, data, frames, read, send};
 
 #[path = "not_on_engine/images.rs"]
 mod images;
-#[path = "not_on_engine/memory.rs"]
-mod memory;
 #[path = "not_on_engine/point.rs"]
 mod point;
 #[path = "not_on_engine/references.rs"]
@@ -32,44 +25,12 @@ mod secrets;
 #[path = "not_on_engine/skills.rs"]
 mod skills;
 
-/// A turn that ran one round and ended with one final answer.
-const TURN: [&str; 9] = [
-    "talk.started",
-    "run.started",
-    "tool.started",
-    "tool.completed",
-    "message.started",
-    "assistant.delta",
-    "assistant.completed",
-    "run.completed",
-    "done",
-];
-
-/// A terminal call that runs until the test makes `release`, so it is running when the steer arrives and then ends by
-/// itself.
-fn waits(id: &str, release: &Path) -> (String, String, Value) {
-    let command = format!(
-        "until [ -e '{}' ]; do sleep 0.05; done; echo released",
-        release.display()
-    );
-    (id.into(), "terminal".into(), json!({"command": command}))
-}
-
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
 async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
     let mut stream = send(core, "alpha", message).await;
     let mut body = String::new();
     read(&mut stream, &mut body, Some("event: talk.started")).await;
     (stream, body)
-}
-
-/// The stored content of the history's message with this id.
-fn content(history: &Value, id: &Value) -> Value {
-    said(history)
-        .into_iter()
-        .find(|(said, ..)| said == id)
-        .unwrap_or_else(|| panic!("no {id} in the history"))
-        .2
 }
 
 /// lina#257.
@@ -115,61 +76,62 @@ async fn a_steer_during_a_report_drops_its_card() {
     );
 }
 
-/// lina#283.
+/// lina#305: on the engine a stop leaves the card of a question the turn asked, and the call keeps the result it
+/// got when the card opened.
 #[tokio::test]
-async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
-    let database = support::database("talk_steer_calls");
+async fn a_stop_while_the_question_is_open_withdraws_it_from_the_next_request() {
+    let database = support::database("talk_clarify_stop");
     alpha(&database);
-    let release = absent("talk_steer_calls_release");
-    let home = home("talk_steer_calls");
-    // A terminal call never runs beside another, so the second waits for the first to end. It writes in its scratch
-    // folder, as without Landlock the core asks the person about a write anywhere else.
-    let next = json!({"command": r#"echo ran > "$TMPDIR/marker""#});
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            waits("call_wait", &release),
-            ("call_next".into(), "terminal".into(), next),
-        ]),
-        Reply::Stream(vec!["Reading your message.".into()], None),
+        Reply::Said(
+            Vec::new(),
+            vec![super::call(
+                "call_clarify",
+                "clarify",
+                r#"{"question": "Which day?"}"#,
+            )],
+        ),
+        Reply::Stream(vec!["Noted.".into()], None),
     ]);
-    let core = core_at(&database, &magpie, &home);
-    let mut first = send(&core, "alpha", "Run both.").await;
-    let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("event: tool.started")).await;
+    let core = Core::start(&database, &magpie);
+    let mut stream = send(&core, "alpha", "Book the meeting.").await;
+    let mut body = String::new();
+    read(&mut stream, &mut body, Some("clarify.request")).await;
+    let asked = frames(&body);
+    let id = data(&asked, "clarify.request")[0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let (mut second, mut second_body) = steer(&core, "Skip the second.").await;
-    fs::write(&release, "").unwrap();
-
-    read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
-    let (first, second) = (frames(&first_body), frames(&second_body));
-    // The call that never started has no progress frame.
-    assert_eq!(events(&first), TURN);
-    assert_eq!(data(&first, "tool.started")[0]["call_id"], "call_wait");
-    assert_eq!(events(&second), ["talk.started", "done"]);
-    // The first call made the scratch folder.
-    assert!(!in_scratch(&home, "marker").unwrap().exists());
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    let answered = results(&magpie.requests()[1].body);
-    assert_eq!(answered[0].0, "call_wait");
     assert_eq!(
-        serde_json::from_str::<Value>(&answered[0].1).unwrap(),
-        json!({"output": "released", "exit_code": 0})
+        super::stop(&core, "alpha", Some(crate::server::TOKEN))
+            .await
+            .status(),
+        204
     );
-    assert_eq!(answered[1].0, "call_next");
-    let skipped: Value = serde_json::from_str(&answered[1].1).unwrap();
-    let error = skipped["error"].as_str().unwrap();
-    assert!(
-        error.starts_with("Not run: the person sent a message"),
-        "{error}"
-    );
-    let history = history(&core, "alpha").await;
-    let steering = content(&history, &second[0].data["message_id"]);
-    let roles: Vec<&str> = sent[1][1..]
+    read(&mut stream, &mut body, None).await;
+    super::post(&core, "alpha", "Never mind.").await;
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let messages = sent[1].body["messages"].as_array().unwrap();
+    let at = messages
         .iter()
-        .map(|message| message["role"].as_str().unwrap())
-        .collect();
-    assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
-    assert_eq!(sent[1][5], json!({"role": "user", "content": steering}));
+        .position(|message| message["tool_calls"][0]["id"] == "call_clarify")
+        .expect("the assistant message with the call");
+    assert_eq!(messages[at]["role"], "assistant");
+    assert_eq!(messages[at + 1]["role"], "tool");
+    assert_eq!(messages[at + 1]["tool_call_id"], "call_clarify");
+    let withdrawn: Value =
+        serde_json::from_str(messages[at + 1]["content"].as_str().unwrap()).unwrap();
+    assert!(withdrawn["error"].as_str().unwrap().contains("withdrawn"));
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let answered = super::client()
+        .post(format!("{api}/clarify/{id}"))
+        .header("x-hermes-session-token", crate::server::TOKEN)
+        .json(&json!({"answer": "Friday"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 404);
 }

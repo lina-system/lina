@@ -1,13 +1,15 @@
 //! The core's side of the engine boundary (docs/core/engine.md, lina#100): the frames of the contract, one turn across
 //! a real pipe to a stand-in engine, and every way a session ends.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    Effort, FromEngine, Model, Open, Outcome, Tier, ToEngine, Tool, Verdict, When, decode,
+    Effort, FromEngine, McpServer, Model, Open, Outcome, Tier, ToEngine, Tool, Transport, Verdict,
+    When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -60,6 +62,31 @@ fn core_frame(kind: &str) -> ToEngine {
                 model: "example-large".to_owned(),
                 effort: Effort::Medium,
                 session: "0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d".to_owned(),
+                mcp_servers: vec![
+                    McpServer {
+                        name: "notes".to_owned(),
+                        transport: Transport::Stdio {
+                            command: "notes-mcp".to_owned(),
+                            args: vec!["--read-only".to_owned()],
+                            env: BTreeMap::from([(
+                                "NOTES_DIR".to_owned(),
+                                "/srv/notes".to_owned(),
+                            )]),
+                        },
+                        timeout_ms: Some(10_000),
+                    },
+                    McpServer {
+                        name: "tracker".to_owned(),
+                        transport: Transport::Http {
+                            url: "http://127.0.0.1:4100/mcp".to_owned(),
+                            headers: BTreeMap::from([(
+                                "Authorization".to_owned(),
+                                "Bearer invented-key".to_owned(),
+                            )]),
+                        },
+                        timeout_ms: None,
+                    },
+                ],
             },
         },
         "say" => ToEngine::Say {
@@ -72,6 +99,7 @@ fn core_frame(kind: &str) -> ToEngine {
         },
         "stop" => ToEngine::Stop,
         "retry" => ToEngine::Retry,
+        "hold" => ToEngine::Hold,
         "tool_result" => ToEngine::ToolResult {
             id: "c1".to_owned(),
             text: "The last build passed.".to_owned(),
@@ -115,6 +143,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
+        FromEngine::Held => "held",
         FromEngine::Error { .. } => "error",
     }
 }
@@ -122,7 +151,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 11);
+    assert_eq!(engine.len(), 12);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -149,7 +178,7 @@ fn the_doc_examples_are_the_frames() {
             );
         }
     }
-    assert_eq!(core.len(), 8);
+    assert_eq!(core.len(), 9);
     for line in &core {
         let wanted: Value = serde_json::from_str(line).unwrap();
         let built = serde_json::to_value(core_frame(wanted["type"].as_str().unwrap())).unwrap();

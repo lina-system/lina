@@ -88,7 +88,11 @@ In the transaction that stores the round's results, the question becomes the per
 keeps its words, its choices and its `recommend` as the to-do's recommendation, and one marked `judgement` becomes a
 judgement; an approval keeps its `action_summary`, masked as the app was shown it, with the options `approve` and
 `reject`, and no recommendation, and is a judgement: what it asks cannot be undone or reaches outside, so it is the
-person's ground. The daily ceiling on judgements never holds an approval back ([goal.md](goal.md#held-judgements)). Its
+person's ground. It also keeps what the approval's card showed, in `work.todos.approval` (migration
+`0200_todo_approval.sql`), which the item carries as `todo.approval`
+([`docs/api/work-client.yaml`](../api/work-client.yaml)): `target`, masked as the app was shown it, `code` when the
+approval has one, and `data` when the approval carried it. The app words the to-do's card from these, never from the
+summary. The daily ceiling on judgements never holds an approval back ([goal.md](goal.md#held-judgements)). Its
 `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, so the same call left unanswered twice
 in one conversation is one open to-do.
 
@@ -138,4 +142,5 @@ and `code` were stored has neither. The entry's `question` holds `options`, `rec
 An approval's answer is `approve`, `reject` or the person's words. A skill variable's value is never stored
 ([skill_view.md](tools/skill_view.md)): its question is `answered` with a null `answer`. A question whose wait ran
 out is also the person's to-do ([When nobody answers](#when-nobody-answers)). An answer to that to-do does not change
-the entry.
+the entry. A turn on the engine asks by the to-do alone, so there the answer on it is the entry's answer
+([engine.md](engine.md#what-the-core-records)).

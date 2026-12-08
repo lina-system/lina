@@ -4,7 +4,6 @@
 //! (lina#1830).
 
 use std::fs;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply, Request};
@@ -12,17 +11,24 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::{alpha, client, data, events, history, log, post, results, runs, text_of, workdir};
+use super::{
+    alpha, client, data, events, history, in_scratch, post, results, runs, text_of, workdir,
+};
 
 /// How the result of a call that waits on the person's yes opens (docs/core/engine.md, "The card").
 pub(super) const CARD: &str = "This call did not run: it needs the person's yes.";
 
-/// A command the danger rules ask about that does nothing but add one line to `log` when it runs.
-fn asking(log: &Path) -> Value {
-    json!({"command": format!(
-        "find . -maxdepth 1 -name no-such-file -delete; echo run >> {}",
-        log.display()
-    )})
+/// A command the danger rules ask about that does nothing but add one line to a log when it runs. A command of a turn
+/// writes only in its scratch folder (lina#295), so the log is there.
+fn asking() -> Value {
+    json!({"command": r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/log""#})
+}
+
+/// How often [`asking`] ran in the one conversation of this core.
+fn ran(core: &Core) -> usize {
+    in_scratch(&core.home, "log")
+        .filter(|log| log.exists())
+        .map_or(0, |log| runs(&log))
 }
 
 /// Why the terminal's danger rules ask about [`asking`]: the words of its card.
@@ -249,8 +255,7 @@ async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
 async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     let database = support::database("question_limit_approval");
     alpha(&database);
-    let log = log("question_limit_approval");
-    let command = asking(&log);
+    let command = asking();
     let magpie = Magpie::start(vec![
         bash("call_run", &command),
         says("I asked."),
@@ -268,13 +273,13 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     assert!(todos[0]["todo"].get("recommend").is_none());
     assert_eq!(todos[0]["todo"]["judgement"], true);
     assert_eq!(card(&core).await["ref"]["id"], todos[0]["id"]);
-    assert_eq!(runs(&log), 0);
+    assert_eq!(ran(&core), 0);
 
     let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;
 
     assert_eq!(status, 200);
     let sent = requests(&magpie, 4).await;
-    assert_eq!(runs(&log), 1);
+    assert_eq!(ran(&core), 1);
     let (call, result) = results(&sent[3].body).pop().unwrap();
     assert_eq!(call, "call_again");
     assert!(!result.contains(CARD), "{result}");
@@ -299,8 +304,7 @@ async fn opened(core: &Core) -> Value {
 async fn a_yes_is_kept_while_the_turn_it_opened_does_not_make_the_call() {
     let database = support::database("question_limit_kept");
     alpha(&database);
-    let log = log("question_limit_kept");
-    let command = asking(&log);
+    let command = asking();
     let magpie = Magpie::start(vec![
         bash("call_run", &command),
         says("I asked."),
@@ -326,13 +330,13 @@ async fn a_yes_is_kept_while_the_turn_it_opened_does_not_make_the_call() {
     let question = opened(&core).await;
     assert_eq!(question["title"], "Which day?");
     assert!(question["todo"].get("recommend").is_none());
-    assert_eq!(runs(&log), 0);
+    assert_eq!(ran(&core), 0);
 
     let (status, _) = answer(&core, &question["id"], json!({"text": "Friday"})).await;
 
     assert_eq!(status, 200);
     let sent = requests(&magpie, 6).await;
-    assert_eq!(runs(&log), 1);
+    assert_eq!(ran(&core), 1);
     let (call, result) = results(&sent[5].body).pop().unwrap();
     assert_eq!(call, "call_third");
     assert!(!result.contains(CARD), "{result}");

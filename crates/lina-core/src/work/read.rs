@@ -99,6 +99,8 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
+                                  ELSE '{}'::jsonb END
+                          || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
                                   ELSE '{}'::jsonb END)::json
                       FROM work.todos w
                       LEFT JOIN work.goals g ON g.goal_id = w.goal_id

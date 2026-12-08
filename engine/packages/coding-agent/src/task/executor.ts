@@ -1155,6 +1155,9 @@ export function createMCPProxyTools(mcpManager: MCPManagerApi, scope: MCPToolSco
 			strict: tool.strict,
 			mcpServerName: serverName,
 			mcpToolName,
+			// LINA: without these a subagent's call is asked about at tier `exec`, the main session's at `write`.
+			approval: tool.approval,
+			mcpReadOnlyHint: tool.mcpReadOnlyHint,
 			execute: async (toolCallId, params, onUpdate, ctx, signal) => {
 				if (signal?.aborted) {
 					throw new ToolAbortError();

@@ -13,6 +13,8 @@ use super::*;
 use crate::proctree;
 
 mod builtins;
+#[cfg(target_os = "linux")]
+mod confine;
 mod direnv;
 mod env_cwd;
 #[cfg(unix)]

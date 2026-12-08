@@ -9,11 +9,16 @@ import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
+import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-executor";
+import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
+import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
+import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
+import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import {
 	type CoreFrame,
 	type EngineFrame,
@@ -28,7 +33,14 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, createMaskExtension, Replies } from "./host-tools";
+import {
+	createAskExtension,
+	createHostTools,
+	createMaskExtension,
+	createScratchNoteExtension,
+	Replies,
+} from "./host-tools";
+import { connectMcp, endMcp } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -42,6 +54,9 @@ const THINKING: Record<Effort, ThinkingLevel> = {
 	max: ThinkingLevel.Max,
 };
 
+/** The core keeps a longer original by its digest and size alone (`large_files::POINTER_LIMIT`). */
+const WHOLE_LIMIT = 8 * 1024 * 1024;
+
 /** The longest a timer can wait: a verdict waits for a person, not for the 30 s default budget. */
 const NO_HANDLER_TIMEOUT_MS = 2 ** 31 - 1;
 
@@ -50,10 +65,11 @@ type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 /**
  * Where the one turn at a time stands. A `stop` moves a running turn to `stopping`, which holds the
  * says and retries read since: they were not read before the stop, so they run once its `settled` is out.
+ * A `hold` is `armed` until a model request is refused (`reached`), and `sent` once `held` is out.
  */
 type Turn =
 	| { phase: "idle" }
-	| { phase: "running"; id: number }
+	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent" }
 	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
 
 export class Engine {
@@ -63,6 +79,8 @@ export class Engine {
 	readonly #masks: Replies<MaskedFrame>;
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
+	/** The session's MCP servers, when `open` listed any. */
+	#mcp: MCPManager | undefined;
 	#turn: Turn = { phase: "idle" };
 	/** Numbers the turns; every async continuation of a turn carries its number and is ignored once the turn is over. */
 	#turnCount = 0;
@@ -75,8 +93,6 @@ export class Engine {
 	#lastAnswer: AssistantMessage | undefined;
 	/** The assistant message streaming now, named by its `timestamp`, which its session line carries too. */
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
-	/** Arguments of the tool calls running, since `tool_execution_end` does not repeat them. */
-	#toolArgs = new Map<string, unknown>();
 
 	/** `send` is where the engine's own frames go; a test reads them without a pipe. */
 	constructor(
@@ -93,12 +109,19 @@ export class Engine {
 		this.#masks = masks;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
+		// The gate of this session's agent alone, so a subagent's request is never held. Unlike an extension's
+		// `context` handler it has no time budget after which the request goes out anyway, and the loop ends the
+		// run having recorded the messages it had already taken in. Installed now: a gate added mid-run is not read.
+		session.agent.addBeforeModelCall(() => this.#gate());
 	}
 
 	/** `stored` are the lines of the session being reopened, as the core sent them; none starts a new session. */
 	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
 		// A key such as `!cmd` would run a command; keys here are values the core sent.
 		setCommandConfigValuesEnabled(false);
+		// The core judged the path a call names. The engine would otherwise also try that path with its shell
+		// escapes removed and in the spellings macOS gives a file name, and open whichever exists.
+		setReadPathVariantsEnabled(false);
 		const settings = Settings.isolated({
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
@@ -133,6 +156,8 @@ export class Engine {
 			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
+			// The default hosts a server in a per-user daemon that outlives the session.
+			"mcp.shared": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
@@ -203,26 +228,47 @@ export class Engine {
 			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
 			await sessionManager.ensureOnDisk();
 		}
-		const { session } = await createAgentSession({
-			cwd,
-			agentDir,
-			settings,
-			authStorage,
-			modelRegistry,
-			model,
-			systemPrompt: open.system_prompt,
-			thinkingLevel: THINKING[open.effort],
-			customTools: hostTools,
-			extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
-			sessionManager,
-			...DISKLESS_SESSION_OPTIONS,
-			hasUI: false,
-			autoTitle: false,
-			// A warming request replays the last prompt while the session is idle.
-			cacheWarming: "off",
-			noDateCwdReminder: true,
-		});
-		return new Engine(session, results, verdicts, masks);
+		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
+		let session: AgentSession;
+		try {
+			({ session } = await createAgentSession({
+				cwd,
+				agentDir,
+				settings,
+				authStorage,
+				modelRegistry,
+				model,
+				systemPrompt: open.system_prompt,
+				thinkingLevel: THINKING[open.effort],
+				customTools: hostTools,
+				extensions: [
+					createAskExtension(hostToolNames, verdicts),
+					createScratchNoteExtension(),
+					createMaskExtension(hostToolNames, masks),
+				],
+				sessionManager,
+				...DISKLESS_SESSION_OPTIONS,
+				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
+				hasUI: false,
+				autoTitle: false,
+				// A warming request replays the last prompt while the session is idle.
+				cacheWarming: "off",
+				noDateCwdReminder: true,
+			}));
+		} catch (error) {
+			if (mcp) await endMcp(mcp);
+			throw error;
+		}
+		// A message the person sends during a round keeps the calls that wait for an earlier one from running, as on
+		// the core's former loop: they did not start, and the model reads the message first.
+		session.agent.setSteerSkipsWaitingCalls(true);
+		const engine = new Engine(session, results, verdicts, masks);
+		if (mcp) {
+			// The session follows and closes only a manager it made itself.
+			mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools));
+			engine.#mcp = mcp;
+		}
+		return engine;
 	}
 
 	handle(frame: FollowingFrame): void {
@@ -238,6 +284,9 @@ export class Engine {
 			case "stop":
 				this.#stop();
 				return;
+			case "hold":
+				if (this.#turn.phase === "running") this.#turn.hold ??= "armed";
+				return;
 			case "tool_result":
 				this.#results.deliver(frame.id, frame);
 				return;
@@ -250,7 +299,14 @@ export class Engine {
 		}
 	}
 
+	/** Ends the session's MCP servers; every way out of the engine goes through this. */
+	async endMcp(): Promise<void> {
+		if (this.#mcp) await endMcp(this.#mcp);
+	}
+
 	async close(): Promise<void> {
+		// First: the core may kill the engine while the session is still being disposed.
+		await this.endMcp();
 		await this.#session.dispose();
 	}
 
@@ -258,6 +314,8 @@ export class Engine {
 		this.#says++;
 		const text = frame.notes === undefined ? frame.text : `${frame.notes}\n\n${frame.text}`;
 		if (this.#turn.phase === "running") {
+			// A held turn takes in nothing: its lines are what the core reopens.
+			if (this.#turn.hold === "reached" || this.#turn.hold === "sent") return;
 			const id = this.#turn.id;
 			const queued =
 				frame.when === "now"
@@ -278,9 +336,11 @@ export class Engine {
 		this.#says++;
 		if (this.#turn.phase !== "idle") return;
 		const failure = this.#failure;
+		// Before the first turn of this process, what there is to run again is in the stored lines.
+		const reopened = this.#turnCount === 0;
 		const id = this.#start();
 		const nothing = () => this.#failed(id, "there is no failed turn to run again", failure);
-		if (!failure) {
+		if (!failure && !reopened) {
 			nothing();
 			return;
 		}
@@ -297,6 +357,37 @@ export class Engine {
 				logger.error("lina: the retry did not run", { error: String(error) });
 				nothing();
 			});
+	}
+
+	/** Asked before each model request of the session's agent. */
+	#gate(): { stop: true } | undefined {
+		const turn = this.#turn;
+		if (turn.phase !== "running" || !turn.hold) return undefined;
+		if (turn.hold === "armed") {
+			// The core ends a held engine, which would end the work too: ask again before the next request.
+			if (this.#backgroundWork()) return undefined;
+			turn.hold = "reached";
+			// A queued follow-up would start a run of its own and enter the lines unanswered.
+			this.#session.clearQueue();
+		}
+		return { stop: true };
+	}
+
+	/**
+	 * A process a bash call of the session left running with `&` or `nohup`. Nothing else outlives a tool round
+	 * here: background jobs are off under this entry, and a subagent ends with the call that started it.
+	 */
+	#backgroundWork(): boolean {
+		const id = this.#session.sessionManager.getSessionId();
+		return listLeftoverProcesses(id, heldShellProcesses(id), []).length > 0;
+	}
+
+	async #held(id: number): Promise<void> {
+		await this.#session.settleInFlightMessagePersistence();
+		const turn = this.#turn;
+		if (turn.phase !== "running" || turn.id !== id || turn.hold !== "reached") return;
+		turn.hold = "sent";
+		this.#send({ type: "held" });
 	}
 
 	#start(): number {
@@ -344,15 +435,9 @@ export class Engine {
 			case "message_end":
 				if (event.message.role === "assistant") this.#answered(event.message);
 				return;
-			case "tool_execution_start":
-				if (event.toolName === "read") this.#toolArgs.set(event.toolCallId, event.args);
+			case "tool_execution_end":
+				if (event.toolName === "read" && !event.isError) this.#read(event.toolName, event.toolCallId, event.result);
 				return;
-			case "tool_execution_end": {
-				const args = this.#toolArgs.get(event.toolCallId);
-				this.#toolArgs.delete(event.toolCallId);
-				if (event.toolName === "read" && !event.isError) this.#read(event.toolName, args);
-				return;
-			}
 		}
 	}
 
@@ -393,14 +478,33 @@ export class Engine {
 		});
 	}
 
-	#read(tool: string, args: unknown): void {
-		const source = (args as { path?: unknown } | undefined)?.path;
-		if (typeof source === "string") this.#send({ type: "read", tool, source });
+	/** One frame for each file or page the call read, with the text the tool held then: nothing is read again. */
+	#read(tool: string, call: string, result: { details?: WithReadOriginals } | undefined): void {
+		const details = result?.details;
+		for (const { kind, source, text } of details?.[kReadOriginals] ?? []) {
+			// An empty file, and a page that could not be fetched, have no passage to keep.
+			if (text === "") continue;
+			// As the core stores a text, so a digest taken here is the one the core would take.
+			const stored = text.replaceAll("\0", "\ufffd");
+			const bytes = Buffer.byteLength(stored);
+			// A page may be larger than a frame can carry.
+			const body =
+				bytes > WHOLE_LIMIT
+					? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
+					: { text: stored };
+			this.#send({ type: "read", tool, call, kind, source, ...body });
+		}
+		// The session holds these details for as long as it runs, and the text is sent.
+		delete details?.[kReadOriginals];
 	}
 
 	/** The watcher saw the session go quiet: that ends the open turn, if its own run has begun. */
 	#agentSettled(): void {
-		if (this.#turn.phase !== "idle" && this.#agentStarted) this.#settled(this.#turn.id);
+		const turn = this.#turn;
+		if (turn.phase === "idle" || !this.#agentStarted) return;
+		// A held turn is not over: it has no `settled` unless the core stops it.
+		if (turn.phase === "running" && (turn.hold === "reached" || turn.hold === "sent")) void this.#held(turn.id);
+		else this.#settled(turn.id);
 	}
 
 	/** Ends turn `id` with its one `settled`; a continuation of an earlier turn finds it over and does nothing. */
