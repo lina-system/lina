@@ -35,7 +35,7 @@ fn answers(frames: &[crate::Frame]) {
     );
 }
 
-/// lina#TBD.
+/// lina#299.
 #[tokio::test]
 async fn a_working_folder_that_is_gone_refuses_a_file_reference() {
     let database = support::database("references_folder_gone");

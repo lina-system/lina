@@ -12,8 +12,6 @@ mod support;
 mod briefing;
 #[path = "talk/checklist.rs"]
 mod checklist;
-#[path = "talk/clarify.rs"]
-mod clarify;
 #[path = "talk/compress.rs"]
 mod compress;
 #[path = "talk/compress_order.rs"]
@@ -40,12 +38,12 @@ mod mcp_oauth;
 mod mcp_refresh;
 #[path = "talk/not_on_engine.rs"]
 mod not_on_engine;
+#[path = "talk/not_on_engine_stop.rs"]
+mod not_on_engine_stop;
 #[path = "talk/parts.rs"]
 mod parts;
 #[path = "talk/patch.rs"]
 mod patch;
-#[path = "talk/question_limit.rs"]
-mod question_limit;
 #[path = "talk/read_file.rs"]
 mod read_file;
 #[path = "talk/refine.rs"]
@@ -56,10 +54,6 @@ mod round;
 mod search_files;
 #[path = "talk/sources.rs"]
 mod sources;
-#[path = "talk/steer.rs"]
-mod steer;
-#[path = "talk/stop.rs"]
-mod stop;
 #[path = "talk/terminal.rs"]
 mod terminal;
 #[path = "talk/terminal_secrets.rs"]

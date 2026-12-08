@@ -1,9 +1,13 @@
-//! What the core's own loop does and a turn on the engine does not do yet, for the tests that are targets of their
-//! own. Each test names the issue that brings its behaviour to the engine.
+//! Tests of behaviour a turn on the real engine does not have yet (lina#117), kept running on the core's own loop. Each
+//! names its issue; the file goes when that loop does.
 
 use lina_mock_magpie as magpie;
+#[allow(dead_code, reason = "these tests use a part of the shared helpers")]
 mod server;
 mod support;
 
+// By #[path]: a bare `mod questions;` would load tests/questions.rs, a test binary of its own.
 #[path = "not_on_engine/contract.rs"]
 mod contract;
+#[path = "not_on_engine/questions.rs"]
+mod questions;

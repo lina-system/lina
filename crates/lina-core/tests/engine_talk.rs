@@ -11,6 +11,10 @@ mod support;
 mod brain;
 #[path = "talk/channels.rs"]
 mod channels;
+#[path = "talk/clarify.rs"]
+mod clarify;
+#[path = "talk/engine_masks.rs"]
+mod engine_masks;
 #[path = "talk/external.rs"]
 mod external;
 #[path = "talk/failure.rs"]
@@ -29,6 +33,8 @@ mod nightly;
 mod pages;
 #[path = "talk/point.rs"]
 mod point;
+#[path = "talk/question_limit.rs"]
+mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/references.rs"]
@@ -41,6 +47,10 @@ mod roles;
 mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/steer.rs"]
+mod steer;
+#[path = "talk/stop.rs"]
+mod stop;
 #[path = "talk/telegram.rs"]
 mod telegram;
 #[path = "talk/todo_close.rs"]

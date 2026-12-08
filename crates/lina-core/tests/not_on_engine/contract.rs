@@ -465,7 +465,7 @@ struct Row {
     fails: Option<Call>,
 }
 
-/// lina#TBD.
+/// lina#314.
 #[tokio::test]
 async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_yet() {
     let database = support::database("contract");

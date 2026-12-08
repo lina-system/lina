@@ -1,19 +1,20 @@
-//! Questions to the person through the app (lina#1093): a probe call that asks for approval or for an answer, through
-//! the real binary against a test store and a mock magpie, every streamed frame validated against `AgentTalkEvent` of
-//! docs/api/talk-client.yaml; and once in process, so tokio's clock can be paused while a question waits.
+//! Questions to the person on the real engine (lina#117, lina#1093): a call that needs approval or an answer does not
+//! wait in its stream. The turn ends with one card, the person's to-do, and their answer on it starts the next turn.
+//! Through the real binary against a test store and a mock magpie, every streamed frame validated against
+//! `AgentTalkEvent` of docs/api/talk-client.yaml; and once in process, so tokio's clock can be paused while a card
+//! waits. The target needs the `engine` feature and `LINA_ENGINE`.
 
 use lina_mock_magpie as magpie;
-#[expect(dead_code, reason = "every core of these tests offers the probe")]
 mod server;
 mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::store::{AgentId, Store};
-use magpie::{Magpie, Reply};
+use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
 use server::{Core, KEY, TOKEN};
 use support::Database;
@@ -38,6 +39,12 @@ fn validator() -> &'static jsonschema::Validator {
     })
 }
 
+/// How the result of a call that waits on the person's yes opens (docs/core/engine.md, "The card").
+const CARD: &str = "This call did not run: it needs the person's yes.";
+
+/// Why the terminal's danger rules ask about [`asking`]: the words of its card.
+const WHY: &str = "find -delete";
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
@@ -59,6 +66,11 @@ async fn send(api: &str, message: &str) -> reqwest::Response {
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["content-type"], "text/event-stream");
     response
+}
+
+/// Posts a message to alpha and reads its turn's stream to the end.
+async fn post(api: &str, message: &str) -> Vec<Frame> {
+    read(&mut send(api, message).await, &mut String::new(), None).await
 }
 
 /// Reads more of a streamed response into `body`: until it holds a whole frame of the event `until`, or to its end.
@@ -125,19 +137,12 @@ fn events(frames: &[Frame]) -> Vec<&str> {
     events
 }
 
-/// What a frame shows beside its envelope.
-fn shown(frame: &Frame) -> Value {
-    let mut data = frame.data.clone();
-    for key in ["session_id", "run_id", "seq", "ts"] {
-        data.as_object_mut().unwrap().remove(key);
-    }
-    data
-}
-
-/// The events after the question, of a call that ran and a turn that ended with one final answer.
-const RAN: [&str; 7] = [
+/// The events of a turn that made one call and ended with one answer: no question waits in its stream.
+const ASKED_ONCE: [&str; 9] = [
+    "talk.started",
+    "run.started",
     "tool.started",
-    "tool.completed",
+    "tool.failed",
     "message.started",
     "assistant.delta",
     "assistant.completed",
@@ -149,19 +154,14 @@ fn alpha(database: &Database) {
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
 }
 
-/// A core that offers the probe tool beside read_file.
-fn probing(database: &Database, magpie: &Magpie) -> Core {
-    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
-}
-
-/// An empty probe log of this name under the target's temporary directory.
+/// An empty log of this name under the target's temporary directory.
 fn log(name: &str) -> PathBuf {
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
     fs::write(&log, "").unwrap();
     log
 }
 
-/// How often the probe ran with this log.
+/// How often the command ran with this log.
 fn runs(log: &Path) -> usize {
     fs::read_to_string(log)
         .unwrap()
@@ -170,10 +170,21 @@ fn runs(log: &Path) -> usize {
         .count()
 }
 
-/// The model's reply that calls the probe once, logging to `log`, with these question arguments.
-fn asks(log: &Path, mut arguments: Value) -> Reply {
-    arguments["log"] = json!(log);
-    Reply::Calls(vec![("call_probe".into(), "probe".into(), arguments)])
+/// A command the danger rules ask about that does nothing but add one line to `log` when it runs.
+fn asking(log: &Path) -> String {
+    format!(
+        "find . -maxdepth 1 -name no-such-file -delete; echo run >> {}",
+        log.display()
+    )
+}
+
+/// The model's reply that makes this one call.
+fn calls(id: &str, tool: &str, arguments: Value) -> Reply {
+    Reply::Calls(vec![(id.to_owned(), tool.to_owned(), arguments)])
+}
+
+fn says(text: &str) -> Reply {
+    Reply::Stream(vec![text.to_owned()], None)
 }
 
 fn now() -> f64 {
@@ -193,39 +204,130 @@ async fn exchange(request: reqwest::RequestBuilder) -> (u16, Value) {
     (response.status().as_u16(), response.json().await.unwrap())
 }
 
-/// The pending approvals as the app lists them.
-async fn approvals(api: &str) -> Value {
-    let (status, listed) = exchange(client().get(format!("{api}/approvals"))).await;
+/// The person's open items.
+async fn on_person(api: &str) -> Vec<Value> {
+    let url = format!("{api}/work/items?on_person=true");
+    let (status, listed) = exchange(client().get(url)).await;
     assert_eq!(status, 200);
-    listed
+    listed["items"].as_array().unwrap().clone()
 }
 
-/// Decides an approval as the app was shown it: its request id and content version.
-async fn decide(api: &str, approval: &Value, decision: &str) -> (u16, Value) {
-    let id = approval["request_id"].as_str().unwrap();
-    let body = json!({"decision": decision, "content_version": approval["content_version"]});
-    exchange(client().post(format!("{api}/approvals/{id}")).json(&body)).await
+/// The one card that waits for the person.
+async fn card(api: &str) -> Value {
+    let open = on_person(api).await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    open[0].clone()
 }
 
-async fn answer(api: &str, id: &Value, text: &str) -> (u16, Value) {
-    let id = id.as_str().unwrap();
-    exchange(
-        client()
-            .post(format!("{api}/clarify/{id}"))
-            .json(&json!({"answer": text})),
+async fn item(api: &str, id: &Value) -> Value {
+    let url = format!("{api}/work/items/{}", id.as_str().unwrap());
+    let (status, item) = exchange(client().get(url)).await;
+    assert_eq!(status, 200);
+    item
+}
+
+/// Answers a card as the app does.
+async fn answer(api: &str, card: &Value, body: Value) -> u16 {
+    let id = card["id"].as_str().unwrap();
+    let url = format!("{api}/work/items/{id}/answer");
+    exchange(client().post(url).json(&body)).await.0
+}
+
+/// The message of the turn an answer on a card queues.
+fn answered_words(what: &str, said: &str) -> String {
+    format!(
+        "My answer to \"{what}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
     )
-    .await
 }
 
-/// The result the model's second request carries for the probe call, parsed.
-fn result(magpie: &Magpie) -> Value {
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let messages = sent[1].body["messages"].as_array().unwrap();
-    let result = messages.last().unwrap();
-    assert_eq!(result["role"], "tool");
-    assert_eq!(result["tool_call_id"], "call_probe");
-    serde_json::from_str(result["content"].as_str().unwrap()).unwrap()
+fn text_of(message: &Value) -> String {
+    match &message["content"] {
+        Value::String(text) => text.clone(),
+        parts => parts
+            .as_array()
+            .unwrap_or_else(|| panic!("{message} has no text"))
+            .iter()
+            .map(|part| part["text"].as_str().unwrap())
+            .collect(),
+    }
+}
+
+/// The last message of this role a request carries.
+fn last<'a>(request: &'a Request, role: &str) -> &'a Value {
+    request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|message| message["role"] == role)
+        .unwrap_or_else(|| panic!("no {role} message in {}", request.body))
+}
+
+/// The result the request carries last, and the call it answers.
+fn result(request: &Request) -> (String, String) {
+    let result = last(request, "tool");
+    (
+        result["tool_call_id"].as_str().unwrap().to_owned(),
+        text_of(result),
+    )
+}
+
+/// The request's last result is of this call, which waits on the person's yes and did not run.
+fn assert_carded(request: &Request, call: &str) {
+    let (answered, text) = result(request);
+    assert_eq!(answered, call);
+    assert!(text.contains(CARD), "{text}");
+}
+
+/// The state of each turn of alpha, in order.
+async fn turns(database: &Database) -> Vec<String> {
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// A stored message of a turn: its role, how many calls it carries, and the call whose result it is.
+type Stored = (String, Option<i32>, Option<String>);
+
+/// Each stored message of alpha's turns in transcript order.
+async fn stored(database: &Database) -> Vec<Stored> {
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT role, jsonb_array_length(tool_calls), tool_call_id
+                    FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// Returns once alpha has `count` turns and all are complete: the turn an answer queues has no client to read it.
+async fn completed(database: &Database, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let states = turns(database).await;
+        if states.len() == count && states.iter().all(|state| state == "complete") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{states:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -233,60 +335,52 @@ async fn a_call_that_needs_approval_runs_once_the_person_approves_it() {
     let database = support::database("questions_approve");
     alpha(&database);
     let log = log("questions_approve");
+    let command = asking(&log);
+    let other = format!("{command}; echo other");
     let magpie = Magpie::start(vec![
-        asks(&log, json!({"approve": "Send the weekly report."})),
-        Reply::Stream(vec!["Sent.".into()], None),
+        calls("call_run", "bash", json!({"command": command})),
+        says("I asked."),
+        // The yes is for the command the person was asked about: another one asks again.
+        calls("call_other", "bash", json!({"command": other})),
+        calls("call_again", "bash", json!({"command": command})),
+        says("Sent."),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let api = api(&core);
-    let before = now();
-    let mut stream = send(&api, "Send the report.").await;
-    let mut body = String::new();
 
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
+    let asked = post(&api, "Send the report.").await;
 
-    let after = now();
-    assert_eq!(
-        events(&asked),
-        ["talk.started", "run.started", "approval.request"]
-    );
-    let request = &asked[2].data;
-    // Asked between `before` and `after`, it waits the default limit of ten minutes.
-    let expires = request["expires_at"].as_f64().unwrap();
-    assert!(
-        before + 599.0 < expires && expires < after + 601.0,
-        "{expires}"
-    );
-    let pending = json!({
-        "agent": "alpha",
-        "request_id": request["request_id"],
-        "target": "probe",
-        "action_summary": "Send the weekly report.",
-        "content_version": request["content_version"],
-        "expires_at": request["expires_at"],
-        "state": "pending",
-    });
-    assert_eq!(shown(&asked[2]), pending);
-    let listed = approvals(&api).await;
-    assert_eq!(listed, json!({"approvals": [pending], "biometric": false}));
+    assert_eq!(events(&asked), ASKED_ONCE);
+    let waiting = card(&api).await;
+    assert_eq!(waiting["state"], "waiting");
+    assert_eq!(waiting["agent"], "alpha");
+    assert_eq!(waiting["title"], WHY);
+    assert_eq!(waiting["todo"]["options"], json!(["approve", "reject"]));
+    assert_carded(&magpie.requests()[1], "call_run");
     assert_eq!(runs(&log), 0);
 
-    let decided = decide(&api, &listed["approvals"][0], "approve").await;
+    assert_eq!(
+        answer(&api, &waiting, json!({"option": "approve"})).await,
+        200
+    );
 
-    assert_eq!(
-        decided,
-        (
-            200,
-            json!({"request_id": request["request_id"], "run_id": request["run_id"], "choice": "once", "resolved": 1})
-        )
+    completed(&database, 2).await;
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 5);
+    assert!(
+        text_of(last(&sent[2], "user")).ends_with(&answered_words(WHY, "approve")),
+        "{}",
+        last(&sent[2], "user")
     );
-    let frames = read(&mut stream, &mut body, None).await;
-    assert_eq!(events(&frames)[3..], RAN);
+    assert_carded(&sent[3], "call_other");
+    assert_eq!(result(&sent[4]).0, "call_again");
     assert_eq!(runs(&log), 1);
-    assert_eq!(
-        approvals(&api).await,
-        json!({"approvals": [], "biometric": false})
-    );
+    let done = item(&api, &waiting["id"]).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["todo"]["answer"], "approve");
+    assert_eq!(done["todo"]["answered_by"], "person");
+    let again = card(&api).await;
+    assert_ne!(again["id"], waiting["id"]);
 }
 
 #[tokio::test]
@@ -294,111 +388,96 @@ async fn a_rejected_call_never_runs_and_the_model_reads_the_refusal() {
     let database = support::database("questions_reject");
     alpha(&database);
     let log = log("questions_reject");
+    let command = asking(&log);
     let magpie = Magpie::start(vec![
-        asks(&log, json!({"approve": "Delete the old drafts."})),
-        Reply::Stream(vec!["I left them.".into()], None),
+        calls("call_run", "bash", json!({"command": command})),
+        says("I asked."),
+        calls("call_again", "bash", json!({"command": command})),
+        says("I left them."),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let api = api(&core);
-    let mut stream = send(&api, "Clean up.").await;
-    let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
-    let request = &asked[2].data;
-    let id = request["request_id"].as_str().unwrap();
-    let listed = approvals(&api).await;
+    post(&api, "Clean up.").await;
+    let waiting = card(&api).await;
+    let id = waiting["id"].as_str().unwrap();
     for unsigned in [
-        client().get(format!("{api}/approvals")),
+        client().get(format!("{api}/work/items?on_person=true")),
         client()
-            .post(format!("{api}/approvals/{id}"))
-            .json(&json!({"decision": "approve", "content_version": request["content_version"]})),
-        client()
-            .post(format!("{api}/clarify/{id}"))
-            .json(&json!({"answer": "yes"})),
+            .post(format!("{api}/work/items/{id}/answer"))
+            .json(&json!({"option": "approve"})),
     ] {
         assert_eq!(unsigned.send().await.unwrap().status(), 401);
     }
-    let mut changed = request.clone();
-    changed["content_version"] = json!("0".repeat(64));
-
-    let (status, refused) = decide(&api, &changed, "approve").await;
-
-    assert_eq!(status, 409);
-    assert_eq!(refused["error"]["code"], "approval_request_changed");
-    assert_eq!(approvals(&api).await, listed);
-    assert_eq!(runs(&log), 0);
-
-    let decided = decide(&api, request, "reject").await;
+    assert_eq!(card(&api).await, waiting);
 
     assert_eq!(
-        decided,
-        (
-            200,
-            json!({"request_id": id, "run_id": request["run_id"], "choice": "deny", "resolved": 1})
-        )
+        answer(&api, &waiting, json!({"option": "reject"})).await,
+        200
     );
-    let (status, refused) = decide(&api, request, "approve").await;
-    assert_eq!(status, 404);
-    assert_eq!(refused["error"]["code"], "approval_not_pending");
-    let frames = read(&mut stream, &mut body, None).await;
+
     assert_eq!(
-        events(&frames),
-        [
-            "talk.started",
-            "run.started",
-            "approval.request",
-            "message.started",
-            "assistant.delta",
-            "assistant.completed",
-            "run.completed",
-            "done"
-        ]
+        answer(&api, &waiting, json!({"option": "approve"})).await,
+        409
     );
+    completed(&database, 2).await;
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 4);
+    assert!(
+        text_of(last(&sent[2], "user")).ends_with(&answered_words(WHY, "reject")),
+        "{}",
+        last(&sent[2], "user")
+    );
+    // A no grants nothing: the model's repeat is refused again.
+    assert_carded(&sent[3], "call_again");
     assert_eq!(runs(&log), 0);
-    assert!(result(&magpie)["error"].is_string());
 }
 
-/// The model calls the probe with these question arguments; the clarify.request offers `choices`, and the person's
-/// answer reaches the call and, in its result, the model.
-async fn answered(name: &str, arguments: Value, choices: Value, text: &str) {
+/// The model asks with these clarify arguments; the card offers `options`, and the person's answer, sent as `body`,
+/// reaches the model as the message of the next turn.
+async fn answered(name: &str, arguments: Value, options: Value, body: Value, said: &str) {
     let database = support::database(name);
     alpha(&database);
-    let log = log(name);
-    let question = arguments["ask"].clone();
+    let question = arguments["question"].as_str().unwrap().to_owned();
     let magpie = Magpie::start(vec![
-        asks(&log, arguments),
-        Reply::Stream(vec!["Booked.".into()], None),
+        calls("call_clarify", "clarify", arguments),
+        says("I asked."),
+        says("Booked."),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let api = api(&core);
-    let mut stream = send(&api, "Book the room.").await;
-    let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("clarify.request")).await;
-    assert_eq!(
-        events(&asked),
-        ["talk.started", "run.started", "clarify.request"]
-    );
-    let id = &asked[2].data["request_id"];
-    assert_eq!(
-        shown(&asked[2]),
-        json!({"request_id": id, "question": question, "choices": choices})
-    );
-    assert_eq!(runs(&log), 0);
 
-    let replied = answer(&api, id, text).await;
+    let asked = post(&api, "Book the room.").await;
 
-    assert_eq!(replied, (200, json!({"request_id": id, "resolved": 1})));
-    let frames = read(&mut stream, &mut body, None).await;
-    assert_eq!(events(&frames)[3..], RAN);
-    assert_eq!(runs(&log), 1);
-    assert_eq!(result(&magpie), json!({"ran": true, "answer": text}));
+    assert!(!events(&asked).contains(&"clarify.request"));
+    let waiting = card(&api).await;
+    assert_eq!(waiting["title"], json!(question));
+    let offered = waiting["todo"].get("options").cloned().unwrap_or(json!([]));
+    assert_eq!(offered, options);
+    let (call, text) = result(&magpie.requests()[1]);
+    assert_eq!(call, "call_clarify");
+    let text: Value = serde_json::from_str(&text).unwrap();
+    assert!(text["asked"].is_string(), "{text}");
+
+    assert_eq!(answer(&api, &waiting, body).await, 200);
+
+    completed(&database, 2).await;
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 3);
+    assert!(
+        text_of(last(&sent[2], "user")).ends_with(&answered_words(&question, said)),
+        "{}",
+        last(&sent[2], "user")
+    );
+    assert_eq!(on_person(&api).await, Vec::<Value>::new());
 }
 
 #[tokio::test]
 async fn a_picked_choice_reaches_the_call_and_the_model() {
     answered(
         "questions_clarify_choices",
-        json!({"ask": "Which day?", "choices": ["Monday", "Friday"]}),
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
         json!(["Monday", "Friday"]),
+        json!({"option": "Friday"}),
         "Friday",
     )
     .await;
@@ -408,24 +487,25 @@ async fn a_picked_choice_reaches_the_call_and_the_model() {
 async fn a_free_form_answer_reaches_the_call_and_the_model() {
     answered(
         "questions_clarify_free",
-        json!({"ask": "Anything to bring?"}),
+        json!({"question": "Anything to bring?"}),
         json!([]),
+        json!({"text": "The slides."}),
         "The slides.",
     )
     .await;
 }
 
 #[tokio::test]
-async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
-    // SAFETY: every core of this test binary turns the probe on, so the variable changes nothing for the other tests,
-    // and Rust's own readers of the environment take its lock.
-    unsafe { std::env::set_var("LINA_CORE_PROBE", "1") };
+async fn an_approvals_card_outlives_the_question_limit() {
     let database = support::database("questions_no_limit");
     alpha(&database);
     let log = log("questions_no_limit");
+    let command = asking(&log);
     let magpie = Magpie::start(vec![
-        asks(&log, json!({"approve": "Send the weekly report."})),
-        Reply::Stream(vec!["Sent.".into()], None),
+        calls("call_run", "bash", json!({"command": command})),
+        says("I asked."),
+        calls("call_again", "bash", json!({"command": command})),
+        says("Sent."),
     ]);
     let store = Store::connect(&database.app_dsn(), 8).await.unwrap();
     let model = lina_core::model::Magpie::new(&magpie.base_url(), KEY).unwrap();
@@ -437,9 +517,9 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
     let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
-        engine: None,
+        engine: Some(server::engine()),
         forge: None,
-        goal_driver: true,
+        goal_driver: false,
         hold: Duration::from_secs(1800),
         home,
         hooks,
@@ -468,72 +548,45 @@ async fn an_approval_waits_past_two_minutes_under_the_ten_minute_limit() {
         token: TOKEN.into(),
     };
     tokio::spawn(lina_core::serve::serve(listener, core));
-    let mut stream = send(&api, "Send the report.").await;
-    let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
-    let request = &asked[2].data;
+    post(&api, "Send the report.").await;
+    completed(&database, 1).await;
+    let waiting = card(&api).await;
 
-    // Every timer of the core due within 121 s fires, so a limit of two minutes on the wait would have ended it; the
-    // question limit of ten minutes does not.
+    // Every timer of the core due within the question limit of ten minutes fires, so a limit on the card would have
+    // ended it.
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::advance(Duration::from_secs(601)).await;
     tokio::time::resume();
 
-    assert_eq!(decide(&api, request, "approve").await.0, 200);
-    let frames = read(&mut stream, &mut body, None).await;
-    assert_eq!(events(&frames)[3..], RAN);
+    assert_eq!(card(&api).await["id"], waiting["id"]);
+    assert_eq!(
+        answer(&api, &waiting, json!({"option": "approve"})).await,
+        200
+    );
+    completed(&database, 2).await;
     assert_eq!(runs(&log), 1);
 }
 
-/// A stored message: its role, how many calls it carries, and the call whose result it is.
-type Stored = (String, Option<i32>, Option<String>);
-
-/// The state of each turn in `seq` order, and each stored message in transcript order.
-async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            let turns = transaction
-                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            let messages = transaction
-                .query(
-                    "SELECT role, jsonb_array_length(tool_calls), tool_call_id
-                    FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id",
-                    &[],
-                )
-                .await?
-                .iter()
-                .map(|row| (row.get(0), row.get(1), row.get(2)))
-                .collect();
-            Ok((turns, messages))
-        })
-        .await
-        .unwrap()
-}
-
+/// A card never waits inside a turn, so the stop comes while the turn that asked still writes. The command never runs,
+/// the next message ends the card with the person's words, and a yes after that is not taken.
 #[tokio::test]
-async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
+async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
     let database = support::database("questions_stop");
     alpha(&database);
     let log = log("questions_stop");
+    let command = asking(&log);
     let magpie = Magpie::start(vec![
-        asks(&log, json!({"approve": "Archive the inbox."})),
-        Reply::Stream(vec!["Left as it is.".into()], None),
+        calls("call_run", "bash", json!({"command": command})),
+        Reply::Hold(vec!["I asked.".into()]),
+        calls("call_again", "bash", json!({"command": command})),
+        says("Left as it is."),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let api = api(&core);
     let mut stream = send(&api, "Archive it.").await;
     let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
-    let request = &asked[2].data;
-    assert_eq!(
-        approvals(&api).await["approvals"][0]["request_id"],
-        request["request_id"]
-    );
+    read(&mut stream, &mut body, Some("assistant.delta")).await;
+    let waiting = card(&api).await;
 
     let stopped = client()
         .post(format!("{api}/agents/alpha/talk/stop"))
@@ -544,47 +597,46 @@ async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
 
     assert_eq!(stopped.status(), 204);
     let frames = read(&mut stream, &mut body, None).await;
-    assert_eq!(events(&frames)[3..], ["run.cancelled", "done"]);
+    let mut ended = ASKED_ONCE[..6].to_vec();
+    ended.extend(["run.cancelled", "done"]);
+    assert_eq!(events(&frames), ended);
+    assert_eq!(turns(&database).await, ["interrupted"]);
     assert_eq!(
-        approvals(&api).await,
-        json!({"approvals": [], "biometric": false})
-    );
-    assert_eq!(decide(&api, request, "approve").await.0, 404);
-    assert_eq!(runs(&log), 0);
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted"]);
-    let rows: Vec<(&str, Option<i32>, Option<&str>)> = messages
-        .iter()
-        .map(|(role, calls, call)| (role.as_str(), *calls, call.as_deref()))
-        .collect();
-    assert_eq!(
-        rows,
+        stored(&database).await,
         [
-            ("user", None, None),
-            ("assistant", Some(1), None),
-            ("tool", None, Some("call_probe"))
+            ("user".to_owned(), None, None),
+            ("assistant".to_owned(), Some(1), None),
+            ("tool".to_owned(), None, Some("call_run".to_owned())),
+            // What the model had written when the stop came.
+            ("assistant".to_owned(), None, None),
         ]
     );
+    assert_eq!(runs(&log), 0);
 
-    read(
-        &mut send(&api, "Never mind.").await,
-        &mut String::new(),
-        None,
-    )
-    .await;
+    post(&api, "Never mind.").await;
 
     let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let messages = sent[1].body["messages"].as_array().unwrap();
-    let asked = messages
+    assert_eq!(sent.len(), 4);
+    let messages = sent[2].body["messages"].as_array().unwrap();
+    let at = messages
         .iter()
-        .position(|message| message["tool_calls"][0]["id"] == "call_probe")
-        .expect("the next request carries the stopped call");
-    let withdrawn = &messages[asked + 1];
-    assert_eq!(withdrawn["role"], "tool");
-    assert_eq!(withdrawn["tool_call_id"], "call_probe");
-    let result: Value = serde_json::from_str(withdrawn["content"].as_str().unwrap()).unwrap();
-    assert!(result["error"].as_str().unwrap().contains("withdrawn"));
+        .position(|message| message["tool_calls"][0]["id"] == "call_run")
+        .expect("the next request carries the stopped turn's call");
+    assert_eq!(messages[at + 1]["role"], "tool");
+    assert_eq!(messages[at + 1]["tool_call_id"], "call_run");
+    assert!(
+        text_of(&messages[at + 1]).contains(CARD),
+        "{}",
+        messages[at + 1]
+    );
+    assert_carded(&sent[3], "call_again");
+    let done = item(&api, &waiting["id"]).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["todo"]["answer"], "Never mind.");
+    assert_eq!(
+        answer(&api, &waiting, json!({"option": "approve"})).await,
+        409
+    );
     assert_eq!(runs(&log), 0);
 }
 
@@ -592,20 +644,32 @@ async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
 async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
     let database = support::database("questions_redact");
     alpha(&database);
-    let log = log("questions_redact");
+    let workdir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("questions_redact");
+    fs::create_dir_all(workdir.join(".git")).unwrap();
+    database.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--workdir",
+        workdir.to_str().unwrap(),
+    ]);
     let token = format!("ghp_{}", "a1B2c3".repeat(6));
     let bearer = "s3cr3t-bearer-0123456789";
-    let summary = format!("Push with {token}, sending Authorization: Bearer {bearer}");
-    let magpie = Magpie::start(vec![asks(&log, json!({"approve": summary}))]);
-    let core = probing(&database, &magpie);
+    // A write through `.git` asks, and its card is worded with the file's name.
+    let path = format!(".git/Push with {token}, sending Authorization: Bearer {bearer}");
+    let magpie = Magpie::start(vec![
+        calls("call_write", "write", json!({"path": path, "content": "x"})),
+        says("I asked."),
+    ]);
+    let core = Core::start(&database, &magpie);
     let api = api(&core);
     let mut stream = send(&api, "Push it.").await;
     let mut body = String::new();
 
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
+    read(&mut stream, &mut body, None).await;
 
     let listed = client()
-        .get(format!("{api}/approvals"))
+        .get(format!("{api}/work/items?on_person=true"))
         .header("x-hermes-session-token", TOKEN)
         .send()
         .await
@@ -613,15 +677,18 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
         .text()
         .await
         .unwrap();
+    let history = history(&api).await.to_string();
     for secret in [token.as_str(), bearer] {
         // Fixed messages, so a failure does not print the secret it found.
         assert!(!body.contains(secret), "the stream shows a secret");
         assert!(!listed.contains(secret), "the list shows a secret");
+        assert!(!history.contains(secret), "the history shows a secret");
     }
-    let masked = "Push with «redacted:ghp_…», sending Authorization: Bearer «redacted-secret»";
-    assert_eq!(asked[2].data["action_summary"], masked);
-    let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["approvals"][0]["action_summary"], masked);
+    let masked = format!(
+        "write: create {}/.git/Push with «redacted:ghp_…», sending Authorization: Bearer «redacted-secret»",
+        workdir.canonicalize().unwrap().display()
+    );
+    assert_eq!(card(&api).await["title"], json!(masked));
 }
 
 /// Alpha's history as the app reads it.
@@ -631,24 +698,18 @@ async fn history(api: &str) -> Value {
     history
 }
 
-/// The history's entries without their ids and times, the person's messages without the app's first line, and the
-/// time the question's entry says it was answered.
-fn entries(history: &Value) -> (Vec<Value>, Option<f64>) {
-    let mut answered = None;
-    let entries = history["messages"]
+/// The history's entries without their ids and times, the person's messages without the app's first line.
+fn entries(history: &Value) -> Vec<Value> {
+    history["messages"]
         .as_array()
         .unwrap()
         .iter()
         .map(|entry| {
             let mut entry = entry.clone();
             assert!(entry["timestamp"].is_f64(), "{entry}");
-            entry.as_object_mut().unwrap().remove("timestamp");
-            if let Some(question) = entry.get_mut("question") {
-                answered = question["answered_at"].as_f64();
-                question["answered_at"] = json!(answered.is_some());
-            } else {
-                entry.as_object_mut().unwrap().remove("id");
-            }
+            let fields = entry.as_object_mut().unwrap();
+            fields.remove("timestamp");
+            fields.remove("id");
             if entry["role"] == "user" {
                 let words = entry["content"]
                     .as_str()
@@ -660,146 +721,78 @@ fn entries(history: &Value) -> (Vec<Value>, Option<f64>) {
             }
             entry
         })
-        .collect();
-    (entries, answered)
+        .collect()
 }
 
-/// The probe asks which day, the person answers with `answer` while the question is open, and the history shows the
-/// question in its place, open while it waits and answered after, with the answer, by the person, at the time it came.
-async fn told(name: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
+/// The model asks which day, and the history shows the question's card in its place: its to-do open while it waits,
+/// and after the person gave `said` with `answer_by`, done by them at that time, with `heard` after the card.
+async fn told(name: &str, said: &str, heard: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
     let database = support::database(name);
     alpha(&database);
-    let log = log(name);
     let magpie = Magpie::start(vec![
-        asks(
-            &log,
-            json!({"ask": "Which day?", "choices": ["Monday", "Friday"]}),
+        calls(
+            "call_clarify",
+            "clarify",
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"]}),
         ),
-        Reply::Stream(vec!["Booked.".into()], None),
+        says("I asked."),
+        says("Booked."),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let api = api(&core);
-    let mut stream = send(&api, "Book the room.").await;
-    let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("clarify.request")).await;
-    let user = |state: &str| json!({"role": "user", "content": "Book the room.", "state": state});
-    let question = |state: &str, answer: Value| {
-        json!({
-            "id": "call_probe",
-            "role": "clarify",
-            "content": "Which day?",
-            "question": {
-                "options": ["Monday", "Friday"],
-                "recommend": null,
-                "state": state,
-                "answer": answer,
-                "answered_by": if answer.is_null() { json!(null) } else { json!("person") },
-                "answered_at": !answer.is_null(),
-            },
-        })
-    };
-
-    assert_eq!(
-        entries(&history(&api).await),
-        (vec![user("running"), question("open", json!(null))], None)
-    );
+    post(&api, "Book the room.").await;
+    completed(&database, 1).await;
+    let waiting = card(&api).await;
+    assert_eq!(waiting["title"], "Which day?");
+    assert_eq!(waiting["state"], "waiting");
+    let asked = [
+        json!({"role": "user", "content": "Book the room.", "state": "complete"}),
+        json!({"role": "assistant", "content": "", "ref": {"kind": "item", "id": waiting["id"]}}),
+        json!({"role": "assistant", "content": "I asked."}),
+    ];
+    assert_eq!(entries(&history(&api).await), asked);
 
     let before = now();
-    answer_by(&api, &asked[2].data["request_id"]).await;
-    read(&mut stream, &mut body, None).await;
+    answer_by(&api, &waiting).await;
+    completed(&database, 2).await;
     let after = now();
 
-    let (shown, answered) = entries(&history(&api).await);
-    assert_eq!(
-        shown,
-        [
-            user("complete"),
-            question("answered", json!(answer_of(name))),
-            json!({"role": "assistant", "content": "Booked."}),
-        ]
+    let done = item(&api, &waiting["id"]).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["todo"]["answer"], said);
+    assert_eq!(done["todo"]["answered_by"], "person");
+    // A done item's `since` is when it ended, in whole seconds.
+    let answered = done["since"].as_f64().unwrap();
+    assert!(
+        before.floor() <= answered && answered <= after,
+        "{answered}"
     );
-    let answered = answered.unwrap();
-    assert!(before <= answered && answered <= after, "{answered}");
-}
-
-/// The answer each history test gives.
-fn answer_of(name: &str) -> &'static str {
-    if name.ends_with("typed") {
-        "Whichever day the room is free."
-    } else {
-        "Friday"
-    }
+    let shown = entries(&history(&api).await);
+    assert_eq!(shown[..3], asked);
+    assert_eq!(shown.len(), 5, "{shown:?}");
+    assert_eq!(shown[3]["role"], "user");
+    assert_eq!(shown[3]["content"], heard);
+    assert_eq!(shown[4], json!({"role": "assistant", "content": "Booked."}));
 }
 
 #[tokio::test]
 async fn a_question_answered_by_its_option_comes_back_in_the_history() {
-    told("questions_history_option", async |api, id| {
-        assert_eq!(answer(api, id, "Friday").await.0, 200);
-    })
+    told(
+        "questions_history_option",
+        "Friday",
+        &answered_words("Which day?", "Friday"),
+        async |api, card| {
+            assert_eq!(answer(api, card, json!({"option": "Friday"})).await, 200);
+        },
+    )
     .await;
 }
 
 #[tokio::test]
 async fn a_question_answered_in_words_comes_back_with_them_in_the_history() {
-    told("questions_history_typed", async |api, _| {
-        let mut said = send(api, "Whichever day the room is free.").await;
-        let frames = read(&mut said, &mut String::new(), None).await;
-        assert_eq!(frames[0].data["delivery"], "answered");
+    let words = "Whichever day the room is free.";
+    told("questions_history_typed", words, words, async |api, _| {
+        post(api, words).await;
     })
     .await;
-}
-
-#[tokio::test]
-async fn an_approval_comes_back_in_the_history_with_its_decision() {
-    let database = support::database("questions_history_approval");
-    alpha(&database);
-    let log = log("questions_history_approval");
-    let magpie = Magpie::start(vec![
-        asks(&log, json!({"approve": "Send the weekly report."})),
-        Reply::Stream(vec!["Sent.".into()], None),
-    ]);
-    let core = probing(&database, &magpie);
-    let api = api(&core);
-    let mut stream = send(&api, "Send the report.").await;
-    let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
-    let user = |state: &str| json!({"role": "user", "content": "Send the report.", "state": state});
-    let approval = |state: &str, answer: Value| {
-        json!({
-            "id": "call_probe",
-            "role": "approval",
-            "content": "Send the weekly report.",
-            "target": "probe",
-            "question": {
-                "options": ["approve", "reject"],
-                "recommend": null,
-                "state": state,
-                "answer": answer,
-                "answered_by": if answer.is_null() { json!(null) } else { json!("person") },
-                "answered_at": !answer.is_null(),
-            },
-        })
-    };
-    assert_eq!(
-        entries(&history(&api).await),
-        (vec![user("running"), approval("open", json!(null))], None)
-    );
-
-    let before = now();
-    assert_eq!(decide(&api, &asked[2].data, "approve").await.0, 200);
-    read(&mut stream, &mut body, None).await;
-    let after = now();
-
-    let (shown, answered) = entries(&history(&api).await);
-    assert_eq!(
-        shown,
-        [
-            user("complete"),
-            approval("answered", json!("approve")),
-            json!({"role": "assistant", "content": "Sent."}),
-        ]
-    );
-    let answered = answered.unwrap();
-    assert!(before <= answered && answered <= after, "{answered}");
-    assert_eq!(runs(&log), 1);
 }

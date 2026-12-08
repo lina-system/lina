@@ -50,7 +50,7 @@ fn result(magpie: &Magpie, id: &str) -> Value {
     serde_json::from_str(&content).unwrap()
 }
 
-/// lina#TBD.
+/// lina#298.
 #[tokio::test]
 async fn the_model_lists_skills_then_views_one() {
     let database = support::database("talk_skills_view");
@@ -158,7 +158,7 @@ async fn answered(database: &Database, magpie: &Magpie, answer: &str) -> (Core, 
     (core, question, body)
 }
 
-/// lina#TBD.
+/// lina#298.
 #[tokio::test]
 async fn skill_view_asks_for_a_missing_variable_and_its_value_is_shown_nowhere() {
     let database = support::database("talk_skills_secret");
@@ -223,7 +223,7 @@ async fn skill_view_asks_for_a_missing_variable_and_its_value_is_shown_nowhere()
     }
 }
 
-/// lina#TBD.
+/// lina#298.
 #[tokio::test]
 async fn a_skipped_prompt_still_returns_the_skill_with_a_note() {
     let database = support::database("talk_skills_skip");
@@ -255,7 +255,7 @@ async fn a_skipped_prompt_still_returns_the_skill_with_a_note() {
     assert!(note.contains("LINA_TEST_SKILL_TOKEN"), "{note}");
 }
 
-/// lina#TBD.
+/// lina#298.
 #[tokio::test]
 async fn skill_view_refuses_a_path_outside_the_folder_and_an_ambiguous_name() {
     let database = support::database("talk_skills_refused");

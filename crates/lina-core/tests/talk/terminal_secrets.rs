@@ -10,9 +10,9 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::terminal::{answers, calls, core_at, result};
+use super::terminal::{answers, calls, result};
 use super::{alpha, client, events, owner, post, read, send};
-use super::{home, in_scratch};
+use super::{core_at, home, in_scratch};
 
 /// A value the generic redaction leaves as it is, so only the exact mask can hide it.
 const VALUE: &str = "plum-harbor-cobalt-ninety";

@@ -14,14 +14,9 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, frames, gone, history, home, in_scratch, owner, post, read,
-    read_within, results, scratch, send, states, stop, turns, workdir,
+    alpha, client, core_at, data, events, frames, gone, history, home, in_scratch, owner, post,
+    read, read_within, results, scratch, send, states, stop, turns, workdir,
 };
-
-/// A core with its LINA_HOME at `home`.
-pub(super) fn core_at(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
-    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
-}
 
 /// The model's reply that calls terminal once with this command.
 pub(super) fn calls(id: &str, command: &str) -> Reply {

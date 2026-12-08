@@ -115,7 +115,7 @@ fn noted(request: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// lina#TBD.
+/// lina#298, lina#306.
 #[tokio::test]
 async fn each_role_is_listed_and_told_exactly_its_skills() {
     let database = support::database("talk_roles_listed");
@@ -143,7 +143,7 @@ async fn each_role_is_listed_and_told_exactly_its_skills() {
     }
 }
 
-/// lina#TBD.
+/// lina#298, lina#306.
 #[tokio::test]
 async fn each_role_views_its_skills_and_no_other() {
     let database = support::database("talk_roles_viewed");
@@ -183,7 +183,7 @@ async fn each_role_views_its_skills_and_no_other() {
     }
 }
 
-/// lina#TBD.
+/// lina#298, lina#306.
 #[tokio::test]
 async fn arguments_cannot_ask_for_another_roles_skills() {
     let database = support::database("talk_roles_arguments");
