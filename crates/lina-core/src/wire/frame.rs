@@ -133,6 +133,9 @@ pub struct Open {
     pub models: Vec<Model>,
     pub model: String,
     pub effort: Effort,
+    /// What the session belongs to, a conversation or a run: every model request names it to the gateway as
+    /// `session-id`, as the core's own requests do.
+    pub session: String,
     pub mcp_servers: Vec<McpServer>,
 }
 

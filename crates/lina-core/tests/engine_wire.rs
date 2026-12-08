@@ -61,6 +61,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 }],
                 model: "example-large".to_owned(),
                 effort: Effort::Medium,
+                session: "0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d".to_owned(),
                 mcp_servers: vec![
                     McpServer {
                         name: "notes".to_owned(),
