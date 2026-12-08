@@ -35,4 +35,4 @@ The `package.json` files under `apps/` keep their upstream versions.
 2. After that pull request is merged with both required checks green, fast-forward `main` to that `dev` commit.
 3. Tag the commit `v<version>` and push the tag. Tags are never moved or deleted.
 
-Every release needs Jun's approval.
+Every release needs the owner's approval.
