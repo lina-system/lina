@@ -78,6 +78,7 @@ fn open(magpie: &Magpie) -> Open {
             context_window: 32_000,
             max_output: 4096,
             reasoning: false,
+            images: false,
         }],
         model: "scripted".to_owned(),
         effort: Effort::None,

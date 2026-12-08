@@ -9,7 +9,10 @@
 //! lines, which goes on with the same turn. What the engine's `read` tool read is kept as the turn's sources
 //! (crate::sources).
 //!
-//! Not yet on this path: images and hooks.
+//! The images sent with a message go with its `say`. A model that refuses them is asked again in the same turn without
+//! them and remembered (crate::model::Magpie).
+//!
+//! Not yet on this path: hooks.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -26,6 +29,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{Kind, Turn, compact, send};
@@ -34,7 +38,7 @@ use crate::failure::{Cause, Failure};
 use crate::frames::{Frame, Step, ToolCall};
 use crate::goal;
 use crate::host::Host;
-use crate::model::{self, Call, Purpose};
+use crate::model::{self, Call, Part, Purpose};
 use crate::policy;
 use crate::prompt;
 use crate::redact;
@@ -46,7 +50,7 @@ use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{
-    self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
+    self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
 };
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -73,7 +77,7 @@ const SETUP: &str =
 
 /// The messages the turn was admitted with, in order, read before it stores a note: the person's message or a
 /// routine's, and for a goal's turn the digest, then the person's words when they opened it.
-const OPENING: &str = "SELECT message_id, content FROM memory.messages
+const OPENING: &str = "SELECT message_id, content, native->'parts' FROM memory.messages
     WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 
 /// The notes of the turn, in the order they were stored: those after its opening messages (`$2`, the last of them),
@@ -154,6 +158,8 @@ pub(crate) struct Retries {
     spoke: Option<String>,
     /// The last model call had written text when it ended.
     heard: bool,
+    /// The session was told to send no more images.
+    stripped: bool,
 }
 
 impl Retries {
@@ -168,6 +174,19 @@ impl Retries {
         if !usage.failed {
             self.tried = 0;
         }
+    }
+
+    /// Whether to run a turn that settled with `outcome` again at once with no image, as the core's own client does
+    /// (crate::model::Magpie): the gateway refused for good a request that carried images. Once in a session.
+    fn without_images(&mut self, outcome: &Outcome) -> bool {
+        let refused = !self.stripped
+            && !self.heard
+            && matches!(outcome, Outcome::Failed(failed) if failed.model_call
+                && failed.images
+                && matches!(failed.status, Some(400..=407 | 409..=499))
+                && !too_long(failed));
+        self.stripped |= refused;
+        refused
     }
 
     /// A run the person's next words start has all its attempts.
@@ -219,8 +238,8 @@ enum Answer {
 /// What the turn reads when it starts.
 struct Setup {
     kind: Kind,
-    /// The opening `say`: the turn's opening messages, joined by a blank line.
-    said: String,
+    /// The opening `say`: the turn's opening messages, their texts joined by a blank line, and their images.
+    said: Words,
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
@@ -687,7 +706,19 @@ async fn setup(
         Kind::Goal => goal::keep_rules(transaction, turn).await?,
     }
     let opening = transaction.query(OPENING, &[&turn.id]).await?;
-    let said: Vec<String> = opening.iter().map(|row| row.get(1)).collect();
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    for row in &opening {
+        let parts: Option<Json<Vec<Part>>> = row.get(2);
+        let before = images.len();
+        images.extend(parts.into_iter().flat_map(|Json(parts)| parts).filter_map(
+            |part| match part {
+                Part::ImageUrl { image_url } => Some(image_url.url),
+                Part::Text { .. } => None,
+            },
+        ));
+        texts.push(model::text(row.get(1), images.len() - before).to_owned());
+    }
     let opened: i64 = opening.last().map_or(0, |row| row.get(0));
     let row = transaction
         .query_one(SETUP, &[&turn.id, &turn.message])
@@ -722,7 +753,10 @@ async fn setup(
     );
     Ok(Setup {
         kind,
-        said: said.join("\n\n"),
+        said: Words {
+            text: texts.join("\n\n"),
+            images,
+        },
         model,
         effort,
         workdir: row.get::<_, Option<String>>(2).map(PathBuf::from),
@@ -759,7 +793,7 @@ struct Conversing<'a, 's> {
     /// What each call read, by call id, until the line that stores the call's tool row.
     reads: HashMap<String, Vec<frame::Read>>,
     /// The steers said to an engine of the turn, as stored.
-    steered: Vec<String>,
+    steered: Vec<Words>,
 }
 
 impl<'a> Conversing<'a, '_> {
@@ -841,7 +875,7 @@ impl<'a> Conversing<'a, '_> {
                                 Some(Ok(false)) => return settled(course, outcome, retries.heard),
                                 Some(Err(failure)) => return Ended::Failed(failure),
                             }
-                            pending = match self.resume(&host.tools).await {
+                            pending = match self.resume(&host.tools, retries.stripped).await {
                                 Ok(said) => said,
                                 Err(failure) => return Ended::Failed(failure),
                             };
@@ -894,7 +928,15 @@ impl<'a> Conversing<'a, '_> {
                         if matches!(length, Length::Holding | Length::Long) {
                             length = Length::Idle;
                         }
-                        if course == Course::Running && pending == 0
+                        // The model answered without the images. A stopped call has not shown that.
+                        if retries.stripped && matches!(outcome, Outcome::Completed) {
+                            self.services.model.refuse(&self.setup.model);
+                        }
+                        if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
+                            // At once: a steer cancels a retry that waits, and this one is not sent again.
+                            self.handle.retry_without_images();
+                            pending += 1;
+                        } else if course == Course::Running && pending == 0
                             && let Some(wait) = retries.wait(&outcome)
                         {
                             again = Some(Instant::now() + wait);
@@ -929,7 +971,7 @@ impl<'a> Conversing<'a, '_> {
                             Some(Err(failure)) => return Ended::Failed(failure),
                             Some(Ok(_)) => {}
                         }
-                        pending = match self.resume(&host.tools).await {
+                        pending = match self.resume(&host.tools, retries.stripped).await {
                             Ok(said) => said,
                             Err(failure) => return Ended::Failed(failure),
                         };
@@ -1024,16 +1066,21 @@ impl<'a> Conversing<'a, '_> {
     /// Starts a new engine on the stored lines and has it go on with the turn they end in. A steer the engine before it
     /// had not taken in has no line, so the person's words would be lost with that engine: it is said again. Returns
     /// how many frames the new engine has to settle.
-    async fn resume(&mut self, tools: &Tools) -> Result<u32, Failure> {
+    async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?;
         (self.handle, self.reports) =
             launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
-        self.handle.retry();
+        // The engine before this one was told to send no images, and no call has yet shown the model takes none.
+        if stripped {
+            self.handle.retry_without_images();
+        } else {
+            self.handle.retry();
+        }
         let mut said = 1;
         for steer in &self.steered {
-            match heard.iter().position(|text| text == steer) {
+            match heard.iter().position(|text| *text == steer.text) {
                 Some(at) => drop(heard.swap_remove(at)),
                 None => {
                     self.handle.say(steer.clone(), When::Now, None);
@@ -1058,8 +1105,8 @@ impl<'a> Conversing<'a, '_> {
     /// Stores the steers that wait as user rows of the turn and says each to the engine. Returns how many it said.
     async fn steers(&mut self) -> Result<u32, Failure> {
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
-        for content in &stored {
-            self.handle.say(content.clone(), When::Now, None);
+        for words in &stored {
+            self.handle.say(words.clone(), When::Now, None);
         }
         let said = u32::try_from(stored.len()).unwrap_or(u32::MAX);
         self.steered.extend(stored);
