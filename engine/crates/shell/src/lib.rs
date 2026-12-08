@@ -36,6 +36,7 @@ extern crate alloc;
 
 pub mod bash;
 pub mod commands;
+pub mod confine;
 pub mod extras;
 pub mod git;
 pub mod host;

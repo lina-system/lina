@@ -473,6 +473,8 @@ export interface AgentSessionConfig {
 	 * RPC, ACP, SDK and subagent sessions stay unnamed. Default: false.
 	 */
 	autoTitle?: boolean;
+	/** Read what a prompt names after `@` and add it to the request (see `CreateAgentSessionOptions.fileMentions`). Default: true. */
+	fileMentions?: boolean;
 }
 
 /** Options for AgentSession.prompt(). */
