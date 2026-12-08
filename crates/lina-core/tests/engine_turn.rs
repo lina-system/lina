@@ -365,6 +365,8 @@ fn arguments(tool: &str) -> Value {
         "routine_set" => json!({"name": "daily-notes"}),
         "search" => json!({"query": "notes"}),
         "secrets" => json!({"action": "list"}),
+        "skill_view" => json!({"name": "no-such-skill"}),
+        "skills_list" => json!({}),
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Read the notes"}),
         "work_list" => json!({}),
@@ -1092,20 +1094,19 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
     }
 }
 
-fn skill(home: &Path, name: &str, description: &str) -> PathBuf {
+fn skill(home: &Path, name: &str, description: &str) {
     let folder = home.join("skills").join(name);
     fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("SKILL.md");
     fs::write(
-        &file,
+        folder.join("SKILL.md"),
         format!("---\nname: {name}\ndescription: {description}\n---\n\nDo it.\n"),
     )
     .unwrap();
-    file
 }
 
 #[tokio::test]
-async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_old_loop_told() {
+async fn the_skills_note_on_the_engine_names_skill_view_and_tells_each_skill_once_whichever_loop_told_it()
+ {
     let database = support::database("engine_turn_skills_note");
     alpha(&database);
     let magpie = Magpie::answering(|_| magpie::Reply::Stream(vec!["Hi.".to_owned()], None));
@@ -1115,11 +1116,11 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_o
     fs::create_dir_all(&home).unwrap();
     let lina_home = [("LINA_HOME", home.to_str().unwrap())];
     let engine_args = ["--engine", engine.script.to_str().unwrap()];
-    let tidy = skill(&home, "tidy", "Tidies the notes.");
+    skill(&home, "tidy", "Tidies the notes.");
     let mut core = Core::launch(&database, &magpie, &lina_home, &[]);
     post(&core, "First.").await;
     core.terminate();
-    let sort = skill(&home, "sort", "Sorts the notes.");
+    skill(&home, "sort", "Sorts the notes.");
 
     let mut core = Core::launch(&database, &magpie, &lina_home, &engine_args);
     post(&core, &awaiting(&json!([]))).await;
@@ -1130,18 +1131,10 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_o
     let notes = says[0]["notes"]
         .as_str()
         .expect("the opening say has notes");
-    assert!(!notes.contains("skill_view"), "{notes}");
-    assert!(notes.contains("with read"), "{notes}");
-    // The old loop's note named tidy without the file the engine's read needs.
-    for (line, file) in [
-        ("- tidy: Tidies the notes.", &tidy),
-        ("- sort: Sorts the notes.", &sort),
-    ] {
-        assert!(
-            notes.contains(&format!("{line} ({})", file.display())),
-            "{notes}"
-        );
-    }
+    assert!(notes.contains("with skill_view(name)"), "{notes}");
+    // The old loop's note told tidy, which skill_view loads by the same name.
+    assert!(!notes.contains("tidy"), "{notes}");
+    assert!(notes.contains("- sort: Sorts the notes."), "{notes}");
     let again = says[1]["notes"].as_str().unwrap_or_default();
     assert!(
         !again.contains("tidy") && !again.contains("sort"),
@@ -1150,16 +1143,9 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_o
     let core = Core::launch(&database, &magpie, &lina_home, &[]);
     post(&core, "Third.").await;
     let last = magpie.requests().pop().unwrap().body.to_string();
-    assert_eq!(
-        last.matches("- tidy: Tidies the notes.").count(),
-        2,
-        "the old loop's note and the engine's note told it: {last}"
-    );
-    assert_eq!(
-        last.matches("- sort: Sorts the notes.").count(),
-        1,
-        "the engine's note told it: {last}"
-    );
+    for line in ["- tidy: Tidies the notes.", "- sort: Sorts the notes."] {
+        assert_eq!(last.matches(line).count(), 1, "{line} told once: {last}");
+    }
 }
 
 #[tokio::test]
