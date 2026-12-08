@@ -16,7 +16,7 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
@@ -83,6 +83,8 @@ pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
     tail: Arc<Mutex<Vec<u8>>>,
+    /// Set by the first stop, for the caller that keeps the lines (crate::wire::kept).
+    stopped: watch::Sender<bool>,
 }
 
 impl Handle {
@@ -100,7 +102,13 @@ impl Handle {
     }
 
     pub fn stop(&self) {
+        self.stopped.send_replace(true);
         let _ = self.commands.send(Order::Stop);
+    }
+
+    /// Turns true once the caller asked for a stop.
+    pub fn stopped(&self) -> watch::Receiver<bool> {
+        self.stopped.subscribe()
     }
 
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
@@ -196,6 +204,7 @@ pub fn start(
             commands,
             pid,
             tail,
+            stopped: watch::Sender::new(false),
         },
         heard,
     ))
