@@ -274,6 +274,7 @@ async fn on_engine(
         )],
         model: worker.model.clone(),
         effort,
+        mcp_servers: Vec::new(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

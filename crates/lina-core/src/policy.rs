@@ -272,6 +272,7 @@ mod tests {
             arguments: arguments.as_object().unwrap().clone(),
             tier,
             targets: targets.map(<[String]>::to_vec),
+            server: None,
         }
     }
 

@@ -1,13 +1,15 @@
 //! The core's side of the engine boundary (docs/core/engine.md, lina#100): the frames of the contract, one turn across
 //! a real pipe to a stand-in engine, and every way a session ends.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    Effort, FromEngine, Model, Open, Outcome, Tier, ToEngine, Tool, Verdict, When, decode,
+    Effort, FromEngine, McpServer, Model, Open, Outcome, Tier, ToEngine, Tool, Transport, Verdict,
+    When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -59,6 +61,31 @@ fn core_frame(kind: &str) -> ToEngine {
                 }],
                 model: "example-large".to_owned(),
                 effort: Effort::Medium,
+                mcp_servers: vec![
+                    McpServer {
+                        name: "notes".to_owned(),
+                        transport: Transport::Stdio {
+                            command: "notes-mcp".to_owned(),
+                            args: vec!["--read-only".to_owned()],
+                            env: BTreeMap::from([(
+                                "NOTES_DIR".to_owned(),
+                                "/srv/notes".to_owned(),
+                            )]),
+                        },
+                        timeout_ms: Some(10_000),
+                    },
+                    McpServer {
+                        name: "tracker".to_owned(),
+                        transport: Transport::Http {
+                            url: "http://127.0.0.1:4100/mcp".to_owned(),
+                            headers: BTreeMap::from([(
+                                "Authorization".to_owned(),
+                                "Bearer invented-key".to_owned(),
+                            )]),
+                        },
+                        timeout_ms: None,
+                    },
+                ],
             },
         },
         "say" => ToEngine::Say {

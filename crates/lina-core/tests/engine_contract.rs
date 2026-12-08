@@ -78,6 +78,7 @@ fn open(magpie: &Magpie) -> Open {
         }],
         model: "scripted".to_owned(),
         effort: Effort::None,
+        mcp_servers: Vec::new(),
     }
 }
 

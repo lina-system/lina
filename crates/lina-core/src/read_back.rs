@@ -251,6 +251,7 @@ impl Reader<'_> {
             }],
             model: MODEL.to_owned(),
             effort: Effort::None,
+            mcp_servers: Vec::new(),
         };
         let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
         handle.say("read-back", When::Now, None);

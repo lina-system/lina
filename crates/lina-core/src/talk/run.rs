@@ -513,6 +513,7 @@ async fn start(
         )],
         model: setup.model.clone(),
         effort,
+        mcp_servers: Vec::new(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

@@ -327,6 +327,7 @@ fn engine_open() -> Open {
         models: Vec::new(),
         model: "example-large".to_owned(),
         effort: Effort::None,
+        mcp_servers: Vec::new(),
     }
 }
 
