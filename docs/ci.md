@@ -102,7 +102,7 @@ Known limits: if Codex is down, `Codex review` stays pending and merging stops; 
 
 ### Manifesto
 
-`MANIFESTO.md` is the approved manifesto and `MANIFESTO.ko.md` its Korean translation. Both are frozen. `Manifesto freeze` fails on any pull request that changes either file, unless the pull request carries `manifesto-approved`. Only the management session adds that label, after the owner's own yes names the change, and the pull request body points at where that yes is recorded. Workers never add it. Merge gate signal runs on labeled and unlabeled, so the label turns the status without a new push. Known limit: an agent could add the label itself. The check makes a manifesto change loud and deliberate, not impossible.
+`MANIFESTO.md` is the approved manifesto and `MANIFESTO.ko.md` its Korean translation. Both are frozen. `Manifesto freeze` fails on any pull request that changes either file, unless the pull request carries `manifesto-approved`. The label is added only after the owner's own yes names the change, and the pull request body points at where that yes is recorded. The pull request's author never adds it. Merge gate signal runs on labeled and unlabeled, so the label turns the status without a new push. Known limit: an agent could add the label itself. The check makes a manifesto change loud and deliberate, not impossible.
 
 ## Private repositories
 

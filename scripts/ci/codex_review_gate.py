@@ -37,7 +37,7 @@ reaches ``dev`` by accident. A file counts when the pull request adds, removes, 
 name), modifies or changes the mode of it.
 
 - success: the pull request touches neither file, or carries the ``manifesto-approved`` label;
-- failure: it touches one and has no label. The label is the management session's act, after the
+- failure: it touches one and has no label. The label is added only after the
   owner's yes is recorded in the ledger. Adding it later turns the status green without a push.
 
 In the merge queue the four statuses must also report on the queue's merge commit, or the
@@ -234,8 +234,8 @@ def freeze_status(files: list[dict[str, Any]], labels: frozenset[str]) -> Status
     if FREEZE_APPROVED_LABEL in labels:
         return Status("success", _limit(f"{names} changed with the '{FREEZE_APPROVED_LABEL}' label"))
     return Status("failure", _limit(
-        "Manifesto files are frozen: a change needs the owner's yes in the ledger and the management"
-        f" session's {FREEZE_APPROVED_LABEL} label"))
+        "Manifesto files are frozen: a change needs the owner's yes in the ledger and the"
+        f" {FREEZE_APPROVED_LABEL} label"))
 
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str],
