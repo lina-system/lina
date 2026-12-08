@@ -105,7 +105,7 @@ pub enum Act {
 enum Phase {
     /// Waits for `hello`, holding what is sent once it comes.
     Starting {
-        open: Open,
+        open: Box<Open>,
         /// The stored lines of a session that is reopened.
         lines: Vec<String>,
         /// The `say` and `retry` frames, in order.
@@ -182,7 +182,7 @@ impl Session {
     pub fn start(open: Open, lines: Vec<String>) -> (Self, Vec<Act>) {
         let session = Self {
             phase: Phase::Starting {
-                open,
+                open: Box::new(open),
                 lines,
                 said: Vec::new(),
             },
@@ -258,7 +258,7 @@ impl Session {
                 );
                 acts.push(Act::Send(ToEngine::Open {
                     version: VERSION,
-                    open,
+                    open: *open,
                 }));
                 for frame in said {
                     self.unsettled.say();

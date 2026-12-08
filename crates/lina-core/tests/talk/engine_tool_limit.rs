@@ -44,7 +44,11 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
 
     let frames = post(&core, "alpha", "Wait a while.").await;
 
-    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
     assert_eq!(events(&frames).last(), Some(&"done"), "{frames:?}");
     let sent = magpie.requests();
     let results = results(&sent.last().unwrap().body);
@@ -71,7 +75,11 @@ async fn a_timeout_the_model_asks_for_holds_only_below_the_limit() {
 
     let frames = post(&core, "alpha", "Wait twice.").await;
 
-    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
     assert_eq!(events(&frames).last(), Some(&"done"), "{frames:?}");
     let sent = magpie.requests();
     let results = results(&sent.last().unwrap().body);
