@@ -7,6 +7,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "talk/call_records.rs"]
+mod call_records;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/model_calls.rs"]
