@@ -1,6 +1,6 @@
 //! The skills an agent can load: folders that hold a SKILL.md, in two tiers, the agent's own folder
-//! `<home>/profiles/<agent>/skills` over the library `<home>/skills`. skills_list and skill_view read them here, and a
-//! turn's note tells the model of the skills its conversation has not been told of. Read from disk on every call, so a
+//! `<home>/profiles/<agent>/skills` over the library `<home>/skills`. A conversation turn's
+//! note tells the model of the skills its conversation has not been told of. Read from disk on every turn, so a
 //! skill added mid-conversation is there for the next one. An agent sees only the skills its stored role may start.
 
 use std::collections::{BTreeMap, HashSet};
@@ -22,11 +22,10 @@ const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them 
                            each one that fits the task, even partly, by reading the SKILL.md its line ends with, \
                            with read: a skill holds the steps and conventions for its kind of work.\n";
 
-/// The note of a goal's turn: the library skills, which stand for `skills_list` in the stored rules.
+/// The note of a goal's turn: the library skills a task in plan may name.
 const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is given, each as its folder name and one \
                             line. These are the names a task in plan may carry: a name that is not here is refused, \
-                            and no run is made. A subagent task names none. This list stands in for skills_list, \
-                            which this session does not have.\n";
+                            and no run is made. A subagent task names none.\n";
 
 /// The longest description of a note line, in characters.
 const NOTE_DESCRIPTION: usize = 60;

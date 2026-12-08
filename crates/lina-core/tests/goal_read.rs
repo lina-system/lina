@@ -247,7 +247,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         assert!(!names.contains(&absent), "{names:?}");
     }
     let prompt = goal[0].body["messages"][0]["content"].as_str().unwrap();
-    assert!(prompt.contains("skills_list"), "{prompt}");
+    assert!(prompt.contains("[LINA skills]"), "{prompt}");
 
     let found = results(&goal[1].body);
     let by_id = |id: &str| {

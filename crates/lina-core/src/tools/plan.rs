@@ -129,8 +129,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             description: "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your \
                 one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage \
                 when you are woken with nothing pending. A task starts by itself once every task in its `after` is \
-                done. Name a task's skills from skills_list; a name that is not in that index is refused, and no run \
-                is made. A subagent task names no skills and no needs. A task whose run needs a credential names \
+                done. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no \
+                run is made. A subagent task names no skills and no needs. A task whose run needs a credential names \
                 the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line."
                 .to_owned(),
             parameters: json!({
@@ -149,7 +149,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                                 "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                                 "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                                 "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
-                                "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from skills_list. A subagent task names none. A name that is not in that index is refused, and no run is made"},
+                                "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A subagent task names none. A name that is not in that note is refused, and no run is made"},
                                 "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; 'subagent' for a short look-up; left out, the machine that takes it chooses"},
                                 "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after"},
                                 "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
@@ -598,7 +598,7 @@ async fn unlisted(vault: Option<&Vault>, add: &[NewTask]) -> Option<String> {
     None
 }
 
-/// The first skill name the worker is not given. The list is the one `skills_list` shows a goal turn, so a name the
+/// The first skill name the worker is not given. The list is the one the [LINA skills] note gives a goal turn, so a name the
 /// session was not shown never becomes a task and no run is made.
 fn unindexed(home: &Path, role: &str, add: &[NewTask]) -> Option<String> {
     let names: Vec<&str> = add
