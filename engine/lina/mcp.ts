@@ -2,6 +2,7 @@
  * The MCP servers of a session are the ones `open` lists. The engine's manager discovers nothing, mounts
  * nothing a tool asks it to, and offers each listed server's tools to the model by name.
  */
+import { disposeLocalMcpHost } from "../packages/coding-agent/src/mcp/host/local";
 import { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import type { MCPServerConfig } from "../packages/coding-agent/src/mcp/types";
 import type { McpServerSpec } from "./frames";
@@ -14,6 +15,14 @@ class FrameMcpManager extends MCPManager {
 	override getTools(...args: Parameters<MCPManager["getTools"]>): ReturnType<MCPManager["getTools"]> {
 		// A discoverable tool is named only by the engine's own system prompt, which the core's prompt replaces.
 		return super.getTools(...args).map(tool => Object.assign(tool, { loadMode: "essential" as const }));
+	}
+
+	/**
+	 * A server that did not connect at `open` stays out: the manager would try one that timed out again, and
+	 * its tools would join a session already running. A lost connection is still made again.
+	 */
+	override reconnectServer(...args: Parameters<MCPManager["reconnectServer"]>): ReturnType<MCPManager["reconnectServer"]> {
+		return this.getConnection(args[0]) ? super.reconnectServer(...args) : Promise.resolve(null);
 	}
 
 	/** `o2ctl mcp mount` in `bash` reaches this: the core did not send that server. */
@@ -30,12 +39,45 @@ function config(server: McpServerSpec): MCPServerConfig {
 		: { type: "http", url: server.url, headers: server.headers, headerPolicy: "origin-locked", timeout };
 }
 
+/** The values of a server's entry that may be keys. A server's error can repeat one: its own stderr, an HTTP body. */
+function secrets(server: McpServerSpec): string[] {
+	if ("command" in server) return Object.values(server.env ?? {});
+	const url = URL.canParse(server.url) ? new URL(server.url) : undefined;
+	// A header's last word is the key without its scheme (`Bearer <key>`).
+	const headers = Object.values(server.headers ?? {}).flatMap(value => [value, value.split(" ").at(-1)!]);
+	return [server.url, ...(url ? [url.password, ...url.searchParams.values()] : []), ...headers];
+}
+
+function masked(text: string, server: McpServerSpec): string {
+	// Longest first, so a value inside another leaves no half of it; a few characters are no key.
+	return secrets(server)
+		.filter(secret => secret.length >= 4)
+		.sort((a, b) => b.length - a.length)
+		.reduce((out, secret) => out.replaceAll(secret, "[masked]"), text);
+}
+
 /** Connects the listed servers and waits for each; one that fails is named on stderr and left out. */
 export async function connectMcp(servers: readonly McpServerSpec[], cwd: string): Promise<MCPManager> {
 	const manager = new FrameMcpManager(cwd);
 	const configs = Object.fromEntries(servers.map(server => [server.name, config(server)]));
 	// A window of 0 waits for every server: a turn's first request must carry the tools.
 	const { errors } = await manager.connectServers(configs, {}, undefined, 0);
-	for (const [name, error] of errors) process.stderr.write(`lina: MCP server "${name}" did not connect: ${error}\n`);
+	for (const server of servers) {
+		const error = errors.get(server.name);
+		if (error === undefined) continue;
+		process.stderr.write(`lina: MCP server "${server.name}" did not connect: ${masked(error, server)}\n`);
+	}
 	return manager;
+}
+
+/** Under the 5 s the core gives an engine whose input it closed before it kills it. */
+const END_MS = 4_000;
+
+/**
+ * Stops every server and what it started. Each runs in a process group of its own, which the core's kill of
+ * the engine does not reach, so the engine waits for this before it exits.
+ */
+export async function endMcp(manager: MCPManager): Promise<void> {
+	// The host also holds the servers that were left out and may still be stopping.
+	await Promise.race([manager.disconnectAll().then(disposeLocalMcpHost), Bun.sleep(END_MS)]);
 }

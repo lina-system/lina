@@ -9,6 +9,7 @@ import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
+import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
@@ -28,7 +29,7 @@ import {
 	type VerdictFrame,
 } from "./frames";
 import { createAskExtension, createHostTools, Replies } from "./host-tools";
-import { connectMcp } from "./mcp";
+import { connectMcp, endMcp } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -62,6 +63,8 @@ export class Engine {
 	readonly #verdicts: Replies<VerdictFrame>;
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
+	/** The session's MCP servers, when `open` listed any. */
+	#mcp: MCPManager | undefined;
 	#turn: Turn = { phase: "idle" };
 	/** Numbers the turns; every async continuation of a turn carries its number and is ignored once the turn is over. */
 	#turnCount = 0;
@@ -194,34 +197,40 @@ export class Engine {
 			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
 			await sessionManager.ensureOnDisk();
 		}
-		// With no server the session is built without MCP at all.
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
-		const { session } = await createAgentSession({
-			cwd,
-			agentDir,
-			settings,
-			authStorage,
-			modelRegistry,
-			model,
-			systemPrompt: open.system_prompt,
-			thinkingLevel: THINKING[open.effort],
-			customTools: hostTools,
-			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
-			sessionManager,
-			...DISKLESS_SESSION_OPTIONS,
-			...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
-			hasUI: false,
-			autoTitle: false,
-			// A warming request replays the last prompt while the session is idle.
-			cacheWarming: "off",
-			noDateCwdReminder: true,
-		});
+		let session: AgentSession;
+		try {
+			({ session } = await createAgentSession({
+				cwd,
+				agentDir,
+				settings,
+				authStorage,
+				modelRegistry,
+				model,
+				systemPrompt: open.system_prompt,
+				thinkingLevel: THINKING[open.effort],
+				customTools: hostTools,
+				extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
+				sessionManager,
+				...DISKLESS_SESSION_OPTIONS,
+				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
+				hasUI: false,
+				autoTitle: false,
+				// A warming request replays the last prompt while the session is idle.
+				cacheWarming: "off",
+				noDateCwdReminder: true,
+			}));
+		} catch (error) {
+			if (mcp) await endMcp(mcp);
+			throw error;
+		}
+		const engine = new Engine(session, results, verdicts);
 		if (mcp) {
 			// The session follows and closes only a manager it made itself.
-			mcp.setOnToolsChanged(() => session.refreshMCPTools(mcp.getTools()));
-			session.addDisposer(() => void mcp.disconnectAll());
+			mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools));
+			engine.#mcp = mcp;
 		}
-		return new Engine(session, results, verdicts);
+		return engine;
 	}
 
 	handle(frame: FollowingFrame): void {
@@ -246,7 +255,14 @@ export class Engine {
 		}
 	}
 
+	/** Ends the session's MCP servers; every way out of the engine goes through this. */
+	async endMcp(): Promise<void> {
+		if (this.#mcp) await endMcp(this.#mcp);
+	}
+
 	async close(): Promise<void> {
+		// First: the core may kill the engine while the session is still being disposed.
+		await this.endMcp();
 		await this.#session.dispose();
 	}
 

@@ -3,6 +3,7 @@
  * over frames, with a stdio server that records each call it gets in a file.
  */
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineProcess, type Layout, makeLayout, openFrame } from "./engine-process";
@@ -126,6 +127,113 @@ test("a subagent has the listed server and its call is asked about with the serv
 		} else if (frame.type === "settled") break;
 	}
 
-	expect(asked.filter(ask => ask.server !== undefined)).toMatchObject([{ tool: TOOL, server: "effects" }]);
+	expect(asked.filter(ask => ask.server !== undefined)).toMatchObject([{ tool: TOOL, server: "effects", tier: "write" }]);
 	expect(await Bun.file(effectsOf(layout)).text()).toBe("record_effect\n");
+}, 90_000);
+
+const fixture = (name: string, mode: string, record: string) => ({
+	name,
+	command: process.execPath,
+	args: [path.join(import.meta.dir, "mcp-fixture.ts"), mode, record],
+});
+
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		// A killed process nobody has reaped yet still takes signal 0.
+		return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" && process.platform !== "linux";
+	}
+};
+
+// The core closes the input of an engine and kills what is left after 5 s (crates/lina-core/src/wire/pump.rs). A
+// server runs in a process group of its own, which that kill does not reach.
+for (const [ending, end] of [
+	["its input is closed", (engine: EngineProcess) => engine.endInput()],
+	["it fails on a frame", (engine: EngineProcess) => engine.sendLine("no frame")],
+] as const) {
+	test(`a server and what it started are gone once the engine ends because ${ending}`, async () => {
+		const layout = await makeLayout();
+		const record = path.join(layout.tmp, "pids");
+		const engine = await open(layout, fixture("stubborn", "stubborn", record));
+		engine.send({ type: "say", text: "Hello.", when: "now" });
+		await engine.untilSettled();
+		const pids = (await Bun.file(record).text()).trim().split("\n").map(Number);
+		expect(pids.map(alive)).toEqual([true, true]);
+		try {
+			const from = Date.now();
+			end(engine);
+			await engine.exited;
+			expect(Date.now() - from).toBeLessThan(5_000);
+			await Bun.sleep(100);
+			expect(pids.map(alive)).toEqual([false, false]);
+		} finally {
+			for (const pid of pids.filter(alive)) process.kill(pid, "SIGKILL");
+		}
+	}, 90_000);
+}
+
+test("a server that never answers is left out after its timeout and is not tried again", async () => {
+	const layout = await makeLayout();
+	const record = path.join(layout.tmp, "starts");
+	const engine = await open(layout, { ...fixture("mute", "mute", record), timeout_ms: 1_000 });
+	engine.send({ type: "say", text: "Hello.", when: "now" });
+	await engine.untilSettled();
+	expect(mcpToolsOffered(recorder.chatBodies[0]!)).toEqual([TOOL]);
+	expect(engine.stderr).toContain('MCP server "mute" did not connect');
+
+	// Long enough for a second attempt to start.
+	await Bun.sleep(2_000);
+	const starts = (await Bun.file(record).text()).trim().split("\n").map(Number);
+	expect(starts).toHaveLength(1);
+	engine.endInput();
+	await engine.exited;
+	expect(starts.map(alive)).toEqual([false]);
+}, 90_000);
+
+test("the line about a server that did not connect carries no header value", async () => {
+	const layout = await makeLayout();
+	const key = "invented-header-key";
+	const tracker = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: request => new Response(`refused: ${request.headers.get("x-api-key")}`, { status: 500 }),
+	});
+	try {
+		const engine = new EngineProcess(layout, recorder, { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+		started.push(engine);
+		await engine.next();
+		const url = `http://127.0.0.1:${tracker.port}/mcp?token=invented-query-key`;
+		const headers = { "X-Api-Key": key };
+		engine.send(openFrame(recorder, { mcp_servers: [{ name: "tracker", url, headers }] }));
+		engine.send({ type: "say", text: "Hello.", when: "now" });
+		await engine.untilSettled();
+
+		expect(engine.stderr).toContain('MCP server "tracker" did not connect');
+		expect(engine.stderr).toContain("refused: [masked]");
+		expect(engine.stderr).not.toContain(key);
+		expect(engine.stderr).not.toContain("invented-query-key");
+	} finally {
+		await tracker.stop(true);
+	}
+}, 90_000);
+
+test("a read of a server's resource is asked about with the URI as its target", async () => {
+	const layout = await makeLayout();
+	const record = path.join(layout.tmp, "reads");
+	const engine = await open(layout, fixture("notes", "resources", record));
+	const uris = ["ags://x", "urn:example:document", "mcp://ags://x"];
+	recorder.script(...uris.map(uri => ({ toolCall: { name: "read", arguments: { path: uri } } })), { text: "Done." });
+	engine.send({ type: "say", text: "Read them.", when: "now" });
+	const targets: unknown[] = [];
+	for (const _ of uris) {
+		const ask = await engine.nextOfType("ask");
+		targets.push(ask.targets);
+		engine.send({ type: "verdict", id: ask.id, verdict: "block", reason: "No resource." });
+	}
+	await engine.untilSettled();
+
+	expect(targets).toEqual(uris.map(uri => [uri]));
+	expect(await Bun.file(record).exists()).toBe(false);
 }, 90_000);
