@@ -2995,7 +2995,8 @@ button.item-card-title:focus-visible::after {
   outline-offset: -2px;
 }
 
-/* An approval's command is read whole before it is decided: it wraps and is never cut. */
+/* An approval's command is read whole before it is decided, on its pending card and on its to-do's card (lina#278): it
+   wraps and is never cut. */
 .item-card.is-question.is-approval .item-card-title,
 .item-card-command {
   display: block;

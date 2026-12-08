@@ -422,10 +422,11 @@ syntax of the engine: the tool resolved its paths as it will run them.
 
 A call that needs the person never waits. Its question becomes the person's to-do at once, as a question nobody
 answered does ([questions.md](questions.md#when-nobody-answers)): the same call asked twice in a conversation is one
-open to-do. An approval, of a host tool or of an `ask`, is answered with one sentence: the call did not run because it
-needs the person's yes, a card now asks them, their answer comes as a new message, and the model is not to ask again
-or try another way to the same end, but to end the turn. A `clarify` call gets a result that says the question is a
-card and its answer comes as a new message.
+open to-do. An approval's to-do carries what is approved as the item's `todo.approval`
+([questions.md](questions.md#when-nobody-answers)), which the app's card words. An approval, of a host tool or of an
+`ask`, is answered with one sentence: the call did not run because it needs the person's yes, a card now asks them,
+their answer comes as a new message, and the model is not to ask again or try another way to the same end, but to end
+the turn. A `clarify` call gets a result that says the question is a card and its answer comes as a new message.
 
 `approve` on an approval's to-do writes a row of `memory.call_grants` (migration `0199_call_grants.sql`) in the same
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
