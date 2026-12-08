@@ -18,6 +18,7 @@ use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
 use chrono::NaiveDate;
+use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
@@ -776,7 +777,14 @@ impl<'a> Conversing<'a, '_> {
                         Length::Refused { outcome, .. } => {
                             match self.shorten().await {
                                 Ok(true) => {}
-                                Ok(false) => return settled(course, outcome, retries.heard),
+                                Ok(false) => {
+                                    // No turn ran while the lines were read, so a stop that came meanwhile had no
+                                    // engine to reach: the person asked for it, and it wins over the failure.
+                                    if (&mut stop).now_or_never().is_some() {
+                                        return Ended::Stopped;
+                                    }
+                                    return settled(course, outcome, retries.heard);
+                                }
                                 Err(failure) => return Ended::Failed(failure),
                             }
                             pending = match self.resume(&host.tools).await {

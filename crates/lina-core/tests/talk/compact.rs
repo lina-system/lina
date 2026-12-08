@@ -419,6 +419,63 @@ async fn a_steer_after_the_turn_was_shortened_joins_it() {
     assert_eq!(one_chain(&owner(&database).await).await, 1);
 }
 
+/// A stop that comes while the core reads the lines of a refused request ends the turn as interrupted, also when
+/// nothing could be shortened: the person asked for the stop. The test holds the conversation's row, which the place
+/// locks, so the stop arrives while the place waits.
+#[tokio::test]
+async fn a_stop_while_a_refused_request_is_shortened_ends_the_turn_as_interrupted() {
+    let database = support::database("talk_compact_refused_stop");
+    alpha(&database);
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let magpie = Magpie::answering(move |_| {
+        let _ = gate.recv();
+        Reply::Status(400, TOO_LONG.to_owned())
+    });
+    let core = Core::start(&database, &magpie);
+    let mut first = send(&core, "alpha", "A first request.").await;
+    let mut body = String::new();
+    requested(&magpie, 1).await;
+    let owner = owner(&database).await;
+    // A lock that the lines' own rows pass and the place's lock waits on.
+    owner
+        .batch_execute("BEGIN; SELECT 1 FROM memory.conversations FOR NO KEY UPDATE")
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let watcher = super::owner(&database).await;
+    let deadline = Instant::now() + WAIT;
+    while !watcher
+        .query_one(
+            "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid)
+                WHERE NOT granted AND datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(Instant::now() < deadline, "the place never waited on the row");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    assert!(
+        stop(&core, "alpha", Some(TOKEN))
+            .await
+            .status()
+            .is_success()
+    );
+    owner.batch_execute("COMMIT").await.unwrap();
+    read(&mut first, &mut body, None).await;
+
+    let first = frames(&body);
+    assert_eq!(
+        events(&first),
+        ["talk.started", "run.started", "run.cancelled", "done"]
+    );
+    assert_eq!(magpie.requests().len(), 1);
+    assert_eq!(stored(&database).await.0, ["interrupted"]);
+}
+
 /// A steer the first engine never took in is said again to the one started in its place. The store holds back the
 /// row of the round's result, so the core has not yet read that the engine stands still when the steer comes: the
 /// engine, which stands before its next request by then, drops it.
