@@ -215,7 +215,7 @@ async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
 async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
     let database = support::database("questions_stop");
     alpha(&database);
-    let log = log("questions_stop");
+    let log = log("not_on_engine_questions_stop");
     let magpie = Magpie::start(vec![
         asks(&log, json!({"approve": "Archive the inbox."})),
         Reply::Stream(vec!["Left as it is.".into()], None),

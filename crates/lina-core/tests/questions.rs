@@ -597,8 +597,9 @@ async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
 
     assert_eq!(stopped.status(), 204);
     let frames = read(&mut stream, &mut body, None).await;
-    let ended = events(&frames);
-    assert_eq!(ended[ended.len() - 2..], ["run.cancelled", "done"]);
+    let mut ended = ASKED_ONCE[..6].to_vec();
+    ended.extend(["run.cancelled", "done"]);
+    assert_eq!(events(&frames), ended);
     assert_eq!(turns(&database).await, ["interrupted"]);
     assert_eq!(
         stored(&database).await,
