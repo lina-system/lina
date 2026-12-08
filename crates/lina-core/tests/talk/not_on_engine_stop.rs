@@ -6,7 +6,7 @@ use std::fs;
 use std::iter;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
@@ -383,6 +383,38 @@ async fn stopped_within(core: &Core, database: &Database) {
     })
     .await
     .expect("the stop did not end the turn within STOPPED_WITHIN");
+}
+
+/// The text of a reply many times larger than the socket buffers between the core and a reader that reads none of it.
+const UNREAD: usize = 16 << 20;
+
+/// lina#286: the stop ends the turn within STOPPED_WITHIN.
+#[tokio::test]
+async fn a_stop_ends_the_turn_while_its_reader_reads_nothing() {
+    let database = support::database("talk_stop_stalled_reader");
+    alpha(&database);
+    let chunk = "x".repeat(32 << 10);
+    let chunks = UNREAD / chunk.len();
+    let magpie = Magpie::start(vec![Reply::Hold(vec![chunk; chunks])]);
+    let core = Core::start(&database, &magpie);
+    let mut unread = send(&core, "alpha", "Say a lot.").await;
+    // magpie sent the whole reply, so the core has streamed far more of it than the sockets to the reader hold.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while magpie.written() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "magpie never sent the whole reply"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    stopped_within(&core, &database).await;
+
+    let mut body = String::new();
+    read(&mut unread, &mut body, None).await;
+    let frames = frames(&body);
+    let events = events(&frames);
+    assert_eq!(events[events.len() - 2..], ["run.cancelled", "done"]);
 }
 
 /// lina#281.

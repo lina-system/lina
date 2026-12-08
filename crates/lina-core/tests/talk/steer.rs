@@ -1,9 +1,8 @@
-//! A message the person sends while a turn on the engine runs (lina#1393): it steers that turn at its next step, also
-//! while the final answer streams, and a message typed while a card is open is taken as words, never as a yes. What
+//! A message the person sends while a turn on the engine runs (lina#1393): it steers that turn, also while a command
+//! runs or the final answer streams, and a message typed while a card is open is taken as words, never as a yes. What
 //! the core's own loop does beyond this is held there, in tests/talk/not_on_engine.rs, each test with its issue.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -13,16 +12,9 @@ use crate::support;
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, frames, heard, history, post, read, results, said, send, stored,
-    text_of,
+    absent, alpha, client, data, events, frames, heard, history, post, read, requests, results,
+    said, send, stored, text_of,
 };
-
-/// A file of this test under the target's temporary directory that is not there yet.
-fn absent(name: &str) -> PathBuf {
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_file(&file);
-    file
-}
 
 /// Returns once `ready` holds, within 30 seconds.
 async fn until(what: &str, ready: impl Fn() -> bool) {
@@ -31,15 +23,6 @@ async fn until(what: &str, ready: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "{what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-/// The messages of each request magpie got.
-fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
-    magpie
-        .requests()
-        .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
-        .collect()
 }
 
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
@@ -60,16 +43,17 @@ fn content(history: &Value, id: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() {
+async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_output_follows() {
     let database = support::database("talk_steer_round");
     alpha(&database);
     let (running, release) = (
         absent("talk_steer_round_running"),
         absent("talk_steer_round_release"),
     );
-    // The command says when it runs, then runs until the test makes `release`.
+    // The command says when it runs, then runs until the test makes `release`. It prints a word its own text does not
+    // hold, as the engine's notice of a command that ended quotes the command.
     let command = format!(
-        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; echo released",
+        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; printf '%s%s\\n' rel eased",
         running.display(),
         release.display()
     );
@@ -139,6 +123,7 @@ async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() 
     assert_eq!(sent[1][3]["tool_call_id"], "call_wait");
     // A steer reaches the model as it is stored, with no notes before it.
     assert_eq!(json!(text_of(&sent[1][4])), steering);
+    assert_eq!(sent[1][4]["role"], "user");
     let answers: Vec<&Value> = data(&first, "assistant.completed")
         .into_iter()
         .map(|answer| &answer["content"])
@@ -172,10 +157,8 @@ async fn a_message_sent_while_the_final_answer_streams_is_answered_in_that_turn(
     let (first, second) = (frames(&first_body), frames(&second_body));
     // No step of the turn is left, so the engine runs the message as the turn's next step: both answers are the
     // running turn's, where the core's own loop opened a second turn.
-    let mut steps = events(&first);
-    steps.dedup_by(|next, last| *next == "assistant.delta" && *last == "assistant.delta");
     assert_eq!(
-        steps,
+        events(&first),
         [
             "talk.started",
             "run.started",
@@ -208,6 +191,7 @@ async fn a_message_sent_while_the_final_answer_streams_is_answered_in_that_turn(
         json!({"role": "assistant", "content": "First answer."})
     );
     assert_eq!(json!(text_of(sent[1].last().unwrap())), steering);
+    assert_eq!(sent[1].last().unwrap()["role"], "user");
 }
 
 /// The address of the core's work API.

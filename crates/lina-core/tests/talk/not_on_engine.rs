@@ -3,7 +3,7 @@
 //! behaviour here, on the loop that still serves a core started without `--engine`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
@@ -13,8 +13,8 @@ use crate::server::Core;
 use crate::support;
 
 use super::{
-    alpha, core_at, data, events, failed, frames, history, home, in_scratch, owner, post, read,
-    results, said, send,
+    absent, alpha, core_at, data, events, failed, frames, history, home, in_scratch, owner, post,
+    read, requests, results, said, send,
 };
 
 /// The frames of a turn that failed after its reply began to stream.
@@ -116,13 +116,6 @@ const TURN: [&str; 9] = [
     "done",
 ];
 
-/// A file of this test under the target's temporary directory that is not there yet.
-fn absent(name: &str) -> PathBuf {
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_file(&file);
-    file
-}
-
 /// A terminal call that runs until the test makes `release`, so it is running when the steer arrives and then ends by
 /// itself.
 fn waits(id: &str, release: &Path) -> (String, String, Value) {
@@ -131,15 +124,6 @@ fn waits(id: &str, release: &Path) -> (String, String, Value) {
         release.display()
     );
     (id.into(), "terminal".into(), json!({"command": command}))
-}
-
-/// The messages of each request magpie got.
-fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
-    magpie
-        .requests()
-        .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
-        .collect()
 }
 
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.

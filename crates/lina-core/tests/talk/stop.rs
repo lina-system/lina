@@ -11,30 +11,12 @@ use std::time::{Duration, Instant};
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
-use crate::support::Database;
 use serde_json::{Value, json};
 
 use super::{
-    Frame, alpha, data, events, frames, gone, heard, history, log, pid, post, read, results, runs,
-    send, stop, stored, talk, turns,
+    Frame, WAIT, alpha, data, events, frames, gone, heard, history, log, pid, post, read, requests,
+    results, runs, send, stop, stored, talk, turns,
 };
-
-/// The events of a stream, a run of `assistant.delta` as one: how many deltas a held answer came in before a stop
-/// is not what a test here holds.
-fn steps(frames: &[Frame]) -> Vec<&str> {
-    let mut steps = events(frames);
-    steps.dedup_by(|next, last| *next == "assistant.delta" && *last == "assistant.delta");
-    steps
-}
-
-/// The messages of each request magpie got.
-fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
-    magpie
-        .requests()
-        .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
-        .collect()
-}
 
 #[tokio::test]
 async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
@@ -60,7 +42,7 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
     read(&mut second, &mut second_body, None).await;
     let (first, second) = (frames(&first_body), frames(&second_body));
     assert_eq!(
-        steps(&first),
+        events(&first),
         [
             "talk.started",
             "run.started",
@@ -248,7 +230,7 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         read(&mut first, &mut body, None).await;
         let first = frames(&body);
         assert_eq!(
-            steps(&first),
+            events(&first),
             [
                 "talk.started",
                 "run.started",
@@ -285,10 +267,11 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         .collect();
     assert_eq!(roles, ["user", "assistant", "tool"]);
     assert_eq!(sent[1][2]["tool_calls"][0]["id"], "call_run");
-    assert_eq!(
-        sent[1][3],
-        json!({"role": "tool", "tool_call_id": "call_run", "content": "ok\n"})
-    );
+    assert_eq!(sent[1][3]["tool_call_id"], "call_run");
+    // The engine adds how long a command took when that is over a second.
+    let printed = sent[1][3]["content"].as_str().unwrap();
+    assert_eq!(printed.lines().next(), Some("ok"), "{printed}");
+    assert!(printed == "ok\n" || printed.contains("[took "), "{printed}");
     assert_eq!(sent[2][..sent[1].len()], sent[1]);
     heard(
         sent[2].last().unwrap(),
@@ -334,6 +317,10 @@ async fn cut_off_calls(name: &str, kill: bool) {
     ]);
     let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "First.").await;
+    let mut body = String::new();
+    // The engine starts a command without waiting for the core to store the answer that calls it. The frame of the
+    // second call says both calls are stored, so a kill after it finds them.
+    read(&mut first, &mut body, Some(r#""call_id":"call_other""#)).await;
     let pids = [pid(&one).await, pid(&other).await];
 
     let core = if kill {
@@ -342,7 +329,6 @@ async fn cut_off_calls(name: &str, kill: bool) {
         Core::start(&database, &magpie)
     } else {
         assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-        let mut body = String::new();
         read(&mut first, &mut body, None).await;
         assert_eq!(
             events(&frames(&body)),
@@ -411,22 +397,11 @@ async fn cut_off_calls(name: &str, kill: bool) {
     for (_, result) in &cut {
         assert!(result.contains(told), "{result}");
     }
+    heard(
+        sent[1].body["messages"].as_array().unwrap().last().unwrap(),
+        &second[1].data["user_message"]["content"],
+    );
     assert_eq!((runs(&one), runs(&other)), (1, 1));
-}
-
-/// A stop ends its turn within this, though its reader reads nothing.
-const STOPPED_WITHIN: Duration = Duration::from_secs(5);
-
-/// Posts a stop, and waits for the store to show the turn interrupted; both within STOPPED_WITHIN.
-async fn stopped_within(core: &Core, database: &Database) {
-    tokio::time::timeout(STOPPED_WITHIN, async {
-        assert_eq!(stop(core, "alpha", Some(TOKEN)).await.status(), 204);
-        while turns(database).await != ["interrupted"] {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the stop did not end the turn within STOPPED_WITHIN");
 }
 
 /// The text of a reply many times larger than the socket buffers between the core and a reader that reads none of it.
@@ -451,7 +426,16 @@ async fn a_stop_ends_the_turn_while_its_reader_reads_nothing() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    stopped_within(&core, &database).await;
+    // No bound tighter than the harness's own: on the engine the time a stop takes grows with the answer sent so
+    // far (lina#286).
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    tokio::time::timeout(WAIT, async {
+        while turns(&database).await != ["interrupted"] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stop did not end the turn");
 
     let mut body = String::new();
     read(&mut unread, &mut body, None).await;

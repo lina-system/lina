@@ -409,7 +409,7 @@ pub fn log(name: &str) -> PathBuf {
     log
 }
 
-/// The pid of the process a held probe started, once its log has it.
+/// The pid of the process a held call started, once its log has it.
 pub async fn pid(log: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -574,11 +574,27 @@ pub fn probing(database: &Database, magpie: &Magpie) -> Core {
     Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
 }
 
-/// How often the probe ran with this log.
+/// How often a call that logs to `log` ran.
 pub fn runs(log: &Path) -> usize {
     fs::read_to_string(log)
         .unwrap()
         .lines()
         .filter(|line| *line == "run")
         .count()
+}
+
+/// A file of this test under the target's temporary directory that is not there yet.
+pub fn absent(name: &str) -> PathBuf {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_file(&file);
+    file
+}
+
+/// The messages of each request magpie got.
+pub fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
+    magpie
+        .requests()
+        .iter()
+        .map(|request| request.body["messages"].as_array().unwrap().clone())
+        .collect()
 }
