@@ -9,6 +9,7 @@
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
+import { readLines } from "@oh-my-pi/pi-utils/stream";
 
 export interface RecordedRequest {
 	method: string;
@@ -83,12 +84,13 @@ async function startModel(): Promise<{ child: Bun.Subprocess; origin: string }> 
 	}
 	// The mock exits when its input ends, so it cannot outlive this process, however this process ends.
 	const child = Bun.spawn([MOCK, "--play"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+	// Its first line says where it listens.
 	let said = "";
-	for await (const chunk of child.stdout) {
-		said += new TextDecoder().decode(chunk);
-		if (said.includes("\n")) break;
+	for await (const line of readLines(child.stdout)) {
+		said = new TextDecoder().decode(line);
+		break;
 	}
-	const origin = /^lina-mock-magpie: listening on (http:\/\/[^/\s]+)\/v1$/m.exec(said)?.[1];
+	const origin = /^lina-mock-magpie: listening on (http:\/\/[^/\s]+)\/v1$/.exec(said)?.[1];
 	if (!origin) {
 		child.kill();
 		throw new Error(`the scripted model did not start: ${JSON.stringify(said)}`);
