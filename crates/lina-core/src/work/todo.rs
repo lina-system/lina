@@ -2,6 +2,7 @@
 //! them), with a keeper agent that reminds them: open until someone ends it.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
 use std::time::SystemTime;
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -19,6 +20,8 @@ const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, w
             $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
+
+const APPROVAL: &str = "UPDATE work.todos SET approval = $2 WHERE todo_id = $1";
 
 /// `due`: the held to-dos to show at the instant $1 in the person's zone $2, oldest first. They are the open ones made by
 /// the latest set time of that day that has come, as many as the ceiling leaves after the ones shown at a set time that
@@ -332,6 +335,16 @@ impl EndedBy {
             EndedBy::Core => None,
         }
     }
+}
+
+/// Keeps what an approval's to-do asks the person's yes for, which the item's `todo.approval` shows.
+pub async fn todo_approval(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    approval: &Value,
+) -> Result<(), StoreError> {
+    transaction.execute(APPROVAL, &[&todo.0, approval]).await?;
+    Ok(())
 }
 
 /// Opens a to-do kept by `keeper`; None when an open to-do already holds its `once_key`.

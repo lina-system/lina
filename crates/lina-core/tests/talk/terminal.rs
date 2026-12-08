@@ -3,7 +3,7 @@
 //! conversation keeps, and the scratch folder it alone may write to.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,35 +14,9 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    alpha, client, data, events, frames, gone, history, owner, post, read, read_within, results,
-    send, states, stop, turns, workdir,
+    alpha, client, core_at, data, events, frames, gone, history, home, in_scratch, owner, post,
+    read, read_within, results, scratch, send, states, stop, turns, workdir,
 };
-
-/// A fresh, empty folder of this test under the target's temporary directory.
-fn scratch(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
-/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
-pub(super) fn home(name: &str) -> PathBuf {
-    let home = scratch(&format!("{name}-home"));
-    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
-    home
-}
-
-/// A core with its LINA_HOME at `home`.
-pub(super) fn core_at(database: &support::Database, magpie: &Magpie, home: &Path) -> Core {
-    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
-}
-
-/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
-pub(super) fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
-    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
-    Some(folders.next()?.unwrap().path().join(name))
-}
 
 /// The model's reply that calls terminal once with this command.
 pub(super) fn calls(id: &str, command: &str) -> Reply {

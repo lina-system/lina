@@ -115,12 +115,14 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			// A throw here is a block: the runner turns a failed handler into one.
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
 			const input = event.input as unknown as Record<string, unknown>;
+			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask",
 				id,
 				tool: event.toolName,
 				arguments: input,
 				...touched(tool, input),
+				...(typeof server === "string" ? { server } : {}),
 			}));
 			if (answer.verdict === "allow") return undefined;
 			return { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
