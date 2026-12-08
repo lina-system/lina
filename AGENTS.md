@@ -25,8 +25,8 @@ a folder's own `AGENTS.md` (read it before editing there), and in the skills und
 - **Security:** `SECURITY.md` is the scope authority. A §3.1 finding goes private (this repo's
   Security Advisories, Report a vulnerability), never into a public issue, PR, commit or comment;
   §3.2 hardening is ordinary public work. Name the §2 boundary crossed, with a repro on `dev`.
-- **Manifesto:** `Manifesto freeze` guards it (`docs/ci.md`). Workers never add
-  `manifesto-approved`; the management session does, after the owner's own yes names the change.
+- **Manifesto:** `Manifesto freeze` guards it (`docs/ci.md`). A pull request's author never
+  adds `manifesto-approved`; it is added only after the owner's own yes names the change.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge
   commits (`docs/delivery.md`).
 
