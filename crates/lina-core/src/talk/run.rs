@@ -729,7 +729,12 @@ impl Conversing<'_, '_> {
                             return settled(course, outcome);
                         }
                     }
-                    Some(Report::Event(Event::Rewrite { .. })) => {}
+                    // A tool result's line can come in a rewrite instead.
+                    Some(Report::Event(Event::Rewrite { lines, .. })) => {
+                        for line in &lines {
+                            self.keep_reads(line).await;
+                        }
+                    }
                     Some(Report::Event(Event::Read(read))) => {
                         self.reads.entry(read.call.clone()).or_default().push(read);
                     }
