@@ -45,7 +45,9 @@ use crate::steer;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
-use crate::wire::frame::{self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When};
+use crate::wire::frame::{
+    self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
+};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
