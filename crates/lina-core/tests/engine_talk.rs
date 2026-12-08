@@ -19,6 +19,8 @@ mod channels;
 mod clarify;
 #[path = "talk/compact.rs"]
 mod compact;
+#[path = "talk/engine_images.rs"]
+mod engine_images;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
 #[path = "talk/engine_mentions.rs"]

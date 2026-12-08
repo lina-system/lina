@@ -12,8 +12,6 @@ use crate::support;
 
 use super::{alpha, data, frames, read, send};
 
-#[path = "not_on_engine/images.rs"]
-mod images;
 #[path = "not_on_engine/point.rs"]
 mod point;
 #[path = "not_on_engine/references.rs"]
