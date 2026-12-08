@@ -9,6 +9,8 @@ mod support;
 
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/mcp_servers.rs"]
+mod mcp_servers;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
 #[path = "talk/queue.rs"]

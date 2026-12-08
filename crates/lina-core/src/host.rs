@@ -4,6 +4,7 @@
 //! (crate::serve::items). An approval given there is a stored grant (crate::ask::grant) that lets the call through
 //! once when it comes again.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -15,6 +16,7 @@ use crate::policy::{self, Roots, Rule};
 use crate::store::{AgentId, Store, StoreError, report};
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
+use crate::wire::servers::Trust;
 
 /// What the model reads of a call that waits for the person's yes, for a host tool and for the engine's own alike.
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
@@ -38,6 +40,8 @@ pub struct Host<'a> {
     pub workdir: PathBuf,
     /// The LINA home, whose credential stores no tool reads.
     pub home: PathBuf,
+    /// The trust of each MCP server the turn was given.
+    pub trust: BTreeMap<String, Trust>,
 }
 
 impl Host<'_> {
@@ -68,13 +72,18 @@ impl Host<'_> {
         (text, is_error)
     }
 
-    /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule).
+    /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule), or on a call of an MCP
+    /// server's tool, by the server's trust (crate::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,
         };
-        match policy::rule(ask, &roots) {
+        let rule = match &ask.server {
+            Some(server) => policy::served(ask, server, &self.trust),
+            None => policy::rule(ask, &roots),
+        };
+        match rule {
             Rule::Allow => Verdict::Allow,
             Rule::Block(reason) => Verdict::Block { reason },
             Rule::Card(question) => match self

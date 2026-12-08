@@ -376,7 +376,10 @@ stored before the conversation's next turn reads the lines or a compaction repla
 
 The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
 settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this
-path: images, hooks and MCP tools.
+path: images and hooks.
+
+An app conversation's turn lists the agent's MCP servers in `open`, and the core answers each `ask` that names a
+`server` by that server's trust ([mcp.md](mcp.md)). A goal's turn lists none.
 
 The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
 from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine

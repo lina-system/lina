@@ -7,9 +7,9 @@
 //! streams in bubbles named as their rows are. A long app conversation is compacted by the core before the engine
 //! starts (crate::talk::compact).
 //!
-//! Not yet on this path: images, hooks and MCP tools.
+//! Not yet on this path: images and hooks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
@@ -41,6 +41,7 @@ use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
+use crate::wire::servers::{self, Granted, Trust};
 use crate::wire::session::Event;
 
 /// The engine program `serve --engine` names, and its home: one folder for the install, `<LINA home>/engine`.
@@ -55,7 +56,7 @@ const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM work.person),
-        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner')
+        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -187,6 +188,8 @@ struct Setup {
     talk: bool,
     /// What the opening `say` puts before its messages: the calendar, the setup and the turn's note rows.
     notes: String,
+    /// The names of the MCP servers the agent may use.
+    mcp: Vec<String>,
 }
 
 /// What the app's stream has of the turn: the bubbles of the answer the engine writes now, and every bubble started.
@@ -387,6 +390,7 @@ pub async fn run(
         Some(Ok(Started {
             setup,
             tools,
+            trust,
             handle,
             mut reports,
         })) => {
@@ -400,6 +404,7 @@ pub async fn run(
                 tools,
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
+                trust,
             };
             let mut conversing = Conversing {
                 services,
@@ -459,6 +464,7 @@ pub async fn run(
 struct Started {
     setup: Setup,
     tools: Tools,
+    trust: BTreeMap<String, Trust>,
     handle: Handle,
     reports: UnboundedReceiver<Report>,
 }
@@ -503,6 +509,11 @@ async fn start(
             cause: Cause::Store,
             text: format!("the turn's stored effort: {error}"),
         })?;
+    // A goal's turn does no work itself, so it is given no server.
+    let granted = match setup.kind {
+        Kind::App => servers::read(&services.home, &setup.mcp),
+        Kind::Goal => Granted::default(),
+    };
     let open = Open {
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(),
@@ -513,7 +524,7 @@ async fn start(
         )],
         model: setup.model.clone(),
         effort,
-        mcp_servers: Vec::new(),
+        mcp_servers: granted.servers,
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -541,6 +552,7 @@ async fn start(
     Ok(Started {
         setup,
         tools,
+        trust: granted.trust,
         handle,
         reports,
     })
@@ -606,6 +618,7 @@ async fn setup(
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         notes: notes.join("\n\n"),
+        mcp: row.get(10),
     })
 }
 
