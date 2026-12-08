@@ -1,6 +1,6 @@
 //! A failed turn (lina#1720): its `error` frame and the history name a cause from a fixed set, and the failure's own
-//! text stays with the turn. The causes `ended_early` and `store` are not told on the engine yet (lina#275):
-//! tests/talk/not_on_engine.rs holds them on the core's own loop.
+//! text stays with the turn. The causes `ended_early` and `store` are not told on the engine yet (lina#275),
+//! which holds the two tests of them that went with the core's former loop.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
