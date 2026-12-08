@@ -1,6 +1,8 @@
 # MCP servers
 
-A turn on the engine is not offered the tools of configured servers yet ([#115](https://github.com/lina-system/lina/issues/115)). The core starts the servers, and the rest of this page describes them.
+No turn calls a server's tools or fires a hook ([hooks.md](hooks.md)). The core still starts the configured command
+servers when it boots, and a form a server asks is declined. The [seeded web servers](#default-web-servers) never
+connect, because nothing registers them. The page below describes the behaviour [#115](https://github.com/lina-system/lina/issues/115) decides.
 
 `lina-core serve` reads `LINA_HOME/mcp.json` before it listens, starts every server it names at once, and offers each
 server's tools to every turn beside the core's own, through the same tool table. A missing
@@ -52,24 +54,10 @@ the count. The count is the core's memory: a restart sets it to zero. A rejected
 ## What a server asks during a call
 
 A request the server sends while one of its tools runs is answered by that call. The call's `timeout` is extended
-by the time each answer took, so the time the person takes does not count; the time the server takes always does. The
-round's limit  is not extended and counts the person's time too: a form not
-answered before it ends the call as timed out, and its question is withdrawn. A call that the limit or a stop ends
-sends the server no answer to a request it left open.
+by the time each answer took.
 
-- `elicitation/create` with a form puts one clarify question to the person for each property of `requestedSchema`,
-  in the schema's order: the server's `message`, then the property's `title` or name and its `description`. An `enum`
-  offers its strings as choices and a boolean offers `yes` and `no`. The answers go back as
-  `{"action": "accept", "content": {...}}`, each with its property's type. An empty answer leaves out a property the
-  form does not require. A form with no property asks the message once, with `accept` and `decline`. The person can
-  also answer a form's question by writing to the conversation, as for any clarify question
-  . The words become that property's answer; words
-  that do not fit decline the form, and they are not kept as a message. Only one form is open in a conversation at
-  a time: a second call's form waits for the first.
-- The answer is `{"action": "decline"}` when an answer is empty for a required property or does not fit its type or
-  its choices, when the elicitation is not a form (URL mode), and when nobody can see the question: the turn's stream
-  is closed, or closes while the question waits. A form's question also ends at the question limit
-  ; the form is declined and no to-do is made.
+- `elicitation/create` is answered `{"action": "decline"}`, a form and URL mode alike: a turn never waits for the
+  person.
 - `ping` gets an empty result. Every other request, `sampling/createMessage` among them, gets the JSON-RPC error
   -32601 `<method> is not supported`, and the call goes on.
 

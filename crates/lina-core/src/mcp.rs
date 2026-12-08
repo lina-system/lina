@@ -236,7 +236,8 @@ impl Servers {
     }
 
     /// Adds to a turn's table the tools of every live server as the turn's conversation was first offered them.
-    pub async fn register(&self, tools: &mut Tools, needs: &Needs<'_>) {
+    #[allow(dead_code, reason = "issue #115 removes MCP")]
+    pub(crate) async fn register(&self, tools: &mut Tools, needs: &Needs<'_>) {
         let offer = self.offer(needs.conversation).await;
         let asker = Asker {
             form: Arc::default(),

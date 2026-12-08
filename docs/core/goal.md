@@ -263,15 +263,9 @@ attempt is made. It still counts toward `live`, and the goal reads `waiting`.
 
 ## The tools
 
-Which tools a turn is offered depends on its conversation's kind, decided when the turn starts.
-
-| Kind | Tools |
-| --- | --- |
-| `app` | every tool of [tools.md](tools.md), and `goal_open`, `goal_tell`, `todo_close`, `todo_open` and `work_list` |
-| `goal` | `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`, `skills_list`, `todo_close`, `todo_open`, `verify` and `work_list`: no file, terminal, MCP, routine or `skill_view` |
-
-A turn's tables are those of [engine.md](engine.md#a-turn-on-the-engine): a goal's is without
-`skills_list`, and its note holds that list.
+Which host tools a turn is offered depends on its conversation's kind, decided when the turn starts:
+[tools.md](tools.md#host-tools) lists each table. A goal's has no skill tool: the turn's note lists the skills a task
+may name.
 
 Each runs in one transaction of its agent, so the record's change and the one card or report it writes commit
 together. A refusal is an `{"error": ...}` result the model can act on. Tasks are named by their number `n` in the

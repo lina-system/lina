@@ -1,6 +1,7 @@
 # Shell hooks and webhooks
 
-A turn on the engine fires no hook yet ([#115](https://github.com/lina-system/lina/issues/115)). The core reads the hooks when it starts, and the rest of this page describes what they declare.
+No turn calls a server's tools ([mcp.md](mcp.md)) or fires a hook. The core reads the hooks when it starts. The page
+below describes the behaviour [#115](https://github.com/lina-system/lina/issues/115) decides.
 
 `lina-core serve` reads `LINA_HOME/hooks.json` once, before it listens. The file names shell hooks, commands the core
 runs at five points of a turn, and outbound webhooks, addresses the core POSTs those events to. A missing file means
@@ -83,7 +84,7 @@ A hook gets one JSON object on stdin, which then closes; a hook that does not re
 | `post_llm_call` | `turn_id`, `model`, `user_message`, `assistant_response`: the text of the turn's last message |
 | `pre_verify` | `turn_id`, `model`, `attempt`: how often pre_verify kept this turn going, from 0; `final_response`: the text of the reply's last message; `changed_paths`: the files the turn edited, sorted |
 
-A hook's environment is the one the core's terminal runner gives a command, the core's own without the
+A hook's environment is the one `crate::process` gives a command, the core's own without the
 credentials of the core, the providers, the tools and the gateways, plus `LINA_HOME`.
 
 ## Replies
@@ -134,7 +135,7 @@ A hook is held by its own timeout and by nothing else: 60 seconds unless its `ti
 Writing its stdin, waiting for it to exit and reading its stdout and stderr all fall within that time. Its exit
 decides the run: from then on stdout and stderr are read until they end, at most 300 ms more, and then its group is
 ended, so a child it left in the background cannot hold the run, and what such a child writes later is lost.
-The tool hooks run outside the round's tool limit , `pre_tool_call` before the
+The tool hooks run outside the round's tool limit, `pre_tool_call` before the
 question and `post_tool_call` after the tools ran, so a tool hook has one limit, not two.
 
 A hook runs in a process group of its own, and the whole group is ended when the hook's run ends in any way: it
