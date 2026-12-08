@@ -1,5 +1,5 @@
-//! A message the person sends while a turn on the engine runs (lina#1393): it steers that turn, also while a command
-//! runs or the final answer streams, and a message typed while a card is open is taken as words, never as a yes. What
+//! A message the person sends while a turn on the engine runs (lina#1393): it steers that turn at its next step, also
+//! while the final answer streams, and a message typed while a card is open is taken as words, never as a yes. What
 //! the core's own loop does beyond this is held there, in tests/talk/not_on_engine.rs, each test with its issue.
 
 use std::fs;
@@ -43,17 +43,16 @@ fn content(history: &Value, id: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_output_follows() {
+async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() {
     let database = support::database("talk_steer_round");
     alpha(&database);
     let (running, release) = (
         absent("talk_steer_round_running"),
         absent("talk_steer_round_release"),
     );
-    // The command says when it runs, then runs until the test makes `release`. It prints a word its own text does not
-    // hold, as the engine's notice of a command that ended quotes the command.
+    // The command says when it runs, then runs until the test makes `release`.
     let command = format!(
-        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; printf '%s%s\\n' rel eased",
+        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; echo released",
         running.display(),
         release.display()
     );
@@ -64,7 +63,6 @@ async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_outpu
             json!({"command": command}),
         )]),
         Reply::Stream(vec!["Changed course.".into()], None),
-        Reply::Stream(vec!["The long job ended too.".into()], None),
     ]);
     let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "Start the long job.").await;
@@ -72,12 +70,6 @@ async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_outpu
     until("the command never ran", || running.exists()).await;
 
     let (mut second, mut second_body) = steer(&core, "Do the short one instead.").await;
-    // The engine does not hold the steer until the command ends: the command goes on behind the turn, and the model
-    // reads the steer at once. The turn stays open for the command's result.
-    until("the steer did not reach the model", || {
-        magpie.requests().len() == 2
-    })
-    .await;
     fs::write(&release, "").unwrap();
 
     read(&mut first, &mut first_body, None).await;
@@ -92,9 +84,6 @@ async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_outpu
             "tool.completed",
             "message.started",
             "assistant.delta",
-            "message.started",
-            "assistant.delta",
-            "assistant.completed",
             "assistant.completed",
             "run.completed",
             "done",
@@ -113,7 +102,7 @@ async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_outpu
         "{steering}"
     );
     let sent = requests(&magpie);
-    assert_eq!(sent.len(), 3);
+    assert_eq!(sent.len(), 2);
     let roles: Vec<&str> = sent[1][1..]
         .iter()
         .map(|message| message["role"].as_str().unwrap())
@@ -121,18 +110,14 @@ async fn a_message_sent_during_a_command_reaches_the_model_at_once_and_the_outpu
     assert_eq!(roles, ["user", "assistant", "tool", "user"]);
     assert_eq!(sent[1][..sent[0].len()], sent[0]);
     assert_eq!(sent[1][3]["tool_call_id"], "call_wait");
+    // The command ran to its end: the model reads what it printed, then the steer.
+    let printed = sent[1][3]["content"].as_str().unwrap();
+    assert_eq!(printed.lines().next(), Some("released"), "{printed}");
     // A steer reaches the model as it is stored, with no notes before it.
     assert_eq!(json!(text_of(&sent[1][4])), steering);
     assert_eq!(sent[1][4]["role"], "user");
-    let answers: Vec<&Value> = data(&first, "assistant.completed")
-        .into_iter()
-        .map(|answer| &answer["content"])
-        .collect();
-    assert_eq!(answers, ["Changed course.", "The long job ended too."]);
-    // What the command printed reaches the model once it ends.
-    assert_eq!(sent[2][..sent[1].len()], sent[1]);
-    let result = text_of(sent[2].last().unwrap());
-    assert!(result.contains("released"), "{result}");
+    let answer = &data(&first, "assistant.completed")[0];
+    assert_eq!(answer["content"], "Changed course.");
 }
 
 #[tokio::test]

@@ -392,7 +392,7 @@ async fn cut_off_calls(name: &str, kill: bool) {
     let told = if kill {
         "outcome is unknown"
     } else {
-        "[aborted]"
+        "[cancelled]"
     };
     for (_, result) in &cut {
         assert!(result.contains(told), "{result}");
