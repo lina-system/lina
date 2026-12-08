@@ -44,7 +44,7 @@ limit: 600 seconds, ten minutes, unless `lina-core serve --question-limit <secon
 on the talk stream only.
 
 A call of an MCP server's tool may also ask while it runs: a form the server sends becomes clarify questions
-([mcp.md](mcp.md#what-a-server-asks-during-a-call)). A stop then withdraws the question, and the call gets an
+([mcp.md](mcp.md#the-cores-own-client)). A stop then withdraws the question, and the call gets an
 `outcome_unknown` row, since it had started.
 
 ## An answer typed on the talk route
@@ -116,7 +116,7 @@ in one conversation is one open to-do.
   ([talk.md](talk.md#a-message-while-a-turn-runs)) leaves the to-dos open.
 
 A form an MCP server sends during its call is the exception: its question is withdrawn at the limit as at a closed
-stream, the form is declined, and no to-do is made ([mcp.md](mcp.md#what-a-server-asks-during-a-call)).
+stream, the form is declined, and no to-do is made ([mcp.md](mcp.md#the-cores-own-client)).
 
 ## In the history
 

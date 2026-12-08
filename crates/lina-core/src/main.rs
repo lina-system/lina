@@ -40,6 +40,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
+                               [--mcp-servers <name,name>]
        lina-core data lines
        lina-core data read-back --engine <lina-engine>
        lina-core data report <file> [--before <report>]
