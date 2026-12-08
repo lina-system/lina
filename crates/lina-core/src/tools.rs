@@ -22,7 +22,7 @@ mod routine_set;
 mod run_note;
 mod search;
 mod search_files;
-mod secrets;
+pub(crate) mod secrets;
 mod skill_view;
 mod skills_list;
 pub(crate) mod terminal;

@@ -269,7 +269,9 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
 
 fn normal(text: &str, lines: &mut impl Iterator<Item = String>) {
     send(&json!({"type": "line", "line": text}).to_string());
-    send(r#"{"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}"#);
+    send(
+        r#"{"type":"tool_call","id":"c1","call":"call_1","tool":"search","arguments":{"query":"build status"}}"#,
+    );
     let result = loop {
         match next_frame(lines) {
             Some(frame) if frame["type"] == "tool_result" && frame["id"] == "c1" => {

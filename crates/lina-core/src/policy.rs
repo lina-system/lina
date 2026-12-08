@@ -18,6 +18,7 @@ use url::{Host, Url};
 use crate::ask::Question;
 use crate::redact;
 use crate::wire::frame::{Ask, Tier};
+use crate::wire::landlock;
 
 /// The answer to the engine's `ask` about one call of its own tools.
 pub enum Rule {
@@ -32,7 +33,12 @@ pub enum Rule {
 pub struct Roots<'a> {
     pub workdir: &'a Path,
     pub home: &'a Path,
+    /// The conversation's scratch folder, the one folder a command may write to; None for a turn that has none.
+    pub scratch: Option<&'a Path>,
 }
+
+/// What the person reads on the card of a command that writes outside the scratch folder.
+pub const SCRATCH_ONLY: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
 
 /// The engine's tools that touch no file of this machine: subagents ask for each of their own calls, and waiting, a
 /// list of steps and a web search reach nothing here.
@@ -48,7 +54,7 @@ const TREE: &str = "tree\0";
 pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
-            Some(text) => command_rule(text),
+            Some(text) => command_rule(text, roots.scratch, landlock::available()),
             None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
         };
     }
@@ -74,12 +80,24 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
 }
 
 /// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
-/// or cannot be undone, which is what those rules ask about; a write the command makes otherwise is no card.
-fn command_rule(text: &str) -> Rule {
+/// or cannot be undone, which is what those rules ask about. A command writes only in `scratch`: where the operating
+/// system holds it to that (`held`), a write elsewhere fails as it runs; where it does not, a command whose text writes
+/// elsewhere is a card.
+fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     match command::verdict(text, &[]) {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
-        command::Verdict::Runs => Rule::Allow,
+        command::Verdict::Runs => match scratch {
+            Some(scratch) if !held && command::leaves_scratch(text, scratch) => {
+                Rule::Card(Question::Approval {
+                    target: text.to_owned(),
+                    summary: SCRATCH_ONLY.to_owned(),
+                    code: None,
+                    data: None,
+                })
+            }
+            _ => Rule::Allow,
+        },
     }
 }
 
@@ -269,6 +287,7 @@ mod tests {
     fn asked(tool: &str, arguments: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
             id: "a1".to_owned(),
+            call: "call_1".to_owned(),
             tool: tool.to_owned(),
             arguments: arguments.as_object().unwrap().clone(),
             tier,
@@ -283,6 +302,7 @@ mod tests {
             &Roots {
                 workdir: &place.workdir,
                 home: &place.home,
+                scratch: None,
             },
         )
     }
@@ -349,6 +369,31 @@ mod tests {
             &place,
             &asked("bash", json!({"cmd": "ls"}), Tier::Exec, None),
         ));
+    }
+
+    #[test]
+    fn a_command_that_writes_outside_the_scratch_folder_is_a_card_where_nothing_holds_it() {
+        let outside = "echo x > /srv/elsewhere/note";
+        // A LINA home is under the user's home folder, which the scan reads as `~/...`; one elsewhere is read as it is.
+        let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
+        for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
+            let inside = format!("echo x > {}/note", scratch.display());
+            assert_eq!(
+                card(command_rule(outside, Some(scratch), false)),
+                SCRATCH_ONLY
+            );
+            assert!(
+                matches!(command_rule(&inside, Some(scratch), false), Rule::Allow),
+                "{inside}"
+            );
+            // Held by the operating system, the write fails as the command runs.
+            assert!(matches!(
+                command_rule(outside, Some(scratch), true),
+                Rule::Allow
+            ));
+        }
+        // A turn with no scratch folder has no such rule.
+        assert!(matches!(command_rule(outside, None, false), Rule::Allow));
     }
 
     /// `{"path": "src,<home>/vault"}` for grep and glob: the engine splits the list and reports each folder it searches.

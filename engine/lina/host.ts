@@ -17,6 +17,7 @@ import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
+import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import {
 	type CoreFrame,
@@ -32,7 +33,13 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, createMaskExtension, Replies } from "./host-tools";
+import {
+	createAskExtension,
+	createHostTools,
+	createMaskExtension,
+	createScratchNoteExtension,
+	Replies,
+} from "./host-tools";
 import { connectMcp, endMcp } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
@@ -46,6 +53,9 @@ const THINKING: Record<Effort, ThinkingLevel> = {
 	xhigh: ThinkingLevel.XHigh,
 	max: ThinkingLevel.Max,
 };
+
+/** The core keeps a longer original by its digest and size alone (`large_files::POINTER_LIMIT`). */
+const WHOLE_LIMIT = 8 * 1024 * 1024;
 
 /** The longest a timer can wait: a verdict waits for a person, not for the 30 s default budget. */
 const NO_HANDLER_TIMEOUT_MS = 2 ** 31 - 1;
@@ -83,8 +93,6 @@ export class Engine {
 	#lastAnswer: AssistantMessage | undefined;
 	/** The assistant message streaming now, named by its `timestamp`, which its session line carries too. */
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
-	/** Arguments of the tool calls running, since `tool_execution_end` does not repeat them. */
-	#toolArgs = new Map<string, unknown>();
 
 	/** `send` is where the engine's own frames go; a test reads them without a pipe. */
 	constructor(
@@ -233,7 +241,11 @@ export class Engine {
 				systemPrompt: open.system_prompt,
 				thinkingLevel: THINKING[open.effort],
 				customTools: hostTools,
-				extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
+				extensions: [
+					createAskExtension(hostToolNames, verdicts),
+					createScratchNoteExtension(),
+					createMaskExtension(hostToolNames, masks),
+				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,
 				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
@@ -423,15 +435,9 @@ export class Engine {
 			case "message_end":
 				if (event.message.role === "assistant") this.#answered(event.message);
 				return;
-			case "tool_execution_start":
-				if (event.toolName === "read") this.#toolArgs.set(event.toolCallId, event.args);
+			case "tool_execution_end":
+				if (event.toolName === "read" && !event.isError) this.#read(event.toolName, event.toolCallId, event.result);
 				return;
-			case "tool_execution_end": {
-				const args = this.#toolArgs.get(event.toolCallId);
-				this.#toolArgs.delete(event.toolCallId);
-				if (event.toolName === "read" && !event.isError) this.#read(event.toolName, args);
-				return;
-			}
 		}
 	}
 
@@ -472,9 +478,24 @@ export class Engine {
 		});
 	}
 
-	#read(tool: string, args: unknown): void {
-		const source = (args as { path?: unknown } | undefined)?.path;
-		if (typeof source === "string") this.#send({ type: "read", tool, source });
+	/** One frame for each file or page the call read, with the text the tool held then: nothing is read again. */
+	#read(tool: string, call: string, result: { details?: WithReadOriginals } | undefined): void {
+		const details = result?.details;
+		for (const { kind, source, text } of details?.[kReadOriginals] ?? []) {
+			// An empty file, and a page that could not be fetched, have no passage to keep.
+			if (text === "") continue;
+			// As the core stores a text, so a digest taken here is the one the core would take.
+			const stored = text.replaceAll("\0", "\ufffd");
+			const bytes = Buffer.byteLength(stored);
+			// A page may be larger than a frame can carry.
+			const body =
+				bytes > WHOLE_LIMIT
+					? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
+					: { text: stored };
+			this.#send({ type: "read", tool, call, kind, source, ...body });
+		}
+		// The session holds these details for as long as it runs, and the text is sent.
+		delete details?.[kReadOriginals];
 	}
 
 	/** The watcher saw the session go quiet: that ends the open turn, if its own run has begun. */

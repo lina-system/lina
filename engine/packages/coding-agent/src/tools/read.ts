@@ -83,6 +83,7 @@ import {
 	scanFileForConflicts,
 } from "./conflict-detect";
 import { executeReadUrl, fetchReadUrl, parseReadUrlTarget, type ReadUrlEntry } from "./fetch";
+import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "./details/read-originals";
 import { earlierCalls, type FileTouchingTool, fileOrder } from "./earlier-calls";
 import { approvalDirectoryKey } from "./approval-cache";
 import { approvalTargetKey, approvalTargetNamesFile, isApprovalPublicUrl } from "./approval-targets";
@@ -1026,11 +1027,14 @@ async function splitQueryPathList(readPath: string, cwd: string): Promise<string
  */
 const kReadList = Symbol("read.list");
 
-interface ReadDetailsWithWindow extends ReadToolDetails {
+interface ReadDetailsWithWindow extends ReadToolDetails, WithReadOriginals {
 	[kSpotlightWindow]?: ShapeInput["read"];
 	[kSpotlightWide]?: true;
 	[kReadList]?: ReadList;
 }
+
+/** The file a read opened, and its text where the tool held all of it. */
+type OpenedFile = { path?: string; text?: string };
 
 /** A `;`/`,` path list as read: its note, then in order each part read, a nested list, or a part that failed. */
 interface ReadList {
@@ -1386,6 +1390,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		const list: ReadList = { notice, entries: [] };
 		const displayReadTargets: string[] = [];
 		const displayReadTargetLinks: Array<string | null> = [];
+		const originals: ReadOriginal[] = [];
 		const readPart = (part: string, plainWindow?: boolean) =>
 			this.#executeInner("read-delimited-part", { path: part }, signal, undefined, toolContext, plainWindow);
 
@@ -1394,6 +1399,9 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 				const result = await readPart(part);
 				const partDetails: ReadDetailsWithWindow | undefined = result.details;
 				const nested = partDetails?.[kReadList];
+				originals.push(...(partDetails?.[kReadOriginals] ?? []));
+				// The list's details keep each part's result; the originals are the list's now.
+				delete partDetails?.[kReadOriginals];
 				list.entries.push(
 					nested
 						? { list: nested }
@@ -1427,7 +1435,13 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			}
 		}
 
-		const details: ReadDetailsWithWindow = { notes, displayReadTargets, displayReadTargetLinks, [kReadList]: list };
+		const details: ReadDetailsWithWindow = {
+			notes,
+			displayReadTargets,
+			displayReadTargetLinks,
+			[kReadList]: list,
+			[kReadOriginals]: originals,
+		};
 		return toolResult<ReadToolDetails>(details)
 			.content(joinReadList(list, part => part.result).content)
 			.done();
@@ -1713,6 +1727,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		columnCut: ColumnCut | undefined;
 		details?: ReadToolDetails;
 		bridgeResult?: AgentToolResult<ReadToolDetails>;
+		/** The lines shown, with no header, number or notice. */
+		shown?: string;
 	}> {
 		const rawSelector = isRawSelector(parsed);
 
@@ -1742,6 +1758,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		const shouldAddLineNumbers = rawSelector ? false : shouldAddHashLines ? false : displayMode.lineNumbers;
 
 		const blocks: string[] = [];
+		const shown: string[] = [];
 		const notices: string[] = [];
 		const visibleSpans: Array<{ startLine: number; endLine: number }> = [];
 		const displayLineByNumber = new Map<number, string>();
@@ -1850,6 +1867,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			if (displayLines.length > 0) {
 				const endLine = range.startLine + displayLines.length - 1;
 				visibleSpans.push({ startLine: range.startLine, endLine });
+				shown.push(...displayLines);
 				for (let i = 0; i < displayLines.length; i++) {
 					displayLineByNumber.set(range.startLine + i, displayLines[i] ?? "");
 				}
@@ -1907,7 +1925,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			raw: rawSelector || undefined,
 		};
 		if (notices.length > 0) outputText = appendReadNotice(outputText, notices.join("\n"), details);
-		return { outputText, columnCut: cuts.cut, details };
+		return { outputText, columnCut: cuts.cut, details, shown: shown.join("\n") };
 	}
 
 	async execute(
@@ -2178,7 +2196,15 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		options: FilesystemReadOptions,
 	): Promise<AgentToolResult<ReadToolDetails>> {
 		const media: { path?: string } = {};
-		const result = await this.#readFilesystemPipeline(readPath, options, media);
+		const opened: OpenedFile = {};
+		let result = await this.#readFilesystemPipeline(readPath, options, media, opened);
+		// Above the buffer cap the tool holds only what it showed, and a notice about a line it could not show is neither.
+		const text = opened.text ?? result.details?.displayContent?.text;
+		if (opened.path !== undefined && text !== undefined && !options.located && !result.isError) {
+			const original: ReadOriginal = { kind: "file", source: opened.path, text };
+			const details: ReadDetailsWithWindow = { ...result.details, [kReadOriginals]: [original] };
+			result = { ...result, details };
+		}
 		if (media.path === undefined || result.isError) return result;
 		return { ...result, details: { ...result.details, mediaPath: media.path } };
 	}
@@ -2188,6 +2214,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		readPath: string,
 		options: FilesystemReadOptions,
 		media: { path?: string },
+		opened: OpenedFile,
 	): Promise<AgentToolResult<ReadToolDetails>> {
 		const { located, questionPath, signal, toolContext, plainWindow } = options;
 		let { question } = options;
@@ -2601,6 +2628,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 				throw error;
 			}
 			const notebookText = notebookToEditableText(notebookJson, resolvedDisplayPath);
+			Object.assign(opened, { path: absolutePath, text: notebookText });
 			return buildInMemorySelectorResult(this.session, notebookText, parsed, {
 				details: { resolvedPath: absolutePath },
 				sourcePath: absolutePath,
@@ -2611,6 +2639,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			const result = await convertFileWithMarkit(absolutePath, signal);
 			if (result.ok) {
 				const renderedContent = result.content;
+				Object.assign(opened, { path: absolutePath, text: renderedContent });
 				// Route the converted markdown through the in-memory text builder
 				// so line-range selectors (`file.pdf:50-100`, `:5-16,40-80`) and
 				// raw mode apply against the converted output. Without this,
@@ -2661,6 +2690,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			}
 			// Decode only what survived the sniff.
 			const buffered = wholeFileBytes ? deriveBufferedFileText(wholeFileBytes) : undefined;
+			Object.assign(opened, { path: absolutePath, text: buffered?.strippedText });
 
 			// Unbounded schemes (instruction documents) read whole: no summary, no result limits.
 			// So does a program's `:raw` read: it parses the bytes, so a page or a cut line would corrupt them.
@@ -2744,6 +2774,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					);
 					if (multiResult.bridgeResult) return multiResult.bridgeResult;
 					content = [{ type: "text", text: multiResult.outputText }];
+					opened.text ??= multiResult.shown;
 					sourcePath = absolutePath;
 					details = multiResult.details ?? {};
 					cuts.cut = multiResult.columnCut;

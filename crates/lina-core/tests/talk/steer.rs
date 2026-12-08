@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
@@ -12,18 +11,9 @@ use crate::support;
 use serde_json::{Value, json};
 
 use super::{
-    absent, alpha, client, data, events, frames, heard, history, post, read, requests, results,
-    said, send, stored, text_of, workdir,
+    alpha, client, data, events, frames, heard, history, in_scratch, post, read, requests, results,
+    said, send, stored, text_of, workdir, written,
 };
-
-/// Returns once `ready` holds, within 30 seconds.
-async fn until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !ready() {
-        assert!(Instant::now() < deadline, "{what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
 
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
 async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
@@ -46,16 +36,8 @@ fn content(history: &Value, id: &Value) -> Value {
 async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() {
     let database = support::database("talk_steer_round");
     alpha(&database);
-    let (running, release) = (
-        absent("talk_steer_round_running"),
-        absent("talk_steer_round_release"),
-    );
-    // The command says when it runs, then runs until the test makes `release`.
-    let command = format!(
-        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; echo released",
-        running.display(),
-        release.display()
-    );
+    // The command says when it runs, then runs until the test makes `release`, both in its scratch folder.
+    let command = r#"touch "$TMPDIR/running"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done; echo released"#;
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![(
             "call_wait".into(),
@@ -67,13 +49,13 @@ async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() 
     let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "Start the long job.").await;
     let mut first_body = String::new();
-    until("the command never ran", || running.exists()).await;
+    let running = written(&core.home, "running").await;
 
     let (mut second, mut second_body) = steer(&core, "Do the short one instead.").await;
     // The steer's stream ends once the turn has stored it, and the turn says it to the engine next. A command let go
     // before that can end its round first, and the engine then answers the steer in a step of its own.
     read(&mut second, &mut second_body, None).await;
-    fs::write(&release, "").unwrap();
+    fs::write(running.with_file_name("release"), "").unwrap();
 
     read(&mut first, &mut first_body, None).await;
     let (first, second) = (frames(&first_body), frames(&second_body));
@@ -274,12 +256,8 @@ async fn a_message_typed_while_a_question_is_open_is_its_answer() {
 
 #[tokio::test]
 async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running() {
-    let log = absent("talk_steer_approval.log");
-    // A command the danger rules ask about. Run, it would say so in `log`.
-    let command = format!(
-        "find . -maxdepth 1 -name no-such-file -delete; echo run >> '{}'",
-        log.display()
-    );
+    // A command the danger rules ask about. Run, it would say so in `ran`, in its scratch folder.
+    let command = r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/ran""#;
     let call = || {
         (
             "call_send".to_owned(),
@@ -306,7 +284,7 @@ async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running()
         last.contains("This call did not run: it needs the person's yes."),
         "{last}"
     );
-    assert!(!log.exists());
+    assert!(!in_scratch(&core.home, "ran").is_some_and(|ran| ran.exists()));
     let old = item(format!("{}/{}", work(&core), card["id"].as_str().unwrap())).await;
     // The words end the card as its answer, and the command's new card waits.
     assert_eq!(old["state"], "done");
@@ -324,15 +302,8 @@ async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
     let folder = workdir(&database, "talk_steer_calls");
     let marker = folder.join("marker");
     let _ = fs::remove_file(&marker);
-    let (running, release) = (
-        absent("talk_steer_calls_running"),
-        absent("talk_steer_calls_release"),
-    );
-    let command = format!(
-        "touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; printf '%s%s\\n' rel eased",
-        running.display(),
-        release.display()
-    );
+    // The command says when it runs, then runs until the test makes `release`, both in its scratch folder.
+    let command = r#"touch "$TMPDIR/running"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done; printf '%s%s\n' rel eased"#;
     // A write waits for every earlier call that may touch its file, a command among them.
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
@@ -352,13 +323,13 @@ async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
     let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "Run both.").await;
     let mut first_body = String::new();
-    until("the command never ran", || running.exists()).await;
+    let running = written(&core.home, "running").await;
 
     let (mut second, mut second_body) = steer(&core, "Skip the second.").await;
     // Let go only once the turn has stored the steer, which it says to the engine next: a round that ends before
     // that starts the write.
     read(&mut second, &mut second_body, None).await;
-    fs::write(&release, "").unwrap();
+    fs::write(running.with_file_name("release"), "").unwrap();
     read(&mut first, &mut first_body, None).await;
 
     assert!(!marker.exists(), "the write ran after the steer");

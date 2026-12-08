@@ -35,6 +35,7 @@ use crate::{
 	},
 	cancel::{AbortReason, AbortToken, CancelToken},
 	commands::{RunLease, SessionCommands},
+	confine::{self, Confinement},
 	git::is_git_repo_location_var,
 	minimizer,
 	mounts::Mounts,
@@ -303,6 +304,8 @@ impl SessionHandles {
 }
 
 pub struct Shell {
+	/// Set when the shell may write only in one folder ([`confine`]).
+	confine:     Option<&'static Confinement>,
 	session:     Arc<TokioMutex<Option<ShellSessionCore>>>,
 	abort_state: ShellAbortState,
 	config:      ShellConfig,
@@ -368,6 +371,7 @@ impl Shell {
 
 	fn with_config(config: ShellConfig) -> Self {
 		Self {
+			confine: confine::process(),
 			session: Arc::new(TokioMutex::new(None)),
 			abort_state: ShellAbortState::default(),
 			config,
@@ -392,6 +396,7 @@ impl Shell {
 			..self.config.clone()
 		});
 		fork.mounts = self.mounts.snapshot();
+		fork.confine = self.confine;
 		fork
 	}
 
@@ -441,6 +446,7 @@ impl Shell {
 			commands:   options.commands.as_ref().map(RunLease::new),
 		};
 		let result = run_shell_session(
+			self.confine,
 			self.session.clone(),
 			self.abort_state.clone(),
 			self.active.clone(),
@@ -670,6 +676,7 @@ const fn cancelled_result(reason: AbortReason) -> ShellRunResult {
 }
 
 async fn run_shell_session(
+	confinement: Option<&'static Confinement>,
 	session: Arc<TokioMutex<Option<ShellSessionCore>>>,
 	abort_state: ShellAbortState,
 	active: ActiveSession,
@@ -682,7 +689,7 @@ async fn run_shell_session(
 ) -> Result<ShellRunResult> {
 	let tokio_cancel = CancellationToken::new();
 	let run = abort_state.next_run();
-	let mut run_task = tokio::spawn({
+	let mut run_task = confine::spawn(confinement, {
 		let session = session.clone();
 		let abort_state = abort_state.clone();
 		let active = active.clone();
@@ -704,7 +711,7 @@ async fn run_shell_session(
 				run_shell_command(core, &run_config, on_chunk, tokio_cancel).await
 			}
 		}
-	});
+	})?;
 
 	let res = tokio::select! {
 		res = &mut run_task => res,
@@ -753,14 +760,14 @@ async fn run_shell_oneshot(
 	ct: CancelToken,
 ) -> Result<ShellExecuteResult> {
 	let tokio_cancel = CancellationToken::new();
-	let mut task = tokio::spawn({
+	let mut task = confine::spawn(confine::process(), {
 		let tokio_cancel = tokio_cancel.clone();
 		async move {
 			// The session ends with this task: its background jobs end with it.
 			let mut session = create_session_for_run(&config, Some(&tokio_cancel)).await?;
 			run_shell_command(&mut session, &run_config, on_chunk, tokio_cancel).await
 		}
-	});
+	})?;
 
 	let run_result = tokio::select! {
 		result = &mut task => result,
@@ -787,13 +794,13 @@ async fn run_shell_oneshot_streams(
 	ct: CancelToken,
 ) -> Result<ShellExecuteResult> {
 	let tokio_cancel = CancellationToken::new();
-	let mut task = tokio::spawn({
+	let mut task = confine::spawn(confine::process(), {
 		let tokio_cancel = tokio_cancel.clone();
 		async move {
 			let mut session = create_session_for_run(&config, Some(&tokio_cancel)).await?;
 			run_shell_command_streams(&mut session, &run_config, streams, tokio_cancel).await
 		}
-	});
+	})?;
 
 	let run_result = tokio::select! {
 		result = &mut task => result,
@@ -1065,7 +1072,11 @@ async fn create_session_as(
 		runtime.clone(),
 		mounts,
 	);
-	let vars = session_vars(config);
+	let mut vars = session_vars(config);
+	// `/tmp` is not writable to a confined shell or its programs.
+	if let Some(root) = confine::thread_root() {
+		vars.insert("TMPDIR".into(), root.to_string_lossy().into_owned());
+	}
 	let has_env_var = vars.contains_key("env");
 	let env = vars
 		.into_iter()
@@ -1082,7 +1093,11 @@ async fn create_session_as(
 		fs: Box::new(slot.clone()),
 		vfs: Some(slot.clone()),
 		runtime,
-		extras: config.extras.clone(),
+		// A confined shell's utilities stay on its restricted threads.
+		extras: config
+			.extras
+			.clone()
+			.filter(|_| !confine::on_confined_thread()),
 		output_decoding: None,
 	};
 	let session = match &config.seed {

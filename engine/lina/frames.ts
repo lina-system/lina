@@ -143,6 +143,8 @@ export interface UsageFrame {
 export interface AskFrame {
 	type: "ask";
 	id: string;
+	/** The model's id of the tool call, as the session's line carries it. */
+	call: string;
 	tool: string;
 	arguments: Record<string, unknown>;
 	tier: ToolTier;
@@ -159,18 +161,28 @@ export interface SettledError {
 	model_call?: false;
 }
 
+/** One file or page a call read. `call` is the model's id of that call. */
+export type ReadFrame = {
+	type: "read";
+	tool: string;
+	call: string;
+	kind: "file" | "web_page";
+	source: string;
+} & ({ text: string } | { sha256: string; bytes: number });
+
 export type EngineFrame =
 	| { type: "hello"; version: number }
 	| LineFrame
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
-	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
+	/** `call` is the model's id of the tool call, as the session's line carries it. */
+	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
 	/** The texts of one result of the engine's own tools, which the model reads only as the core's `masked` returns them. */
 	| { type: "mask"; id: string; texts: string[] }
 	/** `answer` is the decimal `timestamp` of the assistant message the text belongs to. */
 	| { type: "piece"; answer: string; text: string }
 	| UsageFrame
-	| { type: "read"; tool: string; source: string }
+	| ReadFrame
 	/** The turn stands before a model request it will not send; every line up to there is out. */
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
