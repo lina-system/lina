@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-pub use terminal::{Shells, end_recorded, end_terminals};
+pub use terminal::{end_recorded, end_terminals};
 
 use crate::ask::Question;
 use crate::frames::{Frame, Step};
@@ -453,6 +453,7 @@ mod tests {
     use tokio::sync::Barrier;
 
     use super::*;
+    use crate::shells::Shells;
     use crate::store::AgentId;
     use crate::talk::Turn;
 

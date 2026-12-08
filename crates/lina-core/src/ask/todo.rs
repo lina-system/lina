@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use super::{Asked, Question};
 use crate::point;
+use crate::shells::Shells;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::tools::Shells;
 use crate::tools::guard::canonical;
 use crate::work::{self, NewTodo, OpenedBy};
 

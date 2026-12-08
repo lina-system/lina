@@ -12,7 +12,7 @@ mod secrets;
 pub use group::end_recorded;
 
 use crate::wire::landlock as sandbox;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -36,6 +36,7 @@ use crate::ask::Question;
 use crate::policy;
 use crate::policy::command::Verdict;
 use crate::redact;
+use crate::shells::{Shell, Shells};
 use crate::sources;
 use crate::store::{AgentId, Store};
 use crate::work::secrets::Vault;
@@ -74,81 +75,6 @@ pub fn end_terminals() {
             scope.spawn(move || group::end_group(group));
         }
     });
-}
-
-/// Where a conversation's shell stands between two commands.
-#[derive(Clone)]
-struct Shell {
-    cwd: PathBuf,
-    env: Vec<(OsString, OsString)>,
-}
-
-/// The shell of each conversation that ran a command, and the values the person gave it for a skill's variables.
-/// Process memory: a restart forgets both. The locks are never held across an await.
-#[derive(Clone, Default)]
-pub struct Shells {
-    shells: Arc<Mutex<HashMap<Uuid, Shell>>>,
-    /// What a command the engine runs for the conversation gets in its environment, and nothing else of the core's.
-    given: Arc<Mutex<HashMap<Uuid, BTreeMap<String, String>>>>,
-}
-
-impl Shell {
-    /// The shell of a conversation that ran no command yet.
-    fn new(cwd: PathBuf) -> Self {
-        Self {
-            cwd,
-            env: env::scrubbed(std::env::vars_os()),
-        }
-    }
-}
-
-impl Shells {
-    fn map(&self) -> MutexGuard<'_, HashMap<Uuid, Shell>> {
-        self.shells.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn given_map(&self) -> MutexGuard<'_, HashMap<Uuid, BTreeMap<String, String>>> {
-        self.given.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The values the person gave the conversation for a skill's variables, by name.
-    pub fn given(&self, conversation: Uuid) -> BTreeMap<String, String> {
-        self.given_map()
-            .get(&conversation)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Whether the conversation's next command would see `name` with a value.
-    pub(super) fn has(&self, conversation: Uuid, name: &str) -> bool {
-        let set = |env: &[(OsString, OsString)]| {
-            env.iter()
-                .any(|(key, value)| key == name && !value.is_empty())
-        };
-        match self.map().get(&conversation) {
-            Some(shell) => set(&shell.env),
-            None => set(&env::scrubbed(std::env::vars_os())),
-        }
-    }
-
-    /// Exports `name` into the conversation's shell, which starts at `start` when the conversation has none yet.
-    pub(super) fn export(&self, conversation: Uuid, start: PathBuf, name: &str, value: &str) {
-        let mut map = self.map();
-        let shell = map.entry(conversation).or_insert_with(|| Shell::new(start));
-        shell.env.retain(|(key, _)| key != name);
-        shell.env.push((name.into(), value.into()));
-        drop(map);
-        self.given_map()
-            .entry(conversation)
-            .or_default()
-            .insert(name.to_owned(), value.to_owned());
-    }
-
-    /// Sets `name` in the conversation's shell from the person's answer to a secret question's to-do, which comes with
-    /// no command and so no folder: a shell this starts has none, and its first command starts where any first one does.
-    pub fn set(&self, conversation: Uuid, name: &str, value: &str) {
-        self.export(conversation, PathBuf::new(), name, value);
-    }
 }
 
 /// Where a conversation's shell starts: the agent's working folder, else the home folder.

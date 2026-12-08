@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::terminal::{self, Shells};
+use super::terminal;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::Question;
+use crate::shells::Shells;
 use crate::skills::{self, Found, Required, Skill};
 use crate::store::AgentId;
 

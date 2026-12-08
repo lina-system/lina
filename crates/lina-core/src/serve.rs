@@ -54,9 +54,9 @@ use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
+use crate::shells::Shells;
 use crate::steer::Steers;
 use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
-use crate::tools::Shells;
 use crate::work;
 
 use crate::talk::run::Engine;

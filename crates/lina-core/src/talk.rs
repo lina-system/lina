@@ -23,8 +23,8 @@ use crate::model::{self, Call, with_images};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round;
+use crate::shells::Shells;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
-use crate::tools::Shells;
 use crate::work::{self, EndedBy};
 
 /// An agent the core serves: a row with a model that is not deleted.
