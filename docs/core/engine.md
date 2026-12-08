@@ -69,6 +69,7 @@ kept: the pump with the store behind it.
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
 | `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional), `model_call` (`false`, optional) | The turn is over. `says` is how many `say` and `retry` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. `error.model_call` is there, as `false`, when no model call ended the turn: a `say` that could not start or go on, or a `retry` that ran nothing, whose error is then that of the turn it was to run. The core sends no `retry` for it. A failed model call carries no `model_call`, and without a `status` it got no answer. |
+| `held` | none | The answer to a `hold`: the engine stands before the next model request of the turn and has not sent it. Every line of the session up to that request is written before this frame. The engine sends nothing more and waits for the core to end the session. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
 
 One invented example of each:
@@ -83,6 +84,7 @@ One invented example of each:
 {"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049,"started_at":1767225600000,"duration_ms":2300,"first_token_ms":410,"failed":false}
 {"type":"read","tool":"read","source":"notes/plan.md"}
 {"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}
+{"type":"held"}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 
@@ -94,7 +96,8 @@ One invented example of each:
 | `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`), `model` (string), `effort` (string) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. |
 | `say` | `text` (string), `when` (`now` or `after`), `notes` (string, optional) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. With `notes`, the user message the engine makes is `notes`, a blank line, then `text`; without, it is `text`. The core sends `notes` only on the `say` that opens its turn. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
-| `retry` | none | After a `settled` with the outcome `failed`: runs that turn again, without a new user message. The failed answer leaves the request and stays in the session's lines, and no tool call is run again. `settled.says` counts it as it counts a `say`, so every `retry` is answered: with no failed turn to run, or one the engine cannot run again, by a `settled` with the outcome `failed` and `model_call` `false`, and during a turn by that turn's own. A `stop` ends a retried turn as any other. |
+| `hold` | none | During a turn: before the next model request of the session's own agent, the engine writes `held` and waits, sending no request. A subagent's request is not held. While the engine still runs work in the background, it does not hold at that request and tries again at the next. With no turn running it does nothing, and a hold the turn did not reach is dropped when the turn settles. A `stop` ends a held turn as any other. |
+| `retry` | none | After a `settled` with the outcome `failed`: runs that turn again, without a new user message. The failed answer leaves the request and stays in the session's lines, and no tool call is run again. In a session that was opened again it goes on with the turn the stored lines end in: one that ends in a whole tool round is asked again with that round, and one that ends in a failed answer without it. `settled.says` counts it as it counts a `say`, so every `retry` is answered: with no failed turn to run, or one the engine cannot run again, by a `settled` with the outcome `failed` and `model_call` `false`, and during a turn by that turn's own. A `stop` ends a retried turn as any other. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
 | `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
 
@@ -105,6 +108,7 @@ One invented example of each:
 {"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true}],"model":"example-large","effort":"medium"}
 {"type":"say","text":"Is the build green?","when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
+{"type":"hold"}
 {"type":"retry"}
 {"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false}
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
@@ -130,6 +134,7 @@ core waiting.
 | `unsettled` | After `stop`, the stop time (5 seconds by default) passed before the engine had settled every `say` sent before the `stop`. |
 | `engine` | The engine sent an `error` frame. The report carries its `name` and `message`. |
 | `size` | A `rewrite` does not fit the lines the core holds: `from` is beyond them, or the session would not be `size` bytes afterwards. Nothing of that `rewrite` is stored. |
+| `reopened` | Not an error: the core ended the session of a running turn to open it again on shortened lines ([A turn on the engine](#a-turn-on-the-engine)). The engine is killed before its input closes. |
 | `store` | A line could not be stored. The engine does not wait for an answer to a line, so a core that cannot keep one stops the engine. |
 
 A turn that fails is not a session error: `settled` with the outcome `failed` leaves the session open. A failure with
@@ -258,7 +263,7 @@ derive no row.
 The new engine process builds the session from them and the next `say` continues the conversation. A turn the old
 process was killed in is closed first: for each tool call that has no result the engine adds a result line that says
 the call was interrupted, then one line that ends the turn as aborted. Those leave as ordinary `line` frames. The
-call is not run again and the model is not called until the next `say`.
+call is not run again and the model is not called until the next `say`, or a `retry`, which goes on with that turn.
 
 **Conversations from before the engine.** A conversation the core held before the engine has message rows and no
 lines. `lina-core data lines` writes, in one transaction for each conversation that has no line, the lines the engine
@@ -352,17 +357,36 @@ stored before the conversation's next turn reads the lines or a compaction repla
   `memory.model_calls`. A subagent's run on the engine retries the same way.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
-- **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, once, when
-  a turn starts and before its engine does (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)): the
+- **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, when
+  a turn starts and before its engine does, and while the turn runs (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)): the
   conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
   of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction places the
   block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines with the image of
   the shortened history: the lines `lina-core data lines` would write ("Conversations from before the engine" under [The
   session's lines](#the-sessions-lines)), up to the turn that starts. That turn's messages reach the engine as `say`
   frames. The new lines derive no message row: the rows of the summarised turns stay, and search and `open` find them. A
-  core killed on the way leaves the old row and lines or the new ones. A turn that settles `failed` with the status 400
-  or 413 and a too-long refusal, read as the core's own client reads one, marks the conversation `stale`, so the next
-  turn compacts. A turn is not compacted while it runs.
+  core killed on the way leaves the old row and lines or the new ones.
+- **Compaction while the turn runs.** One engine process holds the session in memory, so the core shortens a running
+  turn by starting the engine again on shortened lines. When a `usage` frame of the turn reports `prompt_tokens` of at
+  least three quarters of the window, the core runs the summary refiner at once and keeps the answers to that round's
+  `tool_call` and `ask` frames until it has ended. When a summary now ends after the cut, or the conversation is
+  `stale`, it sends `hold` before those answers, so the engine stops before its next model request and writes `held`.
+  The core then ends that engine's session as `reopened`: it kills the engine where it stands, before its input
+  closes, so the engine writes no line on its way out and records no exit, and reads the session to its end, as at
+  the end of a turn, so every line it wrote is stored. One transaction places the block, the cut and the prompt and
+  replaces the lines with the image up to the running turn followed by the turn's own lines as the engine wrote them,
+  from the person's message on, that message given the image's last entry as its parent. A new engine opens on those
+  lines with the new prompt, finds the turn unfinished as after a crash, and the core sends `retry`: the model is
+  asked again with the round it had answered, and no tool runs twice. A steer the first engine had not taken in has
+  no line, so the core says it again to the new one. A cover starts only when a tool round follows the long prompt:
+  an answer that ends the turn leaves it to the start of the next turn. When the refiner left nothing to place, no
+  `hold` is sent and the rule is read again at the next `usage`. A turn that settles `failed` with the status 400 or 413 and a
+  too-long refusal, read as the core's own client reads one, is shortened the same way and its request sent once
+  more; when the place changed nothing, or the request is refused again, the turn fails with the gateway's message.
+  The turn stays one turn: one row, one stream, the same `run.started` and one `run.completed`; a steer and a stop
+  reach the engine that runs it. What the first engine held only in memory is gone with it, which is why the engine
+  does not hold while it still runs work in the background. The restart costs one engine start
+  ([One engine process for each turn](#one-engine-process-for-each-turn)).
 
 The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
 settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this

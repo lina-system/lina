@@ -4,12 +4,15 @@
 //! notes, takes each message that steers the turn as another `say`, and ends when the session is idle. The core keeps
 //! the prompt and an app conversation's lines, runs the host tools, answers every "may I" (crate::host) and writes a
 //! usage row for each model call; the turn row goes through the states the old loop gives it (crate::talk). The answer
-//! streams in bubbles named as their rows are. A long app conversation is compacted by the core before the engine
-//! starts (crate::talk::compact).
+//! streams in bubbles named as their rows are. A long app conversation is compacted by the core (crate::talk::compact),
+//! before the engine starts or while the turn runs: the core then ends the engine and starts another on the shortened
+//! lines, which goes on with the same turn.
 //!
 //! Not yet on this path: images, hooks and MCP tools.
 
 use std::collections::{HashMap, HashSet};
+use std::future;
+use std::mem;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
@@ -23,7 +26,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{Kind, Turn, send};
+use super::{Kind, Turn, compact, send};
 use crate::events;
 use crate::failure::{Cause, Failure};
 use crate::frames::{Frame, Step, ToolCall};
@@ -41,7 +44,7 @@ use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
-use crate::wire::session::Event;
+use crate::wire::session::{End, Event};
 
 /// The engine program `serve --engine` names, and its home: one folder for the install, `<LINA home>/engine`.
 pub struct Engine {
@@ -81,14 +84,45 @@ const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const SAID: &str = "SELECT uid, content FROM memory.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
-/// A request refused as too long makes the next turn compact (crate::talk::compact).
-const STALE: &str = "UPDATE memory.conversations SET stale = true WHERE conversation_id = $1";
-
 /// Where a running turn is: a stop sent to the engine waits for its `settled`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Course {
     Running,
     Stopping,
+}
+
+/// What a running turn is doing about its length. Only an app conversation's turn leaves `Idle`.
+enum Length<'a> {
+    Idle,
+    /// The last prompt reached the trigger. Only a tool round has a next request to shorten: an answer that ends the
+    /// turn leaves the cover to the start of the next one.
+    Long,
+    /// A round follows the long prompt and the cover runs. The round's answers are kept until it ends, so the
+    /// engine reads `hold` before the round can end and no request goes out on the long context meanwhile.
+    Covering {
+        cover: Cover<'a>,
+        kept: Vec<Answer>,
+    },
+    /// `hold` is out.
+    Holding,
+    /// The request was refused as too long with `outcome`: no turn runs while the cover does.
+    Refused {
+        cover: Cover<'a>,
+        outcome: Outcome,
+    },
+}
+
+/// A cover that runs, resolving to whether a place would then change the conversation's row.
+type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
+
+impl Length<'_> {
+    /// Resolves when the cover that runs ends; never when none does.
+    async fn covered(&mut self) -> Result<bool, StoreError> {
+        match self {
+            Self::Covering { cover, .. } | Self::Refused { cover, .. } => cover.await,
+            Self::Idle | Self::Long | Self::Holding => future::pending().await,
+        }
+    }
 }
 
 /// How the turn ended.
@@ -388,7 +422,8 @@ pub async fn run(
             setup,
             tools,
             handle,
-            mut reports,
+            reports,
+            base,
         })) => {
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
@@ -403,14 +438,22 @@ pub async fn run(
             };
             let mut conversing = Conversing {
                 services,
+                engine,
                 turn: &turn,
-                kind: setup.kind,
-                timezone: &setup.timezone,
-                handle: &handle,
+                setup,
+                handle,
+                reports,
+                base,
                 stream: &mut stream,
+                steered: Vec::new(),
                 usage: &mut usage,
             };
-            let ended = conversing.converse(&host, &mut reports, stop).await;
+            let ended = conversing.converse(&host, stop).await;
+            let Conversing {
+                handle,
+                mut reports,
+                ..
+            } = conversing;
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
             }
@@ -461,11 +504,12 @@ struct Started {
     tools: Tools,
     handle: Handle,
     reports: UnboundedReceiver<Report>,
+    /// How many lines an app conversation held when the engine started: the turn's own come after them.
+    base: usize,
 }
 
-/// Marks the turn running, keeps its stored prompt, stores its notes, and starts the engine with that prompt, the host
-/// tools and the turn's model: on an app conversation's lines, compacted first when they are long, or on none for a
-/// goal's turn, which stands alone.
+/// Marks the turn running, keeps its stored prompt, stores its notes, compacts a long app conversation and starts the
+/// engine.
 async fn start(
     services: &Services,
     engine: &Engine,
@@ -479,12 +523,25 @@ async fn start(
         })
         .await
         .map_err(Failure::store)?;
-    if setup.kind == Kind::App
-        && let Some(prompt) = super::compact::compact(services, turn)
+    let session = Conversation {
+        agent: turn.agent.clone(),
+        id: turn.conversation,
+    };
+    let mut base = 0;
+    if setup.kind == Kind::App {
+        if let Some(prompt) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
-    {
-        setup.prompt = prompt;
+        {
+            setup.prompt = prompt;
+        }
+        base = services
+            .store
+            .scoped(&turn.agent, async |transaction| {
+                lines::count(transaction, &session).await
+            })
+            .await
+            .map_err(Failure::store)?;
     }
     let tools = Tools::host(&Needs {
         agent: &turn.agent,
@@ -496,6 +553,25 @@ async fn start(
         turn,
         workdir: setup.workdir.clone(),
     });
+    let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
+    Ok(Started {
+        setup,
+        tools,
+        handle,
+        reports,
+        base,
+    })
+}
+
+/// Starts an engine for the turn with the stored prompt, the host tools and the turn's model: on an app conversation's
+/// lines, or on none for a goal's turn, which stands alone.
+async fn launch(
+    services: &Services,
+    engine: &Engine,
+    turn: &Turn,
+    setup: &Setup,
+    tools: &Tools,
+) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
     let effort: Effort = setup
         .effort
         .parse()
@@ -516,7 +592,7 @@ async fn start(
     };
     let mut launch = Launch::new(
         engine.program.clone(),
-        folder(engine, &setup),
+        folder(engine, setup),
         engine.home.clone(),
     );
     launch.args = vec!["lina".into()];
@@ -533,15 +609,9 @@ async fn start(
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
     };
-    let (handle, reports) = started.map_err(|error| Failure {
+    started.map_err(|error| Failure {
         cause: Cause::Unreachable,
         text: error.to_string(),
-    })?;
-    Ok(Started {
-        setup,
-        tools,
-        handle,
-        reports,
     })
 }
 
@@ -613,26 +683,32 @@ fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
     setup.workdir.clone().unwrap_or_else(|| engine.home.clone())
 }
 
-/// What the turn keeps while the engine runs it.
+/// What the turn keeps while an engine runs it.
 struct Conversing<'a, 's> {
     services: &'a Services,
+    engine: &'a Engine,
     turn: &'a Turn,
-    kind: Kind,
-    timezone: &'a str,
-    handle: &'a Handle,
+    setup: Setup,
+    /// The engine that runs the turn now, and what it reports.
+    handle: Handle,
+    reports: UnboundedReceiver<Report>,
+    /// Where the turn's own lines start among the stored ones.
+    base: usize,
     stream: &'a mut Stream<'s>,
     /// The usage object of the last model call.
     usage: &'a mut Option<Value>,
+    /// The steers said to an engine of the turn, as stored.
+    steered: Vec<String>,
 }
 
-impl Conversing<'_, '_> {
+impl<'a> Conversing<'a, '_> {
     /// Answers the engine until the session is idle or ends. The answers run beside each other and beside the
     /// reading, so a slow tool holds neither the engine's other requests nor a stop. A steer joins the turn as a `say`
     /// while it runs; a `settled` that a steer crossed is passed over, since that steer's run is part of the turn.
+    /// A turn grown too long for the window goes on in a new engine on shortened lines ([`Length`]).
     async fn converse(
         &mut self,
         host: &Host<'_>,
-        reports: &mut UnboundedReceiver<Report>,
         mut stop: impl Future<Output = ()> + Unpin,
     ) -> Ended {
         let mut course = Course::Running;
@@ -647,12 +723,19 @@ impl Conversing<'_, '_> {
         let mut retries = Retries::default();
         // When to send the `retry` of a failed turn; no turn runs until then.
         let mut again: Option<Instant> = None;
+        let mut length = Length::Idle;
+        // A request refused as too long was sent again: the next refusal fails the turn.
+        let mut resent = false;
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
-                    // Between attempts the engine has no turn to settle.
-                    if again.is_some() {
+                    // Between attempts, and after a refusal, the engine has no turn to settle.
+                    if again.is_some() || matches!(length, Length::Refused { .. }) {
                         return Ended::Stopped;
+                    }
+                    // What ran is on record before the stop ends the round.
+                    if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) {
+                        kept.into_iter().for_each(|answer| self.answer(answer));
                     }
                     self.handle.stop();
                     course = Course::Stopping;
@@ -661,8 +744,14 @@ impl Conversing<'_, '_> {
                     Ok(said) => {
                         pending += said;
                         // The steer runs the model itself.
-                        if said > 0 && again.take().is_some() {
-                            retries.reset();
+                        if said > 0 {
+                            let refused = matches!(length, Length::Refused { .. });
+                            if refused {
+                                length = Length::Idle;
+                            }
+                            if again.take().is_some() || refused {
+                                retries.reset();
+                            }
                         }
                     }
                     Err(failure) => return Ended::Failed(failure),
@@ -672,16 +761,49 @@ impl Conversing<'_, '_> {
                     self.handle.retry();
                     pending += 1;
                 }
-                Some(answer) = answers.next() => match answer {
-                    Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
-                    Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
+                covered = length.covered() => {
+                    let due = match covered {
+                        Ok(due) => due,
+                        Err(error) => return Ended::Failed(Failure::store(error)),
+                    };
+                    match mem::replace(&mut length, Length::Idle) {
+                        Length::Covering { kept, .. } => {
+                            // Between attempts no turn runs for a hold to reach.
+                            if due && again.is_none() {
+                                self.handle.hold();
+                                length = Length::Holding;
+                            }
+                            kept.into_iter().for_each(|answer| self.answer(answer));
+                        }
+                        Length::Refused { outcome, .. } => {
+                            match self.shorten().await {
+                                Ok(true) => {}
+                                Ok(false) => return settled(course, outcome),
+                                Err(failure) => return Ended::Failed(failure),
+                            }
+                            pending = match self.resume(&host.tools).await {
+                                Ok(said) => said,
+                                Err(failure) => return Ended::Failed(failure),
+                            };
+                            resent = true;
+                        }
+                        Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
+                    }
+                }
+                Some(answer) = answers.next() => match &mut length {
+                    Length::Covering { kept, .. } => kept.push(answer),
+                    _ => self.answer(answer),
                 },
-                report = reports.recv() => match report {
-                    Some(Report::Event(Event::ToolCall(call))) => answers.push(Box::pin(async move {
-                        let (text, is_error) = host.tool_call(&call).await;
-                        Answer::Result { id: call.id, text, is_error }
-                    })),
+                report = self.reports.recv() => match report {
+                    Some(Report::Event(Event::ToolCall(call))) => {
+                        self.covers(&mut length);
+                        answers.push(Box::pin(async move {
+                            let (text, is_error) = host.tool_call(&call).await;
+                            Answer::Result { id: call.id, text, is_error }
+                        }));
+                    }
                     Some(Report::Event(Event::Ask(ask))) => {
+                        self.covers(&mut length);
                         let refused = self.refused(ask.tier);
                         answers.push(Box::pin(async move {
                             let verdict = match refused {
@@ -700,30 +822,50 @@ impl Conversing<'_, '_> {
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
                         self.usage(&usage).await;
+                        if course == Course::Running && matches!(length, Length::Idle) && self.long(&usage) {
+                            length = Length::Long;
+                        }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);
+                        // The engine drops a hold its turn did not reach, and a turn that ended has no next request.
+                        if matches!(length, Length::Holding | Length::Long) {
+                            length = Length::Idle;
+                        }
                         if course == Course::Running && pending == 0
                             && let Some(wait) = retries.wait(&outcome)
                         {
                             again = Some(Instant::now() + wait);
                         } else if course == Course::Stopping || pending == 0 {
-                            if let Outcome::Failed(failed) = &outcome
-                                && too_long(failed)
+                            if course == Course::Running && !resent && self.setup.kind == Kind::App
+                                && matches!(&outcome, Outcome::Failed(failed) if too_long(failed))
                             {
-                                self.stale().await;
+                                length = Length::Refused { cover: self.cover(), outcome };
+                            } else {
+                                return settled(course, outcome);
                             }
-                            return settled(course, outcome);
                         }
+                    }
+                    // The engine waits for its session to end, whatever the core has made of the hold since.
+                    Some(Report::Event(Event::Held)) => {
+                        if course == Course::Stopping {
+                            return Ended::Stopped;
+                        }
+                        length = Length::Idle;
+                        // The turn goes on whether or not the place changed the row.
+                        if let Err(failure) = self.shorten().await {
+                            return Ended::Failed(failure);
+                        }
+                        pending = match self.resume(&host.tools).await {
+                            Ok(said) => said,
+                            Err(failure) => return Ended::Failed(failure),
+                        };
                     }
                     Some(Report::Event(Event::Rewrite { .. } | Event::Read(_))) => {}
                     Some(Report::End(end)) => {
                         return match course {
                             Course::Stopping => Ended::Stopped,
-                            Course::Running => Ended::Failed(Failure {
-                                cause: Cause::EndedEarly,
-                                text: format!("the engine session ended: {}", end.name()),
-                            }),
+                            Course::Running => Ended::Failed(ended_early(&end)),
                         };
                     }
                     // The pump always reports its end before it drops the channel.
@@ -736,11 +878,87 @@ impl Conversing<'_, '_> {
         }
     }
 
+    fn answer(&self, answer: Answer) {
+        match answer {
+            Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
+            Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
+        }
+    }
+
+    /// Whether the call's prompt reached 3/4 of the window in a turn that can be compacted.
+    fn long(&self, usage: &Usage) -> bool {
+        let window = u64::try_from(self.setup.window).unwrap_or(0);
+        self.setup.kind == Kind::App && !usage.failed && prompt_tokens(usage) * 4 >= window * 3
+    }
+
+    /// Starts the cover when a tool round follows a long prompt.
+    fn covers(&self, length: &mut Length<'a>) {
+        if matches!(length, Length::Long) {
+            *length = Length::Covering {
+                cover: self.cover(),
+                kept: Vec::new(),
+            };
+        }
+    }
+
+    fn cover(&self) -> Cover<'a> {
+        let (services, turn) = (self.services, self.turn);
+        let window = i64::from(self.setup.window);
+        Box::pin(async move {
+            compact::cover(services, turn, window).await?;
+            compact::due(services, turn).await
+        })
+    }
+
+    /// Ends the engine's session and then shortens the one it stored: in this order, so no line of the old engine lands
+    /// after the new ones. True when the row changed.
+    async fn shorten(&mut self) -> Result<bool, Failure> {
+        // Not by dropping the handle, which keeps the engine's standard error for a turn that fails here.
+        self.handle.ender().end(End::Reopened);
+        while let Some(report) = self.reports.recv().await {
+            if let Report::End(end @ (End::Size | End::Store)) = report {
+                return Err(ended_early(&end));
+            }
+        }
+        let placed = compact::place_running(self.services, self.turn, self.base)
+            .await
+            .map_err(Failure::store)?;
+        let Some(placed) = placed else {
+            return Ok(false);
+        };
+        self.setup.prompt = placed.prompt;
+        self.base = placed.base;
+        Ok(true)
+    }
+
+    /// Starts a new engine on the stored lines and has it go on with the turn they end in. A steer the engine before it
+    /// had not taken in has no line, so the person's words would be lost with that engine: it is said again. Returns
+    /// how many frames the new engine has to settle.
+    async fn resume(&mut self, tools: &Tools) -> Result<u32, Failure> {
+        let mut heard = compact::heard(self.services, self.turn, self.base)
+            .await
+            .map_err(Failure::store)?;
+        (self.handle, self.reports) =
+            launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
+        self.handle.retry();
+        let mut said = 1;
+        for steer in &self.steered {
+            match heard.iter().position(|text| text == steer) {
+                Some(at) => drop(heard.swap_remove(at)),
+                None => {
+                    self.handle.say(steer.clone(), When::Now, None);
+                    said += 1;
+                }
+            }
+        }
+        Ok(said)
+    }
+
     /// Why a call of the engine's own tools does not reach the rule table, when the turn's kind does not offer it, as
     /// the old loop's tables do not (crate::tools::Tools::offered): a voice check offers none, and a goal's turn only
     /// those that read.
     fn refused(&self, tier: Tier) -> Option<&'static str> {
-        match (self.kind, self.services.app_tools) {
+        match (self.setup.kind, self.services.app_tools) {
             (Kind::App, AppTools::All) => None,
             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
             (Kind::Goal, _) => (tier != Tier::Read).then_some(GOAL_WORK),
@@ -748,29 +966,14 @@ impl Conversing<'_, '_> {
     }
 
     /// Stores the steers that wait as user rows of the turn and says each to the engine. Returns how many it said.
-    async fn steers(&self) -> Result<u32, Failure> {
-        let stored = steer::take(self.services, self.turn, self.timezone).await?;
+    async fn steers(&mut self) -> Result<u32, Failure> {
+        let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
         for content in &stored {
             self.handle.say(content.clone(), When::Now, None);
         }
-        Ok(u32::try_from(stored.len()).unwrap_or(u32::MAX))
-    }
-
-    /// Marks the conversation stale. A mark that cannot be written is reported: the turn has failed already.
-    async fn stale(&self) {
-        let marked = self
-            .services
-            .store
-            .scoped(&self.turn.agent, async |transaction| {
-                transaction
-                    .execute(STALE, &[&self.turn.conversation])
-                    .await?;
-                Ok(())
-            })
-            .await;
-        if let Err(error) = marked {
-            crate::store::report(&error);
-        }
+        let said = u32::try_from(stored.len()).unwrap_or(u32::MAX);
+        self.steered.extend(stored);
+        Ok(said)
     }
 
     /// Writes the call's row of `memory.model_calls` and keeps its usage as the turn's last. A row that cannot be
@@ -785,7 +988,7 @@ impl Conversing<'_, '_> {
             failed: usage.failed,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
-        let purpose = match self.kind {
+        let purpose = match self.setup.kind {
             Kind::App => Purpose::Turn { agent, turn },
             Kind::Goal => Purpose::GoalTurn { agent, turn },
         };
@@ -803,9 +1006,14 @@ impl Conversing<'_, '_> {
     }
 }
 
+/// The whole prompt of a call, what the provider cached of it included.
+fn prompt_tokens(usage: &Usage) -> u64 {
+    usage.input + usage.cache_read + usage.cache_write
+}
+
 /// A `usage` frame in the gateway's shape, which the usage routes and `turns.usage ->> 'prompt_tokens'` read.
 pub(crate) fn gateway(usage: &Usage) -> Value {
-    let prompt = usage.input + usage.cache_read + usage.cache_write;
+    let prompt = prompt_tokens(usage);
     let mut object = json!({
         "prompt_tokens": prompt,
         "completion_tokens": usage.output,
@@ -825,6 +1033,13 @@ fn too_long(failed: &frame::Failed) -> bool {
     matches!(failed.status, Some(400 | 413))
         && (message.contains("context_length_exceeded")
             || model::TOO_LONG.iter().any(|words| message.contains(words)))
+}
+
+fn ended_early(end: &End) -> Failure {
+    Failure {
+        cause: Cause::EndedEarly,
+        text: format!("the engine session ended: {}", end.name()),
+    }
 }
 
 /// A stop the core sent ends the turn as interrupted whatever the engine settled it as: the person asked for the stop.
