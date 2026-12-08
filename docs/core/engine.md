@@ -214,6 +214,12 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - A read of a path that does not exist answers not found. The engine's `read` would otherwise read another file in
   its place, one whose path ends the same way or the file an approved plan names, and the core judged the path that
   was asked for, not that file.
+- A read opens the path it was given and no other spelling of it. The engine would otherwise also try the path with
+  its shell escapes removed (`\ ` for a blank) and in the spellings macOS gives a file name (a narrow no-break space
+  before AM or PM, decomposed accents, a curly apostrophe), and open whichever exists, while the core judged the path
+  as written. This holds for every tool that resolves a path to read, the search tools among them. The engine still
+  turns a no-break or narrow no-break space in a path into a blank before it resolves it, for the target it reports
+  and for the read alike, so a file whose name holds such a space answers not found.
 - The targets a `read` reports are the files it reads: the entry applies the `file://` expansion and the recovery of
   a conflict address to the whole path before it asks the tool for its targets, as the read does before it splits a
   list.
