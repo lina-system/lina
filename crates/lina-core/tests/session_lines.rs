@@ -328,6 +328,7 @@ fn engine_open() -> Open {
         model: "example-large".to_owned(),
         effort: Effort::None,
         session: "conversation".to_owned(),
+        mcp_servers: Vec::new(),
     }
 }
 

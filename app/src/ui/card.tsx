@@ -61,7 +61,7 @@ export function ItemCard({ id }: { id: string }) {
   const card = cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(id) });
   const { file } = card;
   const busy = actions.cardBusy(id);
-  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question"].filter(Boolean).join(" ");
+  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
       <div class="item-card-row">
@@ -70,6 +70,7 @@ export function ItemCard({ id }: { id: string }) {
           <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>
             {card.title}
           </button>
+          {card.approval?.line ? <span class="item-card-command">{card.approval.line}</span> : null}
           {card.folded ? (
             card.status ? (
               <span class="item-card-answer">
@@ -80,7 +81,7 @@ export function ItemCard({ id }: { id: string }) {
           ) : (
             <span class="item-card-status">
               <AgentMark id={card.agent} />
-              <span class="one-line">{card.status}</span>
+              <span class={card.approval?.wraps ? undefined : "one-line"}>{card.status}</span>
             </span>
           )}
         </span>

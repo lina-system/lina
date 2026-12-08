@@ -1307,6 +1307,16 @@ export async function partitionExistingPaths(
 	return { valid, missing };
 }
 
+let readPathVariantsEnabled = true;
+
+/**
+ * Whether a read may open another spelling of the path it was given. A host that judges the path a call names
+ * before it runs turns this off, so the path it judged is the only one opened.
+ */
+export function setReadPathVariantsEnabled(enabled: boolean): void {
+	readPathVariantsEnabled = enabled;
+}
+
 /**
  * Paths {@link resolveReadPath} tries, in order: the cwd-resolved path and its
  * shell-unescaped form, then each one's macOS filename variants (AM/PM narrow
@@ -1314,8 +1324,14 @@ export async function partitionExistingPaths(
  *
  * The variants apply on every platform: a file copied from macOS keeps its
  * NFD/curly bytes wherever it lands.
+ *
+ * With {@link setReadPathVariantsEnabled} off, the resolved path is the only candidate.
  */
 function* readPathCandidates(resolved: string): Generator<string> {
+	if (!readPathVariantsEnabled) {
+		yield resolved;
+		return;
+	}
 	const shellEscapedVariant = tryShellEscapedPath(resolved);
 	const baseCandidates = shellEscapedVariant !== resolved ? [resolved, shellEscapedVariant] : [resolved];
 	yield* baseCandidates;
