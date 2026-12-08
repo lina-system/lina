@@ -293,6 +293,36 @@ async fn a_too_long_refusal_is_shortened_and_the_request_sent_once_more() {
     assert_eq!(one_chain(&owner).await, 1);
 }
 
+/// A request refused again after it was shortened fails the turn with the gateway's message: nothing is left to
+/// shorten, and it is not sent a third time.
+#[tokio::test]
+async fn a_request_refused_again_after_it_was_shortened_fails_the_turn() {
+    let database = support::database("talk_compact_refused_twice");
+    let magpie = Magpie::start(vec![
+        answer(&oldest_answer(), UNDER),
+        answer("Second answer.", UNDER),
+        Reply::Status(400, TOO_LONG.to_owned()),
+        Reply::Stream(vec![SUMMARY.to_owned()], None),
+        Reply::Status(400, TOO_LONG.to_owned()),
+    ]);
+    let core = two_turns(&database, &magpie).await;
+
+    let frames = post(&core, "alpha", THIRD).await;
+
+    assert_eq!(
+        events(&frames),
+        ["talk.started", "run.started", "error", "done"]
+    );
+    assert_eq!(data(&frames, "error")[0]["cause"], "refused");
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 5, "the request went out a third time");
+    shortened(&sent[4], THIRD);
+    assert_eq!(
+        stored(&database).await.0,
+        ["complete", "complete", "failed"]
+    );
+}
+
 /// With nothing older to summarise, a request refused as too long fails the turn: it is not sent again and the
 /// conversation's row keeps no block, no cut and no mark.
 #[tokio::test]

@@ -724,8 +724,6 @@ impl<'a> Conversing<'a, '_> {
         // When to send the `retry` of a failed turn; no turn runs until then.
         let mut again: Option<Instant> = None;
         let mut length = Length::Idle;
-        // A request refused as too long was sent again: the next refusal fails the turn.
-        let mut resent = false;
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
@@ -785,7 +783,6 @@ impl<'a> Conversing<'a, '_> {
                                 Ok(said) => said,
                                 Err(failure) => return Ended::Failed(failure),
                             };
-                            resent = true;
                         }
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
@@ -837,7 +834,7 @@ impl<'a> Conversing<'a, '_> {
                         {
                             again = Some(Instant::now() + wait);
                         } else if course == Course::Stopping || pending == 0 {
-                            if course == Course::Running && !resent && self.setup.kind == Kind::App
+                            if course == Course::Running && self.setup.kind == Kind::App
                                 && matches!(&outcome, Outcome::Failed(failed) if too_long(failed))
                             {
                                 length = Length::Refused { cover: self.cover(), outcome };

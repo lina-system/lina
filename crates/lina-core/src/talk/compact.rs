@@ -134,7 +134,9 @@ pub(super) async fn place_running(
         .scoped(&turn.agent, async |transaction| {
             let stored = lines::read(transaction, &session).await?;
             // Read before anything is written.
-            let Ok(entries) = stored[base..]
+            let Ok(entries) = stored
+                .get(base..)
+                .unwrap_or_default()
                 .iter()
                 .map(|line| serde_json::from_str::<Value>(line))
                 .collect::<Result<Vec<_>, _>>()
@@ -148,7 +150,10 @@ pub(super) async fn place_running(
                 return Ok(None);
             };
             let own = &stored[base + said..];
-            let mut first = entries.into_iter().nth(said).expect("the position is within");
+            let mut first = entries
+                .into_iter()
+                .nth(said)
+                .expect("the position is within");
             let Some((prompt, image)) = place(transaction, turn).await? else {
                 return Ok(None);
             };
@@ -178,7 +183,9 @@ pub(super) async fn heard(
             lines::read(transaction, &session(turn)).await
         })
         .await?;
-    Ok(stored[base..]
+    Ok(stored
+        .get(base..)
+        .unwrap_or_default()
         .iter()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")

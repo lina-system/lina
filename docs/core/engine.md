@@ -69,7 +69,7 @@ kept: the pump with the store behind it.
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
 | `settled` | `says` (number), `outcome` (`completed`, `stopped` or `failed`), `error` (object, only with `failed`): `message` (string), `status` (number, optional), `retry_after_ms` (number, optional), `model_call` (`false`, optional) | The turn is over. `says` is how many `say` and `retry` frames the engine read since its last `settled`: the one that started the turn, the ones that steered it or were queued, and the ones a `stop` dropped. A `say` and a `settled` can pass each other in the pipes, so the core counts: while it has sent a `say` that no `settled` has counted, a turn is still to come. A `say` the engine reads after it wrote `settled` starts a new turn. `error.model_call` is there, as `false`, when no model call ended the turn: a `say` that could not start or go on, or a `retry` that ran nothing, whose error is then that of the turn it was to run. The core sends no `retry` for it. A failed model call carries no `model_call`, and without a `status` it got no answer. |
-| `held` | none | The answer to a `hold`: the engine stands before the next model request of the turn and has not sent it. Every line of the session up to that request is written before this frame. The engine sends nothing more and waits for the core to end the session. |
+| `held` | none | The answer to a `hold`: the engine stands before the next model request of the turn and has not sent it. Every line of the session up to that request is written before this frame. The engine then waits for the core to end the session, and sends nothing more but the `settled` of a `stop`. |
 | `error` | `name` (string), `message` (string) | The engine cannot go on. It exits after this frame. `name` is `version`, `malformed`, `unknown_frame` or `failed`. |
 
 One invented example of each:
@@ -368,8 +368,8 @@ stored before the conversation's next turn reads the lines or a compaction repla
   core killed on the way leaves the old row and lines or the new ones.
 - **Compaction while the turn runs.** One engine process holds the session in memory, so the core shortens a running
   turn by starting the engine again on shortened lines. When a `usage` frame of the turn reports `prompt_tokens` of at
-  least three quarters of the window, the core runs the summary refiner at once and keeps the answers to that round's
-  `tool_call` and `ask` frames until it has ended. When a summary now ends after the cut, or the conversation is
+  least three quarters of the window and a tool round follows it, the core runs the summary refiner from the round's
+  first `tool_call` or `ask` and keeps the answers to that round's frames until it has ended. When a summary now ends after the cut, or the conversation is
   `stale`, it sends `hold` before those answers, so the engine stops before its next model request and writes `held`.
   The core then ends that engine's session as `reopened`: it kills the engine where it stands, before its input
   closes, so the engine writes no line on its way out and records no exit, and reads the session to its end, as at
@@ -382,7 +382,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   an answer that ends the turn leaves it to the start of the next turn. When the refiner left nothing to place, no
   `hold` is sent and the rule is read again at the next `usage`. A turn that settles `failed` with the status 400 or 413 and a
   too-long refusal, read as the core's own client reads one, is shortened the same way and its request sent once
-  more; when the place changed nothing, or the request is refused again, the turn fails with the gateway's message.
+  more; when the place changed nothing, as after a second refusal, the turn fails with the gateway's message.
   The turn stays one turn: one row, one stream, the same `run.started` and one `run.completed`; a steer and a stop
   reach the engine that runs it. What the first engine held only in memory is gone with it, which is why the engine
   does not hold while it still runs work in the background. The restart costs one engine start
