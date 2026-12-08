@@ -80,11 +80,11 @@ impl Question {
                 data,
             } => Asked {
                 kind: todo::Kind::Approval,
-                what: redact::file_content(summary, true),
+                what: redact::card(summary, &[]),
                 options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
                 recommend: None,
                 judgement: true,
-                target: Some(redact::file_content(target, true)),
+                target: Some(redact::card(target, &[])),
                 code: *code,
                 data: data.clone(),
             },
@@ -217,11 +217,11 @@ impl Questions {
             return Some(Verdict::Approved);
         }
         let content_version = todo::content_version(name, arguments);
-        let action_summary = redact::file_content(ask.summary, true);
+        let action_summary = redact::card(ask.summary, &[]);
         let shown = Approval {
             agent: turn.agent.as_str().to_owned(),
             request_id: Uuid::new_v4().simple().to_string(),
-            target: redact::file_content(ask.target, true),
+            target: redact::card(ask.target, &[]),
             action_summary,
             code: ask.code,
             data: ask.data.cloned().map(Box::new),
@@ -284,7 +284,7 @@ impl Questions {
     ) -> bool {
         self.grants()
             .get(&(conversation, todo::content_version(name, arguments)))
-            .is_some_and(|seen| *seen == redact::file_content(summary, true))
+            .is_some_and(|seen| *seen == redact::card(summary, &[]))
     }
 
     /// Lets the call of the conversation with this content version run once without asking: the person approved it on
