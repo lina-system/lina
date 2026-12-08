@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub(crate) use magpie::{Course, TOO_LONG, record};
 pub use magpie::{Embedding, Magpie};
-pub use parts::{Image, Part, summary, with_images};
+pub use parts::{Image, Part, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

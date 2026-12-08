@@ -1,0 +1,160 @@
+//! Images sent with a message, on the engine (lina#248): the model of the turn gets them, with the opening message and
+//! with a steer, and a model that refuses them gets a line of text in their place. The old loop's cases are in
+//! images.rs and parts.rs.
+
+use std::sync::mpsc;
+
+use serde_json::{Value, json};
+
+use crate::magpie::{Magpie, Reply};
+use crate::server::Core;
+use crate::support;
+
+use super::{alpha, events, frames, owner, post, read, talk, text_of, whole};
+
+/// A 1x1 PNG with zero bytes after its end, long enough that the engine keeps it out of its session lines, in a file.
+fn url() -> String {
+    format!(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg{}",
+        "A".repeat(2002)
+    )
+}
+
+/// The messages of each request magpie got.
+fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
+    magpie
+        .requests()
+        .iter()
+        .map(|request| request.body["messages"].as_array().unwrap().clone())
+        .collect()
+}
+
+/// The image URLs a request holds, in order.
+fn images(request: &[Value]) -> Vec<&str> {
+    request
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter_map(|part| part["image_url"]["url"].as_str())
+        .collect()
+}
+
+async fn show(core: &Core, message: &str) -> Vec<super::Frame> {
+    let response = talk(
+        core,
+        "alpha",
+        json!({"message": message, "images": [url()]}),
+    )
+    .await;
+    frames(&whole(response).await)
+}
+
+fn answer(text: &str) -> Reply {
+    Reply::Stream(vec![text.into()], None)
+}
+
+#[tokio::test]
+async fn the_opening_message_carries_its_image_and_the_next_turn_sends_it_again_in_place() {
+    let database = support::database("engine_images_opening");
+    alpha(&database);
+    let magpie = Magpie::start(vec![answer("A red dot."), answer("Still a red dot.")]);
+    let core = Core::start(&database, &magpie);
+
+    show(&core, "What is this?").await;
+    post(&core, "alpha", "And now?").await;
+
+    let sent = requests(&magpie);
+    let first = sent[0].last().unwrap();
+    assert_eq!(first["role"], "user");
+    let text = first["content"][0]["text"].as_str().unwrap();
+    assert!(text.ends_with(" UTC\n\nWhat is this?"), "{text:?}");
+    assert_eq!(first["content"][1]["type"], "image_url");
+    assert_eq!(first["content"][1]["image_url"]["url"], url());
+    assert_eq!(sent[1][..sent[0].len()], sent[0][..]);
+    assert_eq!(images(&sent[1]), [url()]);
+}
+
+#[tokio::test]
+async fn a_steer_carries_its_image_to_the_next_request_of_the_turn() {
+    let database = support::database("engine_images_steer");
+    alpha(&database);
+    let (release, gate) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Gated(vec!["Looking.".into()], gate),
+        answer("A red dot."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut first = talk(&core, "alpha", json!({"message": "Wait for it."})).await;
+    let mut first_body = String::new();
+    read(&mut first, &mut first_body, Some("event: assistant.delta")).await;
+
+    // The steer's own stream ends once the turn has taken it.
+    show(&core, "What is this?").await;
+    release.send(()).unwrap();
+    read(&mut first, &mut first_body, None).await;
+
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
+    assert!(images(&sent[0]).is_empty());
+    let steer = sent[1].last().unwrap();
+    assert!(
+        steer["content"].to_string().contains("What is this?"),
+        "{steer}"
+    );
+    assert_eq!(images(&sent[1]), [url()]);
+}
+
+#[tokio::test]
+async fn a_model_that_refuses_images_is_asked_again_without_them_and_remembered() {
+    let database = support::database("engine_images_refused");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Status(
+            400,
+            json!({"error": {"message": "image input is not supported"}}).to_string(),
+        ),
+        answer("I cannot see it."),
+        answer("Still not."),
+        answer("Now I see it."),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let turn = show(&core, "What is this?").await;
+    post(&core, "alpha", "And now?").await;
+    // Another model takes the same session: it kept the image.
+    database.lina_core(&["agent", "set", "alpha", "--model", "another-model"]);
+    post(&core, "alpha", "Try again.").await;
+
+    assert!(events(&turn).contains(&"run.completed"), "{turn:?}");
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 4);
+    assert_eq!(images(&sent[0]), [url()]);
+    for without in &sent[1..3] {
+        assert!(images(without).is_empty(), "{without:?}");
+    }
+    let asked = sent[1].last().unwrap();
+    let text = text_of(asked);
+    assert!(text.contains("What is this?"), "{text:?}");
+    assert!(asked["content"].to_string().contains("mage"), "{asked}");
+    assert_eq!(images(&sent[3]), [url()]);
+}
+
+#[tokio::test]
+async fn a_conversation_whose_lines_the_core_writes_keeps_its_images() {
+    let database = support::database("engine_images_lines");
+    alpha(&database);
+    let magpie = Magpie::start(vec![answer("A red dot."), answer("Still a red dot.")]);
+    let core = Core::start(&database, &magpie);
+    show(&core, "What is this?").await;
+
+    let removed = owner(&database)
+        .await
+        .execute("DELETE FROM memory.session_lines", &[])
+        .await
+        .unwrap();
+    assert!(removed > 0);
+    database.lina_core(&["data", "lines"]);
+    post(&core, "alpha", "And now?").await;
+
+    assert_eq!(images(&requests(&magpie)[1]), [url()]);
+}
