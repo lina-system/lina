@@ -16,7 +16,7 @@ use crate::policy::{self, Roots, Rule};
 use crate::store::{AgentId, Store, StoreError, report};
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
-use crate::wire::servers::Trust;
+use crate::wire::servers::Access;
 
 /// What the model reads of a call that waits for the person's yes, for a host tool and for the engine's own alike.
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
@@ -40,8 +40,8 @@ pub struct Host<'a> {
     pub workdir: PathBuf,
     /// The LINA home, whose credential stores no tool reads.
     pub home: PathBuf,
-    /// The trust of each MCP server the turn was given.
-    pub trust: BTreeMap<String, Trust>,
+    /// The access of each MCP server the turn was given.
+    pub servers: BTreeMap<String, Access>,
 }
 
 impl Host<'_> {
@@ -80,7 +80,7 @@ impl Host<'_> {
             home: &self.home,
         };
         let rule = match &ask.server {
-            Some(server) => policy::served(ask, server, &self.trust),
+            Some(server) => policy::served(ask, server, &self.servers),
             None => policy::rule(ask, &roots),
         };
         match rule {

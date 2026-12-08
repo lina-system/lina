@@ -41,7 +41,7 @@ use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
-use crate::wire::servers::{self, Granted, Trust};
+use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::Event;
 
 /// The engine program `serve --engine` names, and its home: one folder for the install, `<LINA home>/engine`.
@@ -390,7 +390,7 @@ pub async fn run(
         Some(Ok(Started {
             setup,
             tools,
-            trust,
+            servers,
             handle,
             mut reports,
         })) => {
@@ -404,7 +404,7 @@ pub async fn run(
                 tools,
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
-                trust,
+                servers,
             };
             let mut conversing = Conversing {
                 services,
@@ -464,7 +464,7 @@ pub async fn run(
 struct Started {
     setup: Setup,
     tools: Tools,
-    trust: BTreeMap<String, Trust>,
+    servers: BTreeMap<String, Access>,
     handle: Handle,
     reports: UnboundedReceiver<Report>,
 }
@@ -552,7 +552,7 @@ async fn start(
     Ok(Started {
         setup,
         tools,
-        trust: granted.trust,
+        servers: granted.access,
         handle,
         reports,
     })

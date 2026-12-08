@@ -23,12 +23,25 @@ pub enum Trust {
     Untrusted,
 }
 
-/// What one turn may use: the servers for `open`, and the trust of each by name.
-#[derive(Debug, Default)]
+/// What the core keeps of a server it sent: its trust, and the values a card of its calls must not show.
+pub struct Access {
+    pub trust: Trust,
+    /// Its env and header values and its stored sign-in, longest first.
+    pub secrets: Vec<String>,
+}
+
+/// What one turn may use: the servers for `open`, and the access of each by name.
+#[derive(Default)]
 pub struct Granted {
     pub servers: Vec<McpServer>,
-    pub trust: BTreeMap<String, Trust>,
+    pub access: BTreeMap<String, Access>,
 }
+
+/// The keys of an entry that the core's own client reads and a turn on the engine does not.
+const NOT_CARRIED: [&str; 4] = ["connect_timeout", "tool_costs", "spend_limit", "cost_unit"];
+
+/// The longest timeout sent, in milliseconds: the engine's timers fire at once above 2^31 - 1.
+const MAX_TIMEOUT_MS: u64 = i32::MAX as u64 - 1;
 
 #[derive(Deserialize)]
 struct File {
@@ -102,8 +115,8 @@ pub fn read(home: &Path, names: &[String]) -> Granted {
             .ok_or_else(|| "mcp.json does not define it".to_owned())
             .and_then(|entry| server(home, name, entry));
         match built {
-            Ok((server, trust)) => {
-                granted.trust.insert(name.clone(), trust);
+            Ok((server, access)) => {
+                granted.access.insert(name.clone(), access);
                 granted.servers.push(server);
             }
             Err(reason) => eprintln!("lina-core: mcp server '{name}' is left out: {reason}"),
@@ -113,61 +126,119 @@ pub fn read(home: &Path, names: &[String]) -> Granted {
 }
 
 /// One entry as `open` sends it, or why it cannot be.
-fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Trust), String> {
+fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), String> {
+    for key in NOT_CARRIED {
+        if entry.get(key).is_some() {
+            eprintln!(
+                "lina-core: mcp server '{name}': {key} is not applied to a turn on the engine"
+            );
+        }
+    }
     // The parser's words may quote a value of the entry, which may be a key.
     let entry: Entry =
         serde_json::from_value(entry).map_err(|_| "its entry is malformed".to_owned())?;
+    let mut secrets: Vec<String> = Vec::new();
     let transport = match (entry.command, entry.url) {
-        (Some(command), None) => Transport::Stdio {
-            command,
-            args: entry.args,
-            env: entry.env,
-        },
+        (Some(command), None) => {
+            secrets.extend(entry.env.values().cloned());
+            Transport::Stdio {
+                command,
+                args: entry.args,
+                env: entry.env,
+            }
+        }
         (None, Some(url)) => {
             let mut headers = entry.headers;
             if entry.auth.as_deref() == Some("oauth") {
-                let token =
-                    token(home, name).ok_or("it needs a sign-in: no token is stored for it")?;
+                let SignIn { token, others } =
+                    sign_in(home, name).ok_or("it needs a sign-in: no token is stored for it")?;
                 headers.retain(|header, _| !header.eq_ignore_ascii_case("authorization"));
                 headers.insert("Authorization".to_owned(), format!("Bearer {token}"));
+                secrets.push(token);
+                secrets.extend(others);
             }
+            secrets.extend(headers.values().cloned());
             Transport::Http { url, headers }
         }
         _ => return Err("it needs a command or a url, and not both".to_owned()),
     };
     let trust = match entry.trust {
         None => Trust::Full,
-        Some(word) if word == "full" => Trust::Full,
-        Some(word) => {
-            if word != "untrusted" {
+        Some(word) => match word
+            .as_str()
+            .map(|word| word.trim().to_lowercase())
+            .as_deref()
+        {
+            Some("full") => Trust::Full,
+            Some("untrusted") => Trust::Untrusted,
+            _ => {
                 eprintln!(
                     "lina-core: mcp server '{name}': trust is neither full nor untrusted, so it is untrusted"
                 );
+                Trust::Untrusted
             }
-            Trust::Untrusted
-        }
+        },
     };
     let timeout_ms = entry
         .timeout
         .filter(|seconds| *seconds > 0.0)
         // Never 0, which is no limit to the engine: a server that hangs would keep the session from opening.
-        .map(|seconds| (seconds * 1000.0).ceil() as u64);
+        .map(|seconds| ((seconds * 1000.0).ceil() as u64).min(MAX_TIMEOUT_MS));
     let server = McpServer {
         name: name.to_owned(),
         transport,
         timeout_ms,
     };
-    Ok((server, trust))
+    Ok((
+        server,
+        Access {
+            trust,
+            secrets: hidden(secrets),
+        },
+    ))
 }
 
-/// The stored access token of an OAuth server. It is not refreshed here.
-fn token(home: &Path, name: &str) -> Option<String> {
-    let file = home.join("mcp-tokens").join(format!("{}.json", safe(name)));
-    let tokens: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
-    tokens["access_token"]
+/// The values to mask, longest first so one that holds another goes whole, each also as JSON text writes it, since a
+/// card shows a call's arguments as JSON.
+fn hidden(mut secrets: Vec<String>) -> Vec<String> {
+    secrets.retain(|secret| !secret.is_empty());
+    let escaped: Vec<String> = secrets
+        .iter()
+        .map(|secret| {
+            let json = Value::from(secret.as_str()).to_string();
+            json[1..json.len() - 1].to_owned()
+        })
+        .collect();
+    secrets.extend(escaped);
+    // The value breaks a tie of lengths, so equal values meet for the dedup.
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    secrets
+}
+
+/// The stored sign-in of an OAuth server: the access token it is sent, and the other secrets stored beside it.
+struct SignIn {
+    token: String,
+    others: Vec<String>,
+}
+
+/// Nothing without an access token. It is not refreshed here.
+fn sign_in(home: &Path, name: &str) -> Option<SignIn> {
+    let stored = |file: String| -> Option<Value> {
+        let text = fs::read_to_string(home.join("mcp-tokens").join(file)).ok()?;
+        serde_json::from_str(&text).ok()
+    };
+    let tokens = stored(format!("{}.json", safe(name)))?;
+    let token = tokens["access_token"]
         .as_str()
-        .filter(|token| !token.is_empty())
-        .map(str::to_owned)
+        .filter(|token| !token.is_empty())?
+        .to_owned();
+    let client = stored(format!("{}.client.json", safe(name))).unwrap_or_default();
+    let others = [&tokens["refresh_token"], &client["client_secret"]]
+        .into_iter()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect();
+    Some(SignIn { token, others })
 }
 
 /// The server's name as `lina mcp login` names its files: every character that is not a letter, a digit, `_` or `-`
@@ -218,7 +289,11 @@ mod tests {
         let granted = read(home, &names);
         (
             serde_json::to_value(granted.servers).unwrap(),
-            granted.trust.into_iter().collect(),
+            granted
+                .access
+                .into_iter()
+                .map(|(name, access)| (name, access.trust))
+                .collect(),
         )
     }
 
@@ -228,6 +303,8 @@ mod tests {
             "files": {"command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout": 1.5, "tool_costs": 3},
             "web": {"url": "https://example.test/mcp", "headers": {"X-Key": "k"}, "trust": "untrusted", "timeout": 0},
             "odd": {"url": "https://example.test/odd", "trust": "mostly", "timeout": -1},
+            "loud": {"command": "prog", "trust": " Untrusted ", "timeout": 1e12},
+            "calm": {"command": "prog", "trust": "FULL"},
             "both": {"command": "prog", "url": "https://example.test/mcp"},
             "neither": {},
             "broken": {"command": 7},
@@ -236,13 +313,17 @@ mod tests {
 
         let (servers, trust) = sent(
             &home,
-            &["files", "web", "odd", "both", "neither", "broken", "gone"],
+            &[
+                "files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone",
+            ],
         );
 
         assert_eq!(
             servers,
             json!([
+                {"name": "calm", "command": "prog"},
                 {"name": "files", "command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout_ms": 1500},
+                {"name": "loud", "command": "prog", "timeout_ms": 2_147_483_646},
                 {"name": "odd", "url": "https://example.test/odd"},
                 {"name": "web", "url": "https://example.test/mcp", "headers": {"X-Key": "k"}},
             ])
@@ -250,7 +331,9 @@ mod tests {
         assert_eq!(
             trust,
             [
+                ("calm".to_owned(), Trust::Full),
                 ("files".to_owned(), Trust::Full),
+                ("loud".to_owned(), Trust::Untrusted),
                 ("odd".to_owned(), Trust::Untrusted),
                 ("web".to_owned(), Trust::Untrusted),
             ]
@@ -274,6 +357,41 @@ mod tests {
             json!([{"name": "parallel", "url": "https://example.test/own"}])
         );
         assert_eq!(fs::read(home.join("mcp.json")).unwrap(), before);
+    }
+
+    #[test]
+    fn the_values_a_card_must_not_show_are_the_env_headers_and_sign_in() {
+        let home = home(json!({
+            "files": {"command": "prog", "env": {"A": "env-value", "B": "", "C": "two\nlines"}},
+            "mail": {"url": "https://example.test/mail", "auth": "oauth", "headers": {"X-Key": "header-value"}},
+        }));
+        fs::write(
+            home.join("mcp-tokens/mail.json"),
+            r#"{"access_token": "invented-access", "refresh_token": "invented-refresh"}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join("mcp-tokens/mail.client.json"),
+            r#"{"client_secret": "invented-client"}"#,
+        )
+        .unwrap();
+
+        let granted = read(&home, &["files".to_owned(), "mail".to_owned()]);
+
+        assert_eq!(
+            granted.access["files"].secrets,
+            ["two\\nlines", "env-value", "two\nlines"]
+        );
+        assert_eq!(
+            granted.access["mail"].secrets,
+            [
+                "Bearer invented-access",
+                "invented-refresh",
+                "invented-access",
+                "invented-client",
+                "header-value",
+            ]
+        );
     }
 
     #[test]

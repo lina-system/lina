@@ -20,7 +20,7 @@ use url::{Host, Url};
 use crate::ask::Question;
 use crate::redact;
 use crate::wire::frame::{Ask, Tier};
-use crate::wire::servers::Trust;
+use crate::wire::servers::{Access, Trust};
 
 /// The answer to the engine's `ask` about one call of its own tools.
 pub enum Rule {
@@ -79,32 +79,33 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
 /// The longest arguments in characters a card of an MCP call shows.
 const SHOWN_ARGUMENTS: usize = 1_200;
 
-/// The verdict on one call of the tool of the MCP server `server`, with `trust` of the servers the turn was given. An
-/// untrusted server's every call is a card, whatever the server says the tool does.
-pub fn served(ask: &Ask, server: &str, trust: &BTreeMap<String, Trust>) -> Rule {
-    match trust.get(server) {
-        Some(Trust::Full) => Rule::Allow,
-        Some(Trust::Untrusted) => {
-            let arguments = Value::Object(ask.arguments.clone()).to_string();
-            let mut shown: String = arguments.chars().take(SHOWN_ARGUMENTS).collect();
-            if shown.len() < arguments.len() {
-                shown.push_str("... [arguments truncated]");
-            }
-            Rule::Card(Question::Approval {
-                target: format!("MCP server '{server}'"),
-                summary: format!(
-                    "{} on the untrusted MCP server '{server}' with {shown}",
-                    ask.tool
-                ),
-                code: None,
-                data: None,
-            })
-        }
-        None => Rule::Block(format!(
+/// The verdict on one call of the tool of the MCP server `server`, among the servers the turn was given. An untrusted
+/// server's every call is a card, whatever the server says the tool does.
+pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
+    let Some(access) = given.get(server) else {
+        return Rule::Block(format!(
             "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
             ask.tool
-        )),
+        ));
+    };
+    if access.trust == Trust::Full {
+        return Rule::Allow;
     }
+    let arguments = Value::Object(ask.arguments.clone()).to_string();
+    let masked = redact::card(&redact::url_credentials(&arguments), &access.secrets);
+    let mut shown: String = masked.chars().take(SHOWN_ARGUMENTS).collect();
+    if shown.len() < masked.len() {
+        shown.push_str("... [arguments truncated]");
+    }
+    Rule::Card(Question::Approval {
+        target: redact::card(&format!("MCP server '{server}'"), &access.secrets),
+        summary: format!(
+            "{} on the untrusted MCP server '{server}' with {shown}",
+            ask.tool
+        ),
+        code: None,
+        data: None,
+    })
 }
 
 /// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
@@ -320,20 +321,27 @@ mod tests {
         )
     }
 
+    fn given(trust: Trust, secrets: &[&str]) -> Access {
+        Access {
+            trust,
+            secrets: secrets.iter().map(|secret| (*secret).to_owned()).collect(),
+        }
+    }
+
     #[test]
     fn an_mcp_call_is_answered_by_its_servers_trust() {
-        let trust = BTreeMap::from([
-            ("open".to_owned(), Trust::Full),
-            ("shut".to_owned(), Trust::Untrusted),
+        let servers = BTreeMap::from([
+            ("open".to_owned(), given(Trust::Full, &[])),
+            ("shut".to_owned(), given(Trust::Untrusted, &[])),
         ]);
         let long = "x".repeat(5_000);
         // A read tier and a tool name the table knows change nothing: only the server's trust answers.
         let ask = asked("task", json!({"text": long}), Tier::Read, None);
 
-        assert!(matches!(served(&ask, "open", &trust), Rule::Allow));
+        assert!(matches!(served(&ask, "open", &servers), Rule::Allow));
         let Rule::Card(Question::Approval {
             target, summary, ..
-        }) = served(&ask, "shut", &trust)
+        }) = served(&ask, "shut", &servers)
         else {
             panic!("an untrusted server's call is a card");
         };
@@ -344,10 +352,36 @@ mod tests {
         );
         assert!(summary.ends_with("x... [arguments truncated]"), "{summary}");
         assert!(summary.chars().count() < 1_300, "{summary}");
-        let Rule::Block(reason) = served(&ask, "other", &trust) else {
+        let Rule::Block(reason) = served(&ask, "other", &servers) else {
             panic!("a server the turn was not given is blocked");
         };
         assert!(reason.contains("MCP server 'other'"), "{reason}");
+    }
+
+    #[test]
+    fn an_mcp_card_masks_the_servers_values_before_it_cuts_and_the_credentials_of_a_url() {
+        let servers = BTreeMap::from([(
+            "shut".to_owned(),
+            given(Trust::Untrusted, &["plum-orchard-42"]),
+        )]);
+        // The value starts a few characters before the cut, which would otherwise leave its first part shown.
+        let arguments = json!({
+            "a": "https://someone:hunter2@example.test/x",
+            "b": format!("{}plum-orchard-42", "x".repeat(1_135)),
+        });
+        let at = arguments.to_string().find("plum").unwrap();
+        assert!((1_180..1_199).contains(&at), "{at}");
+
+        let Rule::Card(Question::Approval { summary, .. }) = served(
+            &asked("mcp__shut_send", arguments, Tier::Write, None),
+            "shut",
+            &servers,
+        ) else {
+            panic!("an untrusted server's call is a card");
+        };
+
+        assert!(!summary.contains("plum"), "{summary}");
+        assert!(!summary.contains("hunter2"), "{summary}");
     }
 
     fn command(place: &Place, text: &str) -> Rule {
