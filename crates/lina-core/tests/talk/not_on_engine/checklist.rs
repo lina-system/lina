@@ -39,7 +39,7 @@ fn items(body: &Value, call: &str) -> Value {
 }
 
 /// lina#302: the engine's checklist sends the model a request of its own while items are open. Each call
-/// stored before it runs is lina#249.
+/// stored before it runs is lina#TBD-call-row-before-run.
 #[tokio::test]
 async fn a_checklist_is_written_then_read_then_answered() {
     let database = support::database("talk_checklist_round");

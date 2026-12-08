@@ -48,7 +48,7 @@ fn asker(request: &Request) -> &'static str {
     }
 }
 
-/// A call stored before it runs (lina#249), and a repeated call of one reply dropped (lina#259). The rest holds
+/// A call stored before it runs (lina#TBD-call-row-before-run), and a repeated call of one reply dropped (lina#259). The rest holds
 /// on the engine: engine_talk's round::a_read_call_is_read_then_answered_and_its_rows_kept.
 #[tokio::test]
 async fn a_read_file_call_is_stored_then_read_then_answered() {
@@ -283,7 +283,7 @@ async fn a_reply_whose_arguments_are_not_json_is_asked_again() {
     assert_eq!(states(&database).await, [("call_3".into(), "done".into())]);
 }
 
-/// lina#249.
+/// lina#TBD-call-id-answered-from-store.
 #[tokio::test]
 async fn a_call_id_stored_as_done_is_answered_from_the_store() {
     let database = support::database("talk_call_done");
@@ -325,7 +325,7 @@ async fn a_call_id_stored_as_done_is_answered_from_the_store() {
     );
 }
 
-/// lina#249.
+/// lina#TBD-staged-call-unknown-in-store.
 #[tokio::test]
 async fn a_call_left_staged_by_a_dead_core_never_runs_again() {
     let database = support::database("talk_call_unknown");

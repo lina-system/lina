@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use super::write_file::CARD;
 use super::{
-    alpha, api, client, events, frames, gone, owner, post, read, read_within, results, scratch,
-    send, stop, stored, text_of,
+    alpha, api, client, events, frames, gone, in_scratch, owner, post, read, read_within, results,
+    scratch, send, stop, stored, text_of,
 };
 
 /// The model's reply that calls bash once with this command.
@@ -100,12 +100,12 @@ pub(super) async fn ended(database: &Database, count: usize) -> Vec<String> {
     }
 }
 
-/// The pid a command wrote to the file `name` of `folder`, once its line is whole.
-async fn written(folder: &Path, name: &str) -> String {
+/// The pid a command wrote to the file `name` of its scratch folder, once its line is whole.
+async fn pid(home: &Path, name: &str) -> String {
     let deadline = Instant::now() + super::WAIT;
     loop {
-        if let Some(pid) = fs::read_to_string(folder.join(name))
-            .ok()
+        if let Some(pid) = in_scratch(home, name)
+            .and_then(|file| fs::read_to_string(file).ok())
             .and_then(|text| text.strip_suffix('\n').map(str::to_owned))
         {
             return pid;
@@ -121,15 +121,11 @@ async fn written(folder: &Path, name: &str) -> String {
 async fn decided(name: &str, decision: &str) -> (bool, String, Vec<Request>) {
     let database = support::database(name);
     alpha(&database);
-    let folder = scratch(name);
-    let command = format!(
-        "mkdir -p '{0}/doomed' && echo ran >> '{0}/log' && rm -rf '{0}/doomed' && echo removed",
-        folder.display()
-    );
+    let command = r#"mkdir -p "$TMPDIR/doomed" && echo ran >> "$TMPDIR/log" && rm -rf "$TMPDIR/doomed" && echo removed"#;
     let magpie = Magpie::start(vec![
-        calls("call_rm", &command),
+        calls("call_rm", command),
         answers(),
-        calls("call_rm", &command),
+        calls("call_rm", command),
         answers(),
     ]);
     let core = Core::start(&database, &magpie);
@@ -139,15 +135,17 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Vec<Request>) {
     let events = events(&frames).join(" ");
     assert!(events.ends_with("run.completed done"), "{events}");
     assert!(!events.contains("approval.request"), "{events}");
-    assert!(!folder.join("log").exists());
+    assert!(!in_scratch(&core.home, "log").is_some_and(|log| log.exists()));
     let cards = cards(&core).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
     assert_eq!(cards[0]["title"], "recursive delete");
     answer(&core, &cards[0], decision).await;
     assert_eq!(ended(&database, 2).await, ["complete", "complete"]);
     (
-        folder.join("doomed").is_dir(),
-        fs::read_to_string(folder.join("log")).unwrap_or_default(),
+        in_scratch(&core.home, "doomed").is_some_and(|doomed| doomed.is_dir()),
+        in_scratch(&core.home, "log")
+            .and_then(|log| fs::read_to_string(log).ok())
+            .unwrap_or_default(),
         magpie.requests(),
     )
 }
@@ -207,12 +205,10 @@ async fn a_stop_ends_the_command_its_group_and_a_child_that_left_it() {
     let name = "terminal_stop";
     let database = support::database(name);
     alpha(&database);
-    let folder = scratch(name);
-    let spawn = folder.join("spawn.py");
+    let spawn = scratch(name).join("spawn.py");
     fs::write(&spawn, SPAWN).unwrap();
     let command = format!(
-        "echo $$ > '{0}/shell'; python3 '{1}' '{0}'",
-        folder.display(),
+        r#"echo $$ > "$TMPDIR/shell"; python3 '{}' "$TMPDIR""#,
         spawn.display()
     );
     let magpie = Magpie::start(vec![calls("call_spawn", &command)]);
@@ -220,7 +216,7 @@ async fn a_stop_ends_the_command_its_group_and_a_child_that_left_it() {
     let mut stream = send(&core, "alpha", "Start them.").await;
     let mut pids = Vec::new();
     for file in ["shell", "child", "setsid"] {
-        pids.push(written(&folder, file).await);
+        pids.push(pid(&core.home, file).await);
     }
 
     assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
@@ -320,22 +316,18 @@ fn running(pid: u32) -> bool {
 }
 
 /// The engine runs a turn in a process of its own, which ends with the core that started it, and the command with it.
-/// The store's record of such a call is held on the old loop (lina#249).
+/// The store's record of such a call is held on the old loop (lina#TBD-bash-process-group-record).
 #[tokio::test]
 async fn a_crash_ends_the_command_and_the_child_it_left_running() {
     let name = "terminal_crash";
     let database = support::database(name);
     alpha(&database);
-    let folder = scratch(name);
-    let command = format!(
-        "echo $$ > '{0}/shell'; sleep 300 > /dev/null 2>&1 & echo $! > '{0}/child'; sleep 300",
-        folder.display()
-    );
-    let magpie = Magpie::start(vec![calls("call_run", &command), answers()]);
+    let command = r#"echo $$ > "$TMPDIR/shell"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300"#;
+    let magpie = Magpie::start(vec![calls("call_run", command), answers()]);
     let core = Core::start(&database, &magpie);
     let stream = send(&core, "alpha", "Start it.").await;
-    let shell = written(&folder, "shell").await;
-    let child = written(&folder, "child").await;
+    let shell = pid(&core.home, "shell").await;
+    let child = pid(&core.home, "child").await;
     let other = Stop(Some(Command::new("sleep").arg("300").spawn().unwrap()));
     let other_pid = other.0.as_ref().unwrap().id();
 

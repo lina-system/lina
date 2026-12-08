@@ -49,7 +49,7 @@ fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// A call stored before it runs (lina#249), and a repeated call of one reply dropped (lina#259). The rest holds
+/// A call stored before it runs (lina#TBD-call-row-before-run), and a repeated call of one reply dropped (lina#259). The rest holds
 /// on the engine: engine_talk's search_files::a_grep_call_is_searched_then_answered.
 #[tokio::test]
 async fn a_search_files_call_is_stored_then_searched_then_answered() {

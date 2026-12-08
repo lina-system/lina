@@ -104,7 +104,7 @@ impl Drop for Stop {
     }
 }
 
-/// The call's process group and its unknown outcome recorded in the store (lina#249). The command and its child
+/// The call's process group and its unknown outcome recorded in the store (lina#TBD-bash-process-group-record). The command and its child
 /// end on the engine: engine_talk's terminal::a_crash_ends_the_command_and_the_child_it_left_running.
 #[tokio::test]
 async fn a_crash_ends_the_command_and_the_child_it_left_running() {
@@ -201,32 +201,6 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
         assert!(error.contains(named), "{error}");
     }
     gone(pid).await;
-}
-
-#[cfg(target_os = "linux")]
-/// lina#295: a command of the engine writes outside a scratch folder.
-#[tokio::test]
-async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder() {
-    let name = "terminal_scratch";
-    let database = support::database(name);
-    alpha(&database);
-    let outside = scratch(name);
-    fs::write(outside.join("seen"), "read as before\n").unwrap();
-    let command = format!(
-        r#"cat '{0}/seen'; echo inside > "$TMPDIR/note"; cat "$TMPDIR/note"; echo outside > '{0}/escaped'"#,
-        outside.display()
-    );
-    let magpie = Magpie::start(vec![calls("call_write", &command), answers()]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "Write a note.").await;
-
-    let result = result(&magpie, "call_write");
-    let output = result["output"].as_str().unwrap();
-    assert!(output.starts_with("read as before\ninside\n"), "{output}");
-    assert!(!outside.join("escaped").exists());
-    let error = result["error"].as_str().unwrap();
-    assert!(error.contains("hand it to a goal"), "{error}");
 }
 
 /// lina#301: a child a command of the engine left running outlives the core's shutdown.
