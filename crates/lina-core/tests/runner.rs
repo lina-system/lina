@@ -200,6 +200,20 @@ async fn snapshot(store: &Store) -> Vec<String> {
     .await
 }
 
+/// The migration stamps the keep job due at `now()`, and the tick moves that `next_due` with no event.
+async fn defer_job_routines(store: &Store) {
+    shared(store, async |transaction| {
+        transaction
+            .execute(
+                "UPDATE work.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
+                &[],
+            )
+            .await?;
+        Ok(())
+    })
+    .await;
+}
+
 /// The run as (state, cause, machine, lease_until, result).
 async fn run(
     store: &Store,
@@ -318,6 +332,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (_, task, _) = queued_task(&store, TaskKind::Other { doer: None }, "ship it").await;
     let (first_machine, first_token) = machine(&store, "first").await;
     let (second_machine, second_token) = machine(&store, "second").await;
+    defer_job_routines(&store).await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE, "--hold", "0"]);
     let base = format!("{}/runner", core.agents.strip_suffix("/agents").unwrap());
