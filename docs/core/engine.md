@@ -351,7 +351,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   attempts in all: after 2 s, then 4 s, or after the wait the gateway named when that is at most 4 s. A longer named
   wait fails the turn at once, and so does any other status, but for one case: a 4xx other than 408 and 429, and not a
   refusal as too long, on a request that carried images (`error.images`) is sent `retry` with `images` `false` at
-  once, one time in a session. When a call then succeeds, the core remembers that the model takes no images, until it
+  once, one time in a session. When the turn then settles `completed`, the core remembers that the model takes no images, until it
   stops. A call that had written text is not retried, and a steer
   takes the retry's place. A `stop` during the wait ends the turn as interrupted. Each attempt is its own row of
   `memory.model_calls`. A subagent's run on the engine retries the same way.

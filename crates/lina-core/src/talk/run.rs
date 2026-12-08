@@ -424,6 +424,7 @@ pub async fn run(
                 services,
                 turn: &turn,
                 kind: setup.kind,
+                model: &setup.model,
                 timezone: &setup.timezone,
                 handle: &handle,
                 stream: &mut stream,
@@ -652,6 +653,7 @@ struct Conversing<'a, 's> {
     services: &'a Services,
     turn: &'a Turn,
     kind: Kind,
+    model: &'a str,
     timezone: &'a str,
     handle: &'a Handle,
     stream: &'a mut Stream<'s>,
@@ -733,14 +735,14 @@ impl Conversing<'_, '_> {
                     Some(Report::Event(Event::Line(line))) => self.stream.line(&line, &host.tools),
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
-                        // The model took the request without its images.
-                        if retries.stripped && !usage.failed {
-                            self.services.model.refuse(&usage.model);
-                        }
                         self.usage(&usage).await;
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);
+                        // The model answered without the images. A stopped call has not shown that.
+                        if retries.stripped && matches!(outcome, Outcome::Completed) {
+                            self.services.model.refuse(self.model);
+                        }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
                             // At once: a steer cancels a retry that waits, and this one is not sent again.
                             self.handle.retry_without_images();

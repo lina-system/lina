@@ -11,7 +11,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::{alpha, client, events, frames, owner, post, read, talk, text_of, whole};
+use super::{alpha, client, events, frames, owner, post, read, stop, talk, text_of, whole};
 
 /// A black 200x200 PNG with zero bytes after its end: within the sizes the engine sends as they are, and long enough
 /// that the engine keeps it out of its session lines, in a file.
@@ -201,6 +201,37 @@ async fn a_model_that_refuses_images_is_asked_again_without_them_and_remembered(
     assert!(text.contains("What is this?"), "{text:?}");
     assert!(asked["content"].to_string().contains("mage"), "{asked}");
     assert_eq!(images(&sent[3]), [url()]);
+}
+
+#[tokio::test]
+async fn a_stopped_retry_without_images_does_not_mark_the_model() {
+    let database = support::database("engine_images_stopped");
+    alpha(&database);
+    let (release, gate) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Status(
+            400,
+            json!({"error": {"message": "bad request"}}).to_string(),
+        ),
+        Reply::Gated(vec!["I cannot".into()], gate),
+        answer("A red dot."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut turn = talk(
+        &core,
+        "alpha",
+        json!({"message": "What is this?", "images": [url()]}),
+    )
+    .await;
+    let mut body = String::new();
+    read(&mut turn, &mut body, Some("event: assistant.delta")).await;
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    read(&mut turn, &mut body, None).await;
+    drop(release);
+
+    post(&core, "alpha", "And now?").await;
+
+    assert_eq!(images(&requests(&magpie)[2]), [url()]);
 }
 
 #[tokio::test]
