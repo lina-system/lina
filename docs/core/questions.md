@@ -140,7 +140,20 @@ and `code` were stored has neither. The entry's `question` holds `options`, `rec
 | `unanswered` | the turn ended without an answer: the wait ran out, or the turn was stopped or failed |
 
 An approval's answer is `approve`, `reject` or the person's words. A skill variable's value is never stored
-([skill_view.md](tools/skill_view.md)): its question is `answered` with a null `answer`. A question whose wait ran
+([A secret answer](#a-secret-answer)): its question is `answered` with a null `answer`. A question whose wait ran
 out is also the person's to-do ([When nobody answers](#when-nobody-answers)). An answer to that to-do does not change
 the entry. A turn on the engine asks by the to-do alone, so there the answer on it is the entry's answer
 ([engine.md](engine.md#what-the-core-records)).
+
+### A secret answer
+
+A question [`skill_view`](tools/skill_view.md) asks for a skill's variable is secret: it carries the variable's name,
+in the question the call's row keeps and at the end of its to-do's `once_key`. Its answer is stored nowhere. The call's
+row and the to-do keep a null `answer` with when it came and that the person gave it, the history shows it `answered`
+by the person with no value, and the turn the answer starts says the variable is set without quoting it. The value goes
+to the conversation's shell in the core's memory only, which that conversation's commands read, the engine's through
+`open`'s `env` ([engine.md](engine.md#the-engines-environment)); a restart forgets it. The choice `Skip` gives no
+value, and the skill is not asked for it again until a restart. This holds whether the question was answered while its
+turn waited or later on its card, on either loop. A value the person types into the conversation itself, in place of
+the card, is their message and is stored as any message is, and it sets the variable too: only the card keeps the
+value out of every row.

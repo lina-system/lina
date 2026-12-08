@@ -152,7 +152,17 @@ scratch folder, `scratch/<conversation>` in the LINA home, which the core makes 
 the engine runs writes there, where the [`secrets`](tools/secrets.md) tool's `file` source reads, and what the engine
 itself keeps in its temporary folder, such as its shell snapshot, stays with the conversation. The core removes the
 folder 30 days after its last write. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
-`PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home folder. The engine's environment holds no database address and no vault credential.
+`PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home
+folder. The engine's environment holds no database address and no vault credential.
+
+A command the engine's `bash` runs gets that environment and, on top of it, the variables of `open`'s `env`, and
+nothing else. Only one kind of value enters `env`: a value the person gave for a skill's variable, on the card
+`skill_view` opened ([questions.md](questions.md#a-secret-answer)), and only for the commands of that conversation.
+The core keeps such a value in its memory alone (`crate::shells`), so a restart forgets it. It never enters the
+engine process's own environment, so neither an MCP server nor anything else the engine starts sees it, and it never
+enters the store, a session line, a file or a model request. A command that prints it shows the model a mask: the
+core's answer to `mask` masks each value of `env`, also the start of one that a line cut at the column cap ends with,
+and the details of a `bash` result, which its session line keeps, go through the same mask.
 
 In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder and to
 `/dev/null`, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
@@ -400,10 +410,8 @@ stored before the conversation's next turn reads the lines or a compaction repla
   in `images` (the `[image]` lines of the row's content stand for them and are not sent), and as `notes`
   today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
   the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
-  one turn to the next. The engine has no `skill_view`, so its skills note says to load a skill by reading its
-  `SKILL.md` with `read`, and each line ends with that file's absolute path; the core's read rules judge that read. A
-  skill is told on the engine once its line with the path has been told: a skill the old loop's note told by name
-  only is told once more, with its path. The old loop's note tells a skill that a line of either form told.
+  one turn to the next. The skills note is the old loop's: it says to load a skill with `skill_view`, which a turn of
+  an app conversation is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
   that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn. A steer the
@@ -512,14 +520,16 @@ goal's session. It differs from an app conversation's turn in this:
 
 ### What the core answers
 
-In an app conversation the host tools are its record tools and nothing else: `clarify`, `goal_open`, `goal_tell`,
-`open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `todo_close`, `todo_open` and `work_list`
-(`Tools::host`). A voice check's turn (`lina-core voice check`) is offered the question card, the tools that open a
-goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every `ask` is blocked
-([voice.md](voice.md#on-the-engine)). A goal's turn has the table of [A goal's turn](#a-goals-turn), and a subagent run
-the one tool of [A subagent run on the engine](#a-subagent-run-on-the-engine). A
-`tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
-is whether it has a top-level `error`. A name the table does not hold gets the refusal the core's own loop gives it.
+In an app conversation the host tools are its record tools and the skill tools: `clarify`, `goal_open`, `goal_tell`,
+`open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `skill_view`, `skills_list`, `todo_close`, `todo_open`
+and `work_list` (`Tools::host`). A variable a skill needs that the person has not given the conversation is asked as a
+card, and the person's value reaches the conversation's commands through `env` ([The engine's
+environment](#the-engines-environment)). A voice check's turn (`lina-core voice check`) is offered the question card,
+the tools that open a goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every
+`ask` is blocked ([voice.md](voice.md#on-the-engine)). A goal's turn has the table of [A goal's turn](#a-goals-turn),
+and a subagent run the one tool of [A subagent run on the engine](#a-subagent-run-on-the-engine). A `tool_call` runs its
+tool once; the `tool_result` text is the result object as JSON, and `is_error` is whether it has a top-level `error`. A
+name the table does not hold gets the refusal the core's own loop gives it.
 
 An `ask` is answered by a table (`policy::rule`) on what the engine's tool reports the call touches, its `tier` and
 `targets`, never on what the call means. The table reads no argument but the command of `bash`, and parses no path
