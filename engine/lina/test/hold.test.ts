@@ -133,17 +133,17 @@ describe("hold", () => {
 		expect(recorder.chatBodies).toHaveLength(4);
 	}, 90_000);
 
-	test("waits for a background job, whose result reaches the session, before it holds", async () => {
+	test("does not hold while a process a command left behind still runs, and holds once it has ended", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);
-		const command = "while [ ! -f go ]; do sleep 0.05; done; echo job-$((40+2))";
-		recorder.script({ toolCall: { name: "bash", arguments: { command, async: true } } }, search);
+		const command = "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &";
+		recorder.script({ toolCall: { name: "bash", arguments: { command } } }, search);
 		engine.send(say("run it"));
 		const ask = await engine.nextOfType("ask");
 		engine.send({ type: "hold" });
 		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
 
-		// The job runs, so the request after its round goes out.
+		// The process runs on, so the request after its round goes out.
 		const call = await engine.nextOfType("tool_call");
 		expect(recorder.chatBodies).toHaveLength(2);
 		expect(engine.seen.filter(frame => frame.type === "held")).toEqual([]);
@@ -151,9 +151,8 @@ describe("hold", () => {
 		await fs.writeFile(path.join(layout.project, "go"), "");
 		await Bun.sleep(1_500);
 		engine.send(result(call, "Found."));
-		const held = await engine.nextOfType("held");
+		await engine.nextOfType("held");
 		expect(recorder.chatBodies).toHaveLength(2);
-		expect(coreLines(engine.seen.slice(0, engine.seen.indexOf(held))).join("\n")).toContain("job-42");
 	}, 90_000);
 });
 

@@ -336,7 +336,7 @@ pub enum Broken {
 /// The frame in one line of the engine, without its newline. The type is read first so that an unknown one is told
 /// from a known one that is wrong.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 12] = [
         "hello",
         "line",
         "rewrite",

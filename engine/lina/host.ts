@@ -12,13 +12,10 @@ import { Settings } from "../packages/coding-agent/src/config/settings";
 import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-executor";
 import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
-import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
-import { ASYNC_RESULT_MESSAGE_TYPE } from "../packages/coding-agent/src/session/async-job-delivery";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
-import { ASYNC_NOTIFY_MESSAGE_TYPE } from "../packages/coding-agent/src/session/transcript/messages";
 import {
 	type CoreFrame,
 	type EngineFrame,
@@ -330,17 +327,11 @@ export class Engine {
 		return { stop: true };
 	}
 
-	/** Work that outlives the tool round that started it, or a result of it that is not in the session yet. */
+	/**
+	 * A process a bash call of the session left running with `&` or `nohup`. Nothing else outlives a tool round
+	 * here: background jobs are off under this entry, and a subagent ends with the call that started it.
+	 */
 	#backgroundWork(): boolean {
-		const jobs = this.#session.asyncJobManager;
-		if (jobs && (jobs.getRunningJobs().length > 0 || jobs.hasPendingDeliveries())) return true;
-		const { yieldQueue } = this.#session;
-		if (yieldQueue.hasDeliverable(ASYNC_RESULT_MESSAGE_TYPE) || yieldQueue.hasDeliverable(ASYNC_NOTIFY_MESSAGE_TYPE)) {
-			return true;
-		}
-		const agents = AgentRegistry.global();
-		if (agents.list().some(ref => ref.kind === "sub" && agents.isRunning(ref))) return true;
-		// What a bash call left behind with `&` or `nohup`.
 		const id = this.#session.sessionManager.getSessionId();
 		return listLeftoverProcesses(id, heldShellProcesses(id), []).length > 0;
 	}
