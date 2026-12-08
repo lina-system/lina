@@ -40,6 +40,12 @@ export interface ModelSpec {
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+/** An MCP server the session may use: a program spoken to over stdio, or a Streamable HTTP address. */
+export type McpServerSpec = { name: string; timeout_ms?: number } & (
+	| { command: string; args?: string[]; env?: Record<string, string> }
+	| { url: string; headers?: Record<string, string> }
+);
+
 export interface OpenFrame {
 	type: "open";
 	version: number;
@@ -48,6 +54,7 @@ export interface OpenFrame {
 	models: ModelSpec[];
 	model: string;
 	effort: Effort;
+	mcp_servers: McpServerSpec[];
 }
 
 export interface SayFrame {
@@ -117,6 +124,8 @@ export interface AskFrame {
 	arguments: Record<string, unknown>;
 	tier: ToolTier;
 	targets?: string[];
+	/** The MCP server of the tool, present only for an MCP tool. */
+	server?: string;
 }
 
 export interface SettledError {
@@ -178,6 +187,41 @@ function listField(frame: JsonObject, key: string): JsonObject[] {
 	return value;
 }
 
+function stringList(frame: JsonObject, value: unknown, key: string): string[] {
+	if (!Array.isArray(value) || !value.every(item => typeof item === "string")) {
+		throw malformed(String(frame.type), `"${key}" must be a list of strings`);
+	}
+	return value;
+}
+
+function stringMap(frame: JsonObject, value: unknown, key: string): Record<string, string> {
+	if (!isObject(value) || !Object.values(value).every(item => typeof item === "string")) {
+		throw malformed(String(frame.type), `"${key}" must be an object of strings`);
+	}
+	return value as Record<string, string>;
+}
+
+function parseMcpServers(open: JsonObject): McpServerSpec[] {
+	const names = new Set<string>();
+	return listField(open, "mcp_servers").map(entry => {
+		const server = { ...entry, type: "open" } as JsonObject;
+		const name = stringField(server, "name");
+		if (names.has(name)) throw malformed("open", `two MCP servers are named "${name}"`);
+		names.add(name);
+		if ((entry.command === undefined) === (entry.url === undefined)) {
+			throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
+		}
+		const timeout_ms = entry.timeout_ms === undefined ? undefined : numberField(server, "timeout_ms");
+		if (entry.url !== undefined) {
+			const headers = entry.headers === undefined ? undefined : stringMap(server, entry.headers, "headers");
+			return { name, url: stringField(server, "url"), headers, timeout_ms };
+		}
+		const args = entry.args === undefined ? undefined : stringList(server, entry.args, "args");
+		const env = entry.env === undefined ? undefined : stringMap(server, entry.env, "env");
+		return { name, command: stringField(server, "command"), args, env, timeout_ms };
+	});
+}
+
 function parseOpen(frame: JsonObject): OpenFrame {
 	const version = numberField(frame, "version");
 	if (version !== PROTOCOL_VERSION) {
@@ -212,6 +256,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		models,
 		model: stringField(frame, "model"),
 		effort: effort as Effort,
+		mcp_servers: parseMcpServers(frame),
 	};
 }
 

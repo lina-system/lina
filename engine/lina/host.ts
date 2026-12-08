@@ -28,6 +28,7 @@ import {
 	type VerdictFrame,
 } from "./frames";
 import { createAskExtension, createHostTools, Replies } from "./host-tools";
+import { connectMcp } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -125,6 +126,8 @@ export class Engine {
 			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
+			// The default hosts a server in a per-user daemon that outlives the session.
+			"mcp.shared": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
@@ -191,6 +194,8 @@ export class Engine {
 			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
 			await sessionManager.ensureOnDisk();
 		}
+		// With no server the session is built without MCP at all.
+		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		const { session } = await createAgentSession({
 			cwd,
 			agentDir,
@@ -204,12 +209,18 @@ export class Engine {
 			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
 			sessionManager,
 			...DISKLESS_SESSION_OPTIONS,
+			...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
 			hasUI: false,
 			autoTitle: false,
 			// A warming request replays the last prompt while the session is idle.
 			cacheWarming: "off",
 			noDateCwdReminder: true,
 		});
+		if (mcp) {
+			// The session follows and closes only a manager it made itself.
+			mcp.setOnToolsChanged(() => session.refreshMCPTools(mcp.getTools()));
+			session.addDisposer(() => void mcp.disconnectAll());
+		}
 		return new Engine(session, results, verdicts);
 	}
 
