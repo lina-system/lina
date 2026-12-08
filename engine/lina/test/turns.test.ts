@@ -23,6 +23,8 @@ class ScriptedSession {
 	readonly hasAdmittedSubmission = false;
 	readonly queuedMessageCount = 0;
 	readonly #listeners: Listener[] = [];
+	/** The engine installs its hold gate here; these runs make no model request. */
+	readonly agent = { addBeforeModelCall: () => () => {} };
 
 	subscribe(listener: Listener): () => void {
 		this.#listeners.push(listener);
