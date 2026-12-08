@@ -25,10 +25,10 @@ A field has a `label` and a `source`, where its value comes from:
 | `text` with `text` | the call's text, for a field that is not secret, such as a user name or an address | plain |
 | `text` with `text` and `concealed: true` | the call's text, a value the person typed in the conversation and asked to have stored | concealed |
 
-The scratch folder is `scratch/<conversation>` in the LINA home, the `TMPDIR` of the engine's shell, so a
+The scratch folder is `scratch/<conversation>` in the LINA home. A
 command writes a credential it got from a service there and the next call stores it. `path` is resolved in that folder
 with its symlinks followed, and a path that ends outside it is refused: the tool reads and removes no other file. A
-call with a `file` source names the file . The core removes the file once the backend has made the write; a
+call with a `file` source reads from it. The core removes the file once the backend has made the write; a
 removal that fails leaves it in the folder, which the core removes 30 days after its last write. After a refusal the
 file stays, so an agent whose title was taken can call again with another title.
 
@@ -107,8 +107,7 @@ that transaction fails the result is `the store failed; the core's log has the d
 
 After a yes and the backend's answer, a `delete` and a `share` each write one row, with the title, the item's id, the
 vault and the call; a `share`'s row holds the addresses in `shared_with`. Neither writes a decision of a goal. After a
-no, or a refusal, no row is written. The approval and its answer stay on the call's row
-([questions.md](../questions.md#in-the-history)).
+no, or a refusal, no row is written.
 
 No value is in the call's preview, which is the action and the title, in a result, in a row of the record or the
 decisions, or in a log line. A value is a `Secret` from the moment the source is read, and only the backend opens it.
