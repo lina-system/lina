@@ -8,10 +8,10 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use crate::magpie::{Magpie, Reply};
-use crate::server::Core;
+use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::{alpha, events, frames, owner, post, read, talk, text_of, whole};
+use super::{alpha, client, events, frames, owner, post, read, talk, text_of, whole};
 
 /// A black 200x200 PNG with zero bytes after its end: within the sizes the engine sends as they are, and long enough
 /// that the engine keeps it out of its session lines, in a file.
@@ -129,6 +129,43 @@ async fn a_steer_carries_its_image_to_the_next_request_of_the_turn() {
         "{steer}"
     );
     assert_eq!(images(&sent[1]), [url()]);
+}
+
+#[tokio::test]
+async fn a_message_with_an_entry_that_is_no_image_is_refused_and_nothing_is_stored() {
+    let database = support::database("engine_images_invalid");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+
+    for entry in [
+        "https://example.com/dot.png",
+        "data:text/plain;base64,aGVsbG8=",
+        "data:image/png,aGVsbG8=",
+        "data:image/png;base64,",
+    ] {
+        let response = client()
+            .post(format!("{}/alpha/talk", core.agents))
+            .header("x-hermes-session-token", TOKEN)
+            .json(&json!({"message": "What is this?", "images": [url(), entry]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{entry}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "invalid_image", "{entry}");
+    }
+
+    assert!(magpie.requests().is_empty());
+    let stored = owner(&database)
+        .await
+        .query_one(
+            "SELECT (SELECT count(*) FROM memory.turns) + (SELECT count(*) FROM memory.messages)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.get::<_, i64>(0), 0);
 }
 
 #[tokio::test]
