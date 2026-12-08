@@ -15,7 +15,7 @@ use super::{alpha, client, events, frames, owner, post, read, stop, talk, text_o
 
 /// A black 200x200 PNG with zero bytes after its end: within the sizes the engine sends as they are, and long enough
 /// that the engine keeps it out of its session lines, in a file.
-fn url() -> String {
+pub(super) fn url() -> String {
     format!(
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA{}",
         "A".repeat(2000)
@@ -32,7 +32,7 @@ fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
 }
 
 /// The image URLs a request holds, in order.
-fn images(request: &[Value]) -> Vec<&str> {
+pub(super) fn images(request: &[Value]) -> Vec<&str> {
     request
         .iter()
         .filter_map(|message| message["content"].as_array())
