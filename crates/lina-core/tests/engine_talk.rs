@@ -39,6 +39,8 @@ mod failure;
 mod images;
 #[path = "talk/look_up.rs"]
 mod look_up;
+#[path = "talk/mcp_servers.rs"]
+mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
 #[path = "talk/model_calls.rs"]
