@@ -20,6 +20,13 @@ pub fn exact(values: &[String], text: &str) -> String {
     String::from_utf8(masked).expect("whole UTF-8 values replaced in UTF-8 text leave UTF-8")
 }
 
+/// What a card shows of `text`: each of `hidden`, longest first, masked as [`exact`] does, then what [`file_content`]
+/// finds in a file of secrets. Every card passes through here (crate::ask::Question::asked), and a card that cuts its
+/// text masks it here first, so no part of a value is left at the cut.
+pub fn card(text: &str, hidden: &[String]) -> String {
+    file_content(&exact(hidden, text), true)
+}
+
 /// The exact mask for output that arrives in pieces, split at any byte.
 #[derive(Default)]
 pub struct Exact {
