@@ -133,6 +133,9 @@ pub struct Open {
     pub models: Vec<Model>,
     pub model: String,
     pub effort: Effort,
+    /// What the session belongs to, a conversation or a run: every model request names it to the gateway as
+    /// `session-id`, as the core's own requests do.
+    pub session: String,
     pub mcp_servers: Vec<McpServer>,
 }
 
@@ -176,6 +179,11 @@ pub enum ToEngine {
         id: String,
         #[serde(flatten)]
         verdict: Verdict,
+    },
+    /// The texts of the `mask` with this `id`, each redacted, in its order.
+    Masked {
+        id: String,
+        texts: Vec<String>,
     },
 }
 
@@ -334,6 +342,11 @@ pub enum FromEngine {
     },
     ToolCall(Call),
     Ask(Ask),
+    /// The texts of a result of one of the engine's own tools, which the model reads only as the core redacts them.
+    Mask {
+        id: String,
+        texts: Vec<String>,
+    },
     /// Streamed text of the assistant message whose `timestamp` is `answer`, in decimal: the same number its line
     /// carries as `message.timestamp`.
     Piece {
@@ -363,12 +376,13 @@ pub enum Broken {
 /// The frame in one line of the engine, without its newline. The type is read first so that an unknown one is told
 /// from a known one that is wrong.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 11] = [
         "hello",
         "line",
         "rewrite",
         "tool_call",
         "ask",
+        "mask",
         "piece",
         "usage",
         "read",

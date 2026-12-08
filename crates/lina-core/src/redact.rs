@@ -212,6 +212,34 @@ pub fn key_blocks(text: &str) -> String {
     lines.join("\n")
 }
 
+/// [`key_blocks`] for a text that can cut a private key block at either end, such as a tail or a range of lines: the
+/// lines before an END with no BEGIN before it, and the lines from a BEGIN with no END after it, are masked as well.
+pub(crate) fn cut_key_blocks(text: &str) -> String {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // The first line of a block that may still be open: the text's first line until a marker shows otherwise.
+    let mut open = Some(0);
+    let mut leading = true;
+    for at in 0..lines.len() {
+        for marker in KEY_MARKER.captures_iter(lines[at].as_bytes()) {
+            let begins = &marker[1] == b"BEGIN";
+            match open {
+                Some(from) if !begins => {
+                    lines[from..=at].fill(KEY_MASK);
+                    open = None;
+                }
+                Some(_) if leading => open = Some(at),
+                None if begins => open = Some(at),
+                _ => {}
+            }
+            leading = false;
+        }
+    }
+    if let Some(from) = open.filter(|_| !leading) {
+        lines[from..].fill(KEY_MASK);
+    }
+    lines.join("\n")
+}
+
 /// Known credential prefixes and the body each one takes. The prefix is the label a mask keeps.
 const PREFIXES: &[(&str, &str)] = &[
     // The body ends on a non-dot character and never spans "..", so sentence punctuation stays.

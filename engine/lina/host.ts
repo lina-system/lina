@@ -9,6 +9,7 @@ import { extractRetryHint, logger } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
+import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
@@ -19,6 +20,7 @@ import {
 	type EngineFrame,
 	FrameError,
 	type Effort,
+	type MaskedFrame,
 	type OpenFrame,
 	type RetryFrame,
 	type SayFrame,
@@ -27,8 +29,8 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
-import { createAskExtension, createHostTools, Replies } from "./host-tools";
-import { connectMcp } from "./mcp";
+import { createAskExtension, createHostTools, createMaskExtension, Replies } from "./host-tools";
+import { connectMcp, endMcp } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -60,8 +62,11 @@ export class Engine {
 	readonly #session: AgentSession;
 	readonly #results: Replies<ToolResultFrame>;
 	readonly #verdicts: Replies<VerdictFrame>;
+	readonly #masks: Replies<MaskedFrame>;
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
+	/** The session's MCP servers, when `open` listed any. */
+	#mcp: MCPManager | undefined;
 	#turn: Turn = { phase: "idle" };
 	/** Numbers the turns; every async continuation of a turn carries its number and is ignored once the turn is over. */
 	#turnCount = 0;
@@ -82,12 +87,14 @@ export class Engine {
 		session: AgentSession,
 		results: Replies<ToolResultFrame>,
 		verdicts: Replies<VerdictFrame>,
+		masks: Replies<MaskedFrame>,
 		send: (frame: EngineFrame) => void = sendFrame,
 	) {
 		this.#send = send;
 		this.#session = session;
 		this.#results = results;
 		this.#verdicts = verdicts;
+		this.#masks = masks;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
 	}
@@ -114,6 +121,10 @@ export class Engine {
 			"eval.js": false,
 			// The core judged the path a read names; a missing one must not be read as another file.
 			"read.recoverMissingPath": false,
+			// The model reads a tool's output only in the call's result, which the core redacts. A command that
+			// runs on in the background would report in a message of the engine's own.
+			"async.enabled": false,
+			"bash.autoBackground.enabled": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself
@@ -145,6 +156,8 @@ export class Engine {
 				baseUrl: spec.base_url,
 				apiKey: spec.api_key ?? "N/A",
 				api: spec.api as Api,
+				// On the provider, so a subagent's requests in the session name it too.
+				headers: { "session-id": open.session },
 				models: [
 					{
 						id: spec.id,
@@ -164,6 +177,8 @@ export class Engine {
 
 		const results = new Replies<ToolResultFrame>("c");
 		const verdicts = new Replies<VerdictFrame>("a");
+		const masks = new Replies<MaskedFrame>("m");
+		const hostToolNames = new Set(open.tools.map(tool => tool.name));
 		const hostTools = createHostTools(open.tools, results);
 		const cwd = process.cwd();
 		const storage = new FrameSessionStorage();
@@ -194,34 +209,40 @@ export class Engine {
 			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
 			await sessionManager.ensureOnDisk();
 		}
-		// With no server the session is built without MCP at all.
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
-		const { session } = await createAgentSession({
-			cwd,
-			agentDir,
-			settings,
-			authStorage,
-			modelRegistry,
-			model,
-			systemPrompt: open.system_prompt,
-			thinkingLevel: THINKING[open.effort],
-			customTools: hostTools,
-			extensions: [createAskExtension(new Set(open.tools.map(tool => tool.name)), verdicts)],
-			sessionManager,
-			...DISKLESS_SESSION_OPTIONS,
-			...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
-			hasUI: false,
-			autoTitle: false,
-			// A warming request replays the last prompt while the session is idle.
-			cacheWarming: "off",
-			noDateCwdReminder: true,
-		});
+		let session: AgentSession;
+		try {
+			({ session } = await createAgentSession({
+				cwd,
+				agentDir,
+				settings,
+				authStorage,
+				modelRegistry,
+				model,
+				systemPrompt: open.system_prompt,
+				thinkingLevel: THINKING[open.effort],
+				customTools: hostTools,
+				extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
+				sessionManager,
+				...DISKLESS_SESSION_OPTIONS,
+				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
+				hasUI: false,
+				autoTitle: false,
+				// A warming request replays the last prompt while the session is idle.
+				cacheWarming: "off",
+				noDateCwdReminder: true,
+			}));
+		} catch (error) {
+			if (mcp) await endMcp(mcp);
+			throw error;
+		}
+		const engine = new Engine(session, results, verdicts, masks);
 		if (mcp) {
 			// The session follows and closes only a manager it made itself.
-			mcp.setOnToolsChanged(() => session.refreshMCPTools(mcp.getTools()));
-			session.addDisposer(() => void mcp.disconnectAll());
+			mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools));
+			engine.#mcp = mcp;
 		}
-		return new Engine(session, results, verdicts);
+		return engine;
 	}
 
 	handle(frame: FollowingFrame): void {
@@ -243,10 +264,20 @@ export class Engine {
 			case "verdict":
 				this.#verdicts.deliver(frame.id, frame);
 				return;
+			case "masked":
+				this.#masks.deliver(frame.id, frame);
+				return;
 		}
 	}
 
+	/** Ends the session's MCP servers; every way out of the engine goes through this. */
+	async endMcp(): Promise<void> {
+		if (this.#mcp) await endMcp(this.#mcp);
+	}
+
 	async close(): Promise<void> {
+		// First: the core may kill the engine while the session is still being disposed.
+		await this.endMcp();
 		await this.#session.dispose();
 	}
 
@@ -320,6 +351,7 @@ export class Engine {
 	async #abort(id: number): Promise<void> {
 		this.#results.cancelAll(new Error("stopped"));
 		this.#verdicts.cancelAll(new Error("stopped"));
+		this.#masks.cancelAll(new Error("stopped"));
 		this.#session.clearQueue();
 		await this.#session.abort();
 		await this.#settle.check();

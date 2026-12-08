@@ -54,6 +54,8 @@ export interface OpenFrame {
 	models: ModelSpec[];
 	model: string;
 	effort: Effort;
+	/** What the session belongs to, which every model request names to the gateway as `session-id`. */
+	session: string;
 	mcp_servers: McpServerSpec[];
 }
 
@@ -87,13 +89,20 @@ export interface VerdictFrame {
 	reason?: string;
 }
 
+/** The texts of the `mask` with this `id`, each as the core redacted it, in the order they were sent. */
+export interface MaskedFrame {
+	type: "masked";
+	id: string;
+	texts: string[];
+}
+
 /** One stored line of the session being reopened; the core sends them, in order, before `open`. */
 export interface LineFrame {
 	type: "line";
 	line: string;
 }
 
-export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | RetryFrame | ToolResultFrame | VerdictFrame;
+export type CoreFrame = LineFrame | OpenFrame | SayFrame | StopFrame | RetryFrame | ToolResultFrame | VerdictFrame | MaskedFrame;
 
 export interface UsageFrame {
 	type: "usage";
@@ -142,6 +151,8 @@ export type EngineFrame =
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; tool: string; arguments: Record<string, unknown> }
 	| AskFrame
+	/** The texts of one result of the engine's own tools, which the model reads only as the core's `masked` returns them. */
+	| { type: "mask"; id: string; texts: string[] }
 	/** `answer` is the decimal `timestamp` of the assistant message the text belongs to. */
 	| { type: "piece"; answer: string; text: string }
 	| UsageFrame
@@ -187,38 +198,42 @@ function listField(frame: JsonObject, key: string): JsonObject[] {
 	return value;
 }
 
-function stringList(frame: JsonObject, value: unknown, key: string): string[] {
-	if (!Array.isArray(value) || !value.every(item => typeof item === "string")) {
-		throw malformed(String(frame.type), `"${key}" must be a list of strings`);
-	}
+const isString = (value: unknown): value is string => typeof value === "string";
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
+const isStringMap = (value: unknown): value is Record<string, string> =>
+	isObject(value) && Object.values(value).every(isString);
+const isDuration = (value: unknown): value is number =>
+	typeof value === "number" && Number.isFinite(value) && value > 0;
+
+function serverField<T>(value: unknown, is: (value: unknown) => value is T, rule: string): T {
+	if (!is(value)) throw malformed("open", `in "mcp_servers", ${rule}`);
 	return value;
 }
 
-function stringMap(frame: JsonObject, value: unknown, key: string): Record<string, string> {
-	if (!isObject(value) || !Object.values(value).every(item => typeof item === "string")) {
-		throw malformed(String(frame.type), `"${key}" must be an object of strings`);
-	}
-	return value as Record<string, string>;
+function optionalServerField<T>(value: unknown, is: (value: unknown) => value is T, rule: string): T | undefined {
+	return value === undefined ? undefined : serverField(value, is, rule);
 }
 
 function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	const names = new Set<string>();
 	return listField(open, "mcp_servers").map(entry => {
-		const server = { ...entry, type: "open" } as JsonObject;
-		const name = stringField(server, "name");
+		const name = serverField(entry.name, isString, `"name" must be a string`);
 		if (names.has(name)) throw malformed("open", `two MCP servers are named "${name}"`);
 		names.add(name);
 		if ((entry.command === undefined) === (entry.url === undefined)) {
 			throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
 		}
-		const timeout_ms = entry.timeout_ms === undefined ? undefined : numberField(server, "timeout_ms");
+		// 0 would be no limit: a server that never answers would keep the session from opening.
+		const timeout_ms = optionalServerField(entry.timeout_ms, isDuration, `"timeout_ms" must be a positive number`);
 		if (entry.url !== undefined) {
-			const headers = entry.headers === undefined ? undefined : stringMap(server, entry.headers, "headers");
-			return { name, url: stringField(server, "url"), headers, timeout_ms };
+			const url = serverField(entry.url, isString, `"url" must be a string`);
+			const headers = optionalServerField(entry.headers, isStringMap, `"headers" must be an object of strings`);
+			return { name, url, headers, timeout_ms };
 		}
-		const args = entry.args === undefined ? undefined : stringList(server, entry.args, "args");
-		const env = entry.env === undefined ? undefined : stringMap(server, entry.env, "env");
-		return { name, command: stringField(server, "command"), args, env, timeout_ms };
+		const command = serverField(entry.command, isString, `"command" must be a string`);
+		const args = optionalServerField(entry.args, isStringList, `"args" must be a list of strings`);
+		const env = optionalServerField(entry.env, isStringMap, `"env" must be an object of strings`);
+		return { name, command, args, env, timeout_ms };
 	});
 }
 
@@ -256,6 +271,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		models,
 		model: stringField(frame, "model"),
 		effort: effort as Effort,
+		session: stringField(frame, "session"),
 		mcp_servers: parseMcpServers(frame),
 	};
 }
@@ -298,6 +314,13 @@ export function parseCoreFrame(line: string): CoreFrame {
 			if (verdict !== "allow" && verdict !== "block") throw malformed("verdict", `"verdict" is "allow" or "block"`);
 			const reason = frame.reason === undefined ? undefined : stringField(frame, "reason");
 			return { type: "verdict", id: stringField(frame, "id"), verdict, reason };
+		}
+		case "masked": {
+			const texts = frame.texts;
+			if (!Array.isArray(texts) || !texts.every(text => typeof text === "string")) {
+				throw malformed("masked", `"texts" must be a list of strings`);
+			}
+			return { type: "masked", id: stringField(frame, "id"), texts };
 		}
 		default:
 			throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
