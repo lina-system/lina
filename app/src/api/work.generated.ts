@@ -1003,6 +1003,17 @@ export interface components {
                  * @enum {string|null}
                  */
                 answered_by: "person" | "agent" | "core" | null;
+                /** @description What a call asks the person's yes for, on the to-do of an approval; absent on any other to-do. The to-do's title is the approval's summary and its options are `approve` and `reject`. The app words the card from these fields. No field holds a secret's value or a field's label. */
+                approval?: {
+                    /** @description The rule that asked: a command danger rule's code, `secret_delete` or `secret_share`. Absent when the approval has none. */
+                    code?: string;
+                    /** @description Named values for a code whose card the app words. For `secret_delete` and `secret_share`: `title` and `vault`, and for a share also `addresses`, `expires_in` (seconds) and `once`. Absent otherwise. */
+                    data?: {
+                        [key: string]: unknown;
+                    };
+                    /** @description What the call acts on, with secrets masked: a command's text, a file's path, an address, or for a secret the item's title. */
+                    target: string;
+                };
                 /**
                  * Format: int64
                  * @description The id of the agent's decision this to-do quotes, for a to-do a goal's end opened for an agent's tier-3 decision; absent on any other to-do. Its `reason` is what the decision rests on, empty for a decision recorded before the agent gave one.
