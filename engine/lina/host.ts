@@ -38,6 +38,7 @@ import {
 import {
 	createAskExtension,
 	createHostTools,
+	createLimitNoteExtension,
 	createMaskExtension,
 	createScratchNoteExtension,
 	Replies,
@@ -160,6 +161,8 @@ export class Engine {
 			"magicKeywords.enabled": false,
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
+			// The core's tool limit caps every deadline the engine's tools resolve, a command's own default included.
+			"tools.maxTimeout": open.tool_limit,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
@@ -246,6 +249,7 @@ export class Engine {
 				extensions: [
 					createAskExtension(hostToolNames, verdicts),
 					createScratchNoteExtension(),
+					createLimitNoteExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks),
 				],
 				sessionManager,

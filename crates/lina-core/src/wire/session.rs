@@ -415,6 +415,7 @@ mod tests {
             effort: Effort::None,
             session: "conversation".to_owned(),
             mcp_servers: Vec::new(),
+            tool_limit: 0,
         }
     }
 

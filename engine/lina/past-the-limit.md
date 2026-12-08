@@ -1,0 +1,1 @@
+Timed out: the command ran past the limit of a tool call and was ended, with everything it started. Long work is handed on, not run here: a conversation session hands it to the goal session, and a goal session to a worker.

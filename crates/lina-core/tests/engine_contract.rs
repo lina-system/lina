@@ -84,6 +84,7 @@ fn open(magpie: &Magpie) -> Open {
         effort: Effort::None,
         session: SESSION.to_owned(),
         mcp_servers: Vec::new(),
+        tool_limit: 0,
     }
 }
 

@@ -7,6 +7,7 @@ import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
+import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
@@ -20,6 +21,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
@@ -166,6 +168,25 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch {
 				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
 			}
+		});
+	};
+}
+
+/** What the model reads when the core's tool limit ended a command, as a call the limit ends on the core's own loop. */
+const PAST_THE_LIMIT = pastTheLimit.trim();
+
+/**
+ * A command the tool limit (`open.tool_limit`) ended says only that it timed out. Its result also says that the limit
+ * ended it and where long work goes. A shorter timeout the model asked for is its own and gets no such note.
+ */
+export function createLimitNoteExtension(limit: number): ExtensionFactory {
+	return pi => {
+		if (limit === 0) return;
+		pi.on("tool_result", event => {
+			if (event.toolName !== "bash") return undefined;
+			const { details } = event as BashToolResultEvent;
+			if (!details?.timedOut || details.timeoutSeconds !== limit) return undefined;
+			return { content: [...event.content, { type: "text", text: PAST_THE_LIMIT }] };
 		});
 	};
 }
