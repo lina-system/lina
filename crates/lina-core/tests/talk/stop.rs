@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,8 +15,8 @@ use crate::support::Database;
 use serde_json::{Value, json};
 
 use super::{
-    Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, log, owner, pid,
-    post, read, requests, results, runs, send, stop, stored, talk, text_of, turns, workdir,
+    Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
+    read, requests, results, runs, send, stop, stored, talk, text_of, turns, workdir, written,
 };
 
 #[tokio::test]
@@ -193,9 +192,9 @@ async fn the_stop_path_takes_the_token_and_changes_nothing_when_no_turn_runs() {
     assert_eq!(history(&core, "alpha").await, before);
 }
 
-/// A `bash` call that says in `log` that it ran, and ends.
-fn ran(id: &str, log: &Path) -> (String, String, Value) {
-    let command = format!("echo run >> '{}'; echo ok", log.display());
+/// A `bash` call that says in `log`, a file in its scratch folder, that it ran, and ends.
+fn ran(id: &str, log: &str) -> (String, String, Value) {
+    let command = format!(r#"echo run >> "$TMPDIR/{log}"; echo ok"#);
     (
         id.to_owned(),
         "bash".to_owned(),
@@ -203,12 +202,11 @@ fn ran(id: &str, log: &Path) -> (String, String, Value) {
     )
 }
 
-/// A `bash` call that says in `log` that it ran and under which pid, and then does not end.
-fn holds(id: &str, log: &Path) -> (String, String, Value) {
-    let command = format!(
-        "echo run >> '{0}'; echo \"pid $$\" >> '{0}'; exec sleep 300",
-        log.display()
-    );
+/// A `bash` call that says in `log`, a file in its scratch folder, that it ran and under which pid, and then does not
+/// end.
+fn holds(id: &str, log: &str) -> (String, String, Value) {
+    let command =
+        format!(r#"echo run >> "$TMPDIR/{log}"; echo "pid $$" >> "$TMPDIR/{log}"; exec sleep 300"#);
     (
         id.to_owned(),
         "bash".to_owned(),
@@ -221,9 +219,8 @@ fn holds(id: &str, log: &Path) -> (String, String, Value) {
 async fn a_stored_result_stays(name: &str, kill: bool) {
     let database = support::database(name);
     alpha(&database);
-    let log = log(name);
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![ran("call_run", &log)]),
+        Reply::Calls(vec![ran("call_run", "log")]),
         Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
         Reply::Stream(vec!["A whole answer.".into()], None),
     ]);
@@ -232,6 +229,7 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
     let mut body = String::new();
     // The final answer streams once the round's results are stored.
     read(&mut first, &mut body, Some("event: assistant.delta")).await;
+    let log = written(&core.home, "log").await;
     let core = if kill {
         // Drop kills the core with SIGKILL.
         drop(core);
@@ -326,9 +324,8 @@ async fn a_kill_ends_the_running_commands_and_the_next_request_says_their_outcom
 async fn cut_off_calls(name: &str, kill: bool) {
     let database = support::database(name);
     alpha(&database);
-    let (one, other) = (log(&format!("{name}_one")), log(&format!("{name}_other")));
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![holds("call_one", &one), holds("call_other", &other)]),
+        Reply::Calls(vec![holds("call_one", "one"), holds("call_other", "other")]),
         Reply::Stream(vec!["Moving on.".into()], None),
     ]);
     let core = Core::start(&database, &magpie);
@@ -337,6 +334,10 @@ async fn cut_off_calls(name: &str, kill: bool) {
     // The engine starts a command without waiting for the core to store the answer that calls it. The frame of the
     // second call says both calls are stored, so a kill after it finds them.
     read(&mut first, &mut body, Some(r#""call_id":"call_other""#)).await;
+    let (one, other) = (
+        written(&core.home, "one").await,
+        written(&core.home, "other").await,
+    );
     let pids = [pid(&one).await, pid(&other).await];
 
     let core = if kill {

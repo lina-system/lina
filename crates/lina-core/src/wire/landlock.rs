@@ -1,5 +1,7 @@
-//! The shell's writes, held by the operating system to its conversation's scratch folder: Landlock on Linux. Reads,
-//! runs and everything else stay as they were.
+//! A command's writes, held by the operating system to its conversation's scratch folder: Landlock on Linux. Reads,
+//! runs and everything else stay as they were. The core makes the rules. Its own terminal puts them on its shell between
+//! fork and exec; the engine inherits the ruleset as a descriptor ([`Ruleset::inherited`]) and puts it on the threads
+//! its shell runs on, so the shell and every program it starts are held.
 
 #[cfg(target_os = "linux")]
 pub use linux::{available, ruleset};
@@ -107,6 +109,16 @@ mod linux {
             checked(added)
         }
 
+        /// The descriptor's number in a child that inherits it. `inherit` runs in that child after fork and before
+        /// exec: the kernel hands a ruleset out closed on exec.
+        pub fn inherited(&self) -> (i32, impl FnMut() -> io::Result<()> + Send + Sync + 'static) {
+            let fd = self.0.as_raw_fd();
+            // SAFETY: one fcntl on an integer, which may run after fork.
+            (fd, move || {
+                checked(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }.into())
+            })
+        }
+
         /// Puts the rules on this process for good. Two syscalls and no allocation, so it may run after fork.
         pub fn restrict(&self) -> io::Result<()> {
             // SAFETY: plain syscalls on integers; Landlock needs no_new_privs from a process without CAP_SYS_ADMIN.
@@ -148,6 +160,10 @@ mod other {
 
     impl Ruleset {
         pub fn restrict(&self) -> io::Result<()> {
+            match *self {}
+        }
+
+        pub fn inherited(&self) -> (i32, fn() -> io::Result<()>) {
             match *self {}
         }
     }

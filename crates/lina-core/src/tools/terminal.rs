@@ -7,11 +7,11 @@
 pub(crate) mod env;
 pub(crate) mod group;
 mod output;
-mod sandbox;
 mod secrets;
 
 pub use group::end_recorded;
 
+use crate::wire::landlock as sandbox;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
