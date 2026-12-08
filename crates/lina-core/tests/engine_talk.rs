@@ -37,6 +37,8 @@ mod question_limit;
 mod queue;
 #[path = "talk/secrets_file.rs"]
 mod secrets_file;
+#[path = "talk/shutdown.rs"]
+mod shutdown;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
