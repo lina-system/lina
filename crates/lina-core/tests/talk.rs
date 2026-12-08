@@ -16,8 +16,6 @@ mod briefing;
 mod channels;
 #[path = "talk/checklist.rs"]
 mod checklist;
-#[path = "talk/clarify.rs"]
-mod clarify;
 #[path = "talk/compress.rs"]
 mod compress;
 #[path = "talk/compress_order.rs"]
@@ -62,8 +60,6 @@ mod parts;
 mod patch;
 #[path = "talk/point.rs"]
 mod point;
-#[path = "talk/question_limit.rs"]
-mod question_limit;
 #[path = "talk/read_file.rs"]
 mod read_file;
 #[path = "talk/references.rs"]

@@ -1,21 +1,47 @@
-//! A question nobody answers within `--question-limit` (lina#1429): its turn ends with no message, the question stays
-//! as the person's to-do, and the answer, on the item or typed, starts a new turn. The answer to a to-do an agent opened
-//! in its conversation starts one too (lina#1586), except a tick of empty text, which ends it and starts none
+//! A card nobody has answered yet (lina#1429, lina#117): on the engine the turn that asked ends at once, the question
+//! stays as the person's to-do, and the answer, on the item or typed, starts a new turn. The answer to a to-do an agent
+//! opened in its conversation starts one too (lina#1586), except a tick of empty text, which ends it and starts none
 //! (lina#1830).
 
 use std::fs;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply, Request};
 use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::patch::folders;
-use super::stop::runs;
-use super::{alpha, client, data, events, frames, history, log, post, read, results, send};
+use super::{alpha, client, data, events, history, log, post, results, runs, text_of, workdir};
 
-const LIMIT: [&str; 2] = ["--question-limit", "1"];
+/// How the result of a call that waits on the person's yes opens (docs/core/engine.md, "The card").
+pub(super) const CARD: &str = "This call did not run: it needs the person's yes.";
+
+/// A command the danger rules ask about that does nothing but add one line to `log` when it runs.
+fn asking(log: &Path) -> Value {
+    json!({"command": format!(
+        "find . -maxdepth 1 -name no-such-file -delete; echo run >> {}",
+        log.display()
+    )})
+}
+
+/// Why the terminal's danger rules ask about [`asking`]: the words of its card.
+const WHY: &str = "find -delete";
+
+fn bash(id: &str, arguments: &Value) -> Reply {
+    Reply::Calls(vec![(id.to_owned(), "bash".to_owned(), arguments.clone())])
+}
+
+fn says(text: &str) -> Reply {
+    Reply::Stream(vec![text.to_owned()], None)
+}
+
+/// The call's result in this request says it waits on the person's yes.
+fn assert_carded(request: &Request, call: &str) {
+    let (answered, text) = results(&request.body).pop().unwrap();
+    assert_eq!(answered, call);
+    assert!(text.contains(CARD), "{text}");
+}
 
 /// The model asks which day with a clarify call that recommends Friday, then answers whatever comes next.
 fn clarifies() -> Magpie {
@@ -25,19 +51,13 @@ fn clarifies() -> Magpie {
             "clarify".into(),
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}),
         )]),
-        Reply::Stream(vec!["Friday it is.".into()], None),
+        says("I asked."),
+        says("Friday it is."),
     ])
 }
 
 fn api(core: &Core) -> String {
     core.agents.strip_suffix("/agents").unwrap().to_owned()
-}
-
-fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs_f64()
 }
 
 /// Sends a request with the session token: the response's status and JSON body.
@@ -51,27 +71,27 @@ async fn exchange(request: reqwest::RequestBuilder) -> (u16, Value) {
 }
 
 /// The person's open items.
-async fn on_person(core: &Core) -> Vec<Value> {
+pub(super) async fn on_person(core: &Core) -> Vec<Value> {
     let url = format!("{}/work/items?on_person=true", api(core));
     let (status, listed) = exchange(client().get(url)).await;
     assert_eq!(status, 200);
     listed["items"].as_array().unwrap().clone()
 }
 
-async fn item(core: &Core, id: &Value) -> Value {
+pub(super) async fn item(core: &Core, id: &Value) -> Value {
     let url = format!("{}/work/items/{}", api(core), id.as_str().unwrap());
     let (status, item) = exchange(client().get(url)).await;
     assert_eq!(status, 200);
     item
 }
 
-async fn answer(core: &Core, id: &Value, body: Value) -> (u16, Value) {
+pub(super) async fn answer(core: &Core, id: &Value, body: Value) -> (u16, Value) {
     let url = format!("{}/work/items/{}/answer", api(core), id.as_str().unwrap());
     exchange(client().post(url).json(&body)).await
 }
 
 /// The requests magpie got, once it got `count`.
-async fn requests(magpie: &Magpie, count: usize) -> Vec<Request> {
+pub(super) async fn requests(magpie: &Magpie, count: usize) -> Vec<Request> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let sent = magpie.requests();
@@ -87,22 +107,15 @@ async fn requests(magpie: &Magpie, count: usize) -> Vec<Request> {
     }
 }
 
-/// The content of the last message a request carries, which must be the person's.
-fn last_said(request: &Request) -> String {
-    // A note of the step (such as the agent's open to-dos) follows the words it was sent.
+/// The content of the last message of the person a request carries.
+pub(super) fn last_said(request: &Request) -> String {
     let last = request.body["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .rfind(|message| {
-            !message["content"]
-                .as_str()
-                .is_some_and(|content| content.starts_with("[LINA note]"))
-        })
-        .unwrap()
-        .clone();
-    assert_eq!(last["role"], "user");
-    last["content"].as_str().unwrap().to_owned()
+        .rfind(|message| message["role"] == "user")
+        .unwrap();
+    text_of(last)
 }
 
 /// The one card of the agent's conversation, as the app reads its history: a message with no text pointing at an item.
@@ -120,7 +133,7 @@ async fn card(core: &Core) -> Value {
     cards[0].clone()
 }
 
-/// The turn that asked and was left unanswered, read whole; its question is the one open to-do.
+/// The turn that asked and ended with its question unanswered, read whole; its question is the one open to-do.
 async fn left_unanswered(core: &Core) -> (Vec<super::Frame>, Value) {
     let frames = post(core, "alpha", "Book the meeting.").await;
     let todos = on_person(core).await;
@@ -133,16 +146,13 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
     let database = support::database("question_limit_ends");
     alpha(&database);
     let magpie = clarifies();
-    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+    let core = Core::start(&database, &magpie);
 
     let (frames, todo) = left_unanswered(&core).await;
 
-    let ended = events(&frames).join(" ");
-    assert!(
-        ended.ends_with("clarify.request run.completed done"),
-        "{ended}"
-    );
-    assert!(data(&frames, "assistant.completed").is_empty());
+    let ended = events(&frames);
+    assert_eq!(ended[ended.len() - 2..], ["run.completed", "done"]);
+    assert!(data(&frames, "clarify.request").is_empty());
     assert_eq!(todo["kind"], "todo");
     assert_eq!(todo["state"], "waiting");
     assert_eq!(todo["title"], "Which day?");
@@ -150,27 +160,33 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
     assert_eq!(todo["todo"]["options"], json!(["Monday", "Friday"]));
     assert_eq!(todo["todo"]["recommend"], "Friday");
     assert_eq!(card(&core).await["ref"]["id"], todo["id"]);
-    let id = data(&frames, "clarify.request")[0]["request_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    // No route of an open stream takes an answer for it.
     let late = client()
-        .post(format!("{}/clarify/{id}", api(&core)))
+        .post(format!("{}/clarify/call_clarify", api(&core)))
         .json(&json!({"answer": "Friday"}));
     assert_eq!(exchange(late).await.0, 404);
-    assert_eq!(magpie.requests().len(), 1);
+    // The model was told the question is a card, and nothing asks it again until the person answers.
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let (call, result) = results(&sent[1].body).pop().unwrap();
+    assert_eq!(call, "call_clarify");
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert!(result["asked"].is_string(), "{result}");
 }
 
 #[tokio::test]
 async fn a_judgement_question_left_unanswered_becomes_a_todo_that_is_a_judgement() {
     let database = support::database("question_limit_judgement");
     alpha(&database);
-    let magpie = Magpie::start(vec![Reply::Calls(vec![(
-        "call_clarify".into(),
-        "clarify".into(),
-        json!({"question": "Pay the deposit?", "judgement": true}),
-    )])]);
-    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_clarify".into(),
+            "clarify".into(),
+            json!({"question": "Pay the deposit?", "judgement": true}),
+        )]),
+        says("I asked."),
+    ]);
+    let core = Core::start(&database, &magpie);
 
     let (_, todo) = left_unanswered(&core).await;
 
@@ -189,18 +205,18 @@ async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recomm
     let database = support::database("question_limit_answer");
     alpha(&database);
     let magpie = clarifies();
-    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+    let core = Core::start(&database, &magpie);
     let (_, todo) = left_unanswered(&core).await;
 
     let (status, answered) = answer(&core, &todo["id"], json!({"rest": "as_recommended"})).await;
 
     assert_eq!(status, 200);
     assert_eq!(answered["items"][0]["id"], todo["id"]);
-    let sent = requests(&magpie, 2).await;
+    let sent = requests(&magpie, 3).await;
     assert!(
-        last_said(&sent[1]).ends_with(&answered_words("Which day?", "Friday")),
+        last_said(&sent[2]).ends_with(&answered_words("Which day?", "Friday")),
         "{}",
-        last_said(&sent[1])
+        last_said(&sent[2])
     );
     let done = item(&core, &todo["id"]).await;
     assert_eq!(done["state"], "done");
@@ -213,7 +229,7 @@ async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
     let database = support::database("question_limit_typed");
     alpha(&database);
     let magpie = clarifies();
-    let core = Core::start_with_args(&database, &magpie, &LIMIT);
+    let core = Core::start(&database, &magpie);
     let (_, todo) = left_unanswered(&core).await;
 
     let typed = post(&core, "alpha", "Friday, please.").await;
@@ -221,8 +237,8 @@ async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
     let ended = events(&typed).join(" ");
     assert!(ended.ends_with("run.completed done"), "{ended}");
     let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    assert!(last_said(&sent[1]).ends_with("\n\nFriday, please."));
+    assert_eq!(sent.len(), 3);
+    assert!(last_said(&sent[2]).ends_with("\n\nFriday, please."));
     let done = item(&core, &todo["id"]).await;
     assert_eq!(done["state"], "done");
     assert_eq!(done["todo"]["answer"], "Friday, please.");
@@ -234,31 +250,20 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     let database = support::database("question_limit_approval");
     alpha(&database);
     let log = log("question_limit_approval");
-    let arguments = json!({"approve": "Send the weekly report.", "log": log});
+    let command = asking(&log);
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![(
-            "call_probe".into(),
-            "probe".into(),
-            arguments.clone(),
-        )]),
-        Reply::Calls(vec![("call_again".into(), "probe".into(), arguments)]),
-        Reply::Stream(vec!["Sent.".into()], None),
+        bash("call_run", &command),
+        says("I asked."),
+        bash("call_again", &command),
+        says("Sent."),
     ]);
-    let core = Core::launch(&database, &magpie, &[("LINA_CORE_PROBE", "1")], &LIMIT);
-    let before = now();
-    let mut stream = send(&core, "alpha", "Send the report.").await;
-    let mut body = String::new();
-    read(&mut stream, &mut body, None).await;
-    let after = now();
+    let core = Core::start(&database, &magpie);
 
-    let frames = frames(&body);
-    let expires = data(&frames, "approval.request")[0]["expires_at"]
-        .as_f64()
-        .unwrap();
-    assert!(before + 0.5 < expires && expires < after + 1.5, "{expires}");
+    post(&core, "alpha", "Send the report.").await;
+
     let todos = on_person(&core).await;
     assert_eq!(todos.len(), 1);
-    assert_eq!(todos[0]["title"], "Send the weekly report.");
+    assert_eq!(todos[0]["title"], WHY);
     assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
     assert!(todos[0]["todo"].get("recommend").is_none());
     assert_eq!(todos[0]["todo"]["judgement"], true);
@@ -268,12 +273,12 @@ async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
     let (status, _) = answer(&core, &todos[0]["id"], json!({"option": "approve"})).await;
 
     assert_eq!(status, 200);
-    let sent = requests(&magpie, 3).await;
+    let sent = requests(&magpie, 4).await;
     assert_eq!(runs(&log), 1);
-    assert_eq!(
-        results(&sent[2].body).last().unwrap(),
-        &("call_again".to_owned(), r#"{"ran":true}"#.to_owned())
-    );
+    let (call, result) = results(&sent[3].body).pop().unwrap();
+    assert_eq!(call, "call_again");
+    assert!(!result.contains(CARD), "{result}");
+    assert_eq!(on_person(&core).await, Vec::<Value>::new());
 }
 
 /// The person's one open to-do, once there is one.
@@ -288,27 +293,27 @@ async fn opened(core: &Core) -> Value {
     }
 }
 
+/// The yes is used up when its call starts, not by the turn it opened: a turn that asks something else and never
+/// makes the call leaves it for the call's next repeat.
 #[tokio::test]
-async fn a_late_approval_is_kept_when_the_round_skips_its_call() {
+async fn a_yes_is_kept_while_the_turn_it_opened_does_not_make_the_call() {
     let database = support::database("question_limit_kept");
     alpha(&database);
     let log = log("question_limit_kept");
-    let arguments = json!({"approve": "Send the weekly report.", "log": log});
-    let probe = |id: &str| (id.to_owned(), "probe".to_owned(), arguments.clone());
+    let command = asking(&log);
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![probe("call_probe")]),
-        Reply::Calls(vec![
-            probe("call_again"),
-            (
-                "call_clarify".into(),
-                "clarify".into(),
-                json!({"question": "Which day?"}),
-            ),
-        ]),
-        Reply::Calls(vec![probe("call_third")]),
-        Reply::Stream(vec!["Sent.".into()], None),
+        bash("call_run", &command),
+        says("I asked."),
+        Reply::Calls(vec![(
+            "call_clarify".into(),
+            "clarify".into(),
+            json!({"question": "Which day?"}),
+        )]),
+        says("I asked."),
+        bash("call_third", &command),
+        says("Sent."),
     ]);
-    let core = Core::launch(&database, &magpie, &[("LINA_CORE_PROBE", "1")], &LIMIT);
+    let core = Core::start(&database, &magpie);
     post(&core, "alpha", "Send the report.").await;
     let approval = opened(&core).await;
     assert_eq!(
@@ -317,6 +322,7 @@ async fn a_late_approval_is_kept_when_the_round_skips_its_call() {
             .0,
         200
     );
+    requests(&magpie, 4).await;
     let question = opened(&core).await;
     assert_eq!(question["title"], "Which day?");
     assert!(question["todo"].get("recommend").is_none());
@@ -325,44 +331,50 @@ async fn a_late_approval_is_kept_when_the_round_skips_its_call() {
     let (status, _) = answer(&core, &question["id"], json!({"text": "Friday"})).await;
 
     assert_eq!(status, 200);
-    let sent = requests(&magpie, 4).await;
+    let sent = requests(&magpie, 6).await;
     assert_eq!(runs(&log), 1);
-    assert_eq!(
-        results(&sent[3].body).last().unwrap(),
-        &("call_third".to_owned(), r#"{"ran":true}"#.to_owned())
-    );
+    let (call, result) = results(&sent[5].body).pop().unwrap();
+    assert_eq!(call, "call_third");
+    assert!(!result.contains(CARD), "{result}");
 }
 
 #[tokio::test]
 async fn an_approval_given_on_its_todo_is_for_the_summary_the_person_saw() {
     let database = support::database("question_limit_summary");
     alpha(&database);
-    let (workdir, home) = folders(&database, "question_limit_summary");
-    let file = workdir.join("AGENTS.md");
+    let folder = workdir(&database, "question_limit_summary");
+    let file = folder.join("AGENTS.md");
+    let _ = fs::remove_file(&file);
     let write = |id: &str| {
         Reply::Calls(vec![(
             id.to_owned(),
-            "write_file".to_owned(),
+            "write".to_owned(),
             json!({"path": "AGENTS.md", "content": "new\n"}),
         )])
     };
     let magpie = Magpie::start(vec![
         write("call_write"),
+        says("I asked."),
         write("call_again"),
-        Reply::Stream(vec!["Written.".into()], None),
+        says("I asked again."),
     ]);
-    let vars = [("LINA_HOME", home.to_str().unwrap())];
-    let core = Core::launch(&database, &magpie, &vars, &LIMIT);
+    let core = Core::start(&database, &magpie);
     post(&core, "alpha", "Write the rules.").await;
     let todo = opened(&core).await;
-    assert_eq!(todo["title"], "write_file: create AGENTS.md (4 bytes)");
+    let named = folder.canonicalize().unwrap().join("AGENTS.md");
+    assert_eq!(todo["title"], format!("write: create {}", named.display()));
     fs::write(&file, "mine\n").unwrap();
 
     let (status, _) = answer(&core, &todo["id"], json!({"option": "approve"})).await;
 
     assert_eq!(status, 200);
+    let sent = requests(&magpie, 4).await;
+    assert_carded(&sent[3], "call_again");
     let asked = opened(&core).await;
-    assert_eq!(asked["title"], "write_file: overwrite AGENTS.md (4 bytes)");
+    assert_eq!(
+        asked["title"],
+        format!("write: overwrite {}", named.display())
+    );
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine\n");
 }
 

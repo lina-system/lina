@@ -468,6 +468,15 @@ pub fn heard(message: &Value, content: &Value) -> String {
     notes.trim_end_matches('\n').to_owned()
 }
 
+/// How often the command or the probe that logs to `log` ran.
+pub fn runs(log: &Path) -> usize {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "run")
+        .count()
+}
+
 /// A usage object as a turn on the engine stores it and sends it on: the gateway's counts, and how many of the prompt's
 /// tokens came from its cache.
 pub fn counted(prompt: u64, completion: u64) -> Value {

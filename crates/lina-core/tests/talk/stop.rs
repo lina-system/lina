@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{
     Frame, alpha, data, events, frames, gone, held, history, hold, log, owner, pid, post, read,
-    results, send, states, stop, stored, turns, workdir,
+    results, runs, send, states, stop, stored, turns, workdir,
 };
 
 #[tokio::test]
@@ -203,15 +203,6 @@ fn probe(id: &str, log: &Path, writes: bool, hold: bool) -> (String, String, Val
         "probe".to_owned(),
         json!({"log": log, "writes": writes, "hold": hold}),
     )
-}
-
-/// How often the probe ran with this log.
-pub(super) fn runs(log: &Path) -> usize {
-    fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .filter(|line| *line == "run")
-        .count()
 }
 
 /// A turn whose probe call has its result stored ends while its final answer streams, by a kill of the core or by a

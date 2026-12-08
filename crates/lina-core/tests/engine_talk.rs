@@ -7,10 +7,14 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "talk/clarify.rs"]
+mod clarify;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
+#[path = "talk/question_limit.rs"]
+mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
 #[path = "talk/turn.rs"]

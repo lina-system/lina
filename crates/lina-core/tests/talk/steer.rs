@@ -10,10 +10,11 @@ use crate::server::Core;
 use crate::support;
 use serde_json::{Value, json};
 
-use super::stop::{probing, runs};
+use super::stop::probing;
 use super::terminal::{core_at, home, in_scratch};
 use super::{
-    Frame, alpha, data, events, frames, history, log, read, results, said, send, stored, whole,
+    Frame, alpha, data, events, frames, history, log, read, results, runs, said, send, stored,
+    whole,
 };
 
 /// A turn that ran one round and ended with one final answer.
