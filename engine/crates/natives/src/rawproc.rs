@@ -90,13 +90,17 @@ fn errno_code(error: &io::Error) -> String {
 #[napi(object)]
 pub struct SpawnRawOptions {
 	/// Executable name or path (resolved against `env.PATH`).
-	pub application: String,
+	pub application:       String,
 	/// Arguments passed to the executable.
-	pub args:        Vec<String>,
+	pub args:              Vec<String>,
 	/// Complete child environment; nothing is inherited from this process.
-	pub env:         HashMap<String, String>,
+	pub env:               HashMap<String, String>,
 	/// Working directory of the child.
-	pub cwd:         String,
+	pub cwd:               String,
+	// LINA: a child of the engine's group dies when the core kills that group.
+	/// `false` leaves a `spawnRaw` child in this process's group (Unix only).
+	/// Defaults to `true`.
+	pub own_process_group: Option<bool>,
 }
 
 /// A child spawned by `spawnRaw`: its pid and the parent-side pipe ends.
@@ -111,7 +115,8 @@ pub struct RawChild {
 	pub stderr: i64,
 }
 
-/// Spawn in its own process group with three pipes; parent-side fds are
+/// Spawn with three pipes, in its own process group unless `ownProcessGroup` is
+/// `false`; parent-side fds are
 /// CLOEXEC raw fds owned by the caller.
 #[napi]
 pub fn spawn_raw(env: &Env, options: SpawnRawOptions) -> Result<RawChild> {
@@ -125,7 +130,7 @@ pub fn spawn_raw(env: &Env, options: SpawnRawOptions) -> Result<RawChild> {
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped());
 	#[cfg(unix)]
-	{
+	if options.own_process_group.unwrap_or(true) {
 		use std::os::unix::process::CommandExt;
 		command.process_group(0);
 	}

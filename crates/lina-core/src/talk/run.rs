@@ -591,6 +591,7 @@ async fn launch(
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
+        mcp_servers: Vec::new(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

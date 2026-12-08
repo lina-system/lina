@@ -7,16 +7,24 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "talk/approval_card.rs"]
+mod approval_card;
 #[path = "talk/compact.rs"]
 mod compact;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
+#[path = "talk/engine_variants.rs"]
+mod engine_variants;
 #[path = "talk/failure.rs"]
 mod failure;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/steer.rs"]
+mod steer;
+#[path = "talk/stop.rs"]
+mod stop;
 #[path = "talk/turn.rs"]
 mod turn;
 

@@ -11,11 +11,13 @@ import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/conf
 import { Settings } from "../packages/coding-agent/src/config/settings";
 import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-executor";
 import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
+import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
+import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import {
 	type CoreFrame,
 	type EngineFrame,
@@ -31,6 +33,7 @@ import {
 	type VerdictFrame,
 } from "./frames";
 import { createAskExtension, createHostTools, createMaskExtension, Replies } from "./host-tools";
+import { connectMcp, endMcp } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -66,6 +69,8 @@ export class Engine {
 	readonly #masks: Replies<MaskedFrame>;
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
+	/** The session's MCP servers, when `open` listed any. */
+	#mcp: MCPManager | undefined;
 	#turn: Turn = { phase: "idle" };
 	/** Numbers the turns; every async continuation of a turn carries its number and is ignored once the turn is over. */
 	#turnCount = 0;
@@ -106,6 +111,9 @@ export class Engine {
 	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
 		// A key such as `!cmd` would run a command; keys here are values the core sent.
 		setCommandConfigValuesEnabled(false);
+		// The core judged the path a call names. The engine would otherwise also try that path with its shell
+		// escapes removed and in the spellings macOS gives a file name, and open whichever exists.
+		setReadPathVariantsEnabled(false);
 		const settings = Settings.isolated({
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
@@ -140,6 +148,8 @@ export class Engine {
 			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
+			// The default hosts a server in a per-user daemon that outlives the session.
+			"mcp.shared": false,
 		});
 		const authStorage = await AuthStorage.create(path.join(agentDir, "agent.db"));
 		const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.yml"), {
@@ -210,26 +220,40 @@ export class Engine {
 			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
 			await sessionManager.ensureOnDisk();
 		}
-		const { session } = await createAgentSession({
-			cwd,
-			agentDir,
-			settings,
-			authStorage,
-			modelRegistry,
-			model,
-			systemPrompt: open.system_prompt,
-			thinkingLevel: THINKING[open.effort],
-			customTools: hostTools,
-			extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
-			sessionManager,
-			...DISKLESS_SESSION_OPTIONS,
-			hasUI: false,
-			autoTitle: false,
-			// A warming request replays the last prompt while the session is idle.
-			cacheWarming: "off",
-			noDateCwdReminder: true,
-		});
-		return new Engine(session, results, verdicts, masks);
+		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
+		let session: AgentSession;
+		try {
+			({ session } = await createAgentSession({
+				cwd,
+				agentDir,
+				settings,
+				authStorage,
+				modelRegistry,
+				model,
+				systemPrompt: open.system_prompt,
+				thinkingLevel: THINKING[open.effort],
+				customTools: hostTools,
+				extensions: [createAskExtension(hostToolNames, verdicts), createMaskExtension(hostToolNames, masks)],
+				sessionManager,
+				...DISKLESS_SESSION_OPTIONS,
+				...(mcp && { enableMCP: true, mcpManager: mcp, mcpTools: mcp.getTools() }),
+				hasUI: false,
+				autoTitle: false,
+				// A warming request replays the last prompt while the session is idle.
+				cacheWarming: "off",
+				noDateCwdReminder: true,
+			}));
+		} catch (error) {
+			if (mcp) await endMcp(mcp);
+			throw error;
+		}
+		const engine = new Engine(session, results, verdicts, masks);
+		if (mcp) {
+			// The session follows and closes only a manager it made itself.
+			mcp.setOnToolsChanged(tools => session.refreshMCPTools(tools));
+			engine.#mcp = mcp;
+		}
+		return engine;
 	}
 
 	handle(frame: FollowingFrame): void {
@@ -260,7 +284,14 @@ export class Engine {
 		}
 	}
 
+	/** Ends the session's MCP servers; every way out of the engine goes through this. */
+	async endMcp(): Promise<void> {
+		if (this.#mcp) await endMcp(this.#mcp);
+	}
+
 	async close(): Promise<void> {
+		// First: the core may kill the engine while the session is still being disposed.
+		await this.endMcp();
 		await this.#session.dispose();
 	}
 

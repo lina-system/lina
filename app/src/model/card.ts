@@ -3,7 +3,7 @@ import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
-import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
+import { answerLabel, approvalData, approvalLabel, choices, goalAsk, todoTitle } from "./todos";
 
 /** A goal's tasks that passed verification and its planned tasks; null before a plan exists (lina-system/lina#1400). */
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
@@ -78,6 +78,11 @@ export interface Card {
   readonly pictures: boolean;
   /** "All the rest as recommended" shows under the tiles. */
   readonly rest: boolean;
+  /**
+   * An open approval's card: the line under its title (the secret's title, else the command; null when the title is the
+   * command), and whether its status line holds more than the agent's name, so it wraps. Null on any other card.
+   */
+  readonly approval: { readonly line: string | null; readonly wraps: boolean } | null;
   /** A done card's result file. */
   readonly file: ResultFile | null;
 }
@@ -97,7 +102,7 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, file: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
@@ -123,14 +128,29 @@ export function cardOf(item: Item, context: CardContext): Card {
     const answer = item.todo.answer === null ? "" : optionOf(answerLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
     return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
+  const mark: Mark = endable(item) ? { kind: "checkbox", ticked: context.ticked } : { kind: "question" };
+  const struck = endable(item) && context.ticked;
+  const { approval } = item.todo;
+  if (approval) {
+    const data = approvalData(approval);
+    return {
+      ...card,
+      mark,
+      struck,
+      title: todoTitle(item, undefined),
+      status: [name || item.agent, ...data.beside].join(SEP),
+      options: choices(item).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
+      approval: { line: approvalLabel(approval) ? (data.title ?? approval.target) : null, wraps: data.beside.length > 0 },
+    };
+  }
   const asked = goalAsk(item);
   const recommend = item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
     ...card,
-    mark: endable(item) ? { kind: "checkbox", ticked: context.ticked } : { kind: "question" },
-    struck: endable(item) && context.ticked,
+    mark,
+    struck,
     title: todoTitle(item, goal?.title),
     status: (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],

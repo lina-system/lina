@@ -50,6 +50,8 @@ pub struct Todo {
     /// The Clarify's `recommend`, or "" for none.
     recommend: String,
     judgement: bool,
+    /// What an approval asks the person's yes for, as the card shows it: its target, masked, its code and its data.
+    approval: Option<Value>,
     key: Key,
 }
 
@@ -133,13 +135,26 @@ impl Todo {
             options,
             recommend,
             judgement,
-            ..
+            target,
+            code,
+            data,
         } = question.asked();
+        let approval = target.map(|target| {
+            let mut approval = json!({"target": target});
+            if let Some(code) = code {
+                approval["code"] = json!(code);
+            }
+            if let Some(data) = data {
+                approval["data"] = data;
+            }
+            approval
+        });
         Self {
             what,
             options,
             recommend: recommend.unwrap_or_default(),
             judgement,
+            approval,
             key: Key::Question {
                 kind,
                 conversation,
@@ -174,6 +189,9 @@ impl Todo {
             return Ok(());
         };
         if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
+            if let Some(approval) = &self.approval {
+                work::todo_approval(transaction, todo, approval).await?;
+            }
             point::card(transaction, *conversation, todo.0).await?;
         }
         Ok(())

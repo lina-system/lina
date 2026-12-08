@@ -1,5 +1,6 @@
 //! The frames of the engine protocol and the decoder of the engine's lines. Pure: no I/O.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -83,6 +84,47 @@ impl std::str::FromStr for Effort {
     }
 }
 
+/// An MCP server the session may use. The engine connects the ones in `open` and no other.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct McpServer {
+    pub name: String,
+    #[serde(flatten)]
+    pub transport: Transport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// How an MCP server is reached: a program over stdio, or a Streamable HTTP address.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Transport {
+    Stdio {
+        command: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        url: String,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+    },
+}
+
+/// Arguments, variables and headers may hold keys, so no log of a frame prints them.
+impl fmt::Debug for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stdio { command, .. } => f
+                .debug_struct("Stdio")
+                .field("command", command)
+                .finish_non_exhaustive(),
+            Self::Http { .. } => f.debug_struct("Http").finish_non_exhaustive(),
+        }
+    }
+}
+
 /// What the core opens a session with. The version is the frame's own, so no caller can send a wrong one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Open {
@@ -94,6 +136,7 @@ pub struct Open {
     /// What the session belongs to, a conversation or a run: every model request names it to the gateway as
     /// `session-id`, as the core's own requests do.
     pub session: String,
+    pub mcp_servers: Vec<McpServer>,
 }
 
 /// The answer to an `ask`. A block always says why.
@@ -174,6 +217,8 @@ pub struct Ask {
     pub tier: Tier,
     /// The resolved files, folders and addresses the call touches, when the tool reports them.
     pub targets: Option<Vec<String>>,
+    /// The MCP server of the tool, only for an MCP tool.
+    pub server: Option<String>,
 }
 
 /// What one model call cost, and its course: the engine sends one for every assistant message that ends, also one
@@ -391,6 +436,32 @@ mod tests {
         let Ok(FromEngine::Ask(ask)) = decode(untargeted) else {
             panic!("an ask with a tier decodes");
         };
-        assert_eq!((ask.tier, ask.targets), (Tier::Read, None));
+        assert_eq!(
+            (ask.tier, ask.targets, ask.server),
+            (Tier::Read, None, None)
+        );
+        let served = br#"{"type":"ask","id":"a1","tool":"mcp__notes_find","arguments":{},"tier":"write","server":"notes"}"#;
+        let Ok(FromEngine::Ask(ask)) = decode(served) else {
+            panic!("an ask with a server decodes");
+        };
+        assert_eq!(ask.server.as_deref(), Some("notes"));
+    }
+
+    #[test]
+    fn an_mcp_server_goes_out_flat_and_prints_without_its_secrets() {
+        let secret = BTreeMap::from([("Authorization".to_owned(), "invented-key".to_owned())]);
+        let server = McpServer {
+            name: "tracker".to_owned(),
+            transport: Transport::Http {
+                url: "http://127.0.0.1:4100/mcp".to_owned(),
+                headers: secret,
+            },
+            timeout_ms: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&server).unwrap(),
+            serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"}})
+        );
+        assert!(!format!("{server:?}").contains("invented-key"));
     }
 }
