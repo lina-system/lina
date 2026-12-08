@@ -462,7 +462,7 @@ mod tests {
                 "<persisted-output>\nThis tool result was too large (2100 characters)."
             )
         );
-        assert!(fitted[0].contains("Use the read_file tool with offset and limit"));
+        assert!(fitted[0].contains("Read that file to see specific sections"));
         assert!(fitted[0].chars().count() < 2_000);
         assert_eq!(saved(&fitted[0]), text);
     }
