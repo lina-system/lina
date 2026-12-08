@@ -35,6 +35,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+/// What the sessions of these tests belong to.
+const SESSION: &str = "conversation-1";
+
 /// Odd bytes on purpose: a tab, trailing spaces, non-ASCII and no final newline must reach the model unchanged.
 const PROMPT: &str = "Be brief.  \n\tIndented ünï ✓ line   \nNo final newline";
 
@@ -78,6 +81,7 @@ fn open(magpie: &Magpie) -> Open {
         }],
         model: "scripted".to_owned(),
         effort: Effort::None,
+        session: SESSION.to_owned(),
     }
 }
 
@@ -1117,6 +1121,12 @@ async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
                 .any(|result| result.contains("format filesystem (mkfs)")),
             "the subagent's result carries the core's reason: {subagent:?}"
         );
+        // A subagent's requests name the turn's conversation to the gateway, as the session's own do (lina#276).
+        let conversation = &stream[0].1["session_id"];
+        for request in &magpie.requests() {
+            assert_eq!(request.headers["session-id"], *conversation);
+            assert_eq!(request.headers.get("x-session-id"), None);
+        }
     })
     .await;
 }
