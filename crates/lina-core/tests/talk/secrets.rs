@@ -398,7 +398,13 @@ async fn a_delete_asks_with_its_code_and_data_and_runs_after_a_yes() {
     let [card] = &cards[..] else {
         panic!("one card: {cards:?}");
     };
+    let (_, asked) = sent(&magpie).pop().unwrap();
+    assert!(
+        asked.contains("This call did not run: it needs the person's yes."),
+        "{asked}"
+    );
     let data = json!({"title": "mail", "vault": VAULT});
+    assert_eq!(card["title"], "secret_delete", "{card}");
     assert_eq!(
         card["todo"]["approval"],
         json!({"target": "mail", "code": "secret_delete", "data": data})
