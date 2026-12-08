@@ -9,6 +9,7 @@
 //! uses its agent (crate::work::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
 //! of its own, so recovery (memory.recover_turns) must add none.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ use crate::policy::{self, Roots, Rule};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
+use crate::wire::servers::Access;
 
 /// What the model reads of a call that waits for the person's yes, for a host tool and for the engine's own alike.
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
@@ -66,6 +68,8 @@ pub struct Host<'a> {
     pub workdir: PathBuf,
     /// The LINA home, whose credential stores no tool reads.
     pub home: PathBuf,
+    /// The access of each MCP server the turn was given.
+    pub servers: BTreeMap<String, Access>,
     /// The conversation's scratch folder, the one folder its commands may write to; None for a turn that has none.
     pub scratch: Option<PathBuf>,
     /// The agent's role, whose skills are the ones the engine's tools may read.
@@ -98,7 +102,8 @@ impl Host<'_> {
         self.write(UNKNOWN, &[&self.turn]).await;
     }
 
-    /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule).
+    /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule), or on a call of an MCP
+    /// server's tool, by the server's trust (crate::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         let roots = Roots {
             workdir: &self.workdir,
@@ -106,7 +111,11 @@ impl Host<'_> {
             scratch: self.scratch.as_deref(),
             role: &self.role,
         };
-        match policy::rule(ask, &roots) {
+        let rule = match &ask.server {
+            Some(server) => policy::served(ask, server, &self.servers),
+            None => policy::rule(ask, &roots),
+        };
+        match rule {
             Rule::Allow => Verdict::Allow,
             Rule::Block(reason) => Verdict::Block { reason },
             Rule::Card(question) => match self
