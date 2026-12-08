@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future;
+use std::iter;
 use std::mem;
 use std::path::PathBuf;
 use std::pin::pin;
@@ -416,6 +417,8 @@ pub async fn run(
     let mut usage = None;
     // The engine's last standard error, redacted, when the turn failed on it: for the core's log only.
     let mut stderr = String::new();
+    // What an app turn said to its engines, and where its own lines start.
+    let mut said: Option<(usize, Vec<String>)> = None;
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -453,8 +456,16 @@ pub async fn run(
             let Conversing {
                 handle,
                 mut reports,
+                setup,
+                base,
+                steered,
                 ..
             } = conversing;
+            if setup.kind == Kind::App {
+                // The opening `say` as the engine makes its user message of it.
+                let opening = format!("{}\n\n{}", setup.notes, setup.said);
+                said = Some((base, iter::once(opening).chain(steered).collect()));
+            }
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
             }
@@ -476,6 +487,7 @@ pub async fn run(
     match ended {
         Ended::Completed => completed(services, &turn, &frames, &started, usage).await,
         Ended::Failed(failure) => {
+            carry(services, &turn, said, false).await;
             let stderr = if stderr.is_empty() {
                 String::new()
             } else {
@@ -492,6 +504,7 @@ pub async fn run(
             send(&frames, Frame::Done);
         }
         Ended::Stopped => {
+            carry(services, &turn, said, true).await;
             let last = interrupt(services, &turn).await;
             send(&frames, Frame::RunCancelled { message_id: last });
             send(&frames, Frame::Done);
@@ -1158,6 +1171,132 @@ async fn completed(
         },
     );
     send(frames, Frame::Done);
+}
+
+/// Keeps in the session what the turn said and the engine took no line of, and after a stop the text of the answer it
+/// cut, so the next turn's request carries them as the history shows them (lina#282, lina#251). An engine drops a say
+/// it had not run when it stops or dies, and leaves an answer it aborted out of every later request. `said` is None
+/// when no engine started: the turn's opening messages are then carried as they are stored. Nothing for a goal's turn,
+/// whose session stands alone. Runs after the last engine of the turn is gone. A failure to keep them is reported:
+/// the turn has ended already.
+async fn carry(
+    services: &Services,
+    turn: &Turn,
+    said: Option<(usize, Vec<String>)>,
+    stopped: bool,
+) {
+    let session = Conversation {
+        agent: turn.agent.clone(),
+        id: turn.conversation,
+    };
+    let kept = services
+        .store
+        .scoped(&turn.agent, async |transaction| {
+            if super::kind(transaction, turn).await? == Kind::Goal {
+                return Ok(());
+            }
+            let stored = lines::read(transaction, &session).await?;
+            // A conversation with no line yet is seeded from its rows when its next engine opens it.
+            if stored.is_empty() {
+                return Ok(());
+            }
+            let (base, says) = match said {
+                Some(said) => said,
+                None => (
+                    stored.len(),
+                    transaction
+                        .query(OPENING, &[&turn.id])
+                        .await?
+                        .iter()
+                        .map(|row| row.get(1))
+                        .collect(),
+                ),
+            };
+            let own: Vec<Value> = stored
+                .get(base..)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect();
+            let mut heard: Vec<String> = own
+                .iter()
+                .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+                .map(|entry| compact::text(&entry["message"]["content"]))
+                .collect();
+            let at = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| {
+                    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+                });
+            let timestamp = chrono::DateTime::from_timestamp_millis(at)
+                .expect("now is within chrono's range")
+                .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string();
+            let mut messages: Vec<Value> = Vec::new();
+            for say in says {
+                match heard.iter().position(|text| *text == say) {
+                    Some(at) => drop(heard.swap_remove(at)),
+                    None => messages.push(
+                        json!({"role": "user", "content": [{"type": "text", "text": say}], "timestamp": at}),
+                    ),
+                }
+            }
+            // The copy keeps the answer's own time, which names its row (crate::wire::lines::derive).
+            if stopped
+                && let Some(cut) = own
+                    .iter()
+                    .rev()
+                    .find(|entry| {
+                        entry["type"] == "message"
+                            && entry["message"]["role"] == "assistant"
+                            && entry["message"]["stopReason"] == "aborted"
+                    })
+                    .and_then(|entry| mended(&entry["message"]))
+            {
+                messages.push(cut);
+            }
+            let mut parent = stored
+                .last()
+                .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                .map_or(Value::Null, |entry| entry["id"].clone());
+            let lines: Vec<String> = messages
+                .into_iter()
+                .map(|message| {
+                    let id = Uuid::new_v4().simple().to_string()[..8].to_owned();
+                    let line = json!({"type": "message", "id": id, "parentId": parent,
+                        "timestamp": timestamp, "message": message});
+                    parent = json!(id);
+                    line.to_string()
+                })
+                .collect();
+            lines::carry(transaction, &session, &lines).await
+        })
+        .await;
+    if let Err(error) = kept {
+        crate::store::report(&error);
+    }
+}
+
+/// An aborted answer as one that ended: its text alone, which the person read. None when it has no text.
+fn mended(message: &Value) -> Option<Value> {
+    let parts: Vec<&Value> = message["content"]
+        .as_array()?
+        .iter()
+        .filter(|part| {
+            part["type"] == "text" && part["text"].as_str().is_some_and(|text| !text.is_empty())
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut mended = message.clone();
+    mended["content"] = json!(parts);
+    mended["stopReason"] = json!("stop");
+    if let Some(fields) = mended.as_object_mut() {
+        fields.remove("errorMessage");
+        fields.remove("errorId");
+    }
+    Some(mended)
 }
 
 /// Ends the turn as interrupted and returns its last message the history shows, else its opening message.
