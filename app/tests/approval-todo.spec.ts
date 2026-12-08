@@ -15,6 +15,7 @@ const row = {
 const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
 const TODOS: TodoItem[] = [
   { ...row, id: "ap-del", title: "secret_delete", todo: { ...asked, approval: { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } } } },
+  { ...row, id: "ap-share", title: "secret_share", todo: { ...asked, approval: { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["friend@example.com"], expires_in: 604_800, once: true } } } },
   { ...row, id: "ap-find", title: "find -delete", todo: { ...asked, approval: { code: "find_delete", target: COMMAND } } },
 ];
 
@@ -46,12 +47,14 @@ test("the approvals' to-do cards read what is being approved, in words", async (
   await serveCore(page);
   await page.goto("/app/#/talk/ag-1");
   const cards = page.getByTestId("agent-talk").getByTestId("item-card");
-  await expect(cards.locator(".item-card-title")).toHaveText(["비밀 정보 삭제", "찾은 파일 삭제"]);
-  await expect(cards.locator(".item-card-command")).toHaveText(["mail", COMMAND]);
+  await expect(cards.locator(".item-card-title")).toHaveText(["비밀 정보 삭제", "비밀 정보 공유", "찾은 파일 삭제"]);
+  await expect(cards.locator(".item-card-command")).toHaveText(["mail", "mail", COMMAND]);
   await expect(cards.nth(0).locator(".item-card-status")).toContainText("test-vault");
-  for (const at of [0, 1]) await expect(cards.nth(at).locator(".item-card-tile")).toHaveText(["거절", "승인"]);
+  await expect(cards.nth(1).locator(".item-card-status")).toContainText("test-vault · friend@example.com · 7일 유효 · 한 번만 열림");
+  for (const at of [0, 1, 2]) await expect(cards.nth(at).locator(".item-card-tile")).toHaveText(["거절", "승인"]);
   await expect(cards.nth(0)).not.toContainText(/secret_delete|approve|reject/);
-  await expect(cards.nth(1)).not.toContainText(/find -delete|reject/);
-  await cards.nth(1).scrollIntoViewIfNeeded();
+  await expect(cards.nth(1)).not.toContainText(/secret_share|approve|reject/);
+  await expect(cards.nth(2)).not.toContainText(/find -delete|reject/);
+  await cards.nth(2).scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("approval-todo.png"), animations: "disabled" });
 });

@@ -79,6 +79,7 @@ async fn a_dangerous_commands_card_carries_the_rules_code_and_the_command_masked
     );
     let approval = &item["todo"]["approval"];
     assert_eq!(approval["code"], "find_delete", "{item}");
+    // The command itself, not only the rule that asked.
     let target = approval["target"].as_str().unwrap();
     assert!(
         target.starts_with("find . -maxdepth 1 -name no-such-file -delete; echo "),
@@ -92,20 +93,15 @@ async fn a_dangerous_commands_card_carries_the_rules_code_and_the_command_masked
     );
 }
 
-#[tokio::test]
-async fn a_secret_deletes_card_carries_its_code_the_items_title_and_the_vaults_name() {
-    let name = "engine_approval_card_secret";
+/// A core with secrets on against a stand-in that holds the item `mail`, and the model calling `secrets` once.
+fn asked_of_the_vault(name: &str, call: Value) -> (support::Database, Magpie, Core) {
     let database = support::database(name);
     alpha(&database);
     let home = folder(&format!("{name}-home"));
     let vault = home.join("vault.json");
     fs::write(&vault, json!({"mail": {"password": PASSWORD}}).to_string()).unwrap();
     let magpie = Magpie::start(vec![
-        calls(
-            "call_delete",
-            "secrets",
-            json!({"action": "delete", "title": "mail"}),
-        ),
+        calls("call_secret", "secrets", call),
         Reply::Stream(vec!["I asked.".into()], None),
     ]);
     let core = Core::launch(
@@ -116,6 +112,15 @@ async fn a_secret_deletes_card_carries_its_code_the_items_title_and_the_vaults_n
             ("LINA_CORE_STAND_IN", vault.to_str().unwrap()),
         ],
         &["--secrets", VAULT],
+    );
+    (database, magpie, core)
+}
+
+#[tokio::test]
+async fn a_secret_deletes_card_carries_its_code_the_items_title_and_the_vaults_name() {
+    let (_database, _magpie, core) = asked_of_the_vault(
+        "engine_approval_card_secret",
+        json!({"action": "delete", "title": "mail"}),
     );
 
     let frames = post(&core, "alpha", "Delete the mail login.").await;
@@ -132,6 +137,38 @@ async fn a_secret_deletes_card_carries_its_code_the_items_title_and_the_vaults_n
         "{item}"
     );
     assert_eq!(item["todo"]["options"], json!(["approve", "reject"]));
+    assert!(
+        !item.to_string().contains(PASSWORD),
+        "the card holds the value"
+    );
+}
+
+#[tokio::test]
+async fn a_secret_shares_card_carries_the_item_and_the_addresses_it_goes_to_and_no_value() {
+    let (_database, _magpie, core) = asked_of_the_vault(
+        "engine_approval_card_share",
+        json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true}),
+    );
+
+    let frames = post(&core, "alpha", "Share the mail login with my friend.").await;
+
+    assert_eq!(events(&frames).last(), Some(&"done"));
+    let item = card(&core).await;
+    assert_eq!(
+        item["todo"]["approval"],
+        json!({
+            "target": "mail",
+            "code": "secret_share",
+            "data": {
+                "title": "mail",
+                "vault": VAULT,
+                "addresses": ["friend@example.com"],
+                "expires_in": 604_800,
+                "once": true,
+            },
+        }),
+        "{item}"
+    );
     assert!(
         !item.to_string().contains(PASSWORD),
         "the card holds the value"
