@@ -12,7 +12,7 @@ During the alpha every release is `0.0.1-alpha.YYYYMMDD.N`:
 
 The first release is `0.0.1-alpha.20261102.1`.
 
-PEP 440 does not accept the SemVer string, and `0.0.1a20261102.1` is not valid PEP 440 either (no release segment may follow the pre-release number), so the Python package writes `N` as a post-release of the day's pre-release: `0.0.1aYYYYMMDD.postN`. This keeps the order right: `0.0.1a20261102.post1` < `0.0.1a20261102.post2` < `0.0.1a20261103.post1` < `0.0.1`. Jun decides when the alpha ends and what version follows it.
+PEP 440 does not accept the SemVer string, and `0.0.1a20261102.1` is not valid PEP 440 either (no release segment may follow the pre-release number), so the Python package writes `N` as a post-release of the day's pre-release: `0.0.1aYYYYMMDD.postN`. This keeps the order right: `0.0.1a20261102.post1` < `0.0.1a20261102.post2` < `0.0.1a20261103.post1` < `0.0.1`. The owner decides when the alpha ends and what version follows it.
 
 ## Where the version lives
 
