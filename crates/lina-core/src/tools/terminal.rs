@@ -12,7 +12,7 @@ mod secrets;
 pub use group::end_recorded;
 
 use crate::wire::landlock as sandbox;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -83,10 +83,14 @@ struct Shell {
     env: Vec<(OsString, OsString)>,
 }
 
-/// The shell of each conversation that ran a command. Process memory: a restart forgets it. The lock is never held
-/// across an await.
+/// The shell of each conversation that ran a command, and the values the person gave it for a skill's variables.
+/// Process memory: a restart forgets both. The locks are never held across an await.
 #[derive(Clone, Default)]
-pub struct Shells(Arc<Mutex<HashMap<Uuid, Shell>>>);
+pub struct Shells {
+    shells: Arc<Mutex<HashMap<Uuid, Shell>>>,
+    /// What a command the engine runs for the conversation gets in its environment, and nothing else of the core's.
+    given: Arc<Mutex<HashMap<Uuid, BTreeMap<String, String>>>>,
+}
 
 impl Shell {
     /// The shell of a conversation that ran no command yet.
@@ -100,7 +104,19 @@ impl Shell {
 
 impl Shells {
     fn map(&self) -> MutexGuard<'_, HashMap<Uuid, Shell>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shells.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn given_map(&self) -> MutexGuard<'_, HashMap<Uuid, BTreeMap<String, String>>> {
+        self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The values the person gave the conversation for a skill's variables, by name.
+    pub fn given(&self, conversation: Uuid) -> BTreeMap<String, String> {
+        self.given_map()
+            .get(&conversation)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Whether the conversation's next command would see `name` with a value.
@@ -121,6 +137,11 @@ impl Shells {
         let shell = map.entry(conversation).or_insert_with(|| Shell::new(start));
         shell.env.retain(|(key, _)| key != name);
         shell.env.push((name.into(), value.into()));
+        drop(map);
+        self.given_map()
+            .entry(conversation)
+            .or_default()
+            .insert(name.to_owned(), value.to_owned());
     }
 
     /// Sets `name` in the conversation's shell from the person's answer to a secret question's to-do, which comes with

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    Effort, FromEngine, McpServer, Model, Open, Outcome, Tier, ToEngine, Tool, Transport, Verdict,
-    When, decode,
+    CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Tier, ToEngine, Tool,
+    Transport, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -88,6 +88,10 @@ fn core_frame(kind: &str) -> ToEngine {
                         timeout_ms: None,
                     },
                 ],
+                env: CommandEnv(BTreeMap::from([(
+                    "DEPLOY_TOKEN".to_owned(),
+                    "invented-token".to_owned(),
+                )])),
             },
         },
         "say" => ToEngine::Say {

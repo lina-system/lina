@@ -15,7 +15,9 @@ use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, run::Engine};
 use crate::turn::Services;
 use crate::verify;
-use crate::wire::frame::{Effort, Open, Outcome, Tool, UnknownEffort, Usage, Verdict, When};
+use crate::wire::frame::{
+    CommandEnv, Effort, Open, Outcome, Tool, UnknownEffort, Usage, Verdict, When,
+};
 use crate::wire::lines::{self, Derived};
 use crate::wire::pump::{self, Launch, Report};
 use crate::wire::session::Event;
@@ -276,6 +278,7 @@ async fn on_engine(
         effort,
         session: claimed.run.0.to_string(),
         mcp_servers: Vec::new(),
+        env: CommandEnv::default(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

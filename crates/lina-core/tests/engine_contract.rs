@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::before;
-use lina_core::wire::frame::{Effort, McpServer, Model, Open, Outcome, Tool, Transport, When};
+use lina_core::wire::frame::{
+    CommandEnv, Effort, McpServer, Model, Open, Outcome, Tool, Transport, When,
+};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
@@ -84,6 +86,7 @@ fn open(magpie: &Magpie) -> Open {
         effort: Effort::None,
         session: SESSION.to_owned(),
         mcp_servers: Vec::new(),
+        env: CommandEnv::default(),
     }
 }
 

@@ -60,6 +60,8 @@ export interface OpenFrame {
 	/** What the session belongs to, which every model request names to the gateway as `session-id`. */
 	session: string;
 	mcp_servers: McpServerSpec[];
+	/** What each command `bash` runs gets in its environment, and nothing else of the engine: names to values. */
+	env: Record<string, string>;
 }
 
 export interface SayFrame {
@@ -323,7 +325,14 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		effort: effort as Effort,
 		session: stringField(frame, "session"),
 		mcp_servers: parseMcpServers(frame),
+		env: parseEnv(frame),
 	};
+}
+
+function parseEnv(open: JsonObject): Record<string, string> {
+	if (open.env === undefined) return {};
+	if (!isStringMap(open.env)) throw malformed("open", `"env" must be an object of strings`);
+	return { ...open.env };
 }
 
 /** Decodes one stdin line. Throws {@link FrameError} named `malformed` or `unknown_frame`. */

@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use deadpool_postgres::ClientWrapper;
 use lina_core::wire::before;
-use lina_core::wire::frame::{Effort, Model, Open, Outcome, When};
+use lina_core::wire::frame::{CommandEnv, Effort, Model, Open, Outcome, When};
 use lina_core::wire::pump::{self, Launch, Report};
 use lina_core::wire::session::Event;
 use serde_json::Value;
@@ -254,6 +254,7 @@ impl Reader<'_> {
             effort: Effort::None,
             session: self.conversation.to_string(),
             mcp_servers: Vec::new(),
+            env: CommandEnv::default(),
         };
         let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
         handle.say("read-back", When::Now, None);

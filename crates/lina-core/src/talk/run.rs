@@ -50,7 +50,7 @@ use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{
-    self, Body, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
+    self, Body, CommandEnv, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
 };
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -628,6 +628,8 @@ async fn launch(
         effort,
         session: turn.conversation.to_string(),
         mcp_servers: Vec::new(),
+        // Read at each launch, as each turn starts its own engine: a value given since the last turn is there.
+        env: CommandEnv(services.shells.given(turn.conversation)),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

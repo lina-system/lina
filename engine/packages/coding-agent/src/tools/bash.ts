@@ -547,6 +547,17 @@ const SERVICE_READY = type({
 	"timeout?": type("number").describe("seconds to wait for readiness; default 30"),
 }).describe("service readiness; needs log or port");
 
+/**
+ * Variables an embedding host gives each command this tool runs, under the session's identity.
+ * Only the command's environment holds them: never this process's own environment.
+ */
+let hostCommandEnv: Readonly<Record<string, string>> = {};
+
+/** Sets {@link hostCommandEnv} for the commands run from now on. */
+export function setHostCommandEnv(env: Record<string, string>): void {
+	hostCommandEnv = { ...env };
+}
+
 const bashSchemaBase = type({
 	command: type("string"),
 	"timeout?": type("number").describe(BASH_TIMEOUT_DESCRIPTION),
@@ -1282,6 +1293,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 	#sessionEnv(toolCallId: string): Record<string, string> {
 		const sessionId = owningSessionId(this.session) ?? "";
 		return {
+			...hostCommandEnv,
 			...sessionShellEnv({ id: sessionId, file: this.session.getSessionFile() }),
 			// Membership tag for processes the call leaves running, scoped to this omp process
 			// (session-processes.ts).
