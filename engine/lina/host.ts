@@ -142,6 +142,8 @@ export class Engine {
 				baseUrl: spec.base_url,
 				apiKey: spec.api_key ?? "N/A",
 				api: spec.api as Api,
+				// On the provider, so a subagent's requests in the session name it too.
+				headers: { "session-id": open.session },
 				models: [
 					{
 						id: spec.id,
