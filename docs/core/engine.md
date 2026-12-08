@@ -65,6 +65,7 @@ kept: the pump with the store behind it.
 | `rewrite` | `from` (number), `lines` (list of strings), `size` (number) | The engine wrote the session as a whole. Every line from index `from` on (the first line is 0) is replaced by `lines`; the lines before `from` stay. `size` is the size of the whole session afterwards in bytes, each line counted with its newline. |
 | `tool_call` | `id` (string), `tool` (string), `arguments` (object) | Run this host tool. The core answers with one `tool_result` of the same `id`. |
 | `ask` | `id` (string), `tool` (string), `arguments` (object), `tier` (`read`, `write` or `exec`), `targets` (list of strings, optional), `server` (string, optional) | May the engine use this tool with these arguments? `tier` and `targets` are what the tool itself declares for this call, as the engine's own approval gate reads them: the tier, and the files, folders and addresses the call touches, resolved as the tool will run it. `targets` is there only when the tool reports any. `server` is there only for the tool of an MCP server: the server's `name` in `open`. The core answers with one `verdict` of the same `id`. The engine does not start the tool before the answer. |
+| `mask` | `id` (string), `texts` (list of strings) | The text parts of one result of the engine's own tools, before the model reads it. The core answers with one `masked` of the same `id`, and the model reads the result with those texts in place of its own. |
 | `piece` | `answer` (string), `text` (string) | A piece of the answer, in the order it was written. `answer` is the `timestamp` of the assistant message the piece belongs to, in decimal: its line carries the same number as `message.timestamp`, so the core can name the message before the line comes. Before the text of a message's second text part the engine sends a piece `"\n"`, so the pieces of a message joined are exactly its text parts joined with a newline. |
 | `usage` | `model` (string), `input`, `output`, `cache_read`, `cache_write` (numbers of tokens), `cost` (number, optional), `started_at` (number, milliseconds since the epoch), `duration_ms` (number), `first_token_ms` (number, optional), `failed` (boolean) | What one model call cost, and its course. One for every assistant message that ends, also one that ended in an error (`failed` is true) or was stopped (`failed` is false). `started_at` is the message's `timestamp`, `duration_ms` runs until the message ended, and `first_token_ms` until its first text or tool-call delta, when one came. |
 | `read` | `tool` (string), `source` (string) | A tool read this file path or address. |
@@ -79,6 +80,7 @@ One invented example of each:
 {"type":"rewrite","from":0,"lines":["{\"type\":\"message\"}"],"size":19}
 {"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}
 {"type":"ask","id":"a1","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
+{"type":"mask","id":"m1","texts":["1:db postgres://reader:invented@db.example/app"]}
 {"type":"piece","answer":"1767225600000","text":"The build is "}
 {"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049,"started_at":1767225600000,"duration_ms":2300,"first_token_ms":410,"failed":false}
 {"type":"read","tool":"read","source":"notes/plan.md"}
@@ -97,6 +99,7 @@ One invented example of each:
 | `retry` | none | After a `settled` with the outcome `failed`: runs that turn again, without a new user message. The failed answer leaves the request and stays in the session's lines, and no tool call is run again. `settled.says` counts it as it counts a `say`, so every `retry` is answered: with no failed turn to run, or one the engine cannot run again, by a `settled` with the outcome `failed` and `model_call` `false`, and during a turn by that turn's own. A `stop` ends a retried turn as any other. |
 | `tool_result` | `id` (string), `text` (string), `is_error` (boolean) | The result of the `tool_call` with this `id`. The engine passes over a `tool_result` or a `verdict` whose `id` it no longer waits for: the turn may have ended while the answer was on its way. |
 | `verdict` | `id` (string), `verdict` (`allow` or `block`), `reason` (string, only with `block`) | The answer to the `ask` with this `id`. |
+| `masked` | `id` (string), `texts` (list of strings) | The texts of the `mask` with this `id`, each redacted as the core redacts a file it reads ([redact.md](redact.md)), private key blocks masked whole, in the order they came. The session's state machine answers it (`wire::session`), so every session of the engine has it, whoever runs the session. |
 
 One invented example of each:
 
@@ -108,6 +111,7 @@ One invented example of each:
 {"type":"retry"}
 {"type":"tool_result","id":"c1","text":"The last build passed.","is_error":false}
 {"type":"verdict","id":"a1","verdict":"block","reason":"The folder holds the release."}
+{"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
 
 The model gateway's address and key reach the engine only in `open`. The core closes the engine's standard input to
@@ -153,6 +157,17 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
   (`approvalCacheTargets`), read from the tool object of the session that makes the call, which the entry finds in the
   engine's agent registry under the id of the hook's agent: a subagent's ask is read from the subagent's own tool.
+- The model reads every result of the engine's own tools, a subagent's too, as the core redacted it: when a tool
+  returns, the entry sends the texts of its result as `mask` and puts the texts of `masked` in their place, so the
+  request carries the redacted text, and so does the result's text in the session's line. A result the core did not
+  redact, because no fitting `masked` came within 20 seconds or the turn was stopped, is replaced by one sentence that
+  says so. A host tool's result is the core's own text and is not sent back. The redaction reads the text alone: it
+  does not know which file a text came from, so it masks no plain assignment of a shell rc or environment file that a
+  command or a search prints, and a range of lines from the middle of a private key block, with neither of its marker
+  lines, is not masked.
+- A tool's output reaches the model only in the call's result. A command does not run on in the background, where its
+  output would come in a message of the engine's own: `async.enabled` and `bash.autoBackground.enabled` are off, so
+  `bash` has no `async` and no `notify`, and a task runs to its end inside its call.
 - The MCP servers of `open` are the only ones connected (`engine/lina/mcp.ts`). The entry waits for each before it
   opens the session. One that does not connect within its time (connecting, then listing its tools) is named on
   standard error, with its URL, header and variable values masked, and left out: it is not tried again, and the
@@ -431,7 +446,7 @@ syntax of the engine: the tool resolved its paths as it will run them.
 |---|---|
 | `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. Any other command runs. |
 | `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
-| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks their values, and nothing masks what the engine reads yet. Any other form blocks. |
+| Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks the values of its assignments, and the redaction of an engine result does not know which file a text came from. Any other form blocks. |
 | Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |
 | Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
 | Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |
