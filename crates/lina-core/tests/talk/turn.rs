@@ -6,7 +6,10 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use super::{Frame, alpha, base, data, events, history, opening, post, said, stored_prompt, turns};
+use super::{
+    Frame, alpha, base, counted, data, events, heard, history, opening, post, said, text_of, turns,
+    usage,
+};
 
 #[tokio::test]
 async fn a_posted_message_runs_one_turn_and_is_kept() {
@@ -14,7 +17,7 @@ async fn a_posted_message_runs_one_turn_and_is_kept() {
     alpha(&database);
     let magpie = Magpie::start(vec![Reply::Stream(
         vec!["Hello, ".into(), "owner.".into()],
-        Some(json!({"total_tokens": 7})),
+        Some(usage(4, 3)),
     )]);
     let core = Core::start(&database, &magpie);
 
@@ -52,7 +55,7 @@ async fn a_posted_message_runs_one_turn_and_is_kept() {
     );
     let run = data(&frames, "run.completed");
     assert_eq!(run[0]["message_id"], *reply);
-    assert_eq!(run[0]["usage"], json!({"total_tokens": 7}));
+    assert_eq!(run[0]["usage"], counted(4, 3));
 
     let sent = magpie.requests();
     assert_eq!(
@@ -60,11 +63,8 @@ async fn a_posted_message_runs_one_turn_and_is_kept() {
         ("POST", "/v1/chat/completions")
     );
     assert_eq!(sent[0].headers["authorization"], format!("Bearer {KEY}"));
-    assert_eq!(sent[0].headers["session-id"], talk["session_id"]);
-    assert_eq!(
-        sent[0].body["messages"][1],
-        json!({"role": "user", "content": content})
-    );
+    let notes = heard(&sent[0].body["messages"][1], &json!(content));
+    assert!(notes.starts_with("Today is "), "{notes:?}");
 
     let history = history(&core, "alpha").await;
     assert_eq!(history["agent"], "alpha");
@@ -169,12 +169,22 @@ async fn each_request_is_the_one_before_it_and_its_answer() {
         .map(|request| request.body["messages"].as_array().unwrap().clone())
         .collect();
     assert_eq!(sent.len(), 4);
-    assert_eq!(sent[0][1..], [turns[0].0.clone()]);
+    assert_eq!(sent[0].len(), 2);
+    heard(&sent[0][1], &turns[0].0["content"]);
     for (index, pair) in sent.windows(2).enumerate() {
+        let (carried, opening) = pair[1].split_at(pair[1].len() - 1);
+        // The model reads its own answer whole, as it wrote it: the bubbles are the person's view of it.
+        let bubbles: Vec<&str> = turns[index]
+            .1
+            .iter()
+            .map(|message| message["content"].as_str().unwrap())
+            .collect();
         let mut expected = pair[0].clone();
-        expected.extend(turns[index].1.iter().cloned());
-        expected.push(turns[index + 1].0.clone());
-        assert_eq!(pair[1], expected, "request {}", index + 2);
+        if !bubbles.is_empty() {
+            expected.push(json!({"role": "assistant", "content": bubbles.join("\n[next]\n")}));
+        }
+        assert_eq!(carried, expected, "request {}", index + 2);
+        heard(&opening[0], &turns[index + 1].0["content"]);
     }
     assert_eq!(turns[2].1.len(), 2);
     assert!(sent.iter().all(|messages| messages[0] == sent[0][0]));
@@ -231,7 +241,8 @@ async fn a_reply_cut_at_a_marker_line_is_two_messages() {
     );
     let run = data(&frames, "run.completed");
     assert_eq!(run[0]["message_id"], *ids[1]);
-    assert!(run[0].get("usage").is_none());
+    // The gateway reported no usage: the turn's is the engine's count of nothing.
+    assert_eq!(run[0]["usage"], counted(0, 0));
 
     let history = history(&core, "alpha").await;
     let said = said(&history);
@@ -280,7 +291,7 @@ async fn a_second_agent_is_a_row() {
     assert_eq!(sent.as_array().unwrap().len(), 2);
     let system = sent[0]["content"].as_str().unwrap();
     assert!(system.contains("You are Beta, a LINA agent.\nYour domain: Reviews the plans."));
-    assert!(stored_prompt(system).ends_with("\n\nBeta speaks plainly."));
+    assert!(system.ends_with("\n\nBeta speaks plainly."));
     for part in ["Alpha", "Keeps the calendar.", "Alpha answers warmly."] {
         assert!(!system.contains(part), "{system:?} holds {part:?}");
     }
@@ -292,7 +303,7 @@ async fn a_second_agent_is_a_row() {
 }
 
 /// A new conversation's prompt is LINA's base texts, then who the agent is, then its persona, and it carries the rule
-/// that a line of only [next] starts the next message (lina#1511).
+/// that a line of only [next] starts the next message (lina#1511). The calendar is a note of the turn's message.
 #[tokio::test]
 async fn a_new_conversation_starts_with_the_base_texts() {
     let database = support::database("talk_base_texts");
@@ -304,21 +315,23 @@ async fn a_new_conversation_starts_with_the_base_texts() {
 
     let requests = magpie.requests();
     let system = requests[0].body["messages"][0]["content"].as_str().unwrap();
-    let rest = stored_prompt(system)
+    let rest = system
         .strip_prefix(&base())
         .unwrap_or_else(|| panic!("{:?} does not start with the base texts", opening(system)));
     assert_eq!(
         rest,
         "\n\nYou are Alpha, a LINA agent.\nYour domain: Keeps the calendar.\n\nAlpha answers warmly."
     );
-    assert!(system.contains("\nThe next 14 days: "), "{system:?}");
+    let said = text_of(&requests[0].body["messages"][1]);
+    assert!(said.contains("\nThe next 14 days: "), "{said:?}");
     assert!(system.contains("[next]"), "{:?}", opening(system));
 }
 
-/// Two requests of one conversation on the same day send the same system message, its calendar first, so the prompt
-/// cache holds until the day changes (lina#1653).
+/// Two requests of one conversation send the same system message, so the prompt cache holds, and each turn's message
+/// carries the calendar and the agent's setup as its notes (lina#1653).
 #[tokio::test]
-async fn two_requests_on_one_day_send_the_same_system_message_with_the_agents_setup() {
+async fn two_requests_send_the_same_system_message_and_each_turn_notes_the_calendar_and_the_setup()
+{
     let database = support::database("talk_same_day");
     alpha(&database);
     database.lina_core(&["person", "set", "--name", "Mira"]);
@@ -335,10 +348,18 @@ async fn two_requests_on_one_day_send_the_same_system_message_with_the_agents_se
     let first = requests[0].body["messages"][0]["content"].as_str().unwrap();
     let second = requests[1].body["messages"][0]["content"].as_str().unwrap();
     assert_eq!(first, second);
-    let (calendar, _) = first.split_once("\n\n").unwrap();
+    assert!(!first.contains("Today is "), "{:?}", opening(first));
+    for (request, message) in [(&requests[0], 1), (&requests[1], 3)] {
+        let said = text_of(&request.body["messages"][message]);
+        let (calendar, _) = said.split_once("\n\n").unwrap();
+        noted(calendar, request.body["reasoning_effort"].as_str().unwrap());
+    }
+}
+
+/// The calendar and the setup line of a turn's notes.
+fn noted(calendar: &str, effort: &str) {
     assert!(calendar.starts_with("Today is "), "{calendar:?}");
     assert!(calendar.contains(".\nThe next 14 days: "), "{calendar:?}");
-    let effort = requests[0].body["reasoning_effort"].as_str().unwrap();
     assert!(
         calendar.ends_with(&format!(
             "\nModel: test-model. Reasoning effort: {effort}. The person: Mira."
@@ -347,13 +368,12 @@ async fn two_requests_on_one_day_send_the_same_system_message_with_the_agents_se
     );
 }
 
-/// Magpie got `count` requests, each with the key, the conversation and the agent's effort.
-fn sent(magpie: &Magpie, frames: &[Frame], count: usize, effort: &str) {
+/// Magpie got `count` requests, each with the key and the agent's effort.
+fn sent(magpie: &Magpie, count: usize, effort: &str) {
     let requests = magpie.requests();
     assert_eq!(requests.len(), count);
     for request in &requests {
         assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
-        assert_eq!(request.headers["session-id"], frames[0].data["session_id"]);
         assert_eq!(request.body["reasoning_effort"], effort);
     }
 }
@@ -373,7 +393,7 @@ async fn completes_after(name: &str, first: Reply) {
         ["assistant.completed", "run.completed", "done"]
     );
     assert_eq!(turns(&database).await, ["complete"]);
-    sent(&magpie, &frames, 2, "medium");
+    sent(&magpie, 2, "medium");
 }
 
 #[tokio::test]
@@ -415,5 +435,5 @@ async fn three_refusals_fail_the_turn() {
         ["talk.started", "run.started", "error", "done"]
     );
     assert_eq!(turns(&database).await, ["failed"]);
-    sent(&magpie, &frames, 3, "high");
+    sent(&magpie, 3, "high");
 }

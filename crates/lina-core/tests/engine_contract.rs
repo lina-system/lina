@@ -46,12 +46,11 @@ async fn bounded<T>(work: impl Future<Output = T>) -> T {
 }
 
 fn launch(name: &str) -> Launch {
-    let engine = std::env::var_os("LINA_ENGINE")
-        .expect("LINA_ENGINE names the lina-engine binary built from engine/");
+    let engine = server::engine();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("engine-contract-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let mut launch = Launch::new(engine.into(), dir.clone(), dir.join("home"));
+    let mut launch = Launch::new(engine, dir.clone(), dir.join("home"));
     launch.args = vec!["lina".into()];
     launch
 }
@@ -511,9 +510,8 @@ async fn backfilled_conversations_read_back_through_the_real_engine() {
     let database = support::database("contract_read_back");
     conversations::seed(&database).await;
     database.lina_core(&["data", "lines"]);
-    let engine = std::env::var("LINA_ENGINE")
-        .expect("LINA_ENGINE names the lina-engine binary built from engine/");
-    let log = database.lina_core(&["data", "read-back", "--engine", &engine]);
+    let engine = server::engine();
+    let log = database.lina_core(&["data", "read-back", "--engine", engine.to_str().unwrap()]);
     println!("{log}");
     for agent in ["ko", "long", "stale"] {
         assert!(log.contains(&format!("\n{agent}: pass\n")), "{log}");
@@ -622,9 +620,7 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
 /// `lina-core serve --engine` with the real engine, against the scripted model: the app's side of a turn on the engine.
 fn served(database: &Database, magpie: &Magpie) -> server::Core {
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
-    let engine = std::env::var("LINA_ENGINE")
-        .expect("LINA_ENGINE names the lina-engine binary built from engine/");
-    server::Core::start_with_args(database, magpie, &["--engine", &engine])
+    server::Core::start(database, magpie)
 }
 
 /// Posts to alpha's conversation and reads its stream to the end: the (event, data) of each frame.
@@ -1341,11 +1337,7 @@ async fn a_woken_goals_turn_plans_through_the_real_engine() {
             })
             .await
             .unwrap();
-        let engine = std::env::var("LINA_ENGINE")
-            .expect("LINA_ENGINE names the lina-engine binary built from engine/");
-        let mut args = vec!["--engine", engine.as_str()];
-        args.extend(server::GOAL_DRIVER_ON);
-        let _core = server::Core::start_with_args(&database, &magpie, &args);
+        let _core = server::Core::start_with_args(&database, &magpie, server::GOAL_DRIVER_ON);
 
         loop {
             let planned: i64 = owner

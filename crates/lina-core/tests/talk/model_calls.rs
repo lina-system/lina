@@ -7,7 +7,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 
-use super::{alpha, owner, post, turns};
+use super::{alpha, counted, owner, post, turns, usage};
 
 /// The tokens of a usage object, as the usage read counts them.
 fn tokens(usage: &Value) -> i64 {
@@ -18,9 +18,7 @@ fn tokens(usage: &Value) -> i64 {
 async fn a_turn_of_three_rounds_has_three_rows_that_sum_to_its_spend() {
     let database = support::database("talk_calls_rounds");
     alpha(&database);
-    let first = json!({"total_tokens": 100, "prompt_tokens": 90, "completion_tokens": 10});
-    let second = json!({"total_tokens": 220, "prompt_tokens": 200, "completion_tokens": 20});
-    let third = json!({"total_tokens": 330, "prompt_tokens": 300, "completion_tokens": 30});
+    let (first, second, third) = (usage(90, 10), usage(200, 20), usage(300, 30));
     let ask = |id: &str, usage: &Value| {
         Reply::Asked(
             vec![(id.into(), "search".into(), json!({"query": "없는말"}))],
@@ -60,7 +58,10 @@ async fn a_turn_of_three_rounds_has_three_rows_that_sum_to_its_spend() {
         assert_eq!(row.get::<_, String>(6), "test-model");
     }
     let usages: Vec<Value> = rows.iter().map(|row| row.get(4)).collect();
-    assert_eq!(usages, [first, second, third]);
+    assert_eq!(
+        usages,
+        [counted(90, 10), counted(200, 20), counted(300, 30)]
+    );
     assert_eq!(usages.iter().map(tokens).sum::<i64>(), 650);
     assert_eq!(usages[2], stored, "the turn keeps its last call's usage");
 }
@@ -72,10 +73,7 @@ async fn a_stream_that_fails_before_its_first_token_has_a_failed_row_and_the_cal
     alpha(&database);
     let magpie = Magpie::start(vec![
         Reply::Cut,
-        Reply::Stream(
-            vec!["다시 왔어요.".into()],
-            Some(json!({"total_tokens": 9})),
-        ),
+        Reply::Stream(vec!["다시 왔어요.".into()], Some(usage(6, 3))),
     ]);
     let core = Core::start(&database, &magpie);
 
@@ -98,8 +96,8 @@ async fn a_stream_that_fails_before_its_first_token_has_a_failed_row_and_the_cal
     assert_eq!(
         shown,
         [
-            (true, None, None, true),
-            (false, shown[1].1, Some(json!({"total_tokens": 9})), true),
+            (true, None, Some(counted(0, 0)), true),
+            (false, shown[1].1, Some(counted(6, 3)), true),
         ]
     );
     assert!(
