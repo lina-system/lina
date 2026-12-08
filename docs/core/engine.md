@@ -178,6 +178,10 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
   no date or folder reminder (`noDateCwdReminder`, one of the two options this entry added to the engine's session
   builder; the other is `fileMentions`, below).
+- The engine holds a host tool's call to the schema of `open` before it sends `tool_call`, and a call that does not
+  fit gets the engine's validation error as its result and never leaves. An argument the schema does not allow
+  (`additionalProperties: false`), at any depth, is such a call, and the error names the argument: the engine's
+  repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
