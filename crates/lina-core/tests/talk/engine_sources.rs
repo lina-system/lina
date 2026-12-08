@@ -195,6 +195,40 @@ async fn a_key_a_turn_reads_does_not_reach_the_sources() {
     );
 }
 
+#[tokio::test]
+async fn an_original_too_large_to_keep_whole_is_kept_by_its_digest_and_size() {
+    let database = support::database("engine_sources_large");
+    alpha(&database);
+    let workdir = workdir(&database, "engine_sources_large");
+    // Bytes that are no UTF-8 decode to three bytes each, which takes 3 MiB past the 8 MiB kept whole.
+    fs::write(workdir.join("blob.txt"), vec![0xff; 3 << 20]).unwrap();
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![read("call_blob", "blob.txt:raw")]),
+        answer("Read it."),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Read the blob.").await;
+
+    let text = "\u{fffd}".repeat(3 << 20);
+    let kept: Vec<(Option<String>, String, i64)> = owner(&database)
+        .await
+        .query("SELECT body, sha256, bytes FROM memory.sources", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(
+        kept,
+        [(
+            None,
+            format!("{:x}", Sha256::digest(&text)),
+            text.len() as i64
+        )]
+    );
+}
+
 const PAGE: &str = "The release is on Friday.\nBring the notes.";
 
 /// A server on this machine with one page; every other address is not found.
