@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::sources;
+
 /// The protocol version. The two sides are built from one tree, so there is nothing to negotiate.
 pub const VERSION: u32 = 1;
 /// The longest line, in bytes, either side writes.
@@ -170,6 +172,9 @@ pub enum ToEngine {
     Stop,
     /// Run the turn that settled failed again, without a new user message. Counted by `settled.says` as a `say` is.
     Retry,
+    /// Stop before the next model request of the turn that runs and say `held`: the core then ends the session. A
+    /// turn that settles first drops it.
+    Hold,
     ToolResult {
         id: String,
         text: String,
@@ -191,6 +196,8 @@ pub enum ToEngine {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Call {
     pub id: String,
+    /// The model's id of the tool call, as the session's line carries it.
+    pub call: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
 }
@@ -209,6 +216,8 @@ pub enum Tier {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Ask {
     pub id: String,
+    /// The model's id of the tool call, as the session's line carries it.
+    pub call: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
     pub tier: Tier,
@@ -238,10 +247,25 @@ pub struct Usage {
     pub failed: bool,
 }
 
+/// A `read`: one file or page a call of an engine tool read, with what the tool held of it then.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Read {
     pub tool: String,
+    /// The model's id of the call.
+    pub call: String,
+    pub kind: sources::Kind,
+    /// The absolute path or the address.
     pub source: String,
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+/// The text of a `read`, or the digest and size of one too large to keep whole.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Body {
+    Text { text: String },
+    Digest { sha256: String, bytes: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -356,6 +380,8 @@ pub enum FromEngine {
     Usage(Usage),
     Read(Read),
     Settled(Settled),
+    /// The turn waits before a model request, as `hold` asked, with every line up to it written.
+    Held,
     Error {
         name: String,
         message: String,
@@ -376,7 +402,7 @@ pub enum Broken {
 /// The frame in one line of the engine, without its newline. The type is read first so that an unknown one is told
 /// from a known one that is wrong.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 12] = [
         "hello",
         "line",
         "rewrite",
@@ -387,6 +413,7 @@ pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
         "usage",
         "read",
         "settled",
+        "held",
         "error",
     ];
     // The reader cuts a longer line at one byte over the limit.
@@ -424,9 +451,9 @@ mod tests {
 
     #[test]
     fn an_ask_needs_its_tier_and_may_go_without_targets() {
-        let bare = br#"{"type":"ask","id":"a1","tool":"task","arguments":{}}"#;
+        let bare = br#"{"type":"ask","id":"a1","call":"call_1","tool":"task","arguments":{}}"#;
         assert!(matches!(decode(bare), Err(Broken::Malformed(_))));
-        let untargeted = br#"{"type":"ask","id":"a1","tool":"task","arguments":{},"tier":"read"}"#;
+        let untargeted = br#"{"type":"ask","id":"a1","call":"call_1","tool":"task","arguments":{},"tier":"read"}"#;
         let Ok(FromEngine::Ask(ask)) = decode(untargeted) else {
             panic!("an ask with a tier decodes");
         };
@@ -434,7 +461,7 @@ mod tests {
             (ask.tier, ask.targets, ask.server),
             (Tier::Read, None, None)
         );
-        let served = br#"{"type":"ask","id":"a1","tool":"mcp__notes_find","arguments":{},"tier":"write","server":"notes"}"#;
+        let served = br#"{"type":"ask","id":"a1","call":"call_1","tool":"mcp__notes_find","arguments":{},"tier":"write","server":"notes"}"#;
         let Ok(FromEngine::Ask(ask)) = decode(served) else {
             panic!("an ask with a server decodes");
         };

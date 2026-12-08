@@ -71,9 +71,15 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
 		// which the core's prompt replaces.
 		loadMode: "essential",
-		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
+		async execute(toolCallId, params, _onUpdate, _ctx, signal) {
 			const result = await results.request(
-				id => ({ type: "tool_call", id, tool: spec.name, arguments: params as unknown as Record<string, unknown> }),
+				id => ({
+					type: "tool_call",
+					id,
+					call: toolCallId,
+					tool: spec.name,
+					arguments: params as unknown as Record<string, unknown>,
+				}),
 				signal,
 			);
 			return { content: [{ type: "text", text: result.text }], isError: result.is_error };
@@ -120,6 +126,7 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const answer = await verdicts.request(id => ({
 				type: "ask",
 				id,
+				call: event.toolCallId,
 				tool: event.toolName,
 				arguments: input,
 				...touched(tool, input),

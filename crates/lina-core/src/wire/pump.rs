@@ -16,7 +16,7 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
@@ -79,6 +79,7 @@ enum Order {
     Say(String, When, Option<String>),
     Stop,
     Retry,
+    Hold,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
     End(End),
@@ -90,6 +91,8 @@ pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
     tail: Arc<Mutex<Vec<u8>>>,
+    /// Set by the first stop, for the caller that keeps the lines (crate::wire::kept).
+    stopped: watch::Sender<bool>,
 }
 
 impl Handle {
@@ -102,8 +105,18 @@ impl Handle {
         let _ = self.commands.send(Order::Retry);
     }
 
+    pub fn hold(&self) {
+        let _ = self.commands.send(Order::Hold);
+    }
+
     pub fn stop(&self) {
+        self.stopped.send_replace(true);
         let _ = self.commands.send(Order::Stop);
+    }
+
+    /// Turns true once the caller asked for a stop.
+    pub fn stopped(&self) -> watch::Receiver<bool> {
+        self.stopped.subscribe()
     }
 
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
@@ -218,6 +231,7 @@ pub fn start(
             commands,
             pid,
             tail,
+            stopped: watch::Sender::new(false),
         },
         heard,
     ))
@@ -377,6 +391,7 @@ impl Pump {
                     Some(Order::Say(text, when, notes)) => session.say(text, when, notes),
                     Some(Order::Stop) => session.stop(),
                     Some(Order::Retry) => session.retry(),
+                    Some(Order::Hold) => session.hold(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)
                     }
@@ -415,10 +430,12 @@ async fn reap(
     end: &End,
     stop_time: Duration,
 ) {
-    drop(writes);
     if *end == End::Closed {
+        drop(writes);
         let _ = time::timeout(stop_time, child.wait()).await;
     }
+    // Any other end kills before the input closes: an engine that read the end of its input would start to exit
+    // by itself and could write a line on the way.
     if let Some(group) = group {
         let _ = kill_process_group(group, Signal::KILL);
     }

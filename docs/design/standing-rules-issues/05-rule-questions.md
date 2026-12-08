@@ -1,7 +1,7 @@
 # test(memory): rule reach, scope and precedence questions in the question set
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/S, claude
+Labels: enhancement, size/S
 
 ## Summary
 
@@ -23,4 +23,3 @@ the others it should, does it stay out of agents it should not reach, and does t
 
 - Part of lina#323 and lina#198's yardstick. Depends on draft 03.
 - Size: S
-- Tool: claude — measurement on copied data
