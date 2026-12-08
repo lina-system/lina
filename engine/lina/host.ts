@@ -160,6 +160,8 @@ export class Engine {
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
 			"todo.reminders": false,
+			// A new todo list would have a model name the session again, in two requests, though `autoTitle` is off.
+			"title.refreshOnReplan": false,
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
 		});
