@@ -240,6 +240,9 @@ export class Engine {
 			if (mcp) await endMcp(mcp);
 			throw error;
 		}
+		// A message the person sends during a round keeps the calls that wait for an earlier one from running, as on
+		// the core's former loop: they did not start, and the model reads the message first.
+		session.agent.setSteerSkipsWaitingCalls(true);
 		const engine = new Engine(session, results, verdicts, masks);
 		if (mcp) {
 			// The session follows and closes only a manager it made itself.

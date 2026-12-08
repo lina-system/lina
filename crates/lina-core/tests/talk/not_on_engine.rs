@@ -2,43 +2,15 @@
 //! behaviour to the engine; it moves to tests/engine_talk.rs when that issue lands, and until then it holds the
 //! behaviour here, on the loop that still serves a core started without `--engine`.
 
-use std::fs;
-use std::path::Path;
 use std::sync::mpsc;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 
-use super::{
-    absent, alpha, core_at, data, events, frames, history, home, in_scratch, read, requests,
-    results, said, send,
-};
-
-/// A turn that ran one round and ended with one final answer.
-const TURN: [&str; 9] = [
-    "talk.started",
-    "run.started",
-    "tool.started",
-    "tool.completed",
-    "message.started",
-    "assistant.delta",
-    "assistant.completed",
-    "run.completed",
-    "done",
-];
-
-/// A terminal call that runs until the test makes `release`, so it is running when the steer arrives and then ends by
-/// itself.
-fn waits(id: &str, release: &Path) -> (String, String, Value) {
-    let command = format!(
-        "until [ -e '{}' ]; do sleep 0.05; done; echo released",
-        release.display()
-    );
-    (id.into(), "terminal".into(), json!({"command": command}))
-}
+use super::{alpha, data, frames, read, send};
 
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
 async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
@@ -46,15 +18,6 @@ async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
     let mut body = String::new();
     read(&mut stream, &mut body, Some("event: talk.started")).await;
     (stream, body)
-}
-
-/// The stored content of the history's message with this id.
-fn content(history: &Value, id: &Value) -> Value {
-    said(history)
-        .into_iter()
-        .find(|(said, ..)| said == id)
-        .unwrap_or_else(|| panic!("no {id} in the history"))
-        .2
 }
 
 /// lina#257.
@@ -98,63 +61,4 @@ async fn a_steer_during_a_report_drops_its_card() {
             .iter()
             .all(|started| started["message"].get("ref").is_none())
     );
-}
-
-/// lina#283.
-#[tokio::test]
-async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
-    let database = support::database("talk_steer_calls");
-    alpha(&database);
-    let release = absent("talk_steer_calls_release");
-    let home = home("talk_steer_calls");
-    // A terminal call never runs beside another, so the second waits for the first to end. It writes in its scratch
-    // folder, as without Landlock the core asks the person about a write anywhere else.
-    let next = json!({"command": r#"echo ran > "$TMPDIR/marker""#});
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            waits("call_wait", &release),
-            ("call_next".into(), "terminal".into(), next),
-        ]),
-        Reply::Stream(vec!["Reading your message.".into()], None),
-    ]);
-    let core = core_at(&database, &magpie, &home);
-    let mut first = send(&core, "alpha", "Run both.").await;
-    let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("event: tool.started")).await;
-
-    let (mut second, mut second_body) = steer(&core, "Skip the second.").await;
-    fs::write(&release, "").unwrap();
-
-    read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
-    let (first, second) = (frames(&first_body), frames(&second_body));
-    // The call that never started has no progress frame.
-    assert_eq!(events(&first), TURN);
-    assert_eq!(data(&first, "tool.started")[0]["call_id"], "call_wait");
-    assert_eq!(events(&second), ["talk.started", "done"]);
-    // The first call made the scratch folder.
-    assert!(!in_scratch(&home, "marker").unwrap().exists());
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    let answered = results(&magpie.requests()[1].body);
-    assert_eq!(answered[0].0, "call_wait");
-    assert_eq!(
-        serde_json::from_str::<Value>(&answered[0].1).unwrap(),
-        json!({"output": "released", "exit_code": 0})
-    );
-    assert_eq!(answered[1].0, "call_next");
-    let skipped: Value = serde_json::from_str(&answered[1].1).unwrap();
-    let error = skipped["error"].as_str().unwrap();
-    assert!(
-        error.starts_with("Not run: the person sent a message"),
-        "{error}"
-    );
-    let history = history(&core, "alpha").await;
-    let steering = content(&history, &second[0].data["message_id"]);
-    let roles: Vec<&str> = sent[1][1..]
-        .iter()
-        .map(|message| message["role"].as_str().unwrap())
-        .collect();
-    assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
-    assert_eq!(sent[1][5], json!({"role": "user", "content": steering}));
 }
