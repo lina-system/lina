@@ -15,10 +15,8 @@ stored tool row read the result as before: the original is never part of it. The
 
 | Tool | `kind` | `origin` | What is kept |
 | --- | --- | --- | --- |
-| [`read_file`](tools/read_file.md) | `file` | the path the file was found at | the whole text its pages are cut from, with no line numbers, masked as a page is. A UTF-16 file and a notebook are kept as the text their pages show |
 | a fetch tool of an MCP server (`web_fetch_exa`, `web_fetch`) | `web_page` | the addresses of its `urls` or `url` argument, joined by a space | the text the server answered |
 | any other MCP tool | `tool_result` | the tool's name as the model calls it | the text the server answered, or its structured content when it has no text |
-| [`terminal`](tools/terminal.md), [`search_files`](tools/search_files.md) | `tool_result` | the tool's name | the result as the model would read it with no budget |
 
 - A long result is shortened for the model ([tools.md](tools.md)); the source holds it whole. A page of a file is
   2,000 lines; the source holds the file.

@@ -1,7 +1,9 @@
 # MCP servers
 
+A turn on the engine is not offered the tools of configured servers yet ([#115](https://github.com/lina-system/lina/issues/115)). The core starts the servers, and the rest of this page describes them.
+
 `lina-core serve` reads `LINA_HOME/mcp.json` before it listens, starts every server it names at once, and offers each
-server's tools to every turn beside the core's own, through the same [tool round](tools.md#the-tool-round). A missing
+server's tools to every turn beside the core's own, through the same tool table. A missing
 file is first written with the [default web servers](#default-web-servers), which are connected on the first turn, not
 at start; an unreadable or malformed file is logged and means no servers.
 
@@ -23,7 +25,7 @@ at start; an unreadable or malformed file is logged and means no servers.
 - A tool is named `mcp__<server>__<tool>`, each part with every character outside `[A-Za-z0-9_]` made `_`. A name over
   64 characters keeps its first 55 and an 8-character sha256 suffix; a name an earlier tool took gets a suffix hashed
   from the server and tool as listed.
-- A call has `timeout` seconds (default 120), and the round's limit ([tools.md](tools.md#the-tool-round), 60 seconds
+- A call has `timeout` seconds (default 120), and the round's limit (60 seconds
   by default) ends it when that is shorter. The model reads the result's text parts, its embedded resources' text
   and its resource links (URI, name, MIME type) as `{"result": ...}` (with `structuredContent` when given), or
   `{"error": ...}` when the server says the tool failed, the server crashed or closed the connection, the call timed
@@ -51,7 +53,7 @@ the count. The count is the core's memory: a restart sets it to zero. A rejected
 
 A request the server sends while one of its tools runs is answered by that call. The call's `timeout` is extended
 by the time each answer took, so the time the person takes does not count; the time the server takes always does. The
-round's limit ([tools.md](tools.md#the-tool-round)) is not extended and counts the person's time too: a form not
+round's limit  is not extended and counts the person's time too: a form not
 answered before it ends the call as timed out, and its question is withdrawn. A call that the limit or a stop ends
 sends the server no answer to a request it left open.
 
@@ -61,13 +63,13 @@ sends the server no answer to a request it left open.
   `{"action": "accept", "content": {...}}`, each with its property's type. An empty answer leaves out a property the
   form does not require. A form with no property asks the message once, with `accept` and `decline`. The person can
   also answer a form's question by writing to the conversation, as for any clarify question
-  ([questions.md](questions.md#an-answer-typed-on-the-talk-route)). The words become that property's answer; words
+  . The words become that property's answer; words
   that do not fit decline the form, and they are not kept as a message. Only one form is open in a conversation at
   a time: a second call's form waits for the first.
 - The answer is `{"action": "decline"}` when an answer is empty for a required property or does not fit its type or
   its choices, when the elicitation is not a form (URL mode), and when nobody can see the question: the turn's stream
   is closed, or closes while the question waits. A form's question also ends at the question limit
-  ([questions.md](questions.md#when-nobody-answers)); the form is declined and no to-do is made.
+  ; the form is declined and no to-do is made.
 - `ping` gets an empty result. Every other request, `sampling/createMessage` among them, gets the JSON-RPC error
   -32601 `<method> is not supported`, and the call goes on.
 

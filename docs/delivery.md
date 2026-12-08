@@ -19,7 +19,7 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
    | --- | --- |
    | Lint | `ruff check .` passes, and `scripts/ci/check_migration_numbers.py`, `scripts/ci/check_migration_data.py`, `scripts/ci/check_agent_text.sh` and `scripts/ci/check_action_pins.sh` pass |
    | Rust tests (Linux) | format, Clippy and `cargo test --workspace` passed on Linux. Skipped (green) for a change to `app/` alone |
-   | Rust tests (macOS) | passed on a push to `dev`, a manual run, or a pull request or queue entry for a change under `helper/`, `crates/lina-turn-host/`, or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label, or when `detect` failed. Skipped (green) otherwise |
+   | Rust tests (macOS) | passed on a push to `dev`, a manual run, or a pull request or queue entry for a change under `helper/` or `.github/`, a path whose name contains `macos`, `darwin`, `launchd`, or `keychain`, a test file with a `platforms()` call that runs on macOS and not on Linux, or the `dev-red-fix` label, or when `detect` failed. Skipped (green) otherwise |
    | CI script tests | `tests/ci` passed when `tests/ci/`, `scripts/ci/`, `hermes_cli/codex_review_gate.py` or `.github/` changed, on every push to `dev` and every manual run, or when `detect` failed. Skipped (green) otherwise |
    | LINA Helper (macOS) | Swift and native checks passed; skipped (green) when `helper/` did not change |
    | Codex review | Codex's newest review of this head left no P0/P1 finding; a clean second review of the same head (`@codex review`) clears an earlier one's findings |

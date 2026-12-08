@@ -28,19 +28,10 @@ someone who knows it would, never saying that or where it is written. It gives w
 only when that matters, and addresses the person as its persona does, since the briefing's name says who the person is.
 What the prompt does not hold it looks up with `search` and in the note on its goals and to-dos
 ([goal.md](goal.md#the-one-appended-note)), by the person's name and the thing itself, with other words before it says
-it does not know. Every request of a turn, a goal's too, starts its system
-message with the head and a blank line, which the stored prompt does not hold: today's date in the agent's time zone by the store's
-clock with its weekday, then the next 14 days with theirs, then the line
-`Model: <model>. Reasoning effort: <effort>. The person: <name>.`, the turn's model and effort and the person's
-display name from `work.person` ([settings.md](settings.md#the-agent-that-is-lina-and-the-person)), without the last
-sentence when no name is set. The agent answers from that line what it runs on and who the person is, and the base text
-tells it that a route's own additions to a request (an account's address, a work folder, a date, a list of models,
-the name of what carries the request) are not about the person and are never shown to the person. The head comes first
-so that nothing follows the agent's own text. Its last line changes only when the setting does. The calendar changes
-when the day does, so on a conversation's first request of the new day its
-whole prompt is written to the cache again, once, and only when its last request was within the cache's life. That is
-the price of one place every kind of turn reads, with nothing added to stored rows, that a compression leaves as it
-was. A conversation keeps the prompt it was stored with until
+it does not know. The stored prompt holds no date and no setup line. The turn gives the model those as notes on its opening message
+([engine.md](engine.md#a-turn-on-the-engine)). The agent answers from the setup line what it runs on and who the person
+is, and the base text tells it that a route's own additions to a request are not about the person and are never shown
+to the person. A conversation keeps the prompt it was stored with until
 its next compression, which stores the prompt of the build that compresses it, or until its first turn after a pause:
 when none of an app conversation's turns ended within the cache's life (`CACHE_LIFE` in
 `crates/lina-core/src/model.rs`, the provider's default five minutes, since a request names none until #1727), the
@@ -49,20 +40,9 @@ to the person's page, the fixed rules or the persona, and a prompt an earlier bu
 conversation at its first message after a pause; a turn inside the cache's life never renders. It costs nothing more:
 after such a pause the whole cached start is written again anyway. The summary block, `after_turn` and `stale` stay as
 they are, and no compression starts. A turn in a goal's conversation stands
-alone: its request is that prompt and the rows of the turn only, so a goal's conversation is never compressed
-([goal.md](goal.md)). Each request of any other turn is the head, that prompt, then the conversation's summary
-block when it has one, plus the stored messages of the turns after the conversation's cut up to the turn's own, in order: every owner's
-message, every row of a complete or interrupted turn, and every row of the turn that is running. A call with no
-stored result is left
-out of the request, and so is a row that then holds neither text nor a call. A tool result of a turn that has ended
-goes out cut when it is longer than 3,000 characters (`ENDED_RESULT` in `crates/lina-core/src/wire/before.rs`): its first
-3,000 characters, then a line that says how many were left out and that running the tool again reads them. The
-results of the running turn go out whole. The stored row keeps the whole text, and the cut depends on that text
-alone, so every request after the turn's end sends the same bytes and the cached start of the conversation stays. The
-bound is above the block a result too large for its round already became (a 1,500-character preview and the path of
-the saved whole), so that block goes out whole. A file the agent read to edit and a skill it loaded are cut like any
-other result: the next turn reads the file again before an edit, and loads the skill again when it needs it. The message of a turn that waits behind it is not in
-the request. A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
+alone, so a goal's conversation is never compressed ([goal.md](goal.md)). Every turn runs on the engine, which builds
+the request from the conversation's session lines ([engine.md](engine.md#the-sessions-lines)).
+A conversation runs one turn at a time. A turn row starts `queued`, becomes `running` when every turn
 before it has ended, and ends `complete`, `failed` or `interrupted`. A message that arrives while a turn runs steers
 that turn, or waits behind it when the owner marks it 'after this' ([A message while a turn
 runs](#a-message-while-a-turn-runs)). The owner's message is written when the turn is queued and stays
@@ -75,9 +55,8 @@ message is empty or starts or ends with whitespace. Each message is one row, wri
 its rows with `source = 'agent'`, uid `agent:<agent>:<hex>` and the `turn_id` of their turn. The history,
 `GET /api/lina/agents/{agent}/talk`, also shows the messages that point ([point.md](point.md)), and never a row the
 core wrote for the model alone, a goal's digest, a note (`native.note`, [goal.md](goal.md)) or the first message of
-the turn a goal's end queues (`native.ended`, [goal.md](goal.md#telling-the-end)). It also shows each
-question a call put to the person, with its answer, after the message that carries the call
-([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
+the turn a goal's end queues (`native.ended`, [goal.md](goal.md#telling-the-end)). It also shows the
+questions stored on call rows ([questions.md](questions.md#in-the-history)). Each of the owner's messages carries `state`, the state of the turn it
 opened or steered, so a client that reads the history again draws a turn that waits, runs or was stopped as it drew
 it live. While a turn is running, `reply` lists the assistant messages it has said that `messages` does not show
 yet. The stored rows of that turn that have text come first, then what it has streamed since and not stored. Each
@@ -90,14 +69,14 @@ on a to-do's card queues ([work.md](work.md)) is stored with `native.answers`, t
 carries it as `answers`, so the app draws the answer as that to-do's folded card and not as a message the person
 wrote. A message the person writes in the chat is not stored with `native.answers` and ends no to-do because of
 where it comes (lina#1790): when it answers one, the agent closes that to-do with `todo_close` and source `this_turn`
-([work.md](work.md)). Only a question that nobody answered in time ends by the person's next message in its
-conversation ([questions.md](questions.md#when-nobody-answers)).
+([work.md](work.md)). A question's card is the exception: the
+person's next message that opens a turn in its conversation ends it ([questions.md](questions.md#the-answer)).
 
 A failed turn stores the text of its failure in `memory.turns.error`, with its `cause` and `resets_at` beside it.
 The core logs `lina-core: turn <id> failed (<cause>): <text>`, and `lina-core turn failure <turn-id>` prints it. The
 `error` frame and the history carry only the cause and, for a usage limit whose reset is known, `resets_at`, never
-the text. A retry whose `Retry-After` is longer than the longest retry wait is not waited out: the turn fails at
-once, so a usage limit is told, not waited for.
+the text. The retry rules are in
+[engine.md](engine.md#a-turn-on-the-engine).
 
 `POST /api/lina/work/items/{item_id}/talk` talks about one item of the work view. The conversation is the item's
 goal's, and the agent is the goal's agent; an item with no goal, a to-do the person added, talks in its keeper's app
@@ -106,18 +85,14 @@ the frames are those of the agent's talk route. `GET` on the same path answers t
 the same shape. An item that is unknown, or an id that is not a uuid, is answered `404 unknown_item`. The stop path
 of the agent ends these turns too.
 
-The shell hooks ([hooks.md](hooks.md)) fire at three points of a turn: `pre_llm_call` before its first request,
-which may veto the turn or add context; `pre_verify` before a reply ends a turn that edited files, which may keep it
-going; and `post_llm_call` after a completed turn's stream ends. A hook's words to the model are stored as a
-`[LINA hook]` user row of the turn, which every later request carries and the history does not show.
+Shell hooks ([hooks.md](hooks.md)) and MCP tools ([mcp.md](mcp.md)) are not part of a turn on the engine yet
+([#115](https://github.com/lina-system/lina/issues/115)).
 
 ## The model calls
 
-Every chat request the core sends to the gateway is one row of `memory.model_calls`, written where the request is
-sent (`model/magpie.rs`). A turn of three rounds has three rows, and a stream the turn loop sends again after it failed
-before its first text has a row for the failed request and one for the request sent again. So does the request sent
-again without images after a model refused them. A turn's own `memory.turns.usage` keeps its meaning: the usage of its
-last call, which the compression reads.
+Every model call is one row of `memory.model_calls`. A turn on the engine writes one for each `usage` frame
+([engine.md](engine.md#a-turn-on-the-engine)). A request the core sends itself is written where it is sent
+(`model/magpie.rs`). A turn's own `memory.turns.usage` is the usage of its last call, which the compression reads.
 
 The caller gives the call's purpose, a required field of the request, so a new caller cannot leave it out: `turn` and
 `goal_turn` (with the turn's id), `summary`, `extraction`, `promotion`, `consolidation`, `person`, `sentence` (the
@@ -155,7 +130,7 @@ items are those of [the plan of the Rust core](https://github.com/lina-system/li
 | Rule | Plan item | What the core does |
 |---|---|---|
 | Reply only when the person addressed you (section 2) | A4 | No turn is answered by an agent the person did not address. |
-| Ask before an action that cannot be undone or that reaches outside (section 2) | T11 | A dangerous terminal command or an untrusted MCP write asks the person in the app first and runs only after approval. |
+| Ask before an action that cannot be undone or that reaches outside (section 2) | T11 | A dangerous `bash` command becomes a card and runs only after approval ([engine.md](engine.md#what-the-core-answers)). |
 | Say "done" only for a fact that was checked (section 2) | Owner question 1, run reports | A run counts as a success only on facts the core checks itself, and anything else wakes the goal's agent. |
 
 ## The briefing
@@ -182,56 +157,34 @@ agent's time zone. Room one card leaves free does not go to another.
 
 ## A message while a turn runs
 
-No migration: a message that steers waits in the core's memory until a turn takes it. The answer to every message
+No migration: a message that steers waits in the core's memory until the turn takes it. The answer to every message
 on the talk route starts with `talk.started`, and its `delivery` says what the core did with the message.
 
 | `delivery` | When | What happens |
 | --- | --- | --- |
-| `steered` | a turn of the conversation runs or waits, and the body has no `after_this` | the turn that runs takes the message at its next step |
-| `queued` | a turn of the conversation runs or waits, and the body has `"after_this": true` | the message is stored at once as a turn of its own, and that turn runs when the turns before it have ended |
-| `answered` | a question to the owner is open in the conversation, and the body has no `after_this` and no `images` | the message is the answer to that question ([questions.md](questions.md#an-answer-typed-on-the-talk-route)) |
+| `steered` | a turn of the conversation runs or waits, and the body has no `after_this` | the turn that runs takes the message |
+| `queued` | a turn of the conversation runs or waits, and the body has `"after_this": true` | the message is stored at once as a turn of its own, which runs when the turns before it have ended |
 | absent | no turn of the conversation runs or waits | the message opens a turn that starts at once |
 
-A step is one request to the model. The turn that runs takes the waiting messages right before each request, the
-first request of a turn included. It writes each message as a user row of its own turn, with the first line of an
-owner's message, in the order the messages arrived. So in that request every tool call before the message has its
-result, and the request only appends to the one before it. The message is stored once, when the turn takes it, and
-its stream then ends with `done` alone. The frames of the turn stay on the stream of the message that opened it.
+How the running turn takes a steer is in [engine.md](engine.md#a-turn-on-the-engine). A turn that fails leaves the
+messages it did not take for the next turn. A stop ends the turn that runs and every turn that waits. A core that dies
+forgets the messages no turn has taken: their streams break with no `done`, which tells the client that the message
+was not stored.
 
-A steer ends nothing. A tool call that runs when the message arrives finishes, or ends at the tool limit
-([tools.md](tools.md#the-tool-round)). The calls of that reply that have not started do not start, and each gets a
-result that says so. The stop path is the way to end a turn.
-
-When no step is left, the message opens the next turn. A message that arrives while the final answer streams does
-not cut that stream: the turn completes, and the first waiting message is then stored as the first message of a new
-turn, whose frames follow on the message's own stream from `run.started` to `done`. A turn that is `queued` runs
-first, because turns run in the order they were stored, and it takes the waiting messages at its first step. A
-turn that fails leaves the waiting messages for the next turn in the same way.
-
-A stop ends the turn that runs and every turn that waits, and each message that still waits then opens a turn that
-ends as `interrupted` at once, so the message is stored and its stream ends with `run.cancelled` and `done`. A core
-that dies forgets the messages no turn has taken. Their streams break with no `done`, which tells the client that
-the message was not stored.
-
-No part of the core sends a message from another agent or from a run yet. A routine's turn is queued, as before,
-and so is a wake of a goal's session ([goal.md](goal.md#the-driver)). A goal's end queues a turn in the app
-conversation of the agent that keeps it, whose first message the history hides
+A routine's turn is queued, and so is a wake of a goal's session ([goal.md](goal.md#the-driver)). A goal's end queues
+a turn in the app conversation of the agent that keeps it, whose first message the history hides
 ([goal.md](goal.md#telling-the-end)).
 
 ## Images with a message
 
-No migration. A talk request may carry `images`, the data URLs of the images sent with the message, in order. The
-owner's message is then stored the way a tool result with images is ([tools.md](tools.md#results-with-images)): the row
-keeps the content parts in `native.parts`, one `text` part with the first line and the words, then one `image_url`
-part for each image, and its content is their summary, the text and an `[image]` line for each image. The history
-and `run.started` show that summary. Every later request of the conversation carries the parts again in the same
-place, so each request only appends to the one before it. A model that refuses image parts reads the summary instead,
-as it does a tool result's, and is remembered until the core restarts.
+No migration. A talk request may carry `images`, the data URLs of the images sent with the message, in order. The owner's message row keeps the content parts in `native.parts`, one `text` part with the first line and the words,
+then one `image_url` part for each image, and its content is their summary, the text and an `[image]` line for each
+image. The history and `run.started` show that summary. A turn on the engine does not carry the images to the model
+yet.
 
 The images of one message are at most 20 MiB together, as data URLs. More is refused with 413 `image_too_large`
 before anything is stored: no turn, no message, no model call. The message itself is still required and still at
-most 4000 characters. A message with images never answers an open question, since an answer is words alone: it
-steers the turn that runs, or opens a turn, as a message does when no question is open.
+most 4000 characters.
 
 ## References in a message
 
@@ -241,11 +194,11 @@ when it holds one. Sentence punctuation right after it is not part of it, nor is
 open, so `(see @file:notes.txt)` names `notes.txt`. The core expands the references once, when the message arrives
 and before anything is stored; a routine's turn is not expanded.
 
-A file is read under the rules of [`read_file`](tools/read_file.md): a relative path starts at the agent's working
+A file is read under the core's read rules: a relative path starts at the agent's working
 folder, and a device, an environment file such as `.env` and a LINA credential store are refused with the tool's own
 sentence. On top of that, the file must lie inside the working folder once both are resolved; an agent with no
 working folder, or one whose folder cannot be resolved, reads no file. A file that is not UTF-8 text is not
-expanded, and the text of one that is gets the redaction of a `read_file` page. A page is one GET of an `http` or
+expanded, and the text of one that is gets the redaction of a file the core reads. A page is one GET of an `http` or
 `https` address within 20 seconds; its body is attached as fetched, and a status that is not a success or a failed
 fetch is not expanded, naming the status or the cause.
 
@@ -256,9 +209,8 @@ and its text in a fenced code block. A token counts as four bytes, and the expan
 the agent's `context_window` ([agents.md](agents.md)). More is refused with 413 `references_too_large` before
 anything is stored: no turn, no message, no model call.
 
-The 4000 characters are counted on the message as typed. The expanded message is what is stored, answers an open
-question, steers or opens a turn, and what every later request carries again, so each request only appends to the one
-before it.
+The 4000 characters are counted on the message as typed. The expanded message is what is stored, steers or
+opens a turn.
 
 ## The stop path
 
@@ -266,24 +218,9 @@ before it.
 `interrupted`; it answers 204 at once, whether or not a turn was running. A stop sent while a message is still
 fetching a reference is kept. The turn that message opens ends as interrupted before the model is called, and its
 stream has no `run.started`. The handler takes no lock and makes no store call: it tells the turns of that
-agent, and each ends itself. A stopped turn is dropped where it waits, on the
-model's stream, on a running tool or on a store statement, so a tool it was running ends with it. A connection
-whose transaction did not end is closed and never used again, and the statement it left on the server is cancelled,
-so the locks of that transaction go at once. A routine's turn is a turn of the same conversation and ends the same
-way. One transaction then ends the turn: its staged calls
-become `unknown`, and each of them that may have had an effect gets a tool row with the `outcome_unknown` error, so
-every later request tells the model that the call may have run. A call whose question to the person (an approval or
-a clarify question) was open gets a tool row that says the person stopped the turn, so the question is withdrawn and
-the call did not run; the question is no longer pending, and an answer to it finds nothing. Any other staged call that
-only reads gets no row and so leaves later requests. A core killed while a turn runs leaves the same `outcome_unknown`
-rows: at the next start the core first ends the process groups its terminal calls recorded, then
-`memory.recover_turns()` (migration `0064_core_recover_outcome.sql`) ends the turn as
-`interrupted`, sets its staged calls to `unknown`, and writes that row for each of them that may have had an effect,
-a call that asked counting once the person let it run; a call that only reads, or whose question was still open,
-gets none (see [lock.md](lock.md)). Rows the turn had already stored stay, and later requests carry them: the
-owner's message, and each finished round with its calls and results. A stop also stores what the reply that was
-still streaming had said, as the turn's last assistant message with the id its `message.started` gave, so the history
-shows what the person saw, up to its first 256 KiB (`STOPPED_KEPT`), so the stop does not wait on storing a long
-reply; a kill of the core stores none of it. Later requests carry that text as they carry every
-row of an interrupted turn, so the model reads where it was cut off. The
+agent, and each ends itself. The core passes the stop to the engine as `stop`, and the turn ends as `interrupted`
+([engine.md](engine.md#a-turn-on-the-engine)). A routine's turn ends the same way. A tool call still open sends
+`tool.failed`. A core killed while a turn runs leaves the turn to the next start, where `memory.recover_turns()`
+ends it as `interrupted` (see [lock.md](lock.md)), and the engine closes the open calls when it reopens the session
+([engine.md](engine.md#the-sessions-lines)). The
 turn's stream ends with `run.cancelled`, naming the last message of the turn that is stored, then `done`.

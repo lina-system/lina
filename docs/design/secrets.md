@@ -16,7 +16,7 @@ Where dev stands:
 - The core reads its credentials from environment variables and from nowhere else (`required` in
   `crates/lina-core/src/main.rs`, [README.md](../core/README.md)). No command sets a credential, and no setting may
   hold one ([settings.md](../core/settings.md)).
-- [`terminal`](../core/tools/terminal.md) runs a command with the core's environment less a fixed list of names
+- `terminal` runs a command with the core's environment less a fixed list of names
   (`BLOCKED` in `crates/lina-core/src/tools/terminal/env.rs`), plus the variables its `secrets` name for that one
   command. The variables a command exports carry to the next command of the conversation, those of `secrets` aside.
   The output is masked for the values of `secrets` before it is cut, and by pattern after
@@ -321,7 +321,7 @@ prints it, or to copy it into a file, gets around the mask. A fixed recipe for e
 the service and the core runs a command the model did not write, would close that. It needs a recipe before any
 service can be used, and a run on a work machine has the same gap whatever the core does. It is not built.
 
-Built (lina#1668): `secrets` on `terminal` ([terminal.md](../core/tools/terminal.md)), the vault the core holds as
+Built (lina#1668): `secrets` on `terminal` (terminal.md), the vault the core holds as
 `Vault` in `crates/lina-core/src/work/secrets.rs`, the mask `exact` and `Exact` in `crates/lina-core/src/redact.rs`,
 and the declared names in `verdict` (`crates/lina-core/src/policy/command.rs`). The vault is the `op` backend
 on an install started with `--secrets <vault>` and `LINA_SECRETS_TOKEN`, and the stand-in in tests.
@@ -430,7 +430,7 @@ the app's labels for the two codes, and the app lays the data out beside the age
 field's label or a value.
 
 **How the code and the data travel.** An approval carries `target`, `action_summary` and `code` today
-([`approval-client.yaml`](../api/approval-client.yaml)), and `action_summary` is a sentence of the core. The approval
+(`approval-client.yaml`), and `action_summary` is a sentence of the core. The approval
 gains one field, `data`, an object of named values, beside `code`. For these two codes `target` is the item's title.
 The contract requires `action_summary`, and the grant and the history read it, so it stays and holds the code, not a
 sentence.
@@ -567,7 +567,7 @@ tests the `op` backend against a script that answers as `op` does.
 | 3 | `feat(store): the record of secret uses` | `work.secret_uses` and its one writer | S | 1 |
 | 4 | `feat(tools): terminal uses an item for one command` | `secrets` on `terminal`; the exact mask moved from `mcp.rs` to `redact` and run before the cut; the names dropped from the shell's saved state; the `secret_upload` guard without the declared names | M | 1, 3 |
 | 5 | `feat(tools): the secrets tool lists, adds, changes and archives` | the `secrets` tool with its sources, `concealed` on `text` among them; a write's data as the tool's result in a conversation and as a tier 2 decision of a goal, with `data` on `work.decisions` and on the goal item's decisions; the base text line and its voice situation | M | 1, 3 |
-| 6 | `feat(tools): a delete and a share ask the person` | the two actions with their approval; the two codes and `data` on an approval in [`approval-client.yaml`](../api/approval-client.yaml); the row after a yes | S | 5 |
+| 6 | `feat(tools): a delete and a share ask the person` | the two actions with their approval; the two codes and `data` on an approval in `approval-client.yaml`; the row after a yes | S | 5 |
 | 7 | `feat(work): a task names the items its run needs` | `work.tasks.secrets`; `secrets` on `plan` with its refusals; `Given.secrets`; the claim's read, its causes and its wait | M | 1, 3 |
 | 8 | `feat(runner): a run is handed its secrets` | the variables and the files; the brief's lines; the masked log; the check before a push, an upload and the end report, with `leak`; the folders removed at start | M | 7 |
 
