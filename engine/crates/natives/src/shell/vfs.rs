@@ -590,10 +590,45 @@ struct Bridge {
 	handler: ShellFsHandler,
 }
 
+/// The host serves a request on its own unrestricted threads, so a confined
+/// shell asks it for reads only.
+fn refuse_confined_write(request: &ShellFsRequest) -> io::Result<()> {
+	use ShellFsOp as Op;
+	let reads = match request.op {
+		Op::Open => request.open.as_ref().is_some_and(|open| {
+			!(open.write || open.append || open.truncate || open.create || open.create_new)
+		}),
+		op => matches!(
+			op,
+			Op::Metadata
+				| Op::SymlinkMetadata
+				| Op::ReadDir
+				| Op::Canonicalize
+				| Op::BackingPath
+				| Op::ReadLink
+				| Op::Access
+				| Op::Read
+				| Op::Flush
+				| Op::Close
+				| Op::FileMetadata
+				| Op::IsLocked
+				| Op::Sync
+				| Op::StatFs
+				| Op::GetXattr
+				| Op::ListXattr
+		),
+	};
+	if reads || !omp_shell::confine::on_confined_thread() {
+		return Ok(());
+	}
+	Err(io::ErrorKind::PermissionDenied.into())
+}
+
 impl Bridge {
 	/// One host round trip, awaited without blocking any thread. `error`
 	/// answers become the matching `io::Error`.
 	async fn call(&self, request: ShellFsRequest) -> io::Result<ShellFsResponse> {
+		refuse_confined_write(&request)?;
 		let promise = self
 			.handler
 			.call_async(Ok(request))
@@ -610,6 +645,8 @@ impl Bridge {
 	/// a detached task, and a handle nobody received is closed, so aborting a
 	/// run never strands provider resources.
 	async fn open(self: &Arc<Self>, request: ShellFsRequest) -> io::Result<ShellFsResponse> {
+		// Here too: the round trip below leaves the shell's thread.
+		refuse_confined_write(&request)?;
 		let (reply, receiver) = tokio::sync::oneshot::channel();
 		let bridge = Arc::clone(self);
 		let cleanup = request.cleanup == Some(true);
