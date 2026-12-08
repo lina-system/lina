@@ -573,6 +573,52 @@ async fn a_steer_the_stop_cut_reaches_the_next_turn() {
     );
 }
 
+/// A stop that ends a new conversation's first turn before its engine kept a line leaves the person's message in the
+/// next turn's request (lina#282).
+#[tokio::test]
+async fn a_stop_before_a_new_conversation_has_a_line_leaves_its_message_in_the_next_request() {
+    let database = support::database("talk_stop_unlined");
+    alpha(&database);
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["A whole answer.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+    // The turn's setup stores a note of this skill, and that insert waits on an advisory lock this test holds.
+    let skill = core.home.join("skills").join("notes");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: notes\ndescription: The notes skill.\n---\n# notes\n",
+    )
+    .unwrap();
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.native ? 'skills'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    let mut body = String::new();
+    read(&mut first, &mut body, None).await;
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    assert_eq!(
+        data(&second, "assistant.completed")[0]["content"],
+        "A whole answer."
+    );
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 1);
+    let said: Vec<String> = sent[0][1..]
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .map(text_of)
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].ends_with("First."), "{said:?}");
+    assert!(said[1].ends_with("Second."), "{said:?}");
+}
+
 /// A stop ends its turn within this, however long the stall it meets lasts.
 const STOPPED_WITHIN: Duration = Duration::from_secs(5);
 

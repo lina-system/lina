@@ -46,6 +46,7 @@ use crate::steer;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
+use crate::wire::before;
 use crate::wire::frame::{self, Body, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -71,6 +72,8 @@ const SETUP: &str =
 
 /// The messages the turn was admitted with, in order, read before it stores a note: the person's message or a
 /// routine's, and for a goal's turn the digest, then the person's words when they opened it.
+const SEQ: &str = "SELECT seq FROM memory.turns WHERE turn_id = $1";
+
 const OPENING: &str = "SELECT message_id, content FROM memory.messages
     WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 
@@ -1315,12 +1318,19 @@ async fn carry(
             if super::kind(transaction, turn).await? == Kind::Goal {
                 return Ok(());
             }
-            let stored = lines::read(transaction, &session).await?;
-            // A conversation with no line yet is seeded from its rows when its next engine opens it.
-            if stored.is_empty() {
-                return Ok(());
+            let mut stored = lines::read(transaction, &session).await?;
+            // An engine opens a session with no line empty, so one the turn's engine kept no line of starts from its
+            // rows before the turn, as `data lines` writes them, and the turn's own messages follow.
+            let seeded = stored.is_empty();
+            if seeded {
+                let seq: i64 = transaction.query_one(SEQ, &[&turn.id]).await?.get(0);
+                stored = before::image(transaction, turn.conversation, Some(seq))
+                    .await?
+                    .lines;
+                lines::seed(transaction, &session, &stored).await?;
             }
             let (base, says) = match said {
+                Some((_, says)) if seeded => (stored.len(), says),
                 Some(said) => said,
                 None => (
                     stored.len(),
@@ -1375,9 +1385,12 @@ async fn carry(
             {
                 messages.push(cut);
             }
+            // The title slot and the header are no entry: a message after them alone has no parent.
             let mut parent = stored
-                .last()
-                .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                .iter()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| entry.get("parentId").is_some())
                 .map_or(Value::Null, |entry| entry["id"].clone());
             let lines: Vec<String> = messages
                 .into_iter()
