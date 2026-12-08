@@ -375,7 +375,8 @@ export class Engine {
 
 	/** One frame for each file or page the call read, with the text the tool held then: nothing is read again. */
 	#read(tool: string, call: string, result: { details?: WithReadOriginals } | undefined): void {
-		for (const { kind, source, text } of result?.details?.[kReadOriginals] ?? []) {
+		const details = result?.details;
+		for (const { kind, source, text } of details?.[kReadOriginals] ?? []) {
 			// An empty file, and a page that could not be fetched, have no passage to keep.
 			if (text === "") continue;
 			// As the core stores a text, so a digest taken here is the one the core would take.
@@ -388,6 +389,8 @@ export class Engine {
 					: { text: stored };
 			this.#send({ type: "read", tool, call, kind, source, ...body });
 		}
+		// The session holds these details for as long as it runs, and the text is sent.
+		delete details?.[kReadOriginals];
 	}
 
 	/** The watcher saw the session go quiet: that ends the open turn, if its own run has begun. */

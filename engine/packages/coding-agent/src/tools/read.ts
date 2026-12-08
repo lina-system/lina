@@ -1396,6 +1396,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 				const partDetails: ReadDetailsWithWindow | undefined = result.details;
 				const nested = partDetails?.[kReadList];
 				originals.push(...(partDetails?.[kReadOriginals] ?? []));
+				// The list's details keep each part's result; the originals are the list's now.
+				delete partDetails?.[kReadOriginals];
 				list.entries.push(
 					nested
 						? { list: nested }
