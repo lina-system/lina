@@ -151,7 +151,8 @@ The core starts the engine in a process group of its own, with a cleared environ
 It writes `hello`, reads `open`, and builds the session from that frame alone:
 
 - The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
-  no date or folder reminder (`noDateCwdReminder`, the one option this entry added to the engine's session builder).
+  no date or folder reminder (`noDateCwdReminder`, one of the two options this entry added to the engine's session
+  builder; the other is `fileMentions`, below).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
@@ -168,6 +169,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - A tool's output reaches the model only in the call's result. A command does not run on in the background, where its
   output would come in a message of the engine's own: `async.enabled` and `bash.autoBackground.enabled` are off, so
   `bash` has no `async` and no `notify`, and a task runs to its end inside its call.
+- A path the person writes after `@` is their text and nothing else. The engine would otherwise read each such file,
+  or list the folder, and add it to the request before the turn starts, with no tool call and so no `ask`
+  (`fileMentions`, off for every session of an engine the core started, a subagent's too).
 - The MCP servers of `open` are the only ones connected (`engine/lina/mcp.ts`). The entry waits for each before it
   opens the session. One that does not connect within its time (connecting, then listing its tools) is named on
   standard error, with its URL, header and variable values masked, and left out: it is not tried again, and the
