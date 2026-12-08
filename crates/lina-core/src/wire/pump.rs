@@ -174,8 +174,8 @@ pub fn start(
     if let Some(tmp) = &launch.tmp {
         command.env("TMPDIR", tmp);
     }
-    // Kept until the engine has started: the engine inherits the descriptor and puts the rules on each program its
-    // shell starts, and its shell refuses its own writes outside the folder.
+    // Kept until the engine has started: the engine inherits the descriptor and puts the rules on the threads its
+    // shell runs on, which holds the shell and every program it starts.
     let ruleset = match &launch.tmp {
         Some(tmp) if launch.held => landlock::ruleset(tmp)?,
         _ => None,

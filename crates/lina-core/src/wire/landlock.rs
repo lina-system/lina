@@ -1,7 +1,7 @@
 //! A command's writes, held by the operating system to its conversation's scratch folder: Landlock on Linux. Reads,
-//! runs and everything else stay as they were. The core makes the rules; the process that starts the command puts them
-//! on it between fork and exec: the core's own terminal for its shell, the engine for each program its shell runs, which
-//! gets the ruleset as an inherited descriptor ([`Ruleset::inherited`]).
+//! runs and everything else stay as they were. The core makes the rules. Its own terminal puts them on its shell between
+//! fork and exec; the engine inherits the ruleset as a descriptor ([`Ruleset::inherited`]) and puts it on the threads
+//! its shell runs on, so the shell and every program it starts are held.
 
 #[cfg(target_os = "linux")]
 pub use linux::{available, ruleset};

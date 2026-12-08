@@ -590,8 +590,8 @@ struct Bridge {
 	handler: ShellFsHandler,
 }
 
-/// The host serves a request on its own unrestricted threads, so a confined
-/// shell asks it for reads only.
+/// The host serves a request on its own unrestricted threads, so the shells
+/// of a confined process ask it for reads only.
 fn refuse_confined_write(request: &ShellFsRequest) -> io::Result<()> {
 	use ShellFsOp as Op;
 	let reads = match request.op {
@@ -618,7 +618,7 @@ fn refuse_confined_write(request: &ShellFsRequest) -> io::Result<()> {
 				| Op::ListXattr
 		),
 	};
-	if reads || !omp_shell::confine::on_confined_thread() {
+	if reads || omp_shell::confine::process().is_none() {
 		return Ok(());
 	}
 	Err(io::ErrorKind::PermissionDenied.into())

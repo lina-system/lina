@@ -31,7 +31,7 @@ impl Confinement {
 
 /// What LINA's core asked of this process, with `LINA_LANDLOCK_FD` and
 /// `LINA_WRITE_ROOT`.
-pub(crate) fn process() -> Option<&'static Confinement> {
+pub fn process() -> Option<&'static Confinement> {
 	static PROCESS: LazyLock<Option<Confinement>> = LazyLock::new(|| {
 		let root = std::env::var_os("LINA_WRITE_ROOT")?;
 		let ruleset = std::env::var("LINA_LANDLOCK_FD")
@@ -105,8 +105,12 @@ fn runtime(ruleset: i32, root: PathBuf) -> io::Result<Runtime> {
 		.thread_name("pi-confined")
 		.enable_all()
 		.on_thread_start(move || {
-			// A thread that cannot be restricted must not run shell code.
-			if restrict(ruleset).is_err() {
+			// A thread that cannot be restricted must not run shell code. One a
+			// restricted thread started already has the rules; the kernel refuses
+			// a seventeenth layer of them with E2BIG.
+			if let Err(err) = restrict(ruleset)
+				&& err.raw_os_error() != Some(libc::E2BIG)
+			{
 				std::process::abort();
 			}
 			ROOT.with(|cell| _ = cell.set(root.clone()));

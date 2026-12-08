@@ -154,9 +154,11 @@ In a turn of an app conversation a command the engine's `bash` runs writes only 
 core makes the ruleset (`wire::landlock`) and the engine inherits it as a descriptor, named in `LINA_LANDLOCK_FD`, with
 the folder in `LINA_WRITE_ROOT`. The engine's shell runs inside the engine's process, so the engine runs it on threads
 of its own and puts the rules on those threads: the shell's own redirections and built-in commands, every program it
-starts and whatever those start are held, and the engine's other tools, which the write rules judge, are not. A write
+starts and whatever those start are held, and the engine's other tools, which the write rules judge, are not: a tool
+run as a command inside `bash` is judged as that tool. A write
 elsewhere fails with the system's "Permission denied", and the result of that command also says that the terminal
-writes only in its scratch folder. With the variables set and no usable ruleset, no command runs. Reading and running
+writes only in its scratch folder; the entry adds that sentence to any command result that holds "Permission
+denied", so a read the system refused carries it as well. With the variables set and no usable ruleset, no command runs. Reading and running
 stay as they are. Landlock has no rule for a file's mode, owner or times, so those can still be changed outside the
 folder. Where Landlock is not available the core sets neither variable and asks the person first
 ([What the core answers](#what-the-core-answers)). A goal's turn and a subagent run have no scratch folder and no
@@ -444,7 +446,7 @@ syntax of the engine: the tool resolved its paths as it will run them.
 
 | Call | Verdict |
 |---|---|
-| `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. Any other command runs. |
+| `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. In an app conversation where the operating system does not hold a command to its scratch folder (no Landlock), a command whose text writes outside that folder, builds or installs is a card too, with the sentence that the terminal writes only in its scratch folder. Any other command runs. |
 | `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
 | Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks the values of its assignments, and the redaction of an engine result does not know which file a text came from. Any other form blocks. |
 | Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |

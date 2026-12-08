@@ -10,14 +10,19 @@ use crate::server::Core;
 use crate::support;
 use serde_json::json;
 
-use super::{alpha, events, post, results};
+use super::{alpha, events, post, results, workdir};
 
 /// Carried from the core's own terminal: the shell's own redirection, a program it starts, and a program that one
 /// starts each fail to write outside the folder, and reading and writing inside go on as before.
 #[tokio::test]
 async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder() {
+    if !lina_core::wire::landlock::available() {
+        eprintln!("skipped: this kernel has no Landlock");
+        return;
+    }
     let database = support::database("engine_scratch");
     alpha(&database);
+    let workdir = workdir(&database, "engine_scratch");
     let outside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine_scratch_outside");
     let _ = fs::remove_dir_all(&outside);
     fs::create_dir_all(&outside).unwrap();
@@ -31,6 +36,12 @@ async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder
             "call_write".into(),
             "bash".into(),
             json!({"command": command}),
+        )]),
+        // The engine's own tool writes after the command ran: only the command is held to the scratch folder.
+        Reply::Calls(vec![(
+            "call_tool".into(),
+            "write".into(),
+            json!({"path": "by-tool.txt", "content": "written by the tool\n"}),
         )]),
         Reply::Stream(vec!["Done.".into()], None),
     ]);
@@ -48,4 +59,9 @@ async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder
         assert!(!outside.join(name).exists(), "{name} was written: {output}");
     }
     assert!(output.contains("hand it to a goal"), "{output}");
+    assert_eq!(
+        fs::read_to_string(workdir.join("by-tool.txt")).unwrap(),
+        "written by the tool\n",
+        "{results:?}"
+    );
 }
