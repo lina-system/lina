@@ -12,7 +12,6 @@ export const SCHEMAS = [
   { source: path.join(API_DIR, "talk-client.yaml"), output: path.join(root, "src", "api", "talk.generated.ts") },
   { source: path.join(API_DIR, "push-client.yaml"), output: path.join(root, "src", "api", "push.generated.ts") },
   { source: path.join(API_DIR, "settings-client.yaml"), output: path.join(root, "src", "api", "settings.generated.ts") },
-  { source: path.join(API_DIR, "approval-client.yaml"), output: path.join(root, "src", "api", "approval.generated.ts") },
   { source: path.join(API_DIR, "desk-client.yaml"), output: path.join(root, "src", "api", "desk.generated.ts") },
 ];
 

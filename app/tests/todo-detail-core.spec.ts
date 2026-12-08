@@ -2,10 +2,8 @@ import { appendFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 
 // lina-app#386: a to-do's detail has no field and no 대화 box; the agent's chat is the one place to talk. It runs
-// against a local core with the mock model, from a checkout of lina-system/lina. The question with no choices becomes
-// a to-do only when its wait runs out, so the core is served with a short --question-limit (a copy of
-// scripts/mock-core.sh that passes it to `lina-core serve`):
-//   <mock-core copy> <app>/tests/todo-detail-core.mock.json -- sh -c 'cd <app> && npx playwright test tests/todo-detail-core.spec.ts --project=wide --project=phone --workers=1'
+// against a local core with the mock model, from a checkout of lina-system/lina:
+//   scripts/mock-core.sh <app>/tests/todo-detail-core.mock.json -- sh -c 'cd <app> && npx playwright test tests/todo-detail-core.spec.ts --project=wide --project=phone --workers=1'
 // The mock script holds one round for wide, then one for phone. LINA_SHOTS (a folder) and LINA_CHECK_LOG (a file) keep
 // the screenshots and the text box counts outside the test's output.
 const token = process.env.LINA_APP_TOKEN;
@@ -113,7 +111,7 @@ test("each kind of to-do is opened and answered with one text box on screen", as
 
   await talk(request, `${tag}: 점심`);
   await talk(request, `${tag}: 모임`);
-  // The clarify call waits out the question limit, then it is the person's to-do.
+  // The clarify call is the person's to-do at once.
   await talk(request, `${tag}: 파일`);
   const due = new Date().toLocaleDateString("en-CA");
   const added = await request.post("/api/lina/work/items", { headers, data: { text: titles.own, agent: "mock", due } });

@@ -1,4 +1,4 @@
-import { agentTalkPath, noticeReadPath, NOTICES_READ_PATH, agentTalkStopPath, answerPath, BOARD_BASE, reopenPath, titlePath, deskFilePath, runFilePath, approvalPath, clarifyPath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAsk, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
+import { agentTalkPath, noticeReadPath, NOTICES_READ_PATH, agentTalkStopPath, answerPath, BOARD_BASE, reopenPath, titlePath, deskFilePath, runFilePath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reportImagePath, routePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkPath, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type DeviceAsk, type EventsTicket, type Item, type Items, type ItemTalkEvent, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest } from "../api/client";
 import { nowSeconds, type DeskFile, type ReportImage, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { pointerSize } from "../model/desk";
@@ -296,14 +296,6 @@ export class HttpSource implements Source {
 
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     return this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
-  }
-
-  answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
-    return this.post(clarifyPath(requestId), { answer });
-  }
-
-  resolveApproval(requestId: string, body: ApprovalDecision): Promise<WriteResult<ApprovalResolved>> {
-    return this.post(approvalPath(requestId), body);
   }
 
   /**

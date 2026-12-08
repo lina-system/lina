@@ -8,7 +8,7 @@ type Message = AgentTalkHistory["messages"][number];
 const history = (messages: readonly Message[]): AgentTalkHistory => ({ agent: "dev", messages } as unknown as AgentTalkHistory);
 
 test("a stopped turn left in the outbox keeps the agent's reply to the answer after it", () => {
-  const stopped: Sent = { key: "t1", message: "배포 순서 정리해줘", bubbles: [{ id: "m_a1", text: "정리하는 중", open: false }], state: "stopped", id: "m_u1", after: null, prior: null, base: 0, from: 1, at: 100, replyAt: 101, told: true, ended: true };
+  const stopped: Sent = { key: "t1", message: "배포 순서 정리해줘", bubbles: [{ id: "m_a1", text: "정리하는 중", open: false }], state: "stopped", id: "m_u1", after: null, prior: null, base: 0, from: 1, at: 100, replyAt: 101, told: true };
   const turn: Message[] = [
     { role: "user", content: "배포 순서 정리해줘", timestamp: 100, id: "m_u1", state: "interrupted" },
     { role: "assistant", content: "정리하는 중", timestamp: 101, id: "m_a1" },

@@ -215,14 +215,11 @@ export const W = {
   errTooMany: "쓰기가 너무 많음",
   errSignInRunning: "로그인 진행 중",
 
-  /** An approval card's two options, declining first. */
+  /** A decided approval's answer in its fold. */
   approvalReject: "거절",
   approvalApprove: "승인",
   /** A decided approval's fold when the app was not shown its rule or command (lina-app#372). */
   approvalAsked: "승인",
-  /** A secret share's link: how long it opens, and that it opens once. */
-  linkFor: (span: string) => `${span} 유효`,
-  opensOnce: "한 번만 열림",
   /** An archived secret the person can bring back. */
   restorable: "복원 가능",
 
