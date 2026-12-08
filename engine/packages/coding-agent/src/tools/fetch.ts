@@ -1,4 +1,5 @@
 import { repairCollapsedScheme, tryExtractEmbeddedUrlSelector } from "./details/fetch";
+import { kReadOriginals } from "./details/read-originals";
 import type { ReadUrlToolDetails } from "./details/fetch";
 import type { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
@@ -532,6 +533,9 @@ export async function fetchReadUrl(
 			raw: raw || undefined,
 			truncated: result.truncated,
 			notes: result.notes,
+			// A binary or image body is a notice about it, not the page.
+			...(result.method !== "binary" &&
+				!result.image && { [kReadOriginals]: [{ kind: "web_page", source: result.url, text: result.content }] }),
 		},
 		image: result.image,
 		output,
