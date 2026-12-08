@@ -9,7 +9,7 @@ mod server;
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -154,28 +154,22 @@ fn alpha(database: &Database) {
     database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
 }
 
-/// An empty log of this name under the target's temporary directory.
-fn log(name: &str) -> PathBuf {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
-    fs::write(&log, "").unwrap();
-    log
+/// How often [`asking`] ran in the one conversation of the core at `home`: the lines of the log in its scratch folder.
+fn runs(home: &Path) -> usize {
+    let Some(folder) = fs::read_dir(home.join("scratch"))
+        .ok()
+        .and_then(|mut folders| folders.next())
+    else {
+        return 0;
+    };
+    fs::read_to_string(folder.unwrap().path().join("log"))
+        .map_or(0, |log| log.lines().filter(|line| *line == "run").count())
 }
 
-/// How often the command ran with this log.
-fn runs(log: &Path) -> usize {
-    fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .filter(|line| *line == "run")
-        .count()
-}
-
-/// A command the danger rules ask about that does nothing but add one line to `log` when it runs.
-fn asking(log: &Path) -> String {
-    format!(
-        "find . -maxdepth 1 -name no-such-file -delete; echo run >> {}",
-        log.display()
-    )
+/// A command the danger rules ask about that does nothing but add one line to a log when it runs. A command of a turn
+/// writes only in its scratch folder (lina#295), so the log is there.
+fn asking() -> String {
+    r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/log""#.to_owned()
 }
 
 /// The model's reply that makes this one call.
@@ -334,8 +328,7 @@ async fn completed(database: &Database, count: usize) {
 async fn a_call_that_needs_approval_runs_once_the_person_approves_it() {
     let database = support::database("questions_approve");
     alpha(&database);
-    let log = log("questions_approve");
-    let command = asking(&log);
+    let command = asking();
     let other = format!("{command}; echo other");
     let magpie = Magpie::start(vec![
         calls("call_run", "bash", json!({"command": command})),
@@ -357,7 +350,7 @@ async fn a_call_that_needs_approval_runs_once_the_person_approves_it() {
     assert_eq!(waiting["title"], WHY);
     assert_eq!(waiting["todo"]["options"], json!(["approve", "reject"]));
     assert_carded(&magpie.requests()[1], "call_run");
-    assert_eq!(runs(&log), 0);
+    assert_eq!(runs(&core.home), 0);
 
     assert_eq!(
         answer(&api, &waiting, json!({"option": "approve"})).await,
@@ -374,7 +367,7 @@ async fn a_call_that_needs_approval_runs_once_the_person_approves_it() {
     );
     assert_carded(&sent[3], "call_other");
     assert_eq!(result(&sent[4]).0, "call_again");
-    assert_eq!(runs(&log), 1);
+    assert_eq!(runs(&core.home), 1);
     let done = item(&api, &waiting["id"]).await;
     assert_eq!(done["state"], "done");
     assert_eq!(done["todo"]["answer"], "approve");
@@ -387,8 +380,7 @@ async fn a_call_that_needs_approval_runs_once_the_person_approves_it() {
 async fn a_rejected_call_never_runs_and_the_model_reads_the_refusal() {
     let database = support::database("questions_reject");
     alpha(&database);
-    let log = log("questions_reject");
-    let command = asking(&log);
+    let command = asking();
     let magpie = Magpie::start(vec![
         calls("call_run", "bash", json!({"command": command})),
         says("I asked."),
@@ -429,7 +421,7 @@ async fn a_rejected_call_never_runs_and_the_model_reads_the_refusal() {
     );
     // A no grants nothing: the model's repeat is refused again.
     assert_carded(&sent[3], "call_again");
-    assert_eq!(runs(&log), 0);
+    assert_eq!(runs(&core.home), 0);
 }
 
 /// The model asks with these clarify arguments; the card offers `options`, and the person's answer, sent as `body`,
@@ -499,8 +491,7 @@ async fn a_free_form_answer_reaches_the_call_and_the_model() {
 async fn an_approvals_card_outlives_the_question_limit() {
     let database = support::database("questions_no_limit");
     alpha(&database);
-    let log = log("questions_no_limit");
-    let command = asking(&log);
+    let command = asking();
     let magpie = Magpie::start(vec![
         calls("call_run", "bash", json!({"command": command})),
         says("I asked."),
@@ -510,7 +501,10 @@ async fn an_approvals_card_outlives_the_question_limit() {
     let store = Store::connect(&database.app_dsn(), 8).await.unwrap();
     let model = lina_core::model::Magpie::new(&magpie.base_url(), KEY).unwrap();
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("questions_no_limit");
+    // Emptied: the log of an earlier run is in its scratch folder.
+    let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
+    let scratch = home.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let servers = lina_core::mcp::Servers::start(&home).await;
@@ -564,7 +558,7 @@ async fn an_approvals_card_outlives_the_question_limit() {
         200
     );
     completed(&database, 2).await;
-    assert_eq!(runs(&log), 1);
+    assert_eq!(runs(&scratch), 1);
 }
 
 /// A card never waits inside a turn, so the stop comes while the turn that asked still writes. The command never runs,
@@ -573,8 +567,7 @@ async fn an_approvals_card_outlives_the_question_limit() {
 async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
     let database = support::database("questions_stop");
     alpha(&database);
-    let log = log("questions_stop");
-    let command = asking(&log);
+    let command = asking();
     let magpie = Magpie::start(vec![
         calls("call_run", "bash", json!({"command": command})),
         Reply::Hold(vec!["I asked.".into()]),
@@ -611,7 +604,7 @@ async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
             ("assistant".to_owned(), None, None),
         ]
     );
-    assert_eq!(runs(&log), 0);
+    assert_eq!(runs(&core.home), 0);
 
     post(&api, "Never mind.").await;
 
@@ -637,7 +630,7 @@ async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
         answer(&api, &waiting, json!({"option": "approve"})).await,
         409
     );
-    assert_eq!(runs(&log), 0);
+    assert_eq!(runs(&core.home), 0);
 }
 
 #[tokio::test]
@@ -724,8 +717,9 @@ fn entries(history: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The model asks which day, and the history shows the question's card in its place: its to-do open while it waits,
-/// and after the person gave `said` with `answer_by`, done by them at that time, with `heard` after the card.
+/// The model asks which day, and the history shows the question's row and its card in their place: unanswered and
+/// open while it waits, and after the person gave `said` with `answer_by`, answered and done by them at that time,
+/// with `heard` after the card.
 async fn told(name: &str, said: &str, heard: &str, answer_by: impl AsyncFnOnce(&str, &Value)) {
     let database = support::database(name);
     alpha(&database);
@@ -745,12 +739,30 @@ async fn told(name: &str, said: &str, heard: &str, answer_by: impl AsyncFnOnce(&
     let waiting = card(&api).await;
     assert_eq!(waiting["title"], "Which day?");
     assert_eq!(waiting["state"], "waiting");
-    let asked = [
-        json!({"role": "user", "content": "Book the room.", "state": "complete"}),
+    let user = json!({"role": "user", "content": "Book the room.", "state": "complete"});
+    let question = |state: &str, answer: Value, by: Value| {
+        json!({
+            "role": "clarify",
+            "content": "Which day?",
+            "question": {
+                "options": ["Monday", "Friday"],
+                "recommend": null,
+                "state": state,
+                "answer": answer,
+                "answered_by": by,
+                "answered_at": null,
+            },
+        })
+    };
+    let card = [
         json!({"role": "assistant", "content": "", "ref": {"kind": "item", "id": waiting["id"]}}),
         json!({"role": "assistant", "content": "I asked."}),
     ];
-    assert_eq!(entries(&history(&api).await), asked);
+    let shown = entries(&history(&api).await);
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert_eq!(shown[0], user);
+    assert_eq!(shown[1], question("unanswered", json!(null), json!(null)));
+    assert_eq!(shown[2..], card);
 
     let before = now();
     answer_by(&api, &waiting).await;
@@ -767,12 +779,17 @@ async fn told(name: &str, said: &str, heard: &str, answer_by: impl AsyncFnOnce(&
         before.floor() <= answered && answered <= after,
         "{answered}"
     );
-    let shown = entries(&history(&api).await);
-    assert_eq!(shown[..3], asked);
-    assert_eq!(shown.len(), 5, "{shown:?}");
-    assert_eq!(shown[3]["role"], "user");
-    assert_eq!(shown[3]["content"], heard);
-    assert_eq!(shown[4], json!({"role": "assistant", "content": "Booked."}));
+    let mut shown = entries(&history(&api).await);
+    assert_eq!(shown.len(), 6, "{shown:?}");
+    // The question's own row holds the answer, at the time the card says.
+    let at = shown[1]["question"]["answered_at"].take();
+    assert_eq!(at.as_f64().map(f64::floor), Some(answered), "{at}");
+    assert_eq!(shown[0], user);
+    assert_eq!(shown[1], question("answered", json!(said), json!("person")));
+    assert_eq!(shown[2..4], card);
+    assert_eq!(shown[4]["role"], "user");
+    assert_eq!(shown[4]["content"], heard);
+    assert_eq!(shown[5], json!({"role": "assistant", "content": "Booked."}));
 }
 
 #[tokio::test]

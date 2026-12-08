@@ -9,10 +9,20 @@ mod support;
 
 #[path = "talk/approval_card.rs"]
 mod approval_card;
+#[path = "talk/call_records.rs"]
+mod call_records;
 #[path = "talk/clarify.rs"]
 mod clarify;
+#[path = "talk/compact.rs"]
+mod compact;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
+#[path = "talk/engine_mentions.rs"]
+mod engine_mentions;
+#[path = "talk/engine_scratch.rs"]
+mod engine_scratch;
+#[path = "talk/engine_sources.rs"]
+mod engine_sources;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/failure.rs"]
@@ -23,6 +33,8 @@ mod model_calls;
 mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/secrets_file.rs"]
+mod secrets_file;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]

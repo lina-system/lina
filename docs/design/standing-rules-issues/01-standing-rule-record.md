@@ -1,7 +1,7 @@
 # feat(memory): store the owner's standing rules as dated versions, written only from the owner's words
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, claude-fable
+Labels: enhancement, size/M
 
 ## Summary
 

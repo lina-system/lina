@@ -965,7 +965,7 @@ fn temp(purpose: TempPurpose) -> io::Result<TempNode> {
 	let fifo = matches!(purpose, TempPurpose::ProcSub { .. }) && cfg!(unix);
 	loop {
 		let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-		let path = std::env::temp_dir().join(format!("obash-{}-{seq}", std::process::id()));
+		let path = crate::confine::temp_dir().join(format!("obash-{}-{seq}", std::process::id()));
 		match create_temp_node(&path, fifo) {
 			Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
 			made => return made.map(|()| TempNode { path: engine_path(&path), fifo }),

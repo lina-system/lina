@@ -1205,9 +1205,6 @@ const SUMMARY: &str = "The person asked the agent to remember a snack, and it ag
 const BLOCK: &str = "## Earlier in this conversation";
 /// How the system prompt of the core's own summary request starts.
 const SUMMARISING: &str = "You summarise one part of a conversation";
-const TOO_LONG: &str =
-    r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#;
-
 fn answered(text: &str, prompt_tokens: u64) -> Reply {
     Reply::Stream(
         vec![text.to_owned()],
@@ -1331,30 +1328,6 @@ async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
             oldest.len() == 1 && oldest[0].contains(OLDEST),
             "the oldest turn's rows stay: {oldest:?}"
         );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
-    bounded(async {
-        let database = support::database("contract_compact_refused");
-        let magpie = Magpie::start(vec![
-            answered(&oldest_answer(), 500),
-            answered("Second answer.", 500),
-            Reply::Status(400, TOO_LONG.to_owned()),
-            Reply::Stream(vec![SUMMARY.to_owned()], None),
-            answered("Fourth answer.", 500),
-        ]);
-        let (core, owner) = two_turns(&database, &magpie).await;
-
-        say(&core, "A third request.").await;
-        say(&core, "A fourth request.").await;
-
-        let turns = ended_turns(&owner, 4).await;
-        let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
-        assert_eq!(states, ["complete", "complete", "failed", "complete"]);
-        compacted(chats(&magpie).last().unwrap(), "A fourth request.");
     })
     .await;
 }
