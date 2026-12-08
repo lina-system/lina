@@ -20,14 +20,13 @@ pub enum Question {
         data: Option<Value>,
     },
     /// A question in words with the choices offered; no choices for a free-form answer. `recommend` is one of
-    /// `choices` when the call names one. A `secret` answer is never stored: the history shows only that it came.
+    /// `choices` when the call names one.
     Clarify {
         question: String,
         choices: Vec<String>,
         recommend: Option<String>,
         /// A decision on the person's ground: the to-do an unanswered question becomes is a judgement.
         judgement: bool,
-        secret: bool,
     },
 }
 
@@ -72,7 +71,6 @@ impl Question {
                 choices,
                 recommend,
                 judgement,
-                ..
             } => Asked {
                 kind: todo::Kind::Clarify,
                 what: question.clone(),

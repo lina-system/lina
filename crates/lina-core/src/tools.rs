@@ -81,10 +81,7 @@ pub struct Entry {
 /// Where a call of a reply is.
 pub enum Progress {
     Started,
-    /// `failed` when its result has a top-level "error".
-    Ended {
-        failed: bool,
-    },
+    Ended,
 }
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
@@ -100,7 +97,6 @@ pub struct Needs<'a> {
     pub role: &'a str,
     pub services: &'a Services,
     pub turn: &'a Turn,
-    pub workdir: Option<PathBuf>,
 }
 
 /// The tools of one turn.
@@ -269,8 +265,7 @@ impl Tools {
                     progress(index, Progress::Started);
                     let ended = tokio::time::timeout(self.limit, call).await;
                     let result = ended.unwrap_or_else(|_| self.late(&sofar));
-                    let failed = result.get("error").is_some();
-                    progress(index, Progress::Ended { failed });
+                    progress(index, Progress::Ended);
                     result
                 }
             });
@@ -533,7 +528,6 @@ mod tests {
             role: "",
             services,
             turn,
-            workdir: None,
         };
         let tools = Tools::host(&needs);
         if kind == Kind::App {

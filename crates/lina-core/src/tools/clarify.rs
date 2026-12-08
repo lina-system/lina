@@ -45,7 +45,6 @@ fn entry() -> Entry {
                 choices,
                 recommend,
                 judgement,
-                secret: false,
             })
         }),
         body: Box::new(|args, answer, _, _| {

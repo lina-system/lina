@@ -62,10 +62,6 @@ impl Steers {
         self.pushed.subscribe()
     }
 
-    pub fn waits(&self, conversation: Uuid) -> bool {
-        self.waiting().contains_key(&conversation)
-    }
-
     /// The first steer of the conversation, for its task when no turn is left to take it.
     pub fn pop(&self, conversation: Uuid) -> Option<Steer> {
         let mut waiting = self.waiting();

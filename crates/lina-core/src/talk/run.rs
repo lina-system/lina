@@ -518,7 +518,6 @@ async fn start(
         role: &setup.role,
         services,
         turn,
-        workdir: setup.workdir.clone(),
     });
     let effort: Effort = setup
         .effort
