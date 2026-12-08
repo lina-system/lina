@@ -1138,6 +1138,11 @@ export interface CreateAgentSessionOptions {
 	 */
 	autoTitle?: boolean;
 	/**
+	 * Read each file or folder a prompt names after `@` and add it to the request. A host that judges every
+	 * read before it runs turns this off: a mention is read with no tool call. Default: true.
+	 */
+	fileMentions?: boolean;
+	/**
 	 * Hold background routing-hint compression (MCP namespace hints) until
 	 * {@link AgentSession.startHintCompression}: resolving its model composes the
 	 * whole model catalog. The interactive TUI sets this and starts it after the first frame.
@@ -1991,6 +1996,7 @@ export const DISKLESS_SESSION_OPTIONS = {
 	slashCommands: [],
 	enableMCP: false,
 	enableLsp: false,
+	fileMentions: false,
 } satisfies CreateAgentSessionOptions;
 
 /**
@@ -5933,6 +5939,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			advisorMcpResources: cursorMcpResources,
 			titleSystemPrompt: options.titleSystemPrompt,
 			autoTitle: options.autoTitle === true && !isSubagentSession,
+			fileMentions: options.fileMentions,
 		});
 		hasSession = true;
 		// The session now owns its cost gate; the interactive TUI starts compression after its first frame.

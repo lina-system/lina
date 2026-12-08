@@ -153,6 +153,9 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
   (`approvalCacheTargets`), read from the tool object of the session that makes the call, which the entry finds in the
   engine's agent registry under the id of the hook's agent: a subagent's ask is read from the subagent's own tool.
+- A path the person writes after `@` is their text and nothing else. The engine would otherwise read each such file,
+  or list the folder, and add it to the request before the turn starts, with no tool call and so no `ask`
+  (`fileMentions`, off for every session of an engine the core started, a subagent's too).
 - The models are the ones in `open`, each reached at its `base_url` with its key. The engine's bundled catalogue is
   still listed inside the engine, but no model in it has a key.
 - Nothing is read from the user's home folder, the engine's home or the project that could reach a request: no
