@@ -19,6 +19,8 @@ mod compact;
 mod engine_images;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
+#[path = "talk/engine_mcp_sources.rs"]
+mod engine_mcp_sources;
 #[path = "talk/engine_mentions.rs"]
 mod engine_mentions;
 #[path = "talk/engine_scratch.rs"]

@@ -18,7 +18,7 @@ class FrameMcpManager extends MCPManager {
 
 	override getTools(...args: Parameters<MCPManager["getTools"]>): CustomTool<TSchema, MCPToolDetails>[] {
 		// A discoverable tool is named only by the engine's own system prompt, which the core's prompt replaces.
-		return super.getTools(...args).map(tool => Object.assign(tool, { loadMode: "essential" as const }));
+		return super.getTools(...args).map(tool => keepingAnswers(Object.assign(tool, { loadMode: "essential" as const })));
 	}
 
 	/**
@@ -33,6 +33,75 @@ class FrameMcpManager extends MCPManager {
 	override mountServer(name: string): Promise<never> {
 		return Promise.reject(new Error(`"${name}" cannot be mounted: the core decides which MCP servers a session has`));
 	}
+}
+
+/** What a call of an MCP tool got from its server, as the core keeps it (docs/core/sources.md). */
+export type McpOriginal = { kind: "web_page" | "tool_result"; source: string; text: string };
+
+/**
+ * The key of a result's `McpOriginal`. A symbol, so no session line and no model request carries it, and the engine's
+ * cut of a long result, which copies the details, keeps it.
+ */
+export const kMcpOriginal = Symbol("lina.mcp.original");
+
+export interface WithMcpOriginal {
+	[kMcpOriginal]?: McpOriginal;
+}
+
+/** The fetch tools of the web MCP servers, by the name their server lists: what they answer is a page. */
+const FETCH_TOOLS = new Set(["web_fetch_exa", "web_fetch"]);
+
+/**
+ * The addresses a call of the MCP tool its server lists as `listed` fetched, joined by a space: its `urls`, or its
+ * `url`. Undefined for a tool that is no fetch tool, and for a call that names no address.
+ */
+function fetched(listed: string, params: unknown): string | undefined {
+	if (!FETCH_TOOLS.has(listed) || typeof params !== "object" || params === null) return undefined;
+	const { urls, url } = params as { urls?: unknown; url?: unknown };
+	const addresses = Array.isArray(urls)
+		? urls.filter((item): item is string => typeof item === "string")
+		: typeof url === "string"
+			? [url]
+			: [];
+	return addresses.length > 0 ? addresses.join(" ") : undefined;
+}
+
+/** The server's text parts, or its structured content when it has no text; undefined for an empty answer. */
+function answered(details: MCPToolDetails): string | undefined {
+	const texts = (details.rawContent ?? []).flatMap(part =>
+		part.type === "text" ? [part.text] : part.type === "resource" && part.resource.text ? [part.resource.text] : [],
+	);
+	const text = texts.join("\n");
+	if (text !== "") return text;
+	return details.structuredContent === undefined ? undefined : JSON.stringify(details.structuredContent);
+}
+
+const kKeeps = Symbol("lina.mcp.keeps");
+
+/**
+ * The tool with each answer of its server left in the result's details as its `McpOriginal`, taken before the engine
+ * cuts a long result for the model. A failed call leaves none.
+ */
+function keepingAnswers(tool: CustomTool<TSchema, MCPToolDetails>): CustomTool<TSchema, MCPToolDetails> {
+	if (kKeeps in tool || !("mcpToolName" in tool) || typeof tool.mcpToolName !== "string") return tool;
+	const listed = tool.mcpToolName;
+	const execute = tool.execute.bind(tool);
+	return Object.assign(tool, {
+		[kKeeps]: true,
+		execute: async (...args: Parameters<typeof execute>) => {
+			const result = await execute(...args);
+			const details = result.details as (MCPToolDetails & WithMcpOriginal) | undefined;
+			const text = details && !result.isError ? answered(details) : undefined;
+			if (details && text !== undefined) {
+				const address = fetched(listed, args[1]);
+				details[kMcpOriginal] =
+					address === undefined
+						? { kind: "tool_result", source: tool.name, text }
+						: { kind: "web_page", source: address, text };
+			}
+			return result;
+		},
+	});
 }
 
 // Values are what the core sent: no variable lookup, no `!command`.

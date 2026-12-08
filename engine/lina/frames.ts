@@ -170,12 +170,15 @@ export interface SettledError {
 	images?: true;
 }
 
-/** One file or page a call read. `call` is the model's id of that call. */
+/**
+ * One file or page a call read, or what an MCP server's tool answered. `call` is the model's id of that call; `source`
+ * is the path, the addresses, or for a `tool_result` the tool's name.
+ */
 export type ReadFrame = {
 	type: "read";
 	tool: string;
 	call: string;
-	kind: "file" | "web_page";
+	kind: "file" | "web_page" | "tool_result";
 	source: string;
 } & ({ text: string } | { sha256: string; bytes: number });
 

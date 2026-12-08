@@ -271,14 +271,15 @@ pub struct Usage {
     pub failed: bool,
 }
 
-/// A `read`: one file or page a call of an engine tool read, with what the tool held of it then.
+/// A `read`: one file or page a call of an engine tool read, or what an MCP server's tool answered, with what the tool
+/// held of it then.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Read {
     pub tool: String,
     /// The model's id of the call.
     pub call: String,
     pub kind: sources::Kind,
-    /// The absolute path or the address.
+    /// The absolute path, the addresses, or for a `tool_result` the tool's name.
     pub source: String,
     #[serde(flatten)]
     pub body: Body,
