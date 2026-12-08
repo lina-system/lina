@@ -57,6 +57,17 @@ function answerOf(frames: readonly Frame[]): string {
 		.join("");
 }
 
+/** The ids of the tool calls the session's lines carry: the model's own. */
+function calledIn(frames: readonly Frame[]): string[] {
+	return frames
+		.filter(frame => frame.type === "line")
+		.map(frame => JSON.parse(String(frame.line)))
+		.filter(line => line.message?.role === "assistant")
+		.flatMap(line => line.message.content)
+		.filter(part => part.type === "toolCall")
+		.map(part => part.id);
+}
+
 /** What one run of the scripted conversation left behind for the core and for the folders. */
 interface Conversation {
 	bodies: ChatBody[];
@@ -322,6 +333,7 @@ describe("a turn crosses the wire", () => {
 		});
 		const lines = engine.seen.filter(frame => frame.type === "line").map(frame => JSON.parse(String(frame.line)));
 		expect(lines.some(line => line.type === "message" && line.message?.role === "user")).toBe(true);
+		expect(call.call).toBe(calledIn(engine.seen)[0]);
 		expect(recorder.chatBodies).toHaveLength(2);
 		expect(recorder.chatBodies[1]!.messages.at(-1)).toMatchObject({
 			role: "tool",
@@ -351,6 +363,7 @@ describe("a turn crosses the wire", () => {
 		const askedAgain = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: askedAgain.id, verdict: "allow" });
 		await engine.untilSettled();
+		expect([asked.call, askedAgain.call]).toEqual(calledIn(engine.seen));
 		expect(JSON.stringify(recorder.chatBodies[3]!.messages.at(-1))).toContain("CANARY-CONTENT");
 		expect(engine.seen.filter(frame => frame.type === "read")).toEqual([
 			{ type: "read", tool: "read", source: "notes.txt" },

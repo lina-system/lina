@@ -140,6 +140,8 @@ pub enum ToEngine {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Call {
     pub id: String,
+    /// The model's id of the tool call, as the session's line carries it.
+    pub call: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
 }
@@ -158,6 +160,8 @@ pub enum Tier {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Ask {
     pub id: String,
+    /// The model's id of the tool call, as the session's line carries it.
+    pub call: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
     pub tier: Tier,
@@ -365,9 +369,9 @@ mod tests {
 
     #[test]
     fn an_ask_needs_its_tier_and_may_go_without_targets() {
-        let bare = br#"{"type":"ask","id":"a1","tool":"task","arguments":{}}"#;
+        let bare = br#"{"type":"ask","id":"a1","call":"call_1","tool":"task","arguments":{}}"#;
         assert!(matches!(decode(bare), Err(Broken::Malformed(_))));
-        let untargeted = br#"{"type":"ask","id":"a1","tool":"task","arguments":{},"tier":"read"}"#;
+        let untargeted = br#"{"type":"ask","id":"a1","call":"call_1","tool":"task","arguments":{},"tier":"read"}"#;
         let Ok(FromEngine::Ask(ask)) = decode(untargeted) else {
             panic!("an ask with a tier decodes");
         };

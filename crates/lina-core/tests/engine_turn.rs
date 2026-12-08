@@ -227,8 +227,7 @@ async fn settled(owner: &Client, count: usize) -> Vec<(Uuid, String)> {
 
 /// An `ask` as the engine sends it for its own tool: the tier and the targets the tool reports, when it reports any.
 fn ask(id: &str, tool: &str, arguments: Value, tier: &str, targets: Option<&[&Path]>) -> Value {
-    let mut frame =
-        json!({"type": "ask", "id": id, "tool": tool, "arguments": arguments, "tier": tier});
+    let mut frame = json!({"type": "ask", "id": id, "call": id, "tool": tool, "arguments": arguments, "tier": tier});
     if let Some(targets) = targets {
         frame["targets"] = json!(targets);
     }
@@ -241,7 +240,7 @@ fn command(id: &str, text: &str) -> Value {
 }
 
 fn tool_call(id: &str, tool: &str, arguments: Value) -> Value {
-    json!({"type": "tool_call", "id": id, "tool": tool, "arguments": arguments})
+    json!({"type": "tool_call", "id": id, "call": id, "tool": tool, "arguments": arguments})
 }
 
 #[tokio::test]

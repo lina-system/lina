@@ -296,7 +296,7 @@ async fn a_goal_turn_hears_the_library_names_a_task_may_carry_and_plan_takes_no_
     let plan = |name: &str| {
         let mut plan = arguments("plan");
         plan["add"][0]["skills"] = json!([name]);
-        json!({"type": "tool_call", "id": format!("p-{name}"), "tool": "plan", "arguments": plan})
+        json!({"type": "tool_call", "id": format!("p-{name}"), "call": format!("p-{name}"), "tool": "plan", "arguments": plan})
     };
     // The frontmatter's name is what an agent's own skills note shows, and not what a task may carry.
     fixture.next(&[plan("tidy-notes"), plan("tidy")]);
@@ -342,15 +342,15 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
     let mut frames: Vec<Value> = GOAL_TOOLS
         .iter()
         .map(|tool| {
-            json!({"type": "tool_call", "id": format!("h-{tool}"), "tool": tool, "arguments": arguments(tool)})
+            json!({"type": "tool_call", "id": format!("h-{tool}"), "call": format!("h-{tool}"), "tool": tool, "arguments": arguments(tool)})
         })
         .collect();
     let notes = fixture.home.join("skills/tidy/SKILL.md");
     frames.extend([
-        json!({"type": "ask", "id": "a-bash", "tool": "bash", "arguments": {"command": "ls"}, "tier": "exec"}),
-        json!({"type": "ask", "id": "a-write", "tool": "write", "arguments": {}, "tier": "write",
+        json!({"type": "ask", "id": "a-bash", "call": "a-bash", "tool": "bash", "arguments": {"command": "ls"}, "tier": "exec"}),
+        json!({"type": "ask", "id": "a-write", "call": "a-write", "tool": "write", "arguments": {}, "tier": "write",
             "targets": [fixture.home.join("made")]}),
-        json!({"type": "ask", "id": "a-read", "tool": "read", "arguments": {}, "tier": "read", "targets": [notes]}),
+        json!({"type": "ask", "id": "a-read", "call": "a-read", "tool": "read", "arguments": {}, "tier": "read", "targets": [notes]}),
     ]);
     fixture.next(&frames);
     let mut core = fixture.core(GOAL_DRIVER_ON);
