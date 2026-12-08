@@ -230,10 +230,10 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   to the person's words, the request that keeps a cache warm, and the reminder about open `todo` items: at the end of a
   turn it would ask the model again with a message of its own, and in a long turn it would add one to the next request
   (`todo.reminders` is off, and the mid-run reminder reads it too). The engine's other push to write a list, a hidden
-  message before the first request, is off by the engine's default (`todo.eager` is `default`). A new `todo` list would also have a model name the
-  session again, in two requests of the engine's own, though the entry asks for no title (`title.refreshOnReplan` is
-  off). A `say` with `now` during a turn is sent as the core
-  wrote it, with no notice wrapped around those bytes.
+  message before the first request, is off by the engine's default (`todo.eager` is `default`). A new `todo` list
+  would also have a model name the session again, in two requests of the engine's own, though the entry asks for no
+  title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
+  wrapped around those bytes.
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
@@ -454,12 +454,14 @@ stored before the conversation's next turn reads the lines or a compaction repla
   `memory.model_calls`. A subagent's run on the engine retries the same way.
 - **The `todo` list.** The engine's `todo` list lives for the conversation, not for one turn as the old loop's
   `checklist` did. Each turn's engine rebuilds it from the stored lines, the last result of a `todo` call that changed
-  it, so the next turn and a turn after the core restarts have it. A compaction empties it: the lines the core writes
-  for the shortened history carry no tool's details, so a `todo` call after it starts from an empty list. The model sees it only where it saw it before: in its earlier `todo`
-  calls and their results in the history, and in the result of a `todo` call it makes now. No prompt, note or message
-  of the engine's own carries it. What the history shows of the list is what the tool holds, and `init` replaces it,
-  so an old list does not show the model work it was not given. A list for one turn, emptied when the entry opens the
-  session, would leave the history showing items the tool no longer holds: a `done` for one of them would fail.
+  it, so the next turn and a turn after the core restarts have it. The model sees it only where it saw it before: in
+  its earlier `todo` calls and their results in the history, and in the result of a `todo` call it makes now. No
+  prompt, note or message of the engine's own carries it. Until a compaction, what the history shows of the list is
+  what the tool holds, and `init` replaces it, so an old list does not show the model work it was not given. A list
+  for one turn, emptied when the entry opens the session, would leave the history showing items the tool no longer
+  holds on every later turn: a `done` for one of them would fail. A compaction does empty the list: the lines the
+  core writes for the shortened history carry no tool's details, so a `todo` call after it finds no list, also where
+  the kept part of the history still shows one, and the tool's answer says the list is empty.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, when
