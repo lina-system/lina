@@ -717,10 +717,7 @@ async fn setup(
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
     match kind {
-        Kind::App => {
-            let loader = skills::Loader::Read;
-            skills::note(transaction, &services.home, turn, &role, loader).await?;
-        }
+        Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
         // A goal loads no skill: it names them on a task.
         Kind::Goal => skills::library_note(transaction, &services.home, turn, &role).await?,
     }

@@ -1,7 +1,7 @@
 //! skill_view: a skill's SKILL.md with the list of its other files, or one of those files (crate::skills). A skill
-//! that needs a variable the conversation's shell does not have asks the person for it before the call runs; the answer
-//! goes into that shell only, so the value is in no row, event, log line or result, and a restart forgets it as it
-//! forgets the shell.
+//! that needs a variable the person has not given the conversation asks them for it before the call runs, inline or as
+//! a card (crate::host); the answer goes into the conversation's shell only (crate::shells), whose values the
+//! conversation's commands get, so the value is in no row, event, log line or result, and a restart forgets it.
 
 use std::collections::HashMap;
 use std::fs;
@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::terminal;
 use super::{Entry, Needs, Sharing, Step, Tools};
 use crate::ask::Question;
 use crate::shells::Shells;
@@ -31,7 +30,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             home: needs.services.home.clone(),
             role: needs.role.to_owned(),
             shells: needs.services.shells.clone(),
-            start: terminal::start(needs),
         }),
     );
 }
@@ -49,8 +47,6 @@ struct View {
     /// The agent's stored role; a skill it may not start is refused as unknown.
     role: String,
     shells: Shells,
-    /// Where the conversation's shell starts when an answer is the first thing it holds.
-    start: PathBuf,
 }
 
 fn entry(view: View) -> Entry {
@@ -123,13 +119,17 @@ impl View {
             .find(|variable| !self.shells.has(self.conversation, &variable.name))
     }
 
-    /// The question for the first unset variable of the skill a SKILL.md call names; one question per call.
+    /// The question for the first unset variable of the skill a SKILL.md call names; one question per call. None once
+    /// the person chose to give that variable no value: the skill comes with its note.
     fn question(&self, args: &Value) -> Option<Question> {
         if file_path(args).is_some() {
             return None;
         }
         let skill = self.skill(name(args)).ok()?;
         let variable = self.unset(&skill)?;
+        if self.shells.declined(self.conversation, &variable.name) {
+            return None;
+        }
         let prompt = variable
             .prompt
             .as_deref()
@@ -142,7 +142,7 @@ impl View {
             .insert(skill.name.clone(), variable.name.clone());
         Some(Question::Clarify {
             question: format!(
-                "The skill '{}' needs {}. {prompt}. Your answer is kept for this conversation's terminal only and is \
+                "The skill '{}' needs {}. {prompt}. Your answer is kept for this conversation's commands only and is \
                  not stored.",
                 skill.name, variable.name
             ),
@@ -171,8 +171,7 @@ impl View {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&skill.name);
         if let (Some(value), Some(variable)) = (value, asked) {
-            self.shells
-                .export(self.conversation, self.start.clone(), &variable, value);
+            self.shells.set(self.conversation, &variable, value);
         }
         self.whole(&skill)
     }

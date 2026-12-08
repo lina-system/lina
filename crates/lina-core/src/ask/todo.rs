@@ -69,16 +69,30 @@ pub fn secret(once_key: &str) -> Option<String> {
     }
 }
 
-/// What the person's words to the to-do of this once_key set in the conversation's shell, on the item or typed to the
-/// conversation; None for a to-do whose question is not secret, and for words that are empty.
+/// What the person's answer to the to-do of this once_key sets in the conversation's shell, on the item or typed to
+/// the conversation: a value, or that they chose an option and gave none. None for a to-do whose question is not
+/// secret, and for words that are empty.
 pub struct Setting {
     pub conversation: Uuid,
     pub variable: String,
-    pub value: String,
+    pub value: Option<String>,
 }
 
 impl Setting {
+    /// The person's words.
     pub fn of(once_key: &str, words: &str) -> Option<Self> {
+        let value = words.trim();
+        if value.is_empty() {
+            return None;
+        }
+        Self::declined(once_key).map(|declined| Self {
+            value: Some(value.to_owned()),
+            ..declined
+        })
+    }
+
+    /// An option the person chose, which gives no value.
+    pub fn declined(once_key: &str) -> Option<Self> {
         let Key::Question {
             conversation,
             secret: Some(variable),
@@ -87,17 +101,19 @@ impl Setting {
         else {
             return None;
         };
-        let value = words.trim();
-        (!value.is_empty()).then(|| Self {
+        Some(Self {
             conversation,
             variable,
-            value: value.to_owned(),
+            value: None,
         })
     }
 
-    /// Sets the variable, once the to-do's end is committed.
+    /// Sets the variable, or notes that it was declined, once the to-do's end is committed.
     pub fn set(self, shells: &Shells) {
-        shells.set(self.conversation, &self.variable, &self.value);
+        match &self.value {
+            Some(value) => shells.set(self.conversation, &self.variable, value),
+            None => shells.decline(self.conversation, &self.variable),
+        }
     }
 }
 

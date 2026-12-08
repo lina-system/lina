@@ -559,13 +559,19 @@ async fn answer_todo(
                         crate::talk::app_conversation(transaction, keeper, row).await?
                     }
                 };
-                // A secret answer goes only to the conversation's shell, so the turn it starts does not quote it.
+                // A secret answer goes only to the conversation's shell, so the turn it starts does not quote it. An
+                // option of its card, Skip, gives no value, and the skill is not asked for it again.
                 let setting = match (told.once_key.as_deref(), answer) {
                     (Some(once_key), Answer::Text(value)) => Setting::of(once_key, value),
+                    (Some(once_key), Answer::Option(_)) => Setting::declined(once_key),
                     _ => None,
                 };
-                let said = match (&key, answer, setting) {
-                    (_, _, Some(setting)) => {
+                let said = match (setting, answer) {
+                    (Some(setting), Answer::Option(option)) => {
+                        settings.push(setting);
+                        option.to_owned()
+                    }
+                    (Some(setting), _) => {
                         let said = format!(
                             "given. {} is set for this conversation's commands; its value is not shown",
                             setting.variable
@@ -573,10 +579,7 @@ async fn answer_todo(
                         settings.push(setting);
                         said
                     }
-                    (Some(Key::Question { secret: Some(_), .. }), Answer::Option(option), None) => {
-                        option.to_owned()
-                    }
-                    _ => told.answer.clone(),
+                    (None, _) => told.answer.clone(),
                 };
                 let words = format!(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",

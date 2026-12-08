@@ -237,8 +237,10 @@ impl Tools {
     }
 
     /// The host tools of a turn on the engine, by the same kind and [`AppTools`] as [`Tools::offered`]. An app
-    /// conversation gets the record tools alone: the engine runs its own file, terminal and search tools, and asks
-    /// before each call (crate::policy::rule). No skill, checklist or MCP tool is offered there yet.
+    /// conversation gets the record tools and the skill tools: the engine runs its own file, terminal and search tools,
+    /// and asks before each call (crate::policy::rule). skill_view asks for a skill's variable as a card, and the
+    /// person's answer reaches the engine's commands (crate::shells). No checklist or MCP tool is offered there yet. A
+    /// goal's turn gets no skill tool: its note lists the library skills (crate::skills::library_note).
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match (needs.kind, needs.services.app_tools) {
@@ -254,6 +256,8 @@ impl Tools {
                 routine_set::register(&mut tools, needs);
                 search::register(&mut tools, needs);
                 secrets::register(&mut tools, needs);
+                skill_view::register(&mut tools, needs);
+                skills_list::register(&mut tools, needs);
                 todo_close::register(&mut tools, needs);
                 todo_open::register(&mut tools, needs);
                 work_list::register(&mut tools, needs);

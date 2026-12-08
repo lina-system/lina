@@ -1,9 +1,10 @@
-//! A skill's variable on a turn on the engine (lina#298): the person answers a secret question's to-do on its item,
-//! and the value reaches the commands `bash` runs for that conversation through their environment alone. It is in
-//! no row, no session line, no file of the core's home and not in the engine's own environment, and a command that
-//! prints it shows the model a mask.
+//! Skills on a turn on the engine (lina#298): skills_list and skill_view are host tools, and a variable a skill needs
+//! is asked as a card. The person's answer on its item reaches the commands `bash` runs for that conversation through
+//! their environment alone. It is in no row, no session line, no file of the core's home and not in the engine's own
+//! environment, a command that prints it shows the model a mask, and a restart forgets it.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
 
-use super::{alpha, client, owner, post, results, turns};
+use super::{alpha, client, history, owner, post, results, turns};
 
 /// The value the person gives; only a command's environment may hold it.
 const SECRET: &str = "synthetic-secret-6612";
@@ -242,4 +243,330 @@ async fn a_command_that_prints_the_value_shows_the_model_a_mask() {
             .any(|line| line.to_string().contains(lina_core::redact::SECRET)),
         "no session line holds the masked result"
     );
+}
+
+/// Writes the skill `folder`/SKILL.md with this frontmatter and body.
+fn skill(folder: &Path, frontmatter: &str, body: &str) {
+    fs::create_dir_all(folder).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        format!("---\n{frontmatter}\n---\n{body}"),
+    )
+    .unwrap();
+}
+
+/// The library skill `deploy`, which needs [`VARIABLE`].
+fn deploy(home: &Path) {
+    skill(
+        &home.join("skills/deploy"),
+        &format!(
+            "name: deploy\ndescription: Deploys the site.\nrequired_environment_variables:\n  - name: {VARIABLE}\n    prompt: The deploy token"
+        ),
+        "# Deploy\n\nRun the deploy script.\n",
+    );
+}
+
+fn calls(calls: &[(&str, &str, Value)]) -> Reply {
+    Reply::Calls(
+        calls
+            .iter()
+            .map(|(id, name, arguments)| ((*id).to_owned(), (*name).to_owned(), arguments.clone()))
+            .collect(),
+    )
+}
+
+fn view(id: &str, name: &str) -> Reply {
+    calls(&[(id, "skill_view", json!({"name": name}))])
+}
+
+/// The result of host tool call `id` in the last request to magpie, parsed.
+fn parsed(magpie: &Magpie, id: &str) -> Value {
+    serde_json::from_str(&result(magpie, id)).unwrap()
+}
+
+fn api(core: &Core) -> String {
+    core.agents.strip_suffix("/agents").unwrap().to_owned()
+}
+
+/// The person's open items.
+async fn on_person(core: &Core) -> Vec<Value> {
+    let listed: Value = client()
+        .get(format!("{}/work/items?on_person=true", api(core)))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    listed["items"].as_array().unwrap().clone()
+}
+
+/// Answers the one open item, a card skill_view opened for [`VARIABLE`], with `body`, and waits until the answer's turn
+/// has ended once magpie got `requests`.
+async fn answer_card(
+    database: &Database,
+    core: &Core,
+    magpie: &Magpie,
+    body: Value,
+    requests: usize,
+) {
+    let todos = on_person(core).await;
+    assert_eq!(todos.len(), 1, "{todos:?}");
+    assert!(
+        todos[0]["title"].as_str().unwrap().contains(VARIABLE),
+        "{todos:?}"
+    );
+    let answered = client()
+        .post(format!(
+            "{}/work/items/{}/answer",
+            api(core),
+            todos[0]["id"].as_str().unwrap()
+        ))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+    settled(database, magpie, requests).await;
+}
+
+/// The call's result says it waits on the person's card.
+fn carded(magpie: &Magpie, id: &str) {
+    let waiting = parsed(magpie, id);
+    assert!(waiting["asked"].is_string(), "{waiting}");
+}
+
+#[tokio::test]
+async fn the_model_lists_skills_then_views_one() {
+    let database = support::database("engine_skills_view");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        calls(&[("call_list", "skills_list", json!({}))]),
+        view("call_view", "meeting-notes"),
+        says("Notes are ready."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let folder = core.home.join("skills/notes/meeting-notes");
+    skill(
+        &folder,
+        "name: meeting-notes\ndescription: Writes meeting notes.",
+        "# Meeting notes\n\nCopy ${HERMES_SKILL_DIR}/templates/notes.md and fill it in.\n",
+    );
+    fs::create_dir_all(folder.join("templates")).unwrap();
+    fs::write(folder.join("templates/notes.md"), "## Attendees\n").unwrap();
+
+    post(&core, "alpha", "Take notes of the meeting.").await;
+
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 3);
+    let note = sent[0].body.to_string();
+    assert!(note.contains("with skill_view(name)"), "{note}");
+    let listed = parsed(&magpie, "call_list");
+    assert!(
+        listed["skills"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name": "meeting-notes", "description": "Writes meeting notes."})),
+        "{listed}"
+    );
+    let viewed = parsed(&magpie, "call_view");
+    assert_eq!(viewed["name"], "meeting-notes");
+    let content = viewed["content"].as_str().unwrap();
+    assert!(!content.contains("${HERMES_SKILL_DIR}"), "{content}");
+    let placed = |folder: &Path| {
+        content.contains(&format!(
+            "Copy {}/templates/notes.md and fill it in.",
+            folder.display()
+        ))
+    };
+    assert!(
+        placed(folder.as_path()) || placed(fs::canonicalize(&folder).unwrap().as_path()),
+        "{content}"
+    );
+    assert_eq!(viewed["linked_files"], json!(["templates/notes.md"]));
+}
+
+#[tokio::test]
+async fn skill_view_asks_for_a_missing_variable_as_a_card_and_its_value_is_shown_nowhere() {
+    let database = support::database("engine_skills_secret");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        view("call_view", "deploy"),
+        says("I asked."),
+        view("call_again", "deploy"),
+        bash("call_len", &format!(r#"printf %s "${{#{VARIABLE}}}""#)),
+        says("Deployed."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+
+    let first = post(&core, "alpha", "Deploy the site.").await;
+    carded(&magpie, "call_view");
+    answer_card(&database, &core, &magpie, json!({"text": SECRET}), 5).await;
+
+    let viewed = parsed(&magpie, "call_again");
+    assert!(
+        viewed["content"]
+            .as_str()
+            .unwrap()
+            .contains("Run the deploy script."),
+        "{viewed}"
+    );
+    assert!(
+        viewed.get("missing_environment_variables").is_none(),
+        "{viewed}"
+    );
+    assert!(
+        !format!("{first:?}").contains(SECRET),
+        "a stream frame shows the value"
+    );
+    assert!(
+        !history(&core, "alpha").await.to_string().contains(SECRET),
+        "the history shows the value"
+    );
+    held_nowhere(&database, &magpie, &core).await;
+    // The command saw the value: its length, and nothing of it.
+    assert_eq!(result(&magpie, "call_len").trim(), "21");
+}
+
+#[tokio::test]
+async fn a_skipped_prompt_still_returns_the_skill_with_a_note() {
+    let database = support::database("engine_skills_skip");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        view("call_view", "deploy"),
+        says("I asked."),
+        view("call_again", "deploy"),
+        says("Set the token first."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+
+    post(&core, "alpha", "Deploy the site.").await;
+    carded(&magpie, "call_view");
+    answer_card(&database, &core, &magpie, json!({"option": "Skip"}), 4).await;
+
+    let viewed = parsed(&magpie, "call_again");
+    assert!(
+        viewed["content"]
+            .as_str()
+            .unwrap()
+            .contains("Run the deploy script."),
+        "{viewed}"
+    );
+    assert_eq!(viewed["missing_environment_variables"], json!([VARIABLE]));
+    let note = viewed["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("Setup needed before using this skill: "),
+        "{note}"
+    );
+    assert!(on_person(&core).await.is_empty(), "the skip asked again");
+}
+
+#[tokio::test]
+async fn skill_view_refuses_a_path_outside_the_folder_and_an_ambiguous_name() {
+    let database = support::database("engine_skills_refused");
+    alpha(&database);
+    let marker = "synthetic-outside-marker";
+    let api_text = "# API\n\nCall the endpoint.\n";
+    let magpie = Magpie::start(vec![
+        calls(&[
+            (
+                "call_up",
+                "skill_view",
+                json!({"name": "plain", "file_path": "../outside.txt"}),
+            ),
+            (
+                "call_link",
+                "skill_view",
+                json!({"name": "plain", "file_path": "link.txt"}),
+            ),
+            (
+                "call_api",
+                "skill_view",
+                json!({"name": "plain", "file_path": "references/api.md"}),
+            ),
+            ("call_report", "skill_view", json!({"name": "report"})),
+            ("call_list", "skills_list", json!({})),
+        ]),
+        says("Looked."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let library = core.home.join("skills");
+    skill(
+        &library.join("one/report"),
+        "name: report\ndescription: Writes the weekly report.",
+        "# Weekly\n",
+    );
+    skill(
+        &library.join("two/report"),
+        "name: report\ndescription: Writes the incident report.",
+        "# Incident\n",
+    );
+    let plain = library.join("plain");
+    skill(
+        &plain,
+        "name: plain\ndescription: A plain skill.",
+        "# Plain\n",
+    );
+    fs::create_dir_all(plain.join("references")).unwrap();
+    fs::write(plain.join("references/api.md"), api_text).unwrap();
+    fs::write(library.join("outside.txt"), marker).unwrap();
+    symlink("../outside.txt", plain.join("link.txt")).unwrap();
+
+    post(&core, "alpha", "Read the skills.").await;
+
+    for id in ["call_up", "call_link"] {
+        let refused = parsed(&magpie, id);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("leaves the skill's folder"), "{error}");
+    }
+    let sent = magpie.requests();
+    for (id, content) in results(&sent.last().unwrap().body) {
+        assert!(!content.contains(marker), "{id} shows the file outside");
+    }
+    let opened = parsed(&magpie, "call_api");
+    assert_eq!(opened["file"], "references/api.md");
+    assert_eq!(opened["content"], api_text);
+    let ambiguous = parsed(&magpie, "call_report");
+    let error = ambiguous["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("Ambiguous skill name 'report'"),
+        "{error}"
+    );
+    let listed = parsed(&magpie, "call_list");
+    let names: Vec<&Value> = listed["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skill| &skill["name"])
+        .collect();
+    assert_eq!(names, [&json!("plain")]);
+}
+
+#[tokio::test]
+async fn after_a_restart_the_variable_is_unset_and_skill_view_asks_again() {
+    let database = support::database("engine_skills_restart");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        view("call_view", "deploy"),
+        says("I asked."),
+        says("Noted."),
+        view("call_after", "deploy"),
+        says("I asked again."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+    post(&core, "alpha", "Deploy the site.").await;
+    answer_card(&database, &core, &magpie, json!({"text": SECRET}), 3).await;
+    drop(core);
+
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+    post(&core, "alpha", "Deploy it now.").await;
+
+    carded(&magpie, "call_after");
+    assert_eq!(on_person(&core).await.len(), 1);
 }

@@ -353,14 +353,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             match kind {
                 Kind::App => {
                     talk::keep_prompt(transaction, turn).await?;
-                    skills::note(
-                        transaction,
-                        &services.home,
-                        turn,
-                        &role,
-                        skills::Loader::SkillView,
-                    )
-                    .await?;
+                    skills::note(transaction, &services.home, turn, &role).await?;
                 }
                 Kind::Goal => goal::keep_rules(transaction, turn).await?,
             }

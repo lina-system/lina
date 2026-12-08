@@ -167,7 +167,40 @@ impl Unsettled {
 /// the core's own terminal masks them, then the text as the core's own read of a file shows it. A result can be a range
 /// of lines or the head and tail of a long output, so a private key block it cuts at either end is masked too.
 fn masked(given: &[String], text: &str) -> String {
-    redact::file_content(&redact::cut_key_blocks(&redact::exact(given, text)), false)
+    let whole = redact::exact(given, text);
+    redact::file_content(&redact::cut_key_blocks(&cut_given(given, whole)), false)
+}
+
+/// What the engine marks the end of a line it cut at its column cap with: the bytes after it are dropped.
+const COLUMN_CUT: &str = "\u{2026}";
+
+/// `text` with the start of a given value that a line cut at the engine's column cap ends with masked too: the cap
+/// keeps the line's first bytes, so a value that crossed it shows only its start, which the exact mask does not match. A
+/// start counts where it begins a word, so the end of another word that a value starts the same way stays.
+fn cut_given(given: &[String], mut text: String) -> String {
+    for value in given {
+        let ends: Vec<usize> = value.char_indices().skip(1).map(|(end, _)| end).collect();
+        // Longest first, so a shorter start that the longer one holds does not leave its rest.
+        for start in ends.iter().rev().map(|&end| &value[..end]) {
+            let cut = format!("{start}{COLUMN_CUT}");
+            let mut kept = String::with_capacity(text.len());
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(&cut) {
+                let before = rest[..at].chars().next_back();
+                kept.push_str(&rest[..at]);
+                if before.is_some_and(char::is_alphanumeric) {
+                    kept.push_str(&cut);
+                } else {
+                    kept.push_str(redact::SECRET);
+                    kept.push_str(COLUMN_CUT);
+                }
+                rest = &rest[at + cut.len()..];
+            }
+            kept.push_str(rest);
+            text = kept;
+        }
+    }
+    text
 }
 
 pub struct Session {
@@ -591,6 +624,15 @@ mod tests {
                 id: "m1".to_owned(),
                 texts: vec![format!("token {} set", redact::SECRET)],
             })]
+        );
+    }
+
+    #[test]
+    fn the_start_of_a_given_value_a_line_cut_at_the_column_cap_shows_is_masked() {
+        let given = ["invented-token-77".to_owned()];
+        assert_eq!(
+            masked(&given, "x=invented-to\u{2026}\nplain\u{2026}"),
+            format!("x={}\u{2026}\nplain\u{2026}", redact::SECRET)
         );
     }
 
