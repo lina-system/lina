@@ -229,7 +229,8 @@ place, so each request only appends to the one before it. A model that refuses i
 as it does a tool result's, and is remembered until the core restarts.
 
 The images of one message are at most 20 MiB together, as data URLs. More is refused with 413 `image_too_large`
-before anything is stored: no turn, no message, no model call. The message itself is still required and still at
+before anything is stored: no turn, no message, no model call. So is an entry that is not
+`data:image/<type>;base64,<data>`, with 400 `invalid_image`. The message itself is still required and still at
 most 4000 characters. A message with images never answers an open question, since an answer is words alone: it
 steers the turn that runs, or opens a turn, as a message does when no question is open.
 

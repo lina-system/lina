@@ -52,10 +52,12 @@ async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() 
     let running = written(&core.home, "running").await;
 
     let (mut second, mut second_body) = steer(&core, "Do the short one instead.").await;
+    // The steer's stream ends once the turn has stored it, and the turn says it to the engine next. A command let go
+    // before that can end its round first, and the engine then answers the steer in a step of its own.
+    read(&mut second, &mut second_body, None).await;
     fs::write(running.with_file_name("release"), "").unwrap();
 
     read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
     let (first, second) = (frames(&first_body), frames(&second_body));
     assert_eq!(
         events(&first),
@@ -117,10 +119,11 @@ async fn a_message_sent_while_the_final_answer_streams_is_answered_in_that_turn(
     read(&mut first, &mut first_body, Some("event: assistant.delta")).await;
 
     let (mut second, mut second_body) = steer(&core, "Second.").await;
+    // Let go only once the turn has stored the steer: one it finds after the answer ended opens a turn of its own.
+    read(&mut second, &mut second_body, None).await;
     release.send(()).unwrap();
 
     read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
     let (first, second) = (frames(&first_body), frames(&second_body));
     // No step of the turn is left, so the engine runs the message as the turn's next step: both answers are the
     // running turn's, where the core's own loop opened a second turn.
@@ -323,9 +326,11 @@ async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
     let running = written(&core.home, "running").await;
 
     let (mut second, mut second_body) = steer(&core, "Skip the second.").await;
+    // Let go only once the turn has stored the steer, which it says to the engine next: a round that ends before
+    // that starts the write.
+    read(&mut second, &mut second_body, None).await;
     fs::write(running.with_file_name("release"), "").unwrap();
     read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
 
     assert!(!marker.exists(), "the write ran after the steer");
     let second = frames(&second_body);

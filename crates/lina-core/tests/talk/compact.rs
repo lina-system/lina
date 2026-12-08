@@ -2,6 +2,7 @@
 //! of the model's window, or whose request the gateway refuses as too long, is shortened by the core and goes on as
 //! the one turn it is. The core ends the engine, replaces the session's lines and starts the engine again on them.
 
+use std::mem;
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -11,9 +12,10 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
 
+use super::engine_images::{images, url};
 use super::{
     Frame, WAIT, alpha, data, events, frames, heard, held, history, hold, owner, post, read,
-    read_within, said, send, stop, stored, text_of, usage,
+    read_within, said, send, stop, stored, talk, text_of, usage, whole,
 };
 
 /// A window whose compaction tail is 3,000 characters and whose trigger is 3,000 prompt tokens.
@@ -581,4 +583,101 @@ async fn a_stop_after_the_turn_was_shortened_ends_it_as_interrupted() {
         stored(&database).await.0,
         ["complete", "complete", "interrupted"]
     );
+}
+
+/// A model that refused the turn's image is not sent it again by the engine that goes on with the turn (lina#248). No
+/// call has completed by then, so the core has not yet marked the model, and the new engine's `open` says it takes
+/// images.
+#[tokio::test]
+async fn a_turn_shortened_after_its_image_was_refused_goes_on_without_the_image() {
+    let database = support::database("talk_compact_image_refused");
+    let mut chats = 0;
+    let mut searched = false;
+    let magpie = Magpie::answering(move |request| {
+        if system(request).starts_with(SUMMARISING) {
+            return Reply::Stream(vec![SUMMARY.to_owned()], None);
+        }
+        chats += 1;
+        match chats {
+            1 => answer(&oldest_answer(), UNDER),
+            2 => answer("Second answer.", UNDER),
+            _ if !images(messages(request)).is_empty() => Reply::Status(
+                400,
+                json!({"error": {"message": "image input is not supported"}}).to_string(),
+            ),
+            _ if !mem::replace(&mut searched, true) => round_over_the_trigger(),
+            _ => answer("I looked.", UNDER),
+        }
+    });
+    let core = two_turns(&database, &magpie).await;
+
+    let response = talk(&core, "alpha", json!({"message": THIRD, "images": [url()]})).await;
+    let turn = frames(&whole(response).await);
+
+    completed(&turn);
+    let requests = magpie.requests();
+    let chats: Vec<&Request> = requests
+        .iter()
+        .filter(|request| !system(request).starts_with(SUMMARISING))
+        .collect();
+    let [_, _, refused, round, after] = &chats[..] else {
+        panic!("{} chat requests", chats.len());
+    };
+    assert_eq!(images(messages(refused)), [url()]);
+    assert!(images(messages(round)).is_empty(), "{}", round.body);
+    assert!(sent(after).contains(BLOCK), "{}", after.body);
+    assert!(images(messages(after)).is_empty(), "{}", after.body);
+    assert_eq!(
+        stored(&database).await.0,
+        ["complete", "complete", "complete"]
+    );
+}
+
+/// A steer the held engine dropped is said to the next one with its image (lina#248).
+#[tokio::test]
+async fn a_steer_with_an_image_the_held_engine_dropped_reaches_the_next_one_with_it() {
+    const STEER: &str = "Use the blue folder.";
+    let database = support::database("talk_compact_steer_image");
+    let mut chats = 0;
+    let magpie = Magpie::answering(move |request| {
+        if system(request).starts_with(SUMMARISING) {
+            return Reply::Stream(vec![SUMMARY.to_owned()], None);
+        }
+        chats += 1;
+        match chats {
+            1 => answer(&oldest_answer(), UNDER),
+            2 => answer("Second answer.", UNDER),
+            3 => round_over_the_trigger(),
+            _ if request.body["messages"].to_string().contains(STEER) => answer("Steered.", UNDER),
+            _ => answer("Working on it.", UNDER),
+        }
+    });
+    let core = two_turns(&database, &magpie).await;
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.role = 'tool'").await;
+    let mut first = send(&core, "alpha", THIRD).await;
+    let mut body = String::new();
+    held(&owner).await;
+    // The engine wrote the result's line before it stopped in front of the next request, a few milliseconds on.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    let steer = talk(&core, "alpha", json!({"message": STEER, "images": [url()]})).await;
+    let steered = frames(&whole(steer).await);
+    owner
+        .batch_execute("SELECT pg_advisory_unlock(1089)")
+        .await
+        .unwrap();
+    read(&mut first, &mut body, None).await;
+
+    assert_eq!(steered[0].data["delivery"], "steered");
+    completed(&frames(&body));
+    let requests = magpie.requests();
+    let last = requests.last().unwrap();
+    let said_steer = messages(last)
+        .iter()
+        .filter(|message| message["role"] == "user" && message.to_string().contains(STEER))
+        .count();
+    assert_eq!(said_steer, 1, "{}", last.body);
+    assert_eq!(images(messages(last)), [url()], "{}", last.body);
+    assert_eq!(one_chain(&owner).await, 1);
 }

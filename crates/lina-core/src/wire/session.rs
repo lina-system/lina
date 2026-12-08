@@ -9,7 +9,7 @@ use crate::redact;
 
 use super::frame::{
     Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
-    When,
+    When, Words,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -282,13 +282,14 @@ impl Session {
         })
     }
 
-    pub fn say(&mut self, text: String, when: When, notes: Option<String>) -> Vec<Act> {
-        self.turn(ToEngine::Say { text, when, notes })
+    pub fn say(&mut self, words: impl Into<Words>, when: When, notes: Option<String>) -> Vec<Act> {
+        self.turn(say(words.into(), when, notes))
     }
 
-    /// Runs the turn that settled failed again, or in a reopened session the turn its stored lines end in.
-    pub fn retry(&mut self) -> Vec<Act> {
-        self.turn(ToEngine::Retry)
+    /// Runs the turn that settled failed again, or in a reopened session the turn its stored lines end in. With
+    /// `images` `false`, with no image part in this or any later request of the session.
+    pub fn retry(&mut self, images: Option<bool>) -> Vec<Act> {
+        self.turn(ToEngine::Retry { images })
     }
 
     /// Sends a frame that is a turn to come, a `say` or a `retry`: it is counted, so a `stop` reaches it and has its
@@ -391,6 +392,15 @@ impl Session {
     }
 }
 
+fn say(Words { text, images }: Words, when: When, notes: Option<String>) -> ToEngine {
+    ToEngine::Say {
+        text,
+        images,
+        when,
+        notes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,7 +447,7 @@ mod tests {
     #[test]
     fn a_retry_before_hello_waits_and_is_a_turn_to_come() {
         let (mut session, _) = Session::start(open(), vec!["stored".to_owned()]);
-        assert!(session.retry().is_empty());
+        assert!(session.retry(None).is_empty());
         let acts = session.frame(FromEngine::Hello { version: VERSION });
         assert!(matches!(
             acts[..],
@@ -445,7 +455,7 @@ mod tests {
                 Act::Disarm,
                 Act::Send(ToEngine::Line { .. }),
                 Act::Send(ToEngine::Open { .. }),
-                Act::Send(ToEngine::Retry),
+                Act::Send(ToEngine::Retry { images: None }),
             ]
         ));
         assert_eq!(session.stop().len(), 2, "the retry started a turn");
@@ -454,7 +464,7 @@ mod tests {
     #[test]
     fn a_stop_before_hello_settles_what_was_said_and_sends_none_of_it() {
         let (mut session, _) = Session::start(open(), Vec::new());
-        session.retry();
+        session.retry(None);
         session.say("more".to_owned(), When::Now, None);
         assert_eq!(
             session.stop(),

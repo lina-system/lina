@@ -68,7 +68,9 @@ paths:
                   - $ref: "#/components/schemas/TalkEvent"
                   - $ref: "#/components/schemas/AgentTalkEvent"
         "400":
-          description: The message is empty (`empty_message`).
+          description: >
+            The message is empty (`empty_message`), or the core only, one of its images is not a base64 data URL of
+            an image (`invalid_image`).
           content:
             application/json:
               schema:
@@ -168,7 +170,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/AgentTalkEvent"
         "400":
-          description: The message is empty (`empty_message`).
+          description: >
+            The message is empty (`empty_message`), or the core only, one of its images is not a base64 data URL of
+            an image (`invalid_image`).
           content:
             application/json:
               schema:
@@ -288,8 +292,9 @@ components:
           default: []
           description: >
             The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in
-            order. Together they are at most 20 MiB; more is refused with 413 `image_too_large` and nothing is
-            stored.
+            order. Together they are at most 20 MiB; more is refused with 413 `image_too_large`, and an entry that is
+            not a base64 data URL of an image (`data:image/<type>;base64,<data>`) with 400 `invalid_image`. A refused
+            message stores nothing.
     Error:
       type: object
       required: [error]

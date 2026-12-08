@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
-use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When};
+use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use crate::redact;
 
@@ -76,9 +76,9 @@ pub enum Report {
 }
 
 enum Order {
-    Say(String, When, Option<String>),
+    Say(Words, When, Option<String>),
     Stop,
-    Retry,
+    Retry(Option<bool>),
     Hold,
     ToolResult(String, String, bool),
     Verdict(String, Verdict),
@@ -97,12 +97,17 @@ pub struct Handle {
 
 impl Handle {
     /// `notes` go before `text` in the user message the engine makes of it.
-    pub fn say(&self, text: impl Into<String>, when: When, notes: Option<String>) {
-        let _ = self.commands.send(Order::Say(text.into(), when, notes));
+    pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
+        let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
 
     pub fn retry(&self) {
-        let _ = self.commands.send(Order::Retry);
+        let _ = self.commands.send(Order::Retry(None));
+    }
+
+    /// As [`Handle::retry`], with no image part in this or any later request of the session.
+    pub fn retry_without_images(&self) {
+        let _ = self.commands.send(Order::Retry(Some(false)));
     }
 
     pub fn hold(&self) {
@@ -388,9 +393,9 @@ impl Pump {
                 // Nobody reads the reports any more, so no ask or tool call would ever be answered.
                 () = reports.closed() => session.hang_up(),
                 command = commands.recv() => match command {
-                    Some(Order::Say(text, when, notes)) => session.say(text, when, notes),
+                    Some(Order::Say(words, when, notes)) => session.say(words, when, notes),
                     Some(Order::Stop) => session.stop(),
-                    Some(Order::Retry) => session.retry(),
+                    Some(Order::Retry(images)) => session.retry(images),
                     Some(Order::Hold) => session.hold(),
                     Some(Order::ToolResult(id, text, is_error)) => {
                         session.tool_result(id, text, is_error)
