@@ -106,7 +106,7 @@ Known limits: if Codex is down, `Codex review` stays pending and merging stops; 
 
 ## Private repositories
 
-Only public repositories use GitHub CI. Private repositories (for example hermes-ops and its dashboard) run no GitHub Actions: their tests are run locally before a change is merged, and the pull request body records the command and its result.
+Only public repositories use GitHub CI. Private repositories run no GitHub Actions: their tests are run locally before a change is merged, and the pull request body records the command and its result.
 
 ## Runners
 
