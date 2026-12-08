@@ -569,6 +569,19 @@ pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
     Some(folders.next()?.unwrap().path().join(name))
 }
 
+/// That file once a command wrote it, within 30 seconds. A command of a turn writes only there (lina#295), so that is
+/// where a test's command leaves what the test reads.
+pub async fn written(home: &Path, name: &str) -> PathBuf {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(file) = in_scratch(home, name).filter(|file| file.exists()) {
+            return file;
+        }
+        assert!(Instant::now() < deadline, "no {name} in a scratch folder");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// A core that offers the probe tool beside the file tools.
 pub fn probing(database: &Database, magpie: &Magpie) -> Core {
     Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
