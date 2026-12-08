@@ -405,6 +405,38 @@ describe("a turn crosses the wire", () => {
 		expect(blob).not.toHaveProperty("text");
 	}, 90_000);
 
+	test("a read of an address carries what the tool rendered of it, and nothing for an image it could not show", async () => {
+		// What the core would observe if it broke: the tool's notice about an image kept as the page.
+		const layout = await makeLayout();
+		using server = Bun.serve({
+			port: 0,
+			fetch: request =>
+				new URL(request.url).pathname === "/a.json"
+					? Response.json({ name: "CANARY-NAME", other: "CANARY-OTHER" })
+					: new Response("not an image", { headers: { "content-type": "image/png" } }),
+		});
+		// Past the recorder, which stands as the proxy of every other request.
+		const engine = await start(layout, { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(recorder));
+		const read = (name: string) => ({
+			toolCall: { name: "read", arguments: { path: `http://127.0.0.1:${server.port}/${name}` } },
+		});
+		recorder.script(read("broken.png"), read("a.json?q=.name"), { text: "Read them." });
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [query, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name") });
+		expect(query!.text).toContain("CANARY-NAME");
+		expect(query!.text).not.toContain("CANARY-OTHER");
+	}, 90_000);
+
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
 		// What the core would observe if it broke: a call that touches a file under another name than the one in its
 		// targets, which are all the core judges.

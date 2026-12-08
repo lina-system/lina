@@ -535,7 +535,9 @@ export async function fetchReadUrl(
 			notes: result.notes,
 			// A binary or image body is a notice about it, not the page.
 			...(result.method !== "binary" &&
-				!result.image && { [kReadOriginals]: [{ kind: "web_page", source: result.url, text: result.content }] }),
+				!result.method.startsWith("image") && {
+					[kReadOriginals]: [{ kind: "web_page", source: result.url, text: result.content }],
+				}),
 		},
 		image: result.image,
 		output,
