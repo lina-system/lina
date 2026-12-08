@@ -38,6 +38,26 @@ name = "engine_talk"
 path = "tests/engine_talk.rs"
 required-features = ["engine"]
 
+[[test]]
+name = "agent_settings"
+path = "tests/agent_settings.rs"
+required-features = ["engine"]
+
+[[test]]
+name = "automations"
+path = "tests/automations.rs"
+required-features = ["engine"]
+
+[[test]]
+name = "contract"
+path = "tests/contract.rs"
+required-features = ["engine"]
+
+[[test]]
+name = "events"
+path = "tests/events.rs"
+required-features = ["engine"]
+
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }

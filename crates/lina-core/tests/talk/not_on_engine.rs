@@ -10,6 +10,21 @@ use crate::support;
 
 use super::{alpha, events, failed, owner, post};
 
+#[path = "not_on_engine/images.rs"]
+mod images;
+#[path = "not_on_engine/memory.rs"]
+mod memory;
+#[path = "not_on_engine/point.rs"]
+mod point;
+#[path = "not_on_engine/references.rs"]
+mod references;
+#[path = "not_on_engine/roles.rs"]
+mod roles;
+#[path = "not_on_engine/secrets.rs"]
+mod secrets;
+#[path = "not_on_engine/skills.rs"]
+mod skills;
+
 /// The frames of a turn that failed after its reply began to stream.
 const MID_REPLY: [&str; 6] = [
     "talk.started",
