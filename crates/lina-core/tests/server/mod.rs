@@ -70,7 +70,7 @@ pub struct Core {
 }
 
 /// `lina-core serve` against this database and magpie, with the goal driver off and nothing set on where its output
-/// goes. A later `--goal-driver on` wins.
+/// goes. A later `--goal-driver on` wins. With the `engine` feature, on the real engine.
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
@@ -90,7 +90,19 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
         .env("MAGPIE_BASE_URL", magpie.base_url());
+    // A target built with the `engine` feature runs every turn of its cores on the real engine.
+    #[cfg(feature = "engine")]
+    command.arg("--engine").arg(engine());
     command
+}
+
+/// The `lina-engine` built from `engine/`, which `LINA_ENGINE` names. With the `engine` feature every test core is
+/// served on it ([`command`]); a later `--engine` among a test's own arguments wins.
+#[cfg(feature = "engine")]
+pub fn engine() -> PathBuf {
+    std::env::var_os("LINA_ENGINE")
+        .expect("LINA_ENGINE names the lina-engine binary built from engine/")
+        .into()
 }
 
 /// A fresh, empty LINA_HOME.
