@@ -37,7 +37,7 @@ use crate::prompt;
 use crate::skills;
 use crate::split::{Piece, Splitter};
 use crate::steer;
-use crate::store::{StoreError, Transaction};
+use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
@@ -776,7 +776,7 @@ impl<'a> Conversing<'a, '_> {
                         Length::Refused { outcome, .. } => {
                             match self.shorten().await {
                                 Ok(true) => {}
-                                Ok(false) => return settled(course, outcome),
+                                Ok(false) => return settled(course, outcome, retries.heard),
                                 Err(failure) => return Ended::Failed(failure),
                             }
                             pending = match self.resume(&host.tools).await {
@@ -839,7 +839,7 @@ impl<'a> Conversing<'a, '_> {
                             {
                                 length = Length::Refused { cover: self.cover(), outcome };
                             } else {
-                                return settled(course, outcome);
+                                return settled(course, outcome, retries.heard);
                             }
                         }
                     }
@@ -1032,21 +1032,32 @@ fn too_long(failed: &frame::Failed) -> bool {
             || model::TOO_LONG.iter().any(|words| message.contains(words)))
 }
 
+/// Why a session that ended under a running turn fails it. The store's own words went to the core's log when the
+/// line was refused.
 fn ended_early(end: &End) -> Failure {
-    Failure {
-        cause: Cause::EndedEarly,
-        text: format!("the engine session ended: {}", end.name()),
+    match end {
+        End::Store => Failure {
+            cause: Cause::Store,
+            text: STORE_FAILED.to_owned(),
+        },
+        _ => Failure {
+            cause: Cause::EndedEarly,
+            text: format!("the engine session ended: {}", end.name()),
+        },
     }
 }
 
 /// A stop the core sent ends the turn as interrupted whatever the engine settled it as: the person asked for the stop.
-fn settled(course: Course, outcome: Outcome) -> Ended {
+/// A model call that failed after its text went out (`heard`) broke off: the model was reached. A turn that could not
+/// go on ended no call, so what an earlier call said does not count.
+fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping, _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
         (Course::Running, Outcome::Failed(failed)) => Ended::Failed(Failure {
             cause: match failed.status {
                 Some(400..=499) => Cause::Refused,
+                _ if heard && failed.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             },
             text: failed.message,
