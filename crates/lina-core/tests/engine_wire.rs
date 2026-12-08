@@ -59,6 +59,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 }],
                 model: "example-large".to_owned(),
                 effort: Effort::Medium,
+                session: "0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d".to_owned(),
             },
         },
         "say" => ToEngine::Say {
@@ -81,6 +82,10 @@ fn core_frame(kind: &str) -> ToEngine {
             verdict: Verdict::Block {
                 reason: "The folder holds the release.".to_owned(),
             },
+        },
+        "masked" => ToEngine::Masked {
+            id: "m1".to_owned(),
+            texts: vec!["1:db postgres://reader:***@db.example/app".to_owned()],
         },
         other => panic!("the doc has a core frame {other} the test does not build"),
     }
@@ -105,6 +110,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Rewrite { .. } => "rewrite",
         FromEngine::ToolCall(_) => "tool_call",
         FromEngine::Ask(_) => "ask",
+        FromEngine::Mask { .. } => "mask",
         FromEngine::Piece { .. } => "piece",
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
@@ -116,7 +122,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 10);
+    assert_eq!(engine.len(), 11);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -143,7 +149,7 @@ fn the_doc_examples_are_the_frames() {
             );
         }
     }
-    assert_eq!(core.len(), 7);
+    assert_eq!(core.len(), 8);
     for line in &core {
         let wanted: Value = serde_json::from_str(line).unwrap();
         let built = serde_json::to_value(core_frame(wanted["type"].as_str().unwrap())).unwrap();

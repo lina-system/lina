@@ -7,6 +7,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "talk/engine_masks.rs"]
+mod engine_masks;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/failure.rs"]
