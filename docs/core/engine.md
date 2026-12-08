@@ -571,7 +571,9 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 and runs two test files. `crates/lina-core/tests/engine_talk.rs` holds the talk route's tests of a turn (`tests/talk/`),
 carried from the core's own loop: with the `engine` feature every test core is served on the real engine
 (`server::engine` in `tests/server/mod.rs`), and each test reads the stream, the history, the rows and the requests the
-scripted model received. The other is `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts
+scripted model received. A file a test's `bash` command leaves for the test is written under `$TMPDIR`, the scratch
+folder, as a command of a turn writes nowhere else, and the test reads it through `written` in `tests/talk/harness.rs`,
+the one helper that gives such a path. The other is `crates/lina-core/tests/engine_contract.rs`, in which the core's own pump starts
 the engine as `lina-engine lina` and drives one turn with a host tool, and a stop, against the scripted model of
 `lina-mock-magpie`, and in which `lina-core serve --engine` runs whole turns on it: among them a command that asks,
 which ends its turn with one card and runs once in the turn after the person's yes, and a subagent's command, blocked

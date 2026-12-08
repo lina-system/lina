@@ -402,7 +402,8 @@ pub async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
         .unwrap()
 }
 
-/// An empty probe log of this name under the target's temporary directory.
+/// An empty probe log of this name under the target's temporary directory. Not for a `bash` command of a turn on the
+/// engine, which writes only in its scratch folder: [`written`] gives the file such a command wrote.
 pub fn log(name: &str) -> PathBuf {
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
     fs::write(&log, "").unwrap();
@@ -569,8 +570,8 @@ pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
     Some(folders.next()?.unwrap().path().join(name))
 }
 
-/// That file once a command wrote it, within 30 seconds. A command of a turn writes only there (lina#295), so that is
-/// where a test's command leaves what the test reads.
+/// That file once a command wrote it as `"$TMPDIR/<name>"`, within 30 seconds. A command of a turn on the engine writes
+/// only in its scratch folder (lina#295), so this is the one way a test gets the path of a file its command leaves.
 pub async fn written(home: &Path, name: &str) -> PathBuf {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -596,7 +597,8 @@ pub fn runs(log: &Path) -> usize {
         .count()
 }
 
-/// A file of this test under the target's temporary directory that is not there yet.
+/// A file of this test under the target's temporary directory that is not there yet. Not for a `bash` command of a
+/// turn on the engine: see [`written`].
 pub fn absent(name: &str) -> PathBuf {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_file(&file);
