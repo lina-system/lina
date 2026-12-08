@@ -3,8 +3,7 @@
  * over frames, with a stdio server that records each call it gets in a file.
  */
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import * as fs from "node:fs/promises";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { EngineProcess, type Layout, makeLayout, openFrame } from "./engine-process";
 import { type ChatBody, type Recorder, startRecorder } from "./recorder";
@@ -75,7 +74,7 @@ test("a listed server's tool is offered, asked about with its server, and runs o
 test("a server configured on disk stays unconnected beside a listed one", async () => {
 	const layout = await makeLayout();
 	const markers = path.join(layout.root, "markers");
-	await fs.mkdir(markers);
+	await fs.promises.mkdir(markers);
 	// Every MCP seed writes a marker the moment its server is started.
 	await writeSeeds(ambientSeeds({ ...layout, markers }));
 	const engine = await open(layout);
@@ -83,7 +82,7 @@ test("a server configured on disk stays unconnected beside a listed one", async 
 	await engine.untilSettled();
 
 	expect(mcpToolsOffered(recorder.chatBodies[0]!)).toEqual([TOOL]);
-	expect(await fs.readdir(markers)).toEqual([]);
+	expect(await fs.promises.readdir(markers)).toEqual([]);
 }, 90_000);
 
 test("a tool cannot mount a server the core did not send", async () => {
@@ -141,7 +140,7 @@ const alive = (pid: number) => {
 	try {
 		process.kill(pid, 0);
 		// A killed process nobody has reaped yet still takes signal 0.
-		return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+		return !/^State:\s+Z/m.test(fs.readFileSync(`/proc/${pid}/status`, "utf8"));
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" && process.platform !== "linux";
 	}

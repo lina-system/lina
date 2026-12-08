@@ -90,13 +90,13 @@ fn errno_code(error: &io::Error) -> String {
 #[napi(object)]
 pub struct SpawnRawOptions {
 	/// Executable name or path (resolved against `env.PATH`).
-	pub application: String,
+	pub application:       String,
 	/// Arguments passed to the executable.
-	pub args:        Vec<String>,
+	pub args:              Vec<String>,
 	/// Complete child environment; nothing is inherited from this process.
-	pub env:         HashMap<String, String>,
+	pub env:               HashMap<String, String>,
 	/// Working directory of the child.
-	pub cwd:         String,
+	pub cwd:               String,
 	// LINA: a child of the engine's group dies when the core kills that group.
 	/// `false` leaves a `spawnRaw` child in this process's group (Unix only).
 	/// Defaults to `true`.

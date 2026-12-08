@@ -2,10 +2,13 @@
  * The MCP servers of a session are the ones `open` lists. The engine's manager discovers nothing, mounts
  * nothing a tool asks it to, and offers each listed server's tools to the model by name.
  */
+import type { TSchema } from "@oh-my-pi/pi-ai";
 import { spawnManagedChild } from "../packages/coding-agent/src/daemon/children";
+import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import { disposeLocalMcpHost, setMcpSpawn } from "../packages/coding-agent/src/mcp/host/local";
 import { MCPManager } from "../packages/coding-agent/src/mcp/manager";
-import type { MCPServerConfig } from "../packages/coding-agent/src/mcp/types";
+import type { MCPServerConfig, MCPServerConnection } from "../packages/coding-agent/src/mcp/types";
+import type { MCPToolDetails } from "../packages/coding-agent/src/tools/details/mcp";
 import type { McpServerSpec } from "./frames";
 
 class FrameMcpManager extends MCPManager {
@@ -13,7 +16,7 @@ class FrameMcpManager extends MCPManager {
 		super(cwd, async () => ({ configs: {}, exaApiKeys: [], sources: {} }));
 	}
 
-	override getTools(...args: Parameters<MCPManager["getTools"]>): ReturnType<MCPManager["getTools"]> {
+	override getTools(...args: Parameters<MCPManager["getTools"]>): CustomTool<TSchema, MCPToolDetails>[] {
 		// A discoverable tool is named only by the engine's own system prompt, which the core's prompt replaces.
 		return super.getTools(...args).map(tool => Object.assign(tool, { loadMode: "essential" as const }));
 	}
@@ -22,7 +25,7 @@ class FrameMcpManager extends MCPManager {
 	 * A server that did not connect at `open` stays out: the manager would try one that timed out again, and
 	 * its tools would join a session already running. A lost connection is still made again.
 	 */
-	override reconnectServer(...args: Parameters<MCPManager["reconnectServer"]>): ReturnType<MCPManager["reconnectServer"]> {
+	override reconnectServer(...args: Parameters<MCPManager["reconnectServer"]>): Promise<MCPServerConnection | null> {
 		return this.getConnection(args[0]) ? super.reconnectServer(...args) : Promise.resolve(null);
 	}
 

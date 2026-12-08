@@ -353,7 +353,10 @@ fn gone(pid: i32) -> bool {
 #[tokio::test]
 async fn an_engine_the_core_kills_takes_its_mcp_server_and_what_that_started() {
     bounded(async {
-        let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".to_owned()], Some(usage()))]);
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec!["Hello.".to_owned()],
+            Some(usage()),
+        )]);
         let launch = launch("mcp-killed");
         let record = launch.dir.join("pids");
         // It ignores the end of its input and has a background child that ignores SIGTERM.
