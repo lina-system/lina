@@ -533,6 +533,7 @@ async fn start(
         )],
         model: setup.model.clone(),
         effort,
+        session: turn.conversation.to_string(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

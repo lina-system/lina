@@ -389,6 +389,7 @@ mod tests {
             models: Vec::new(),
             model: "m".to_owned(),
             effort: Effort::None,
+            session: "conversation".to_owned(),
         }
     }
 
