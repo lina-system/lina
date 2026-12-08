@@ -102,7 +102,8 @@ pub enum Frame {
         id: String,
         /// Only on a message the core writes that points at an item or a report.
         pointer: Option<Pointer>,
-        /// The `report` call this message stores, so the app can replace that call's `report.card`.
+        /// The `report` call this message stores. The app replaces that call's `report.card` by it; no turn sends that
+        /// frame yet (issue #257).
         call_id: Option<String>,
     },
     AssistantDelta {

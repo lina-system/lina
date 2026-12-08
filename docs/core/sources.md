@@ -1,5 +1,8 @@
 # Sources
 
+No turn writes `memory.sources` yet: [#258](https://github.com/lina-system/lina/issues/258) keeps the originals a turn
+reads on the engine, and [#115](https://github.com/lina-system/lina/issues/115) covers MCP tools.
+
 A source is an original an agent read outside the conversation: a web page, a file, a tool's result. The store keeps
 it whole, used in the answer or not, so a later answer can cite it, a figure can be checked against it, and a changed
 extraction rule can run again over it. A line of the brain can cite an exact passage of a source, a span, and the
@@ -8,10 +11,8 @@ store checks that passage by digest each time it is read. Migration `0192_source
 
 ## What a turn keeps
 
-A tool that read an outside original leaves it beside its result, and the round ([talk.md](talk.md)) keeps it in
-the transaction that stores the call's tool row, with that row as its `message_id`. The model, the hooks and the
-stored tool row read the result as before: the original is never part of it. The code is
-`crates/lina-core/src/sources.rs`.
+No turn keeps an original. `crates/lina-core/src/sources.rs` says what one is: a tool that read it leaves it beside
+its result, never as part of the result the model reads. The rules for keeping one are these.
 
 | Tool | `kind` | `origin` | What is kept |
 | --- | --- | --- | --- |

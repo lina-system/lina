@@ -348,11 +348,10 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. It has three callers. `terminal` and the claim each write
-their `use` rows before the values are handed over. `terminal` calls it for each entry of a call's `secrets`
-. The claim calls it for each entry of the task's `secrets`, with the run. It reads
-the values with `use` after the claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused
-read writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
+event and takes no lock, since no screen reads the table. It has two callers, the claim and the `secrets` tool. The
+claim calls it for each entry of the task's `secrets`, with the run. It reads the values with `use` after the claim's
+commit, then writes the rows under the claim ([runner.md](runner.md)), before the values are handed over. A refused read
+writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
 answered: one row for each field of an `add`, one for the field of a `change`, one for an `archive`, and one for a
-`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id
-the backend returned and the call.
+`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id the
+backend returned and the call.

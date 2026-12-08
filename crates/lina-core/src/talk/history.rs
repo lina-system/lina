@@ -1,5 +1,5 @@
 //! What the history of a conversation shows: its stored messages in the order they were said, the questions its calls
-//! put to the person, and what its running turn has said and not stored yet.
+//! put to the person, and the messages of its running turn that those do not show yet.
 
 use serde::Serialize;
 use serde_json::Value;

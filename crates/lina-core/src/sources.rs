@@ -9,7 +9,7 @@ use crate::large_files::POINTER_LIMIT;
 
 const MEMBER: &str = "source";
 
-/// What an original is; the other kinds of memory.sources are written where the person's words are stored.
+/// What an original is. memory.sources also has the kinds pasted_text and channel_message, which nothing writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

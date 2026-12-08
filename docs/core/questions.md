@@ -31,7 +31,7 @@ name and arguments in canonical JSON. The same call asked twice in one conversat
 - An answer on `POST /api/lina/work/items/{id}/answer` (an option, free text, or `rest: as_recommended`, which a
   judgement refuses) ends the to-do as the person's. In the same commit it queues a turn of the owner's in that
   conversation, whose message is `My answer to "<question>": <answer>`, a blank line, and
-  `That answer ended the to-do; it needs no closing.`. The message is stored with `native.answers`, the to-do's item
+  `The to-do is done. Say nothing about the to-do itself; act on the answer.`. The message is stored with `native.answers`, the to-do's item
   id, so the history marks it ([talk.md](talk.md#how-a-turn-is-stored)). No client reads the stream of that turn. When the agent
   that kept the to-do is not served, the answer ends the to-do and starts no turn.
 - `approve` on an approval's to-do also stores a grant in `memory.call_grants` for that conversation and that
@@ -48,3 +48,6 @@ of the talk history, after the assistant message that carries the call. Its `rol
 `question` holds `options`, `recommend`, `state`, `answer`, `answered_by`, and `answered_at`
 ([`talk-client.yaml`](../api/talk-client.yaml), `AgentTalkHistory`). A card is not such a row: the history shows it as
 the to-do's card ([point.md](point.md)).
+
+A turn on the engine writes no `memory.tool_calls` question, so only earlier conversations show these entries
+([#249](https://github.com/lina-system/lina/issues/249) tracks the rows).
