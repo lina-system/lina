@@ -13,6 +13,8 @@ mod failure;
 mod model_calls;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/secrets_file.rs"]
+mod secrets_file;
 #[path = "talk/turn.rs"]
 mod turn;
 
