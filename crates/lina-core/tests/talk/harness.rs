@@ -483,3 +483,61 @@ pub fn counted(prompt: u64, completion: u64) -> Value {
 pub fn usage(prompt: u64, completion: u64) -> Value {
     json!({"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion})
 }
+
+/// What the store keeps of the one turn, and what the history shows of its owner's message.
+pub struct Failed {
+    pub id: String,
+    pub text: String,
+    pub history: Value,
+}
+
+/// Checks that the turn of these frames failed with this cause: the `error` frame says `error` beside its envelope,
+/// the turn holds the cause and a text, and neither the frames nor the history hold that text or any of `secrets`.
+pub async fn failed(
+    database: &Database,
+    core: &Core,
+    frames: &[Frame],
+    error: &Value,
+    secrets: &[&str],
+) -> Failed {
+    let mut told = data(frames, "error")[0].clone();
+    let envelope = told.as_object_mut().unwrap();
+    for field in ["session_id", "run_id", "seq", "ts"] {
+        assert!(envelope.remove(field).is_some(), "no {field}");
+    }
+    assert_eq!(told, *error);
+
+    let row = owner(database)
+        .await
+        .query_one(
+            "SELECT turn_id::text, state, error, cause FROM memory.turns",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (state, text, cause): (&str, String, &str) = (row.get(1), row.get(2), row.get(3));
+    assert_eq!((state, cause), ("failed", error["cause"].as_str().unwrap()));
+    assert!(!text.is_empty());
+
+    let history = history(core, "alpha").await;
+    let message = history["messages"][0].clone();
+    assert_eq!(message["role"], "user", "{history}");
+    assert_eq!(message["cause"], error["cause"], "{history}");
+
+    let streamed: String = frames
+        .iter()
+        .map(|frame| format!("{} {}\n", frame.event, frame.data))
+        .collect();
+    for secret in secrets.iter().copied().chain([text.as_str()]) {
+        assert!(!streamed.contains(secret), "{secret:?} in {streamed}");
+        assert!(
+            !history.to_string().contains(secret),
+            "{secret:?} in {history}"
+        );
+    }
+    Failed {
+        id: row.get(0),
+        text,
+        history: message,
+    }
+}
