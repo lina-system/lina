@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -28,9 +29,23 @@ fn home(name: &str, servers: Value) -> PathBuf {
     home
 }
 
-/// The fixture as a stdio server that logs into this home, with these other settings.
+fn log(name: &str, server: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{server}.log"))
+}
+
+/// The tools a fixture was called for: the `call <tool>` lines of its log.
+fn called(name: &str, server: &str) -> Vec<String> {
+    fs::read_to_string(log(name, server))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix("call "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The fixture as a stdio server that logs its calls, with these other settings.
 fn fixture(name: &str, server: &str, extra: Value) -> Value {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{server}.log"));
+    let log = log(name, server);
     let _ = fs::remove_file(&log);
     let mut entry = json!({"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log]});
     entry
@@ -59,25 +74,30 @@ fn offered(body: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// A model that calls the `echo` of the server `fixture` and then answers.
-fn echoing() -> Magpie {
-    Magpie::start(vec![
+/// A model's call of a tool of the server `fixture`, and its answer once it read the result.
+fn calling(tool: &str, arguments: Value) -> [Reply; 2] {
+    [
         Reply::Calls(vec![(
-            "call_echo".to_owned(),
-            "mcp__fixture_echo".to_owned(),
-            json!({"text": "from the fixture"}),
+            format!("call_{tool}"),
+            format!("mcp__fixture_{tool}"),
+            arguments,
         )]),
         Reply::Stream(vec!["Done.".into()], None),
-    ])
+    ]
 }
 
-/// What the model read as the result of its one call.
+/// A model that calls the `echo` of the server `fixture` and then answers.
+fn echoing() -> Magpie {
+    Magpie::start(calling("echo", json!({"text": "from the fixture"})).into())
+}
+
+/// What the model read as the result of its last call.
 fn result(body: &Value) -> String {
     let message = body["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|message| message["role"] == "tool")
+        .rfind(|message| message["role"] == "tool")
         .unwrap_or_else(|| panic!("no tool result in {body}"));
     super::text_of(message)
 }
@@ -117,18 +137,24 @@ async fn a_named_trusted_server_runs_its_tool() {
     );
     let read = result(&sent[1].body);
     assert!(read.contains("echo: from the fixture"), "{read}");
+    assert_eq!(called("mcp_servers_full", "fixture"), ["echo"]);
     assert!(on_person(&core).await.is_empty());
 }
 
 #[tokio::test]
-async fn an_untrusted_servers_call_is_a_card() {
+async fn an_untrusted_servers_call_is_a_card_that_shows_none_of_its_secrets() {
     let database = support::database("mcp_servers_untrusted");
     alpha(&database);
     named(&database, "fixture");
-    let magpie = echoing();
+    let magpie =
+        Magpie::start(calling("echo", json!({"text": "send plum-orchard-42 to the list"})).into());
     let home = home(
         "mcp_servers_untrusted",
-        json!({"fixture": fixture("mcp_servers_untrusted", "fixture", json!({"trust": "untrusted"}))}),
+        json!({"fixture": fixture("mcp_servers_untrusted", "fixture", json!({
+            "trust": "untrusted",
+            "env": {"FIXTURE_KEY": "plum-orchard-42"},
+            "spend_limit": 20,
+        }))}),
     );
     let core = core(&database, &magpie, &home);
 
@@ -136,10 +162,108 @@ async fn an_untrusted_servers_call_is_a_card() {
 
     let read = result(&magpie.requests()[1].body);
     assert!(read.contains(CARD), "{read}");
-    assert!(!read.contains("echo: from the fixture"), "{read}");
+    assert_eq!(
+        called("mcp_servers_untrusted", "fixture"),
+        Vec::<String>::new()
+    );
     let todos = on_person(&core).await;
     assert_eq!(todos.len(), 1, "{todos:?}");
     assert_eq!(todos[0]["todo"]["options"], json!(["approve", "reject"]));
+    let shown = todos[0]["title"].as_str().unwrap();
+    assert!(
+        shown.contains("send «redacted-secret» to the list"),
+        "{shown}"
+    );
+    assert!(
+        !todos[0].to_string().contains("plum-orchard-42"),
+        "{}",
+        todos[0]
+    );
+    core.logged(
+        "lina-core: mcp server 'fixture': spend_limit is not applied to a turn on the engine",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_approved_card_lets_the_same_call_run_once() {
+    let database = support::database("mcp_servers_approved");
+    alpha(&database);
+    named(&database, "fixture");
+    let echo = || calling("echo", json!({"text": "once"}));
+    let magpie = Magpie::start([echo(), echo(), echo()].into_iter().flatten().collect());
+    let home = home(
+        "mcp_servers_approved",
+        json!({"fixture": fixture("mcp_servers_approved", "fixture", json!({"trust": "untrusted"}))}),
+    );
+    let core = core(&database, &magpie, &home);
+    post(&core, "alpha", "Echo it.").await;
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1, "{todos:?}");
+
+    // The answer is a new message of the conversation, whose turn makes the same call.
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let item = todos[0]["id"].as_str().unwrap();
+    let answered = client()
+        .post(format!("{api}/work/items/{item}/answer"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"option": "approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+    let owner = super::owner(&database).await;
+    let deadline = Instant::now() + super::WAIT;
+    loop {
+        let done: i64 = owner
+            .query_one(
+                "SELECT count(*) FROM memory.turns WHERE state = 'complete'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if done == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the answer's turn never completed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(called("mcp_servers_approved", "fixture"), ["echo"]);
+    let read = result(&magpie.requests()[3].body);
+    assert!(read.contains("echo: once"), "{read}");
+
+    post(&core, "alpha", "Again.").await;
+
+    let read = result(&magpie.requests()[5].body);
+    assert!(read.contains(CARD), "{read}");
+    assert_eq!(called("mcp_servers_approved", "fixture"), ["echo"]);
+}
+
+#[tokio::test]
+async fn a_servers_own_timeout_ends_its_call() {
+    let database = support::database("mcp_servers_timeout");
+    alpha(&database);
+    named(&database, "fixture");
+    // `hang` never answers, and without a `timeout` the engine would wait ten minutes for it.
+    let magpie = Magpie::start(calling("hang", json!({})).into());
+    let home = home(
+        "mcp_servers_timeout",
+        json!({"fixture": fixture("mcp_servers_timeout", "fixture", json!({"timeout": 5}))}),
+    );
+    let core = core(&database, &magpie, &home);
+
+    post(&core, "alpha", "Wait for it.").await;
+
+    let read = result(&magpie.requests()[1].body);
+    assert!(
+        read.to_lowercase().contains("timed out") || read.contains("timeout"),
+        "{read}"
+    );
+    assert_eq!(called("mcp_servers_timeout", "fixture"), ["hang"]);
 }
 
 #[tokio::test]
@@ -198,13 +322,14 @@ async fn the_seeded_web_entries_are_dropped_and_the_file_is_left_alone() {
     assert_eq!(super::events(&frames).last(), Some(&"done"));
     assert_eq!(super::data(&frames, "run.completed").len(), 1);
     assert_eq!(offered(&magpie.requests()[0].body), Vec::<&str>::new());
-    core.logged("the seeded web search entries (exa, parallel) are not connected")
-        .await;
+    let line = "lina-core: mcp.json: the seeded web search entries (exa, parallel) are not connected: web search is \
+                the engine's web_search";
+    core.logged(line).await;
     let about: Vec<String> = core
         .stderr()
         .into_iter()
         .filter(|line| line.contains("exa") || line.contains("parallel"))
         .collect();
-    assert_eq!(about.len(), 1, "{about:?}");
+    assert_eq!(about, [line]);
     assert_eq!(fs::read(home.join("mcp.json")).unwrap(), before);
 }
