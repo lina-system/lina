@@ -11,10 +11,12 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use crate::{alpha, core_at, events, gone, home, in_scratch, post, results, scratch, send, states};
+use crate::{
+    alpha, core_at, events, gone, home, in_scratch, post, results, scratch, send, states, workdir,
+};
 
 /// The model's reply that calls terminal once with this command.
-fn calls(id: &str, command: &str) -> Reply {
+pub(super) fn calls(id: &str, command: &str) -> Reply {
     Reply::Calls(vec![(
         id.into(),
         "terminal".into(),
@@ -22,12 +24,12 @@ fn calls(id: &str, command: &str) -> Reply {
     )])
 }
 
-fn answers() -> Reply {
+pub(super) fn answers() -> Reply {
     Reply::Stream(vec!["Done.".into()], None)
 }
 
 /// The result of the call `id` in the last request to magpie, parsed.
-fn result(magpie: &Magpie, id: &str) -> Value {
+pub(super) fn result(magpie: &Magpie, id: &str) -> Value {
     let sent = magpie.requests();
     let (_, content) = results(&sent.last().unwrap().body)
         .into_iter()
@@ -221,4 +223,59 @@ async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
 
     gone(&shell).await;
     gone(&child).await;
+}
+
+/// lina#106: the engine cuts a long output by lines, at its own sizes and with a notice of its own, and keeps the whole
+/// output in a file the model can read; the test goes with the core's own loop.
+#[tokio::test]
+async fn a_large_output_is_cut_to_its_head_and_its_tail() {
+    let name = "terminal_large";
+    let database = support::database(name);
+    alpha(&database);
+    let magpie = Magpie::start(vec![calls("call_seq", "seq 1 20000"), answers()]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Count.").await;
+
+    let printed: String = (1..=20_000).map(|n| format!("{n}\n")).collect();
+    let notice = format!(
+        "\n\n... [OUTPUT TRUNCATED - {} bytes omitted out of {} total] ...\n\n",
+        printed.len() - 50_000,
+        printed.len()
+    );
+    let cut = format!(
+        "{}{notice}{}",
+        &printed[..20_000],
+        printed[printed.len() - 30_000..].trim_end()
+    );
+    let result = result(&magpie, "call_seq");
+    assert_eq!(result["output"], cut);
+    assert_eq!(result["exit_code"], 0);
+}
+
+/// lina#106: on the engine each turn is a process of its own, so nothing carries from one turn's command to the next; the test goes with the core's own loop.
+#[tokio::test]
+async fn the_folder_and_exported_variables_carry_to_the_next_command() {
+    let name = "terminal_carry";
+    let database = support::database(name);
+    alpha(&database);
+    let sub = workdir(&database, name).join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let magpie = Magpie::start(vec![
+        // A PATH without bash carries too, and the next command still starts.
+        calls("call_cd", "cd sub && export LINA_CARRY=yes PATH=/nowhere"),
+        answers(),
+        calls("call_pwd", "pwd -P; echo $LINA_CARRY $PATH"),
+        answers(),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Go to sub.").await;
+    post(&core, "alpha", "Where are we?").await;
+
+    let sub = fs::canonicalize(&sub).unwrap();
+    assert_eq!(
+        result(&magpie, "call_pwd"),
+        json!({"output": format!("{}\nyes /nowhere", sub.display()), "exit_code": 0})
+    );
 }

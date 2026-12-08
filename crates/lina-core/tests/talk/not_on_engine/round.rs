@@ -655,3 +655,44 @@ async fn arguments_that_are_never_json_end_the_turn_with_a_plain_reply() {
     assert_eq!(turns(&database).await, ["complete"]);
     assert_eq!(magpie.requests().len(), 15);
 }
+
+/// lina#106: on the engine the model reads its own answer whole, so the request keeps the marker; the stream and the history are held on the engine too (tests/talk/round.rs).
+#[tokio::test]
+async fn a_bare_marker_beside_a_call_is_not_said() {
+    let database = support::database("talk_bare_marker");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Said(
+            vec!["[read_".into(), "file]\n".into()],
+            vec![call("call_read", "read_file", r#"{"path": "notes.txt"}"#)],
+        ),
+        Reply::Stream(vec!["The answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Read the notes.").await;
+
+    assert_eq!(
+        events(&frames),
+        [
+            "talk.started",
+            "run.started",
+            "tool.started",
+            "tool.failed",
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "run.completed",
+            "done"
+        ]
+    );
+    let call = &magpie.requests()[1].body["messages"][2];
+    assert_eq!(
+        (&call["content"], &call["tool_calls"][0]["id"]),
+        (&json!(""), &json!("call_read"))
+    );
+    let history = history(&core, "alpha").await;
+    let contents: Vec<Value> = said(&history).into_iter().map(|said| said.2).collect();
+    assert_eq!(contents.len(), 2);
+    assert_eq!(contents[1], "The answer.");
+}

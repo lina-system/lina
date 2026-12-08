@@ -10,7 +10,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 
-use super::{alpha, data, frames, read, send};
+use super::{alpha, data, frames, home, read, send};
 
 // The tests of a talk module that stay here, each in a file of its own module's name.
 #[path = "not_on_engine/checklist.rs"]
@@ -41,6 +41,8 @@ mod skills;
 mod sources;
 #[path = "not_on_engine/terminal.rs"]
 mod terminal;
+#[path = "not_on_engine/terminal_secrets.rs"]
+mod terminal_secrets;
 
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
 async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {

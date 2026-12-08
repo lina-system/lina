@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
@@ -417,4 +418,141 @@ async fn a_search_of_home_leaves_the_macos_protected_folders_unopened() {
     }
     assert_eq!(rows(documents), [hit("Documents")]);
     assert_eq!(globbed, broad);
+}
+
+/// lina#106: the old loop's search tool; the engine's search is held by the engine's own tests. The test goes with the core's own loop.
+#[tokio::test]
+async fn search_files_finds_contents_and_file_names_page_by_page() {
+    let database = support::database("talk_search_modes");
+    alpha(&database);
+    let workdir = workdir(&database, "talk_search_modes");
+    // Newest first is b, c, notes, a: not their path order.
+    let base = SystemTime::now() - Duration::from_secs(3600);
+    for (path, text, seconds) in [
+        (
+            "src/a.rs",
+            "fn a() {}\nlet needle = 1;\nnext line\nneedle again\n",
+            1,
+        ),
+        ("src/b.rs", "x\ny\nz\nneedle here\n", 4),
+        ("docs/c.md", "needle in docs\n", 3),
+        ("notes.txt", "nothing to see\n", 2),
+    ] {
+        let path = workdir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(base + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let files = |pattern: &str| json!({"pattern": pattern, "target": "files"});
+    let calls = vec![
+        search(
+            "call_glob",
+            json!({"pattern": "needle", "file_glob": "*.rs"}),
+        ),
+        search(
+            "call_context",
+            json!({"pattern": "let needle", "context": 1}),
+        ),
+        search("call_none", json!({"pattern": "absent-word-913"})),
+        search("call_names", files("*.rs")),
+        search(
+            "call_newest",
+            json!({"pattern": "*", "target": "files", "order": "modified"}),
+        ),
+        search("call_rows", json!({"pattern": "needle"})),
+        search("call_rows_1", json!({"pattern": "needle", "limit": 2})),
+        search(
+            "call_rows_2",
+            json!({"pattern": "needle", "limit": 2, "offset": 2}),
+        ),
+        search("call_paths", files("*")),
+        search(
+            "call_paths_1",
+            json!({"pattern": "*", "target": "files", "limit": 2}),
+        ),
+        search(
+            "call_paths_2",
+            json!({"pattern": "*", "target": "files", "limit": 2, "offset": 2}),
+        ),
+    ];
+    let ids: Vec<String> = calls.iter().map(|(id, ..)| id.clone()).collect();
+    let magpie = Magpie::start(vec![
+        Reply::Calls(calls),
+        Reply::Stream(vec!["Searched.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Search the tree.").await;
+
+    assert_eq!(data(&frames, "tool.completed").len(), ids.len());
+    let results = parsed(&magpie.requests()[1].body);
+    let calls: Vec<&String> = results.iter().map(|(call, _)| call).collect();
+    assert_eq!(calls, ids.iter().collect::<Vec<_>>());
+    let result = |id: &str| &results.iter().find(|(call, _)| call == id).unwrap().1;
+
+    let glob = result("call_glob");
+    assert_eq!(glob["total_count"], 3);
+    assert_eq!(
+        glob["matches_text"],
+        "src/a.rs\n  2: let needle = 1;\n  4: needle again\nsrc/b.rs\n  4: needle here"
+    );
+    let context = result("call_context");
+    assert_eq!(context["total_count"], 3);
+    assert_eq!(
+        context["matches_text"],
+        "src/a.rs\n  1- fn a() {}\n  2: let needle = 1;\n  3- next line"
+    );
+    assert_eq!(*result("call_none"), json!({"total_count": 0}));
+    assert_eq!(
+        *result("call_names"),
+        json!({"total_count": 2, "files": ["src/a.rs", "src/b.rs"]})
+    );
+    assert_eq!(
+        *result("call_newest"),
+        json!({"total_count": 4, "files": ["src/b.rs", "docs/c.md", "notes.txt", "src/a.rs"]})
+    );
+
+    // Each first page stops at its limit and names the next offset; the next page continues there.
+    let hint = "Results truncated. Use offset=2 to see more, or narrow with a more specific pattern or file_glob.";
+    let rows_1 = result("call_rows_1");
+    assert_eq!(
+        (
+            &rows_1["truncated"],
+            &rows_1["total_count_is_lower_bound"],
+            &rows_1["_hint"]
+        ),
+        (&json!(true), &json!(true), &json!(hint))
+    );
+    let all = rows(result("call_rows"));
+    assert_eq!(
+        all,
+        [
+            "docs/c.md 1: needle in docs",
+            "src/a.rs 2: let needle = 1;",
+            "src/a.rs 4: needle again",
+            "src/b.rs 4: needle here"
+        ]
+    );
+    assert!(result("call_rows").get("truncated").is_none());
+    assert!(result("call_rows_2").get("truncated").is_none());
+    assert_eq!([rows(rows_1), rows(result("call_rows_2"))].concat(), all);
+    let paths_1 = result("call_paths_1");
+    assert_eq!(
+        *paths_1,
+        json!({"total_count": 2, "files": ["docs/c.md", "notes.txt"], "truncated": true,
+            "total_count_is_lower_bound": true, "_hint": hint})
+    );
+    assert_eq!(
+        *result("call_paths_2"),
+        json!({"total_count": 4, "files": ["src/a.rs", "src/b.rs"]})
+    );
+    assert_eq!(
+        *result("call_paths"),
+        json!({"total_count": 4, "files": ["docs/c.md", "notes.txt", "src/a.rs", "src/b.rs"]})
+    );
 }
