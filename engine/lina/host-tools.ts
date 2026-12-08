@@ -20,6 +20,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import scratchOnly from "./scratch-only.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
 export class Replies<T> {
@@ -163,7 +164,7 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 }
 
 /** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */
-const SCRATCH_ONLY = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
+const SCRATCH_ONLY = scratchOnly.trim();
 
 /**
  * Where the core holds a command's writes to its scratch folder (`LINA_WRITE_ROOT`), a refused write shows as the
