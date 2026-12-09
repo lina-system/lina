@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::magpie::{Magpie, Reply};
 use crate::support::{self, Database};
 
-use super::{AgentId, Store, alpha, core_at, owner, post, scratch, turns, workdir};
+use super::{AgentId, Store, alpha, core_at, owner, post, results, scratch, turns, workdir};
 
 /// The fetch tool of the server `pages`, as the engine names it for the model.
 const FETCH: &str = "mcp__pages_web_fetch_exa";
@@ -262,6 +262,31 @@ async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
             ("file".to_owned(), origin, "call_zfile".to_owned(), file),
         ]
     );
+
+    // The model read what it read before: the long page shortened, and no source member in a stored or sent result.
+    let stored: Vec<String> = owner(&database)
+        .await
+        .query(
+            "SELECT content FROM memory.messages WHERE role = 'tool'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(stored.len(), 4);
+    assert!(stored.iter().all(|content| !content.contains("\"source\"")));
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 2);
+    let read = results(&sent[1].body);
+    assert_eq!(read.len(), 4);
+    assert!(
+        read.iter()
+            .all(|(_, content)| !content.contains("\"source\""))
+    );
+    let (_, two) = read.iter().find(|(call, _)| call == "call_two").unwrap();
+    assert!(two.len() < long.len(), "{}", two.len());
 
     // A span of the long page reads back with both digests checked.
     let selected: String = long.chars().skip(2).take(11).collect();
