@@ -793,7 +793,8 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   themselves there only, when the lane sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change
   tracker tests, the image question timeout, a browser relay PDF download, a browser fill, the crashed-renderer
   browser tabs, an extension hook test whose bash result is not the hook's text one run in a few,
-  and a process stop whose 1 s grace a loaded runner outlasts. The native bucket's shards run two
+  a process stop and a cancelled bash job whose grace a loaded runner outlasts, the eval touch hook's
+  nested-checkout tests, whose report waits 2 s for its answer, and a shell interrupt its program handles. The native bucket's shards run two
   chunks at a time, so a shard's browser chunks do not all run at once on the runner's four CPUs.
 
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree

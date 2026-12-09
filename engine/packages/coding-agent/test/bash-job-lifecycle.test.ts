@@ -7,6 +7,11 @@ import type { ToolSession } from "../src/tools";
 import { BashTool } from "../src/tools/bash";
 import { WriteTool } from "../src/tools/write";
 
+// LINA: the TERM cleanup test skips on GitHub's hosted runners only (the engine lane sets LINA_HOSTED_RUNNER): a
+// cancel gives the job a fixed grace before the hard kill, and on a loaded runner its trap did not write inside it one
+// run in a few (#355). It still runs everywhere else.
+const HOSTED = process.env.LINA_HOSTED_RUNNER === "1";
+
 let dir: TempDir;
 let manager: AsyncJobManager;
 
@@ -32,7 +37,7 @@ afterEach(async () => {
 	await dir.remove();
 });
 
-it.skipIf(process.platform === "win32")(
+it.skipIf(process.platform === "win32" || HOSTED)(
 	"allows a cancelled bash job to run its TERM cleanup",
 	async () => {
 		const script = dir.join("cleanup.sh");
