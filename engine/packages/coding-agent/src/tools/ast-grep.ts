@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import type { ToolExample } from "@oh-my-pi/pi-ai";
@@ -25,11 +26,13 @@ import { formatMatchLine } from "./match-line-format";
 import {
 	parseSearchPath,
 	relativeSearchResultPath,
+	resolveSearchResultPath,
 	resolveTargetResultPath,
 	resolveToolSearchScope,
 	searchPathTier,
 } from "./path-utils";
 import { isRawSelector } from "./read-selector";
+import { gateSearchFiles } from "./search-gate";
 import { searchApprovalCacheTargets } from "./search-approval-targets";
 import { ToolError } from "./tool-errors";
 import { toolResult } from "./tool-result";
@@ -170,7 +173,7 @@ export class AstGrepTool implements AgentTool<typeof astGrepSchema, AstGrepToolD
 	constructor(private readonly session: ToolSession) {}
 
 	async execute(
-		_toolCallId: string,
+		toolCallId: string,
 		params: typeof astGrepSchema.infer,
 		signal?: AbortSignal,
 		_onUpdate?: AgentToolUpdateCallback<AstGrepToolDetails>,
@@ -210,11 +213,33 @@ export class AstGrepTool implements AgentTool<typeof astGrepSchema, AstGrepToolD
 
 			if (params.lang) await ensureGrammar({ lang: params.lang });
 			const base: AstFindOptions = { patterns: [pattern], lang: params.lang, includeMeta: true, signal, filesystem };
-			const result = await rerunWithGrammars(() =>
+			const found = await rerunWithGrammars(() =>
 				multiTargets
 					? runMultiTargetAstGrep(multiTargets, base, searchPath, skip)
 					: astGrep({ ...base, path: searchPath, glob: globFilter, offset: skip }),
 			);
+			// The tree was approved as a folder; which of its files may be shown is the gate's say, file by file.
+			const gatedFile = (resultPath: string): string | undefined => {
+				// A search of one file names its matches by the file's name alone.
+				const absolute = isDirectory || multiTargets ? resolveSearchResultPath(searchPath, resultPath) : searchPath;
+				return path.isAbsolute(absolute) ? path.resolve(absolute) : undefined;
+			};
+			const files = new Map<string, number>();
+			for (const match of found.matches) {
+				const file = gatedFile(match.path);
+				if (file !== undefined) files.set(file, (files.get(file) ?? 0) + 1);
+			}
+			const gated = await gateSearchFiles({ tool: this.name, call: toolCallId, input: params, files });
+			const matches = found.matches.filter(match => {
+				const file = gatedFile(match.path);
+				return file === undefined || !gated.refused.has(file);
+			});
+			const result: AstFindResult = {
+				...found,
+				matches,
+				totalMatches: Math.max(0, found.totalMatches - (found.matches.length - matches.length)),
+				filesWithMatches: found.filesWithMatches - gated.refused.size,
+			};
 
 			const normalizedParseErrors = (result.parseErrors ?? []).map(
 				error => error.match(/^.+: (.+: parse error \(syntax tree contains error nodes\))$/)?.[1] ?? error,
@@ -238,6 +263,7 @@ export class AstGrepTool implements AgentTool<typeof astGrepSchema, AstGrepToolD
 				fileMatches: [],
 			};
 			const notes: string[] = [];
+			if (gated.note) notes.push(gated.note);
 			if (cappedParseErrors.length) notes.push(formatParseErrors(cappedParseErrors, parseErrorsTotal).join("\n"));
 			if (result.missingGrammars?.length) notes.push(missingGrammarsNote(result.missingGrammars));
 

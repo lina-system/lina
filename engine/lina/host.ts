@@ -22,6 +22,7 @@ import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from 
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
+import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import {
 	type CoreFrame,
 	type EngineFrame,
@@ -41,6 +42,8 @@ import {
 	createHostTools,
 	createMaskExtension,
 	createScratchNoteExtension,
+	createSearchGate,
+	createToolLimitExtension,
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp } from "./mcp";
@@ -147,11 +150,15 @@ export class Engine {
 			// runs on in the background would report in a message of the engine's own.
 			"async.enabled": false,
 			"bash.autoBackground.enabled": false,
+			// A process a command left running is still killed when the session ends (`bash.reapBackground`),
+			// but the engine adds no message about it and asks the model nothing by itself.
+			"bash.remindBackground": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself
-			// cut and asked again (a second repeat fails the turn), a model describing an image, and notices
-			// added to what the person said.
+			// cut and asked again (a second repeat fails the turn), a model describing an image, notices
+			// added to what the person said, and the reminder about open todo items, which at the end of a turn
+			// asks the model again and in a long turn adds a message (`todo.midRunNudges` reads this one too).
 			"compaction.enabled": false,
 			"compaction.supersedeReads": false,
 			"compaction.dropUseless": false,
@@ -159,6 +166,9 @@ export class Engine {
 			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
+			"todo.reminders": false,
+			// A new todo list would have a model name the session again, in two requests, though `autoTitle` is off.
+			"title.refreshOnReplan": false,
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
 		});
@@ -200,6 +210,8 @@ export class Engine {
 		const results = new Replies<ToolResultFrame>("c");
 		const verdicts = new Replies<VerdictFrame>("a");
 		const masks = new Replies<MaskedFrame>("m");
+		// A search's files go through the read rules one by one, as a read of each would.
+		setSearchGate(createSearchGate(verdicts));
 		const hostToolNames = new Set(open.tools.map(tool => tool.name));
 		const hostTools = createHostTools(open.tools, results);
 		const cwd = process.cwd();
@@ -250,6 +262,7 @@ export class Engine {
 				extensions: [
 					createAskExtension(hostToolNames, verdicts),
 					createScratchNoteExtension(),
+					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
 				],
 				sessionManager,

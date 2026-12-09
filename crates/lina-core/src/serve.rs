@@ -65,6 +65,8 @@ pub use crate::tools::end_terminals;
 use crate::turn::{AppTools, Running, Services};
 use crate::work::secrets::Vault;
 
+/// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
+pub use crate::wire::pump::end_engines;
 pub use cors::Origin;
 pub use gate::Owner;
 

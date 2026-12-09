@@ -10,6 +10,7 @@ mod output;
 mod secrets;
 
 pub use group::end_recorded;
+pub use group::kill_trees;
 
 use crate::wire::landlock as sandbox;
 use std::collections::HashSet;

@@ -5,7 +5,7 @@ import type { UnitSnapshot } from "@oh-my-pi/pi-coding-agent/daemon/daemon-types
 import { executeBash, heldShellProcesses } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
 import * as sessionProcessesModule from "@oh-my-pi/pi-coding-agent/exec/session-processes";
 import { BASH_SESSION_ENV, bashSessionTag } from "@oh-my-pi/pi-coding-agent/exec/session-processes";
-import { cfgBashReapBackground } from "@oh-my-pi/pi-coding-agent/exec/settings";
+import { cfgBashReapBackground, cfgBashRemindBackground } from "@oh-my-pi/pi-coding-agent/exec/settings";
 import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import * as services from "@oh-my-pi/pi-coding-agent/launch/services";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -190,6 +190,16 @@ describe.skipIf(process.platform === "win32")("AgentSession leftover background 
 		expect(await stopTurn(session)).toEqual([]);
 		await session.dispose();
 		expect([alive(plain), alive(sub), alive(subChild)]).toEqual([true, true, true]);
+	});
+
+	it("reminds nothing with bash.remindBackground off, and still reaps the `&` leftovers", async () => {
+		const session = createSession();
+		cfgBashRemindBackground.override(session.settings, false);
+		const { plain, sub, subChild } = await spawnLeftovers();
+
+		expect(await stopTurn(session)).toEqual([]);
+		await session.dispose();
+		await waitFor(() => !alive(plain) && !alive(sub) && !alive(subChild), "the `&` leftovers to die");
 	});
 
 	it("does not suggest adopting leftovers as services when service launch is disabled", async () => {

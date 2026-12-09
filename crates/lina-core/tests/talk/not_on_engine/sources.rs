@@ -13,11 +13,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::magpie::{Magpie, Reply};
-use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::mcp::{call, content, core, home, post_raw, read_request, respond};
-use super::{AgentId, Store, alpha, owner, turns, workdir};
+use crate::mcp::{call, content, core, home, post_raw, read_request, respond};
+use crate::{AgentId, Store, alpha, owner, turns, workdir};
 
 const FETCH: &str = "mcp__exa__web_fetch_exa";
 
@@ -136,6 +135,8 @@ async fn rows(database: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
+/// lina#356: the pages come through an MCP server of LINA_HOME/mcp.json, whose result a turn on the engine keeps as
+/// no source.
 #[tokio::test]
 async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
     let database = support::database("sources_whole");
@@ -280,58 +281,4 @@ async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
         ("ok", Some(selected.as_str()))
     );
     assert_eq!(digest, sha256(&selected));
-}
-
-#[tokio::test]
-async fn a_file_above_eight_mebibytes_is_kept_by_its_digest_alone() {
-    let database = support::database("sources_large");
-    alpha(&database);
-    let workdir = workdir(&database, "sources_large");
-    let file: String = (0..9 * 1024 * 1024 / 64)
-        .map(|n| format!("{n:063}\n"))
-        .collect();
-    fs::write(workdir.join("big.txt"), &file).unwrap();
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![call(
-            "call_big",
-            "read_file",
-            json!({"path": "big.txt"}),
-        )]),
-        Reply::Stream(vec!["Read it.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post_raw(&core, "alpha", "Read the big file.").await;
-
-    let kept = sources(&database).await;
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].kind, "file");
-    assert_eq!(kept[0].body, None);
-    assert_eq!(kept[0].bytes, file.len() as i64);
-    assert_eq!(kept[0].sha256, sha256(&file));
-}
-
-#[tokio::test]
-async fn a_failed_call_keeps_nothing_and_a_file_read_twice_is_kept_once() {
-    let database = support::database("sources_once");
-    alpha(&database);
-    let workdir = workdir(&database, "sources_once");
-    fs::write(workdir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
-    let read = |id: &str, arguments: Value| call(id, "read_file", arguments);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            read("call_missing", json!({"path": "missing.txt"})),
-            read("call_first", json!({"path": "a.txt"})),
-            read("call_second", json!({"path": "a.txt", "offset": 2})),
-        ]),
-        Reply::Stream(vec!["Read it.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post_raw(&core, "alpha", "Read the files.").await;
-
-    let kept = sources(&database).await;
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].call, "call_first");
-    assert_eq!(kept[0].body.as_deref(), Some("one\ntwo\nthree\n"));
 }

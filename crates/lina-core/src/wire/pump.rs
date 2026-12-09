@@ -1,14 +1,16 @@
 //! The I/O around one engine process. The pump starts it in a process group of its own, reads its output a line at a time
 //! within the frame limit, feeds the lines to the session machine and does what the machine says. Every session ends the
 //! same way: the engine's input is closed, its whole process group is killed and the engine is reaped, so nothing the
-//! engine started outlives its session.
+//! engine started outlives its session. A core that shuts down does the same to every engine that still runs
+//! ([`end_engines`]).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -23,6 +25,7 @@ use tokio::time::{self, Instant};
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use crate::redact;
+use crate::tools::terminal::kill_trees;
 
 /// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
 /// ever, so its end cannot be waited for.
@@ -35,6 +38,41 @@ const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"
 
 /// The most of the engine's standard error kept: its last bytes, for the core's log when a session fails.
 const TAIL: usize = 4 << 10;
+
+/// The process groups of the engines that run, and whether the core has begun to shut down.
+#[derive(Default)]
+struct Running {
+    groups: HashSet<Pid>,
+    ended: bool,
+}
+
+static RUNNING: LazyLock<Mutex<Running>> = LazyLock::new(Mutex::default);
+
+fn running() -> MutexGuard<'static, Running> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An engine's process group among the running ones, until the engine is reaped: its id is the engine's process id,
+/// which no other process gets before then.
+struct Listed(Pid);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        running().groups.remove(&self.0);
+    }
+}
+
+/// Kills every engine that runs with its process group and everything it started, and lets no engine start after. It
+/// blocks; `main` calls it as the core shuts down. The engines are the core's children, each in a group of its own,
+/// so a signal that ends the core reaches none of them. A command an engine runs is a session of its own, outside that
+/// group, and only the engine knows it: an engine that died, or read the end of its input, with the core gone leaves
+/// such a command running, so each is found below its engine before the engine is killed.
+pub fn end_engines() {
+    let mut running = running();
+    running.ended = true;
+    let groups: Vec<Pid> = running.groups.iter().copied().collect();
+    kill_trees(&groups);
+}
 
 pub struct Launch {
     pub program: PathBuf,
@@ -206,7 +244,21 @@ pub fn start(
         // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
         unsafe { command.pre_exec(inherit) };
     }
-    let mut child = command.spawn()?;
+    // Under the lock, so a core that shuts down kills this engine or never starts it.
+    let (mut child, group) = {
+        let mut running = running();
+        if running.ended {
+            return Err(io::Error::other("the core is shutting down"));
+        }
+        let child = command.spawn()?;
+        let group = child
+            .id()
+            .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?));
+        if let Some(group) = group {
+            running.groups.insert(group);
+        }
+        (child, group.map(Listed))
+    };
     drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -222,6 +274,7 @@ pub fn start(
     let (reports, heard) = mpsc::unbounded_channel();
     let pump = Pump {
         child,
+        group,
         stdout,
         errors,
         writes,
@@ -314,6 +367,8 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 
 struct Pump {
     child: Child,
+    /// The engine's process group, read at the start: a child that was waited for has no id left.
+    group: Option<Listed>,
     stdout: ChildStdout,
     /// The task that keeps the tail of the engine's standard error.
     errors: JoinHandle<()>,
@@ -328,6 +383,7 @@ impl Pump {
     async fn run(self, open: Open, lines: Vec<String>) {
         let Self {
             mut child,
+            group: listed,
             stdout,
             errors,
             writes,
@@ -337,10 +393,7 @@ impl Pump {
             stop_time,
         } = self;
         let (mut session, mut acts) = Session::start(open, lines);
-        // Read now: a child that was waited for has no id left.
-        let group = child
-            .id()
-            .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?));
+        let group = listed.as_ref().map(|listed| listed.0);
         // Set when the engine exits: its output is read until then and no longer, however often a line still comes.
         let mut drained: Option<Instant> = None;
         let mut lines = Lines {

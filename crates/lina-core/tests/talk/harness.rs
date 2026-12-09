@@ -283,6 +283,23 @@ pub fn workdir(database: &Database, name: &str) -> PathBuf {
     workdir
 }
 
+/// A fresh Git working folder and LINA home of this test, with alpha working in the folder.
+pub fn folders(database: &Database, name: &str) -> (PathBuf, PathBuf) {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let home = target.join(format!("{name}_home"));
+    let _ = fs::remove_dir_all(target.join(name));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let workdir = workdir(database, name);
+    let init = Command::new("git")
+        .current_dir(&workdir)
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    (workdir, home)
+}
+
 /// A connection as the store's owner, which row-level security does not limit.
 pub async fn owner(database: &Database) -> Client {
     let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
@@ -568,6 +585,32 @@ pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
 pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
     let mut folders = fs::read_dir(home.join("scratch")).ok()?;
     Some(folders.next()?.unwrap().path().join(name))
+}
+
+/// The core's app paths, `http://<address>/api/lina`.
+pub fn api(core: &Core) -> String {
+    core.agents.strip_suffix("/agents").unwrap().to_owned()
+}
+
+/// Reads the stream until its whole approval.request frame, and returns that frame's data.
+pub async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
+    read(stream, body, Some("event: approval.request\n")).await;
+    while !body.ends_with("\n\n") {
+        read(stream, body, Some("\n\n")).await;
+    }
+    data(&frames(body), "approval.request")[0].clone()
+}
+
+pub async fn decide(api: &str, request: &Value, decision: &str) {
+    let id = request["request_id"].as_str().unwrap();
+    let response = client()
+        .post(format!("{api}/approvals/{id}"))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"decision": decision, "content_version": request["content_version"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
 }
 
 /// That file once a command wrote it as `"$TMPDIR/<name>"`, within 30 seconds. A command of a turn on the engine writes

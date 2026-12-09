@@ -162,6 +162,34 @@ pub fn role_may_start(text: &str, role: &str) -> bool {
     allows(roles.as_ref(), role)
 }
 
+/// The name of the skill that holds `path` when `role` may not start it, by the reading [`resolve`] uses: the skill
+/// is the first folder with a SKILL.md on the way from a skills folder of `home`, the library or any agent's own, down
+/// to `path`. None for a path in no skill, and for one in a skill the role may start. On the engine a skill is read
+/// as a file, so this is what keeps a role's skills to that role there.
+pub fn kept_from(home: &Path, path: &Path, role: &str) -> Option<String> {
+    let below = path.strip_prefix(home).ok()?;
+    let inside = match below.strip_prefix("skills") {
+        Ok(inside) => inside,
+        Err(_) => {
+            let mut own = below.strip_prefix("profiles").ok()?.components();
+            own.next()?;
+            own.as_path().strip_prefix("skills").ok()?
+        }
+    };
+    let mut dir = path
+        .ancestors()
+        .nth(inside.components().count())?
+        .to_path_buf();
+    for part in inside.components() {
+        dir.push(part);
+        if dir.join("SKILL.md").is_file() {
+            let skill = read(dir);
+            return (!allows(skill.roles.as_ref(), role)).then_some(skill.name);
+        }
+    }
+    None
+}
+
 fn marked_roles(front: &Frontmatter) -> Option<Vec<String>> {
     if front.person_only {
         Some(Vec::new())

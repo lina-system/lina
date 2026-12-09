@@ -7,5 +7,7 @@ mod server;
 mod support;
 
 // By #[path]: a bare `mod questions;` would load tests/questions.rs, a test binary of its own.
+#[path = "not_on_engine/contract.rs"]
+mod contract;
 #[path = "not_on_engine/questions.rs"]
 mod questions;

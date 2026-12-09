@@ -19,6 +19,7 @@ use url::{Host, Url};
 
 use crate::ask::Question;
 use crate::redact;
+use crate::skills;
 use crate::wire::frame::{Ask, Tier};
 use crate::wire::landlock;
 use crate::wire::servers::{Access, Trust};
@@ -38,6 +39,8 @@ pub struct Roots<'a> {
     pub home: &'a Path,
     /// The conversation's scratch folder, the one folder a command may write to; None for a turn that has none.
     pub scratch: Option<&'a Path>,
+    /// The role of the agent whose turn this is: a skill another role has is not its to read.
+    pub role: &'a str,
 }
 
 /// What the person reads on the card of a command that writes outside the scratch folder.
@@ -71,7 +74,7 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
         ));
     };
     match ask.tier {
-        Tier::Read => readable(&ask.tool, targets, roots.home),
+        Tier::Read => readable(&ask.tool, targets, roots),
         Tier::Write => writable(&ask.tool, targets, roots),
         // The engine's tools reach this tier with targets for a read that runs something: an `ssh://` address, or an
         // image inside a PDF. Nothing here needs either.
@@ -171,8 +174,11 @@ pub(crate) fn write_card(
 
 /// The read rules over every target the call reads: a refusal of any blocks the call, else an address on this machine
 /// or its private network makes the card: the engine's read of it reaches what a web page cannot.
-fn readable(tool: &str, targets: &[String], home: &Path) -> Rule {
-    if let Some(refusal) = targets.iter().find_map(|target| read_refusal(target, home)) {
+fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
+    if let Some(refusal) = targets
+        .iter()
+        .find_map(|target| read_refusal(target, roots))
+    {
         return Rule::Block(refusal);
     }
     targets
@@ -230,8 +236,10 @@ fn private_address(target: &str) -> bool {
 
 /// The read rules' refusal of one target, or None when it may be read. A web address is read from the network, not
 /// from this machine, and one the address parser does not take cannot be judged. A tree target names a folder whose
-/// whole tree is read, and the rules judge the folder.
-fn read_refusal(target: &str, home: &Path) -> Option<String> {
+/// whole tree is read, and the rules judge the folder. A file or folder of a skill is the skill's role's alone:
+/// skill_view knows the role, and on the engine the skill is also a file its other tools reach.
+fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
+    let home = roots.home;
     if target.starts_with("http://") || target.starts_with("https://") {
         return Url::parse(target).is_err().then(|| unknown(target));
     }
@@ -251,6 +259,17 @@ fn read_refusal(target: &str, home: &Path) -> Option<String> {
         if read::is_secret_file(path) {
             return Some(format!(
                 "Access denied: {display} holds secrets in its assignments, and their values are not shown here."
+            ));
+        }
+        let led_home = fs::canonicalize(home);
+        let skill = [Some(home), led_home.as_deref().ok()]
+            .into_iter()
+            .flatten()
+            .find_map(|home| skills::kept_from(home, path, roots.role));
+        if let Some(skill) = skill {
+            return Some(format!(
+                "Access denied: {display} is part of the skill '{skill}', which is not a skill of this agent's role ({}).",
+                roots.role
             ));
         }
     }
@@ -338,6 +357,7 @@ mod tests {
                 workdir: &place.workdir,
                 home: &place.home,
                 scratch: None,
+                role: "planner",
             },
         )
     }

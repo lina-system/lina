@@ -3,14 +3,18 @@
  * frame carries an id; the answer frame with the same id ends the wait.
  */
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
+import { prompt } from "@oh-my-pi/pi-utils";
 import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
+import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
+import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
+import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import {
 	type AskFrame,
 	type EngineFrame,
@@ -20,7 +24,9 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
+import searchLeftOut from "./search-left-out.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
 export class Replies<T> {
@@ -142,6 +148,39 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 }
 
 /**
+ * The core judged the folder a search walks, and the search then read every file below it. Before the search shows
+ * anything, each file it found a match in goes to the core as the one target of an `ask` of the same call, as a read
+ * of that file would, and the matches of a file the core blocks stay out of the result. The files are asked about
+ * together first, since nearly every search finds none the core blocks, and a blocked group is halved until the
+ * blocked files are known.
+ */
+export function createSearchGate(verdicts: Replies<VerdictFrame>): SearchGate {
+	const blocked = async (request: SearchGateRequest, files: readonly string[]): Promise<string[]> => {
+		const answer = await verdicts.request(id => ({
+			type: "ask",
+			id,
+			call: request.call,
+			tool: request.tool,
+			arguments: request.input as Record<string, unknown>,
+			tier: "read",
+			targets: [...files],
+		}));
+		if (answer.verdict === "allow") return [];
+		if (files.length === 1) return [...files];
+		const half = files.length >> 1;
+		const halves = await Promise.all([blocked(request, files.slice(0, half)), blocked(request, files.slice(half))]);
+		return halves.flat();
+	};
+	return async request => {
+		const refused = new Set(await blocked(request, [...request.files.keys()]));
+		if (refused.size === 0) return { refused };
+		let matches = 0;
+		for (const file of refused) matches += request.files.get(file) ?? 0;
+		return { refused, note: prompt.render(searchLeftOut, { matches, files: refused.size }).trim() };
+	};
+}
+
+/**
  * How long a result waits for the core's `masked`. Shorter than the engine's own limit for a result handler (30 s),
  * after which the engine would hand the model the result as the tool wrote it.
  */
@@ -217,6 +256,43 @@ function withStrings(value: unknown, next: () => string): unknown {
 		return replaced;
 	}
 	return value;
+}
+
+/** What the model reads when the core's tool limit ended a command, as a call the limit ends on the core's own loop. */
+const PAST_THE_LIMIT = pastTheLimit.trim();
+
+/**
+ * The `timeout` a `bash` call runs with under the tool limit, or `undefined` to run it as asked: one above the limit,
+ * or 0 (no deadline), becomes the limit, and so does none when the engine's own default is longer. A shorter one
+ * stays the model's.
+ */
+export function limitedTimeout(asked: unknown, limit: number): number | undefined {
+	if (asked === undefined) return TOOL_TIMEOUTS.bash.default > limit ? limit : undefined;
+	if (typeof asked !== "number") return undefined;
+	return asked === 0 || asked > limit ? limit : undefined;
+}
+
+/**
+ * The core's tool limit (`open.tool_limit`) bounds every `bash` command of the session and of its subagents, and
+ * nothing else. The call runs with the bounded `timeout`; every `tool_call` handler sees the model's own arguments,
+ * so the `ask` the core judges shows what the model asked. A command the limit ended says only that it timed out:
+ * its result also says that the limit ended it and where long work goes.
+ */
+export function createToolLimitExtension(limit: number): ExtensionFactory {
+	return pi => {
+		if (limit === 0) return;
+		pi.on("tool_call", event => {
+			if (event.toolName !== "bash") return undefined;
+			const timeout = limitedTimeout(event.input.timeout, limit);
+			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };
+		});
+		pi.on("tool_result", event => {
+			if (event.toolName !== "bash") return undefined;
+			const { details } = event as BashToolResultEvent;
+			if (!details?.timedOut || details.timeoutSeconds !== limit) return undefined;
+			return { content: [...event.content, { type: "text", text: PAST_THE_LIMIT }] };
+		});
+	};
 }
 
 /** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */

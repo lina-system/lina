@@ -157,6 +157,8 @@ pub struct Open {
     /// `session-id`, as the core's own requests do.
     pub session: String,
     pub mcp_servers: Vec<McpServer>,
+    /// The core's tool limit in seconds (`--tool-limit`): the longest a command of the engine's may run. 0 sets none.
+    pub tool_limit: u64,
     /// What each command `bash` runs gets in its environment on top of the engine's cleared one, and nothing else of
     /// the engine does: the values the person gave the conversation for a skill's variables.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
