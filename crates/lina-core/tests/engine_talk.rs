@@ -15,6 +15,8 @@ mod call_records;
 mod clarify;
 #[path = "talk/compact.rs"]
 mod compact;
+#[path = "talk/engine_folder_gone.rs"]
+mod engine_folder_gone;
 #[path = "talk/engine_images.rs"]
 mod engine_images;
 #[path = "talk/engine_masks.rs"]
@@ -27,6 +29,8 @@ mod engine_mentions;
 mod engine_scratch;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_todo.rs"]
+mod engine_todo;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/failure.rs"]
