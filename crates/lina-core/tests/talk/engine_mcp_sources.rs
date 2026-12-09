@@ -43,6 +43,9 @@ fn named(database: &Database, servers: &str) {
     database.lina_core(&["agent", "set", "alpha", "--mcp-servers", servers]);
 }
 
+/// The address the stub answers with a list as its structured content, and no text.
+const LISTED: &str = "https://example.test/listed";
+
 /// The address the stub answers with a link to what it made, and no text.
 const LINKED: &str = "https://example.test/linked";
 
@@ -86,7 +89,9 @@ fn connection(socket: TcpStream, pages: &BTreeMap<String, String>) {
             ]}),
             "tools/call" => {
                 let url = params["arguments"]["urls"][0].as_str().unwrap_or_default();
-                if url == LINKED {
+                if url == LISTED {
+                    json!({"content": [], "structuredContent": [7, 9]})
+                } else if url == LINKED {
                     json!({"content": [{"type": "resource_link", "uri": "https://example.test/report.csv",
                         "name": "report.csv", "mimeType": "text/csv"}]})
                 } else {
@@ -329,8 +334,7 @@ async fn another_tools_answer_is_kept_under_its_name_with_the_servers_secrets_ma
 }
 
 #[tokio::test]
-async fn a_fetched_address_is_kept_with_the_servers_secret_masked_and_a_link_as_the_model_reads_it()
-{
+async fn a_fetched_address_is_masked_and_a_link_or_a_list_is_kept_as_the_model_reads_it() {
     let database = support::database("engine_mcp_sources_masked");
     alpha(&database);
     named(&database, "pages");
@@ -347,6 +351,7 @@ async fn a_fetched_address_is_kept_with_the_servers_secret_masked_and_a_link_as_
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
             fetch("call_link", LINKED),
+            fetch("call_list", LISTED),
             fetch("call_secret", secret_page),
         ]),
         Reply::Stream(vec!["Done.".into()], None),
@@ -365,6 +370,12 @@ async fn a_fetched_address_is_kept_with_the_servers_secret_masked_and_a_link_as_
                 LINKED.to_owned(),
                 "call_link".to_owned(),
                 "[Resource: https://example.test/report.csv (text/csv)]\nreport.csv".to_owned(),
+            ),
+            (
+                "web_page".to_owned(),
+                LISTED.to_owned(),
+                "call_list".to_owned(),
+                "[\n  7,\n  9\n]".to_owned(),
             ),
             (
                 "web_page".to_owned(),

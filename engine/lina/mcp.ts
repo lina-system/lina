@@ -66,8 +66,12 @@ function fetched(listed: string, params: unknown): string | undefined {
 	return addresses.length > 0 ? addresses.join(" ") : undefined;
 }
 
-/** The server's text parts and resource links, or its structured content when it has no text; undefined for an empty answer. */
-function answered(details: MCPToolDetails): string | undefined {
+/**
+ * The server's text parts and resource links, or its structured content when it has no text; undefined for an empty
+ * answer. Details hold structured content only as an object; a list or a single value reaches only the `rendered` text
+ * the model reads, as a fenced JSON block.
+ */
+function answered(details: MCPToolDetails, rendered: readonly { type: string; text?: string }[]): string | undefined {
 	const texts = (details.rawContent ?? []).flatMap(part => {
 		if (part.type === "text") return [part.text];
 		if (part.type === "resource") return part.resource.text ? [part.resource.text] : [];
@@ -80,7 +84,10 @@ function answered(details: MCPToolDetails): string | undefined {
 	});
 	const text = texts.join("\n");
 	if (text !== "") return text;
-	return details.structuredContent === undefined ? undefined : JSON.stringify(details.structuredContent);
+	if (details.structuredContent !== undefined) return JSON.stringify(details.structuredContent);
+	const shown = rendered.flatMap(part => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
+	if (shown === "") return undefined;
+	return /^```json\n([\s\S]*)\n```$/.exec(shown)?.[1] ?? shown;
 }
 
 const kKeeps = Symbol("lina.mcp.keeps");
@@ -98,7 +105,7 @@ function keepingAnswers(tool: CustomTool<TSchema, MCPToolDetails>): CustomTool<T
 		execute: async (...args: Parameters<typeof execute>) => {
 			const result = await execute(...args);
 			const details = result.details as (MCPToolDetails & WithMcpOriginal) | undefined;
-			const text = details && !result.isError ? answered(details) : undefined;
+			const text = details && !result.isError ? answered(details, result.content) : undefined;
 			if (details && text !== undefined) {
 				const address = fetched(listed, args[1]);
 				details[kMcpOriginal] =
