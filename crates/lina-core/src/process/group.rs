@@ -1,15 +1,8 @@
 //! Ending a command: its whole process group, and when it still runs, each descendant that left the group.
 
 use std::collections::HashMap;
-use std::thread;
-use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
-
-/// How long the group has to end on SIGTERM before SIGKILL.
-const GRACE: Duration = Duration::from_secs(1);
-/// How often the group is checked while it ends.
-const REAP_STEP: Duration = Duration::from_millis(20);
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 /// A process: its pid, its parent's, and when it started, which tells a reused pid apart.
 type Process = (i32, i32, String);
@@ -41,64 +34,6 @@ pub fn kill_trees(groups: &[Pid]) {
         let _ = kill_process_group(*group, Signal::KILL);
     }
     kill_same(&descendants);
-}
-
-/// Ends the group `group`: SIGTERM, then SIGKILL when it has not emptied within GRACE. It blocks. The group's id
-/// stays its own while any process is left in the group, and a check every REAP_STEP stops the signals once none is.
-fn end_group(group: Pid) {
-    // An empty group answers ESRCH, and macOS answers EPERM for a group of zombies: both mean nothing is left to end.
-    if kill_process_group(group, Signal::TERM).is_err() {
-        return;
-    }
-    let deadline = Instant::now() + GRACE;
-    while Instant::now() < deadline {
-        thread::sleep(REAP_STEP);
-        if test_kill_process_group(group).is_err() {
-            return;
-        }
-    }
-    let _ = kill_process_group(group, Signal::KILL);
-}
-
-#[cfg(target_os = "linux")]
-fn started(pid: i32) -> Option<String> {
-    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    parsed_stat(&stat).map(|(_, started)| started)
-}
-
-#[cfg(target_os = "macos")]
-fn started(pid: i32) -> Option<String> {
-    let listed = std::process::Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "lstart="])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&listed.stdout);
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
-/// Ends each group whose leader still has the recorded start time, or whose leader is already gone. A live process
-/// with a different start time has reused the id and is left alone. It blocks.
-pub fn end_recorded(groups: &[(i32, String)]) {
-    thread::scope(|scope| {
-        for (group, started_at) in groups {
-            let group = *group;
-            let started_at = started_at.clone();
-            scope.spawn(move || end_if_same(group, &started_at));
-        }
-    });
-}
-
-fn end_if_same(group: i32, started_at: &str) {
-    match started(group) {
-        Some(now) if now == started_at => {}
-        Some(_) => return,
-        // The leader is gone, and a child can remain in its group.
-        None => {}
-    }
-    if let Some(pid) = Pid::from_raw(group) {
-        end_group(pid);
-    }
 }
 
 /// Every process below `root` in `processes`.

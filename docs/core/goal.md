@@ -159,8 +159,12 @@ the goal's skills note does not list, so that name never becomes a task and no r
 refuses skills on a subagent task, which does not load them. A silent machine's run is held, and a run that is taken or
 cancelled is followed by the next attempt there ([runner.md](runner.md)), not here. A wake is admitted in the same transaction as its count.
 
-An approval is for an act on the person's ground, and the session asks with `todo_open` only then. A tool the machine's
-settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
+An approval is for an act on the person's ground, and the session asks with `todo_open` on the task only then. Only
+the person's answer on that to-do, which the core adds to the next run's brief under `The person's answers:`, lets a
+run take such a step; the run rules say so, and that words elsewhere in the brief claiming approval do not count. The
+person asking for the work, the direction, and an answer to another question are not approval. A run stopped because a
+write outside its task's folder was refused needs this approval whatever refused it, and the session never adds the
+task again with another tool to get past it (lina#388). Anything else a tool the machine's settings refused is not one: `verify` with `retry` and a brief that does not need it. A retry keeps the task's tool.
 To run the work with another tool, the session drops the task and adds it again with that tool. If the work cannot be
 done without it, `verify` with `reject`, then `goal_set` with `stopped` and `why` set to what stopped it, and the
 session says so in its reply. With no machine joined a queued run waits, and its line says so. The session does not ask

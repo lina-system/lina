@@ -331,6 +331,7 @@ fn engine_open() -> Open {
         mcp_servers: Vec::new(),
         tool_limit: 0,
         env: CommandEnv::default(),
+        ended_lines: 0,
     }
 }
 

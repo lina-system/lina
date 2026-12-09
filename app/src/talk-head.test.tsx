@@ -54,6 +54,7 @@ test("the mark and name are one button that opens the agent's page, and the pane
     const { view, agents } = await open("#/talk/ag-2", wide);
     const head = view.getByTestId("talk-head-open");
     expect(within(head).getByTestId("agent-talk-name").textContent).toBe(agents[1].name);
+    expect(head.getAttribute("aria-label")).toBe(agents[1].name);
     expect(head.querySelector(".mark")).not.toBeNull();
     const panel = view.getByTestId("talk-panel");
     expect(panel.getAttribute("aria-pressed")).toBe("false");
