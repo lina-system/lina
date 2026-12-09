@@ -562,9 +562,10 @@ async fn an_approvals_card_outlives_the_question_limit() {
 }
 
 /// A card never waits inside a turn, so the stop comes while the turn that asked still writes. The command never runs,
-/// the next message ends the card with the person's words, and a yes after that is not taken.
+/// the stop ends the card with no answer (lina#305), the next message is not its answer, and a yes after that is not
+/// taken.
 #[tokio::test]
-async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
+async fn a_stop_leaves_the_call_unrun_and_ends_its_card() {
     let database = support::database("questions_stop");
     alpha(&database);
     let command = asking();
@@ -625,7 +626,8 @@ async fn a_stop_leaves_the_call_unrun_and_the_next_words_end_its_card() {
     assert_carded(&sent[3], "call_again");
     let done = item(&api, &waiting["id"]).await;
     assert_eq!(done["state"], "done");
-    assert_eq!(done["todo"]["answer"], "Never mind.");
+    assert_eq!(done["todo"]["answered_by"], "core");
+    assert!(done["todo"]["answer"].is_null(), "{done}");
     assert_eq!(
         answer(&api, &waiting, json!({"option": "approve"})).await,
         409

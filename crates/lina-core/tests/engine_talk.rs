@@ -71,6 +71,8 @@ mod skills;
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/stop_cards.rs"]
+mod stop_cards;
 #[path = "talk/telegram.rs"]
 mod telegram;
 #[path = "talk/todo_close.rs"]

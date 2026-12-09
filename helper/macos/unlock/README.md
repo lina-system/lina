@@ -2,7 +2,7 @@
 
 An independently implemented, password-free screen-unlock integration for Hermes: a native macOS authorization plugin, a root helper, a per-user GUI agent, and an SSH-backed Hermes plugin.
 
-**Delivery state:** complete source/handoff package with native builds and isolated integration tests. **Not deployed or verified against a real locked loginwindow.** The current development build fails the target's noninteractive keychain preflight; activation is intentionally blocked until that is resolved. See [verification report](report.md) and [Hermes handoff](HERMES_HANDOFF.md).
+**Delivery state:** complete source/handoff package with native builds and isolated integration tests. **Not deployed or verified against a real locked loginwindow.** The current development build fails the target's noninteractive keychain preflight; activation is intentionally blocked until that is resolved. See [verification report](report.md) and [Status and next steps](#status-and-next-steps).
 
 ## Components
 
@@ -62,3 +62,23 @@ The core client never installs software, changes security policy, configures SSH
 - Apple's authorization-plugin and Data Protection Keychain limitations may prevent this architecture from meeting the intended runtime requirement on a particular macOS version. [Research and primary sources](research.md)
 - No protected-display overlay or local-input guardian is implemented. A successful screen unlock exposes the normal desktop to any attached displays and local input.
 - Persistent virtual display setup and FaceTime auto-answer remain Hermes workflow integration, not functionality claimed by this package. [Acceptance matrix](docs/ACCEPTANCE.md)
+
+## Status and next steps
+
+The package is not installed on any real system, and no real unlock has succeeded yet. What is verified is the native build, the isolated tests and read-only state checks. Keep that distinction in every report.
+
+**Known blocker.** On 2026-10-24, on the target Mac, the development build's unattended keychain checks failed with `legacy=-25293` and `Data Protection=-34018`, and no valid distribution signing certificate was found (the development build is ad-hoc signed). The code detects this and refuses `activate`. The fix is the signed app's entitlements and keychain state. Never reset a keychain or print stored credentials to get around it, and never disable SIP, allow `authenticate` globally or add an unconditional Allow. Device aliases can change: before installing, confirm the target alias, the hardware, the GUI user and the OS again.
+
+Read first: this README, then [report.md](report.md) (what was run and what was not), [INSTALL.md](docs/INSTALL.md) (exact commands from signing to rollback), [ACCEPTANCE.md](docs/ACCEPTANCE.md) (the done criteria on real hardware) and [research.md](research.md) (Apple's API and keychain limits).
+
+Next steps:
+
+1. Run `make test` on Linux and `make native-test` on the target Mac at a pinned commit. Keep real and synthetic state apart in the output.
+2. Prepare a proper Developer ID signature and the GUI agent's entitlements. Clear the keychain preflight and confirm that `health` returns `desktop_ready:true`.
+3. Use the staged install in [INSTALL.md](docs/INSTALL.md). Do not change the real authorization settings before a separate `activate`.
+4. Keep an independent SSH recovery connection open and start a short activation trial. Lock the screen, and `confirm` only when `verify-unlock` sees a real locked-to-unlocked transition, the consumed grant and both keychains. Roll back on failure.
+5. Disconnect the monitor and Screen Sharing and check that the screen stays available. If needed, set up a persistent virtual display and check CUA capture and input. Do not treat the Screen Sharing virtual screen as persistent.
+6. With a test call the person has allowed, check the FaceTime accept UI and the call media. This package never places or answers a call by itself.
+7. Check repeated locks, a manual password or Touch ID, a stopped agent, a cancelled request and a restart, and report the real results. Initial login and FileVault are a separate path.
+
+Report each of these separately: build and synthetic tests, install and signing, a real unlock, the keychains, CUA without a monitor, and a FaceTime call. When install or a real check is blocked, record the exact failure code and condition. A source tree that builds is not a finished unattended setup.

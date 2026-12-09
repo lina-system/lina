@@ -15,7 +15,7 @@ Full design: [docs/design.md](docs/design.md).
 |---|---|
 | `docs/design.md` | design: identity, permissions, API, audit, updates, unlock absorption, client |
 | `app/` | LINA Helper app and `lina-helperctl` (Swift) — v0 |
-| `unlock/` | imported Hermes Unlock package (`thisisjun786/hermes-macos-unlock@e5a3204`): AuthorizationPlugin, root helper, GUI agent, installer. Absorbed into the app in v1 |
+| `unlock/` | imported Hermes Unlock package (upstream commit `e5a3204`): AuthorizationPlugin, root helper, GUI agent, installer. Absorbed into the app in v1 |
 
 ## Build and test
 
