@@ -88,7 +88,7 @@ describe.each([
     expect(text).not.toMatch(/#\d+/);
     expect(text).not.toMatch(/(?:^|[\s(])\/[\w.-]+\/[\w./-]*/);
     expect(text).not.toMatch(/\b[0-9a-f]{7,40}\b/);
-    expect(text).not.toMatch(/\b(?:ulw|research|mass|omo|quick-issue|lina-worker|kanban|worker|session)\b/i);
+    expect(text).not.toMatch(/\b(?:ulw|research|mass|omo|claude|quick-issue|lina-worker|kanban|worker|session)\b/i);
     expect(text).not.toMatch(/\b\d+\s*(?:h|m|s|min)\b|\d+시간(?![째 전후])/);
     for (const word of BANNED_WORDS) expect(text).not.toContain(word);
     const scene = new SyntheticSource().scene;
@@ -104,13 +104,13 @@ describe.each([
 // lina-app#125: every route, in the default scene and in `&runs=ended`, read as a person reads it. No phrase the owner's
 // table rules out, no internal name (a runner, a rule, a machine id, the proxy, a revision, the owner's id), and no
 // Latin word but the allowed ones and the names the data gives (agents, models, usage rows).
-const SETTINGS_SCREENS = ["#/settings", "#/settings/default-runner", "#/settings/fallback", "#/settings/runner/omo", "#/settings/runner/codex", "#/settings/runner/codex/model", "#/settings/rule-new", "#/settings/models", "#/settings/history"];
+const SETTINGS_SCREENS = ["#/settings", "#/settings/default-runner", "#/settings/fallback", "#/settings/runner/claude", "#/settings/runner/codex", "#/settings/runner/codex/model", "#/settings/rule-new", "#/settings/models", "#/settings/history"];
 const DENIED = [
   /\d+\s*(?:분|시간|일)째/,
   /끝남|끝난 것|작업 마침|소식이 끊김|오래됨|검토 반려/,
   /설정 r\d+/,
   /\bOCX\b/,
-  /\b(?:omo|codex|dsh|quick|docs)\b/,
+  /\b(?:omo|claude|codex|dsh|quick|docs)\b/,
   /\b(?:machine|files|laptop|phone)-[a-z]\b/,
   /\b(?:owner|local)\b/,
   /(?:^|\n)카드(?: · |\n|$)/,

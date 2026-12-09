@@ -324,8 +324,8 @@ test("the settings, their history by limit and the OCX model list are read on th
 test("a refused settings write answers the core's status and detail: stale 412, invalid 422", async () => {
   const stale = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl });
   expect(await stale.patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again", code: "stale" });
-  const invalid = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'omo' is off" } }), { status: 422 })).fetchImpl });
-  expect(await invalid.rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'omo' is off", code: "invalid" });
+  const invalid = new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'claude' is off" } }), { status: 422 })).fetchImpl });
+  expect(await invalid.rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'claude' is off", code: "invalid" });
 });
 
 test("the synthetic core takes a settings write only against the revision the page read, and refuses an invalid one", async () => {
@@ -335,8 +335,8 @@ test("the synthetic core takes a settings write only against the revision the pa
   expect(await source.patchSettings({ worker: { routing: [{ name: "docs", runner: "nobody" }] } }, "r3")).toEqual({ ok: false, status: 422, detail: "worker.routing[0].runner: unknown runner 'nobody'" });
   expect(await source.patchSettings({ devices: { workers: { 나침반: { cap: 2 } } } }, "r3")).toMatchObject({ ok: false, status: 422, detail: "devices.workers.나침반.cap: a person device takes no work" });
   const written = await source.patchSettings({ worker: { default_runner: "codex" } }, "r3");
-  expect(written).toMatchObject({ ok: true, data: { changes: [{ path: "worker.default_runner", from: "omo", to: "codex" }], revision: { id: "r4", base: "r3", by: { kind: "app" } } } });
-  expect(await source.patchSettings({ worker: { default_runner: "omo" } }, "r3")).toMatchObject({ ok: false, status: 412, detail: "the settings changed since you read them (now r4): read again" });
+  expect(written).toMatchObject({ ok: true, data: { changes: [{ path: "worker.default_runner", from: "claude", to: "codex" }], revision: { id: "r4", base: "r3", by: { kind: "app" } } } });
+  expect(await source.patchSettings({ worker: { default_runner: "claude" } }, "r3")).toMatchObject({ ok: false, status: 412, detail: "the settings changed since you read them (now r4): read again" });
   const after = await source.read("settings");
   expect(after.kind === "data" ? after.data.settings.worker?.default_runner : null).toBe("codex");
   const history = await source.read("settingsHistory", "2");
@@ -384,7 +384,7 @@ test("the synthetic models view warns for each runner whose model does not run n
   const view = read.kind === "data" ? read.data : null;
   expect(view?.models.map((model) => `${model.provider}/${model.id}`)).toEqual(["anthropic/model-a", "anthropic/model-b", "openai/model-c"]);
   expect(view?.runners.map((runner) => [runner.name, runner.state, runner.usable])).toEqual([
-    ["omo", "ok", true],
+    ["claude", "ok", true],
     ["codex", "out_of_quota", false],
     ["dsh", "off", false],
   ]);
