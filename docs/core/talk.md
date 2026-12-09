@@ -183,7 +183,8 @@ image. The history and `run.started` show that summary. A turn on the engine doe
 yet.
 
 The images of one message are at most 20 MiB together, as data URLs. More is refused with 413 `image_too_large`
-before anything is stored: no turn, no message, no model call. The message itself is still required and still at
+before anything is stored: no turn, no message, no model call. So is an entry that is not
+`data:image/<type>;base64,<data>`, with 400 `invalid_image`. The message itself is still required and still at
 most 4000 characters.
 
 ## References in a message

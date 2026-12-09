@@ -2,6 +2,7 @@
 //! that is not theirs is refused with nothing written. An agent's tier-2 entry writes one notice (lina#1858).
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -50,7 +51,7 @@ fn asked(magpie: &Magpie, of: &str) -> Vec<Request> {
 fn joined(request: &Request) -> String {
     request.body["messages"].as_array().unwrap()[1..]
         .iter()
-        .filter_map(|message| message["content"].as_str())
+        .map(opening::text)
         .collect::<Vec<_>>()
         .join("\n")
 }

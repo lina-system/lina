@@ -21,10 +21,14 @@ or an approval, with a target and a summary. The engine's own tools ask through 
 The question is an open row of `work.todos` ([work.md](work.md)) with no goal and no task, kept by the agent whose turn
 asked, with a card in the conversation that asked. A clarify question keeps its words, its choices, and its `recommend`
 as the to-do's recommendation, and one marked `judgement` becomes a judgement. An approval keeps its summary, with
-secrets masked, and the options `approve` and `reject`. It has no recommendation and is a judgement. The daily ceiling
-on judgements never holds an approval back ([goal.md](goal.md#held-judgements)). The `once_key` is
-`question:<conversation>:<approval|clarify>:<content_version>`, where `content_version` is the SHA-256 of the call's
-name and arguments in canonical JSON. The same call asked twice in one conversation is one open to-do with one card.
+secrets masked, and the options `approve` and `reject`. It has no recommendation and is a judgement. It also keeps what
+the approval's card showed, in `work.todos.approval` (migration `0200_todo_approval.sql`), which the item carries as
+`todo.approval` ([`docs/api/work-client.yaml`](../api/work-client.yaml)): `target`, masked as the card shows it, `code`
+when the approval has one, and `data` when the approval carried it. The app words the to-do's card from these, never
+from the summary. The daily ceiling on judgements never holds an approval back ([goal.md](goal.md#held-judgements)).
+The `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`, where `content_version` is the SHA-256
+of the call's name and arguments in canonical JSON. The same call asked twice in one conversation is one open to-do with
+one card.
 
 ## The answer
 
@@ -38,8 +42,16 @@ name and arguments in canonical JSON. The same call asked twice in one conversat
   `content_version`. The call runs once without asking, while its summary is the one the person approved. A grant
   outlives a restart. A used grant is marked used and not deleted. `reject` and free text only start the turn.
 - A message the person posts on the talk route that opens a turn in that conversation ends each of its open question
-  to-dos as the person's, with those words. The words are neither a yes nor a no, so they let no call run. A message
-  that steers a running turn leaves the to-dos open.
+  to-dos as the person's, with those words, except a secret question ([A secret answer](#a-secret-answer)). The words
+  are neither a yes nor a no, so they let no call run. A message that steers a running turn leaves the to-dos open.
+
+## A stop
+
+A stop on the stop path ([talk.md](talk.md#the-stop-path)) closes each open to-do that a call of the stopped turn asked
+for, as the core's and with no answer, in the commit that ends the turn as `interrupted`. A later answer on that to-do
+is refused with `409 not_open`, so it stores no grant and starts no turn. The conversation's next turn tells the model
+in its notes that those questions were withdrawn, no answer will come, and not to ask them again unless the person
+brings them up ([engine.md](engine.md#the-card)).
 
 ## In the history
 
@@ -49,5 +61,36 @@ of the talk history, after the assistant message that carries the call. Its `rol
 ([`talk-client.yaml`](../api/talk-client.yaml), `AgentTalkHistory`). A card is not such a row: the history shows it as
 the to-do's card ([point.md](point.md)).
 
-A turn on the engine writes no `memory.tool_calls` question, so only earlier conversations show these entries
-([#249](https://github.com/lina-system/lina/issues/249) tracks the rows).
+Both history reads of the talk routes ([talk.md](talk.md#how-a-turn-is-stored)) show one entry for each kept
+question, after the assistant message that carries its call. Its `role` is `clarify` or `approval`, its `id` the call
+id, its `content` the question's words or the approval's masked `action_summary`, and its `timestamp` the time it was
+asked. An approval entry also carries `target`, masked as the card shows it, `code` when the approval has one, and
+`data` when the approval carried it. A clarify entry has none of the three. An approval kept before `target` and `code`
+were stored has neither. The entry's `question` holds `options`, `recommend`, `state`, `answer`, `answered_by` and
+`answered_at` ([`docs/api/talk-client.yaml`](../api/talk-client.yaml) `AgentTalkHistory`).
+
+| `state` | When |
+| --- | --- |
+| `answered` | the person answered on the card or in words on the talk route. `answered_by` is `person` |
+| `open` | no answer yet, and the turn is queued or running |
+| `unanswered` | the turn ended without an answer (it completed, was stopped, or failed) |
+
+An approval's answer is `approve`, `reject` or the person's words. A skill variable's value is never stored
+([A secret answer](#a-secret-answer)): its question is `answered` with a null `answer`. When the person answers the
+to-do, on the card or in words on the talk route, the entry gets that answer
+([engine.md](engine.md#what-the-core-records)).
+
+### A secret answer
+
+A question [`skill_view`](tools/skill_view.md) asks for a skill's variable is secret: it carries the variable's name, in
+the question the call's row keeps and at the end of its to-do's `once_key`. Its answer is stored nowhere. The call's row
+and the to-do keep a null `answer` with when it came and that the person gave it, the history shows it `answered` by the
+person with no value, and the turn the answer starts says the variable is set without quoting it. The value goes to the
+conversation's shell in the core's memory only, which that conversation's commands read, through `open`'s `env`
+([engine.md](engine.md#the-engines-environment)); a restart forgets it. Only the answer on the card (the items route)
+sets it. A value shorter than 8 characters is refused on the card with `400 secret_too_short`, which says why, nothing
+is stored and the card stays open: the rule and its reason are the ones a vault item's value has
+([the secrets design](../design/secrets.md#a-run)). The choice `Skip` gives no value, and the skill is not asked for it
+again until a restart. Words the person types into the conversation never answer a secret question: they answer the
+conversation's other open questions as before, and the secret one stays open on its card. A value typed there is the
+person's message, stored as any message is, and sets nothing.

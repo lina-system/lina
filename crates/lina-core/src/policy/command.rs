@@ -13,6 +13,9 @@ mod normalize;
 mod patterns;
 mod scan;
 mod words;
+mod writes;
+
+use std::path::Path;
 
 use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
 use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule, hide_declared};
@@ -61,6 +64,19 @@ pub fn verdict(command: &str, declared: &[&str]) -> Verdict {
         }),
         None => Verdict::Runs,
     }
+}
+
+/// Whether `command` writes outside `scratch`, builds or installs, as far as its text shows. Like
+/// [`verdict`] it reads the text only and tries every variant, so a `bash -c '...'` payload counts.
+pub fn leaves_scratch(command: &str, scratch: &Path) -> bool {
+    let scratch = scratch.to_string_lossy();
+    let scratch = scratch.trim_end_matches('/');
+    // A variant spells a path under the home folder as `~/...` (normalize), so the folder is read in that spelling
+    // too: a write leaves it only when it is outside in both.
+    let folded = normalize(scratch);
+    variants(command)
+        .iter()
+        .any(|variant| writes::leaves(variant, scratch) && writes::leaves(variant, &folded))
 }
 
 /// Bound all parsing work up front, failing closed: a command too big to inspect does not run.

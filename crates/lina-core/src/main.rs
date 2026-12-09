@@ -40,6 +40,7 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
+                               [--mcp-servers <name,name>]
        lina-core data lines
        lina-core data read-back --engine <lina-engine>
        lina-core data report <file> [--before <report>]
@@ -381,12 +382,16 @@ fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
 }
 
 /// A shut-down core ends every hook with its process group: they are its children, and a default SIGTERM or SIGINT
-/// would leave a hook and what it started running with nobody to stop them.
+/// would leave a hook and what it started running with nobody to stop them. The same holds for each engine and the
+/// commands it runs.
 async fn end_terminals() -> Result<(), Error> {
-    // The call blocks while the groups end, so it keeps a thread of its own.
-    tokio::task::spawn_blocking(lina_core::serve::end_terminals)
-        .await
-        .map_err(std::io::Error::other)?;
+    // The calls block while the groups end, so they keep a thread of their own.
+    tokio::task::spawn_blocking(|| {
+        lina_core::serve::end_engines();
+        lina_core::serve::end_terminals();
+    })
+    .await
+    .map_err(std::io::Error::other)?;
     Ok(())
 }
 

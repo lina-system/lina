@@ -10,6 +10,7 @@ use crate::forge::Git;
 use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::{Embedding, Magpie};
+use crate::shells::Shells;
 use crate::store::Store;
 use crate::talk::steer::Steers;
 use crate::work::secrets::Vault;
@@ -48,6 +49,8 @@ pub struct Services {
     /// The MCP servers of the home. No engine turn offers their tools.
     #[allow(dead_code, reason = "issue #115 removes MCP")]
     pub servers: Servers,
+    /// What the person gave each conversation for its commands. This process's memory, so a restart forgets it.
+    pub shells: Shells,
     /// The messages the person sent while a turn of their conversation ran. This process's memory.
     pub steers: Steers,
     pub store: Store,

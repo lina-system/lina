@@ -25,8 +25,6 @@ _MODULES = (
     "tools/probe",
     "tools/read_file",
     "tools/search_files",
-    "tools/skill_view",
-    "tools/skills_list",
     "tools/terminal",
     "tools/v4a",
     "tools/write_file",

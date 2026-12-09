@@ -3,6 +3,7 @@
 //! is not. A skill the index names reaches the run's brief, and a name that is not in the index makes no run.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -203,7 +204,6 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
                     call("call_hide", "search", json!({"query": BETA})),
                     call("call_read", "open", json!({"ref": format!("msg:{alpha}")})),
                     call("call_shut", "open", json!({"ref": format!("msg:{beta}")})),
-                    call("call_skills", "skills_list", json!({})),
                 ]),
             ),
             (
@@ -240,10 +240,10 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         .iter()
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
-    for offered in ["search", "open", "skills_list"] {
+    for offered in ["search", "open"] {
         assert!(names.contains(&offered), "{names:?}");
     }
-    for absent in ["skill_view", "read_file", "terminal"] {
+    for absent in ["skills_list", "skill_view", "read_file", "terminal"] {
         assert!(!names.contains(&absent), "{names:?}");
     }
     let prompt = goal[0].body["messages"][0]["content"].as_str().unwrap();
@@ -273,24 +273,21 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         "{shut}"
     );
     assert!(shut.get("text").is_none(), "{shut}");
-    let listed = by_id("call_skills");
-    let listed_names: Vec<&str> = listed["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|skill| skill["name"].as_str().unwrap())
-        .collect();
-    assert!(listed_names.contains(&SKILL), "{listed}");
-    assert!(listed_names.contains(&"folder-name"), "{listed}");
-    assert!(!listed_names.contains(&"fancy-name"), "{listed}");
-    assert!(!listed_names.contains(&"profile-only"), "{listed}");
-    let skill = listed["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|skill| skill["name"] == SKILL)
-        .unwrap();
-    assert_eq!(skill["description"], "Name the vendors.");
+    // On the engine a note of the turn's opening message stands in for skills_list.
+    let heard = opening::text(&goal[0].body["messages"][1]);
+    let listed = heard
+        .split_once("[LINA skills]")
+        .and_then(|(_, rest)| rest.split_once("\n\n[LINA goal] "))
+        .unwrap_or_else(|| panic!("no skills note in {heard}"))
+        .0;
+    let lines: Vec<&str> = listed.lines().collect();
+    assert!(
+        lines.contains(&format!("- {SKILL}: Name the vendors.").as_str()),
+        "{listed}"
+    );
+    assert!(lines.contains(&"- folder-name: A fancy name."), "{listed}");
+    assert!(!listed.contains("fancy-name"), "{listed}");
+    assert!(!listed.contains("profile-only"), "{listed}");
 
     let planned = by_id_in(&goal[2].body, "call_plan");
     assert_eq!(planned["tasks"][0]["title"], "Collect vendors");
@@ -409,12 +406,15 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     .await;
 
     let goal = asked(&magpie, "goal");
-    let unknown = by_id_in(&goal[1].body, "call_unknown");
-    assert!(
-        unknown["error"].as_str().unwrap().contains("cpus"),
+    // On the engine a need the plan's schema does not allow never reaches the core: the engine refuses the call, and
+    // its result is the engine's validation error as plain text, naming the argument (docs/core/engine.md).
+    let unknown = result_in(&goal[1].body, "call_unknown");
+    let (refusal, _) = unknown.split_once("\n\nReceived arguments:").unwrap();
+    assert_eq!(
+        refusal, "Validation failed for tool \"plan\":\n  - add/0/needs/cpus: must not be present",
         "{unknown}"
     );
-    let subagent = by_id_in(&goal[2].body, "call_sub");
+    let subagent: Value = serde_json::from_str(&result_in(&goal[2].body, "call_sub")).unwrap();
     assert!(
         subagent["error"]
             .as_str()
@@ -433,6 +433,18 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
         .await
         .unwrap();
     assert_eq!(tasks, 0);
+}
+
+/// The text of the result of call `id` in a request's messages.
+fn result_in(body: &Value, id: &str) -> String {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned()
 }
 
 fn by_id_in(body: &Value, id: &str) -> Value {

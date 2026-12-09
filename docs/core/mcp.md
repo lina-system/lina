@@ -1,114 +1,70 @@
 # MCP servers
 
-No turn calls a server's tools or fires a hook ([hooks.md](hooks.md)). The core still starts the configured command
-servers when it boots, and a form a server asks is declined. The [seeded web servers](#default-web-servers) never
-connect, because nothing registers them. The page below describes the behaviour [#115](https://github.com/lina-system/lina/issues/115) decides.
+MCP servers belong to the engine. The core keeps which servers each agent may use, reads their settings from
+`LINA_HOME/mcp.json`, sends them in the engine's `open` frame, and answers the engine's "may I" for their tools. The
+engine connects them for one session and offers each tool as `mcp__<server>_<tool>` ([engine.md](engine.md)).
 
-`lina-core serve` reads `LINA_HOME/mcp.json` before it listens, starts every server it names at once, and offers each
-server's tools to every turn beside the core's own, through the same tool table. A missing
-file is first written with the [default web servers](#default-web-servers), which are connected on the first turn, not
-at start; an unreadable or malformed file is logged and means no servers.
+## Which agent may use which server
+
+No agent may use a server until it is named for it. `lina-core agent set <agent> --mcp-servers files,mail` stores the
+names ([agents.md](agents.md)). When a turn of a conversation starts on the engine, the core reads `mcp.json` and sends
+the engine the agent's servers. A change of the file or of the names holds from the next turn. A goal's turn gets no
+server, and neither does a subagent run the core starts. A subagent the engine starts within a turn has that turn's
+servers, and its calls are asked about with the server's name, so the same trust answers them.
+
+## The file
 
 ```json
 {"mcpServers": {
-  "files": {"command": "prog", "args": ["--flag"], "env": {"TOKEN": "..."}, "timeout": 120, "connect_timeout": 60},
+  "files": {"command": "prog", "args": ["--flag"], "env": {"TOKEN": "..."}, "timeout": 120},
   "web": {"url": "https://example.test/mcp", "headers": {"Authorization": "Bearer ..."}},
-  "mail": {"url": "https://mail.example.test/mcp", "auth": "oauth", "trust": "untrusted",
-           "tool_costs": {"send": 1, "search": [1, 5]}, "spend_limit": 20, "cost_unit": "credits"}
+  "mail": {"url": "https://mail.example.test/mcp", "auth": "oauth", "trust": "untrusted"}
 }}
 ```
 
-- A server with `command` is a stdio server: a child process that speaks newline-delimited JSON-RPC. It inherits only
-  `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` and `SHELL` from the core, then its `env`; its stderr goes to the
-  core's log. It reads EOF on its stdin and exits when the core ends.
-- A server with `url` is a Streamable HTTP server; its `headers` go on every request.
-- `connect_timeout` (seconds, default 60) bounds start, `initialize` and `tools/list` together. A server that fails or
-  runs over is logged as `lina-core: mcp server '<name>' did not start: <reason>` and skipped; the core goes on.
-- A tool is named `mcp__<server>__<tool>`, each part with every character outside `[A-Za-z0-9_]` made `_`. A name over
-  64 characters keeps its first 55 and an 8-character sha256 suffix; a name an earlier tool took gets a suffix hashed
-  from the server and tool as listed.
-- A call has `timeout` seconds (default 120), and the round's limit (60 seconds
-  by default) ends it when that is shorter. The model reads the result's text parts, its embedded resources' text
-  and its resource links (URI, name, MIME type) as `{"result": ...}` (with `structuredContent` when given), or
-  `{"error": ...}` when the server says the tool failed, the server crashed or closed the connection, the call timed
-  out, or the server answered an error. Every MCP call counts as one that may have had an effect.
-- The values of a server's `env` and `headers` are masked as `«redacted-secret»` in every log line, result and error,
-  so none reaches a log, a live event or a stored row.
+A server has a `command` (a program spoken to over stdio, with `args` and `env`) or a `url` (Streamable HTTP, with
+`headers`). A name the file does not define, an entry with both or neither of `command` and `url`, and a malformed
+entry are each logged and left out. A file that cannot be read means no server. The turn goes on in every case.
+`connect_timeout`, `tool_costs`, `spend_limit` and `cost_unit` are not applied to a turn on the engine, and the core
+logs one line for each of them that a server it sends has.
 
-## The trust gate
+## Time limits
 
-`trust` is `"full"` or `"untrusted"`; a server without it is trusted in full, and any other value is logged and means
-untrusted. A call of an untrusted server's tool asks the person for approval before it runs
-([questions.md](questions.md)), unless the server lists the tool with `annotations.readOnlyHint: true`. A missing
-hint, `false`, or a value that is not a boolean means the tool may write. The approval shows the server, the tool and
-the call's arguments, cut to 1,200 characters. The question comes before any message to the server. A rejected call
-never reaches the server, and the model reads that the person rejected it.
+The limits are the engine's:
 
-`tool_costs` declares what one call of a tool costs: a number, `[low, high]`, or `{"credits": ..., "note": "..."}`.
-`spend_limit` is the most one conversation spends on the server before a call asks, and `cost_unit` (default
-`credits`) names the unit. Each call of a tool with a cost is counted at the top of its range, also on a server
-trusted in full. A call that takes the conversation's count past the limit asks for approval and shows the cost and
-the count. The count is the core's memory: a restart sets it to zero. A rejected call stays counted. A malformed
-`tool_costs`, `spend_limit` or `cost_unit` keeps its server from starting.
+- Without `timeout`, each request of the handshake and of a listing has 30 seconds, and a tool call has 600 seconds.
+  Progress the server reports starts the call's 600 seconds again, up to 3600 seconds in all.
+- `timeout`, in seconds, replaces all of these for that server: it caps connecting, each listing and each tool call,
+  and progress does not extend it. A value of 0 or less is not sent, and one too long for the engine's timers is cut to
+  2147483 seconds.
+- A call whose own arguments ask for a longer wait (a `timeout` or `wait` argument) is given that wait and 30 seconds
+  more, under either rule.
 
-## What a server asks during a call
+## Trust
 
-A request the server sends while one of its tools runs is answered by that call. The call's `timeout` is extended
-by the time each answer took.
-
-- `elicitation/create` is answered `{"action": "decline"}`, a form and URL mode alike: a turn never waits for the
-  person.
-- `ping` gets an empty result. Every other request, `sampling/createMessage` among them, gets the JSON-RPC error
-  -32601 `<method> is not supported`, and the call goes on.
-
-## A changed tool list
-
-A conversation is offered the tool definitions of its first turn until the core restarts. When a server sends
-`notifications/tools/list_changed`, the core lists that server's tools again before the first turn of the next new
-conversation, logs `lina-core: mcp server '<name>' changed its tools: added a; removed b`, and offers the new list to
-new conversations only. A tool a server removed stays in the conversations that hold it, and a call of it gets the
-server's own error. When the server cannot be listed again, the failure is logged and its last list stays.
+`trust` is `"full"` or `"untrusted"`. A server without it is trusted in full, and any other value is logged and means
+untrusted. A trusted server's calls run. Every call of an untrusted server's tool is an approval card, also one the
+server marks read-only: the call does not run, the model reads that a card asks the person, and an approval lets the
+same call run once. The card shows the server, the tool and the arguments, cut to 1,200 characters. Before the cut,
+the server's env and header values, its stored sign-in and the credentials of a URL are masked, by the redaction every
+card passes through. A call of a server the turn was not given is refused. `trust` is read without regard to case or
+surrounding spaces.
 
 ## OAuth
 
-An HTTP server with `"auth": "oauth"` is sent `Authorization: Bearer <access token>` from the files `lina mcp login`
-stores under `LINA_HOME/mcp-tokens/`: `<name>.json` (the tokens), `<name>.client.json` (the client registration) and
-`<name>.meta.json` (the authorization server's metadata). `<name>` is the server's name with every character that is
-not a letter, a digit, `_` or `-` made `_`.
+A `url` server with `"auth": "oauth"` is sent `Authorization: Bearer <access token>` with the token
+`lina mcp login` stored in `LINA_HOME/mcp-tokens/<name>.json`. `<name>` is the server's name with every character that
+is not a letter, a digit, `_` or `-` made `_`. The token is not refreshed. A server with no stored token is logged and
+left out.
 
-- The core never opens a sign-in. A server with no stored token is logged as
-  `lina-core: mcp server '<name>' did not start: it needs a sign-in: no token is stored for it`, and the turns go on
-  without it.
-- When the server answers 401, the core reads the token file again and uses a token another process stored there.
-  Otherwise it refreshes: a form POST of `grant_type=refresh_token` to the `token_endpoint` of `<name>.meta.json`,
-  or to `/token` on the server's origin without that file. The client authenticates as `<name>.client.json` says.
-  The new tokens replace the file in one rename, with mode 0600. The request is then sent once more.
-- A second 401, or a refresh that fails, gives `it needs a sign-in: the server refused the stored token and it could
-  not be refreshed`: at start as the reason the server did not start, in a call as the `{"error": ...}` the model
-  reads. A failed refresh is logged with its HTTP status only.
-- The access token, the refresh token and the client secret are masked like the values of `env` and `headers`.
+## The seeded web entries
 
-## Default web servers
+`lina-core serve` writes an `mcp.json` with `exa` (`https://mcp.exa.ai/mcp`) and `parallel`
+(`https://search.parallel.ai/mcp`) into a home that has none (`--web-seed off` writes none). On the engine web search is
+the engine's own `web_search`, so an entry with one of these names and that address is not sent to the engine, and the
+core logs one line. The file is not changed.
 
-When `mcp.json` is missing, `serve` writes one with two hosted servers. An existing file is never changed, and
-`lina-core serve --web-seed off` writes none; the test cores run that way, so no test reaches the internet.
+## The core's own client
 
-```json
-{"mcpServers": {
-  "exa": {"url": "https://mcp.exa.ai/mcp"},
-  "parallel": {"url": "https://search.parallel.ai/mcp"}
-}}
-```
-
-They give web search and page extract: `mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`,
-`mcp__parallel__web_search` and `mcp__parallel__web_fetch`. To offer no web tool, remove both servers from `mcp.json`
-and keep the file.
-
-The servers are outside services, Exa (`mcp.exa.ai`) and Parallel (`search.parallel.ai`), called without a key. Each
-answers a keyless caller only within its own free limit; past it, the call fails and the model reads an error. Starting
-the core calls neither: a server written here is connected when the first turn builds its tool table, and a server
-that does not come up then is logged and offers no tool for as long as the core runs.
-
-A call to a tool that its server lists as `web_fetch_exa` or `web_fetch` is refused when any string of its arguments,
-as written or percent-decoded, holds a credential with a known prefix. Nothing is sent to the server. The model reads
-`{"error": "Blocked: a URL holds what looks like an API key or token. Secrets must not be sent in URLs."}`.
+The core's own MCP client still compiles and `lina-core serve` still starts the configured servers when it boots, but
+no turn uses it. [#115](https://github.com/lina-system/lina/issues/115) deletes it.

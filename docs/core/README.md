@@ -163,7 +163,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [verify.md](verify.md): verifying an ended run, the files of a run and the plain subagent
 - [keep.md](keep.md): `lina-core keep`, which stores the collectors' external messages raw, masked and once
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone
-- [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json` and how their tools reach the model
+- [mcp.md](mcp.md): the MCP servers of `LINA_HOME/mcp.json`, which agent may use which, and the trust card
 - [mock.md](mock.md): the mock model, its script file, and `scripts/mock-core.sh`
 - [notices.md](notices.md): the one-line notices an agent tells the person, their sentence, and their read
 - [pairing.md](pairing.md): pairing a device with its own app token, taking one back, and the token check

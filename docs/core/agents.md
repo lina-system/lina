@@ -1,14 +1,16 @@
 # Agents
 
 Migrations `0034_core_turns.sql`, `0035_agent_roster.sql`, `0038_agent_workdir.sql` and
-`0063_agent_context_window.sql` add the settings of `memory.agents`, and `0190_agent_color.sql` adds `color`.
+`0063_agent_context_window.sql` add the settings of `memory.agents`, `0190_agent_color.sql` adds `color`, and
+`0201_agent_mcp_servers.sql` adds `mcp_servers`.
 
 | Table | What it holds |
 | --- | --- |
-| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `color`, `specialty`, `workdir`, `role` and `context_window` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
+| `memory.agents` | one row for each agent; `model`, `reasoning_effort`, `persona`, `timezone`, `display_name`, `color`, `specialty`, `workdir`, `role`, `context_window` and `mcp_servers` are its settings. The core serves an agent whose row has a model and no `deleted_at`. `lina_app` reads its own agent's row and cannot write it |
 
 `lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>] [--timezone <zone>]
-[--display-name <text>] [--specialty <text>] [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]` writes or updates one agent row with the
+[--display-name <text>] [--specialty <text>] [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
+[--mcp-servers <name,name>]` writes or updates one agent row with the
 owner's connection string. A flag that is not given keeps the stored value. A time zone that `pg_timezone_names`
 does not list is refused. A write that sets `--model` or `--reasoning-effort` reads the gateway's `GET /models`.
 When that list can be read and does not hold the model the row would hold, the write is refused. When it lists the
@@ -25,6 +27,9 @@ context window of the agent's model in tokens, 200000 by default; the references
 ([talk.md](talk.md#references-in-a-message)). No flag sets it.
 `color` is the colour the app paints the agent with, `#` and six hexadecimal digits; it is unset by default and
 `GET /agents` shows it as `color`, null when unset.
+`mcp_servers` are the names in `mcp.json` of the MCP servers the agent may use ([mcp.md](mcp.md)), none by default.
+`--mcp-servers` takes them separated by commas and replaces the stored list; `--mcp-servers ''` clears it. No HTTP
+route reads or writes it.
 
 One function checks every write, for `agent set` and for `PATCH /agents/{agent}`, so both refuse the same values: an
 empty `--display-name`, a colour that is not `#rrggbb`, a time zone `pg_timezone_names` does not list, a model the

@@ -1,6 +1,6 @@
 //! The skills an agent can load: folders that hold a SKILL.md, in two tiers, the agent's own folder
-//! `<home>/profiles/<agent>/skills` over the library `<home>/skills`. A conversation turn's
-//! note tells the model of the skills its conversation has not been told of. Read from disk on every turn, so a
+//! `<home>/profiles/<agent>/skills` over the library `<home>/skills`. skills_list and skill_view read them here, and a
+//! turn's note tells the model of the skills its conversation has not been told of. Read from disk on every call, so a
 //! skill added mid-conversation is there for the next one. An agent sees only the skills its stored role may start.
 
 use std::collections::{BTreeMap, HashSet};
@@ -17,15 +17,15 @@ use crate::talk::{self, Turn};
 const TOLD: &str =
     "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'";
 
-/// The note of a conversation's turn: the engine's `read` takes the SKILL.md each line ends with.
-const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load \
-                           each one that fits the task, even partly, by reading the SKILL.md its line ends with, \
-                           with read: a skill holds the steps and conventions for its kind of work.\n";
+const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load each one \
+                    that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \
+                    for its kind of work.\n";
 
-/// The note of a goal's turn: the library skills a task in plan may name.
+/// The note of a goal's turn on the engine, which has no skills_list: the list that tool returns for a goal.
 const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is given, each as its folder name and one \
                             line. These are the names a task in plan may carry: a name that is not here is refused, \
-                            and no run is made. A subagent task names none.\n";
+                            and no run is made. A subagent task names none. This list stands in for skills_list, \
+                            which this session does not have.\n";
 
 /// The longest description of a note line, in characters.
 const NOTE_DESCRIPTION: usize = 60;
@@ -38,6 +38,8 @@ pub struct Skill {
     pub name: String,
     /// The variables the skill needs set, in the order its frontmatter gives them.
     pub required: Vec<Required>,
+    /// The names it gives that no answer may set ([`settable`]), in its order.
+    pub unsettable: Vec<String>,
     /// The roles that may start the skill; None is every role, and an empty list none, a skill only the person starts.
     pub roles: Option<Vec<String>>,
     /// The whole SKILL.md; empty when it is not readable text.
@@ -160,6 +162,34 @@ pub fn role_may_start(text: &str, role: &str) -> bool {
     allows(roles.as_ref(), role)
 }
 
+/// The name of the skill that holds `path` when `role` may not start it, by the reading [`resolve`] uses: the skill
+/// is the first folder with a SKILL.md on the way from a skills folder of `home`, the library or any agent's own, down
+/// to `path`. None for a path in no skill, and for one in a skill the role may start. On the engine a skill is read
+/// as a file, so this is what keeps a role's skills to that role there.
+pub fn kept_from(home: &Path, path: &Path, role: &str) -> Option<String> {
+    let below = path.strip_prefix(home).ok()?;
+    let inside = match below.strip_prefix("skills") {
+        Ok(inside) => inside,
+        Err(_) => {
+            let mut own = below.strip_prefix("profiles").ok()?.components();
+            own.next()?;
+            own.as_path().strip_prefix("skills").ok()?
+        }
+    };
+    let mut dir = path
+        .ancestors()
+        .nth(inside.components().count())?
+        .to_path_buf();
+    for part in inside.components() {
+        dir.push(part);
+        if dir.join("SKILL.md").is_file() {
+            let skill = read(dir);
+            return (!allows(skill.roles.as_ref(), role)).then_some(skill.name);
+        }
+    }
+    None
+}
+
 fn marked_roles(front: &Frontmatter) -> Option<Vec<String>> {
     if front.person_only {
         Some(Vec::new())
@@ -216,21 +246,46 @@ fn read(dir: PathBuf) -> Skill {
             front.required_environment_variables,
         )
     });
-    let required = variables
+    let (required, unsettable): (Vec<Required>, Vec<Required>) = variables
         .into_iter()
         .map(|variable| match variable {
             Variable::Name(name) => Required { name, prompt: None },
             Variable::Named { name, prompt } => Required { name, prompt },
         })
-        .collect();
+        .partition(|variable| settable(&variable.name));
     Skill {
         description,
         dir,
         name,
         required,
+        unsettable: unsettable
+            .into_iter()
+            .map(|variable| variable.name)
+            .collect(),
         roles,
         text,
     }
+}
+
+/// The variables a command depends on that the core lets the engine inherit (docs/core/engine.md, "The engine's
+/// environment"), and others a shell reads as it starts or as it splits words.
+const KEPT: &[&str] = &[
+    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "SHELL", "PWD",
+];
+
+/// The prefixes of the variables of the dynamic loader and of LINA and the engine themselves.
+const KEPT_PREFIXES: &[&str] = &["LD_", "LINA_", "PI_"];
+
+/// Whether an answer may set a skill's variable `name`: a shell name, and none a command, the shell or the engine
+/// depends on. A value set for such a name would change how every later command of the conversation runs.
+pub fn settable(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|rest| rest.is_ascii_alphanumeric() || rest == '_')
+        && !KEPT.contains(&name)
+        && !KEPT_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// The YAML between a first line `---` and the next line that is `---`; None when there is none or it does not parse.
@@ -252,8 +307,8 @@ fn frontmatter(text: &str) -> Option<Frontmatter> {
 
 /// Writes the turn's note: one user row, hidden from the person, that lists the skills the agent's `role` may start and
 /// the conversation has not been told of yet. The system prompt stays as the conversation was created, so its cached prefix holds; a skill
-/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. A skill is
-/// told again until its line with the file's path has been told, as a note stored without paths is not enough to read it.
+/// added mid-conversation reaches the model once, here, and every later request carries the row as stored. Either loop
+/// loads a skill it names with skill_view.
 pub async fn note(
     transaction: &Transaction<'_>,
     home: &Path,
@@ -274,14 +329,8 @@ pub async fn note(
             Found::One(skill) => Some(skill),
             Found::Many(_) => None,
         })
-        .filter_map(|skill| {
-            let line = format!(
-                "{} ({})",
-                line(&skill),
-                skill.dir.join("SKILL.md").display()
-            );
-            (!told.contains(line.as_str())).then_some(line)
-        })
+        .map(|skill| line(&skill))
+        .filter(|line| !told.contains(line.as_str()))
         .collect();
     if fresh.is_empty() {
         return Ok(());
@@ -324,4 +373,38 @@ fn line(skill: &Skill) -> String {
     }
     let cut: String = description.chars().take(NOTE_DESCRIPTION - 3).collect();
     format!("- {}: {}...", skill.name, cut.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settable;
+
+    #[test]
+    fn a_shell_name_no_command_depends_on_is_settable_and_nothing_else_is() {
+        for name in ["DEPLOY_TOKEN", "_token", "a1"] {
+            assert!(settable(name), "{name}");
+        }
+        for name in [
+            "",
+            "1TOKEN",
+            "DEPLOY-TOKEN",
+            "A B",
+            "PATH",
+            "HOME",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "BASH_ENV",
+            "ENV",
+            "IFS",
+            "SHELL",
+            "PWD",
+            "LD_PRELOAD",
+            "LINA_HOME",
+            "PI_NATIVES_DIR",
+        ] {
+            assert!(!settable(name), "{name}");
+        }
+    }
 }

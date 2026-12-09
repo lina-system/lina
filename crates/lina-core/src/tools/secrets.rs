@@ -89,20 +89,17 @@ struct Scope {
     vault: Option<Arc<Vault>>,
 }
 
-/// The conversation's scratch folder, where a `file` source is read from.
-fn scratch(needs: &Needs) -> PathBuf {
-    needs
-        .services
-        .home
-        .join("scratch")
-        .join(needs.conversation.to_string())
+/// The conversation's scratch folder in the LINA home `home`: where a `file` source is read from, and the `TMPDIR` of
+/// a command of the conversation's turn on the engine (crate::talk::run).
+pub(crate) fn scratch(home: &Path, conversation: Uuid) -> PathBuf {
+    home.join("scratch").join(conversation.to_string())
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let scope = Arc::new(Scope {
         agent: needs.agent.clone(),
         conversation: needs.conversation,
-        scratch: scratch(needs),
+        scratch: scratch(&needs.services.home, needs.conversation),
         store: needs.services.store.clone(),
         vault: needs.services.secrets.clone(),
     });
@@ -431,12 +428,12 @@ fn field(input: Input, scratch: &Path, files: &mut Vec<PathBuf>) -> Result<Field
 }
 
 /// The text of the file `path` names in the scratch folder, less one line end, and where it is. A path that resolves
-/// outside the folder is refused: this is what keeps the tool from reading or removing any other file.
+/// outside the folder is refused: this is what keeps the tool from reading or removing any other file. A file that
+/// exists is outside a folder that does not.
 fn read(path: &str, scratch: &Path) -> Result<(String, PathBuf), String> {
     let unreadable = |error| format!("could not read {path}: {error}");
-    let folder = fs::canonicalize(scratch).map_err(unreadable)?;
     let file = fs::canonicalize(scratch.join(path)).map_err(unreadable)?;
-    if !file.starts_with(&folder) {
+    if !fs::canonicalize(scratch).is_ok_and(|folder| file.starts_with(folder)) {
         return Err(format!(
             "{path} is not in this conversation's scratch folder ($TMPDIR)"
         ));
@@ -477,7 +474,27 @@ fn generate() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::generate;
+    use std::fs;
+
+    use super::{generate, read};
+
+    #[test]
+    fn a_file_that_exists_is_refused_as_outside_a_scratch_folder_that_does_not() {
+        let folder =
+            std::env::temp_dir().join(format!("lina-secrets-outside-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let kept = folder.join("key.txt");
+        fs::write(&kept, "a-key\n").unwrap();
+        let path = kept.to_str().unwrap();
+
+        let refused = read(path, &folder.join("no-such-scratch")).unwrap_err();
+        fs::remove_dir_all(&folder).unwrap();
+
+        assert_eq!(
+            refused,
+            format!("{path} is not in this conversation's scratch folder ($TMPDIR)")
+        );
+    }
 
     #[test]
     fn a_generated_value_is_32_ascii_letters_and_digits() {

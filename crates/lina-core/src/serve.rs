@@ -52,6 +52,7 @@ use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
+use crate::shells::Shells;
 use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
 use crate::talk::steer::Steers;
 use crate::work;
@@ -62,6 +63,8 @@ use crate::services::{AppTools, Services};
 use crate::talk::run::Engine;
 use crate::work::secrets::Vault;
 
+/// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
+pub use crate::wire::pump::end_engines;
 pub use cors::Origin;
 pub use gate::Owner;
 
@@ -218,6 +221,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             refine: Notify::new(),
             secrets: core.secrets,
             servers: core.servers,
+            shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,
             tool_limit: core.tool_limit,

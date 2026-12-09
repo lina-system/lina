@@ -7,8 +7,8 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    Frame, alpha, base, counted, data, events, heard, history, opening, post, said, text_of, turns,
-    usage,
+    Frame, alpha, base, counted, data, events, heard, history, opening, owner, post, said, text_of,
+    turns, usage,
 };
 
 #[tokio::test]
@@ -241,8 +241,15 @@ async fn a_reply_cut_at_a_marker_line_is_two_messages() {
     );
     let run = data(&frames, "run.completed");
     assert_eq!(run[0]["message_id"], *ids[1]);
-    // The gateway reported no usage: the turn's is the engine's count of nothing.
-    assert_eq!(run[0]["usage"], counted(0, 0));
+    // The gateway reported no usage, so the turn has none: a count of nothing would be read as a prompt of 0 tokens.
+    assert_eq!(run[0]["usage"], Value::Null);
+    let stored: Option<Value> = owner(&database)
+        .await
+        .query_one("SELECT usage FROM memory.turns", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, None);
 
     let history = history(&core, "alpha").await;
     let said = said(&history);
@@ -375,6 +382,33 @@ fn sent(magpie: &Magpie, count: usize, effort: &str) {
     for request in &requests {
         assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
         assert_eq!(request.body["reasoning_effort"], effort);
+    }
+}
+
+/// Every model request of a turn names its conversation to the gateway, a retried call among them, and the next
+/// turn of the conversation names the same one (lina#276).
+#[tokio::test]
+async fn each_request_names_the_conversation_to_the_gateway() {
+    let database = support::database("talk_session_header");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Busy(0),
+        Reply::Stream(vec!["Here.".into()], None),
+        Reply::Stream(vec!["Still here.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let first = post(&core, "alpha", "Hello.").await;
+    let second = post(&core, "alpha", "And now?").await;
+
+    assert_eq!(turns(&database).await, ["complete", "complete"]);
+    let conversation = &first[0].data["session_id"];
+    assert_eq!(second[0].data["session_id"], *conversation);
+    let requests = magpie.requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        assert_eq!(request.headers["session-id"], *conversation);
+        assert_eq!(request.headers.get("x-session-id"), None);
     }
 }
 

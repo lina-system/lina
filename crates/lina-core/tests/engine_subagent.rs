@@ -199,9 +199,9 @@ fn usage() -> Value {
 #[tokio::test]
 async fn a_run_on_the_engine_keeps_its_artifact_and_ends_with_the_reply() {
     let frames = json!([
-        {"type": "tool_call", "id": "c1", "tool": "artifact",
+        {"type": "tool_call", "id": "c1", "call": "c1", "tool": "artifact",
             "arguments": {"name": "notes.md", "text": "the look-up"}},
-        {"type": "ask", "id": "a1", "tool": "bash", "arguments": {"command": "ls"}, "tier": "exec"},
+        {"type": "ask", "id": "a1", "call": "a1", "tool": "bash", "arguments": {"command": "ls"}, "tier": "exec"},
         answer(RESULT),
         usage(),
     ]);
@@ -243,7 +243,7 @@ async fn a_failed_session_ends_the_run_without_a_result() {
 }
 
 fn artifact(id: &str) -> Value {
-    json!({"type": "tool_call", "id": id, "tool": "artifact",
+    json!({"type": "tool_call", "id": id, "call": id, "tool": "artifact",
         "arguments": {"name": "notes.md", "text": "the look-up"}})
 }
 
@@ -254,7 +254,7 @@ async fn a_tool_call_of_the_last_reply_runs_and_the_run_stops_with_no_result() {
     frames.push(artifact("c7"));
     // The eighth reply is the last: its call runs, as on the core's own loop, and gets no result, which would only
     // ask the model a ninth time. The stand-in, which gets none, never settles.
-    let last = json!({"type": "tool_call", "id": "c8", "tool": "artifact",
+    let last = json!({"type": "tool_call", "id": "c8", "call": "c8", "tool": "artifact",
         "arguments": {"name": "last.md", "text": "kept"}});
     frames.extend([usage(), last]);
     let run = started("capped", &format!("await:{}", Value::from(frames))).await;

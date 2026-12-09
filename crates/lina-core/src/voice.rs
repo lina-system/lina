@@ -23,6 +23,7 @@ use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::services::{AppTools, Services};
+use crate::shells::Shells;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::talk::run::Engine;
 use crate::talk::steer::Steers;
@@ -141,6 +142,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         // compression runs the summary refiner itself.
         refine: Notify::new(),
         secrets: run.secrets.map(Arc::new),
+        shells: Shells::default(),
         steers: Steers::default(),
         store,
         tool_limit: run.tool_limit,

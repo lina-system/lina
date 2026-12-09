@@ -296,7 +296,7 @@ async fn a_goal_turn_hears_the_library_names_a_task_may_carry_and_plan_takes_no_
     let plan = |name: &str| {
         let mut plan = arguments("plan");
         plan["add"][0]["skills"] = json!([name]);
-        json!({"type": "tool_call", "id": format!("p-{name}"), "tool": "plan", "arguments": plan})
+        json!({"type": "tool_call", "id": format!("p-{name}"), "call": format!("p-{name}"), "tool": "plan", "arguments": plan})
     };
     // The frontmatter's name is what an agent's own skills note shows, and not what a task may carry.
     fixture.next(&[plan("tidy-notes"), plan("tidy")]);
@@ -342,15 +342,15 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
     let mut frames: Vec<Value> = GOAL_TOOLS
         .iter()
         .map(|tool| {
-            json!({"type": "tool_call", "id": format!("h-{tool}"), "tool": tool, "arguments": arguments(tool)})
+            json!({"type": "tool_call", "id": format!("h-{tool}"), "call": format!("h-{tool}"), "tool": tool, "arguments": arguments(tool)})
         })
         .collect();
     let notes = fixture.home.join("skills/tidy/SKILL.md");
     frames.extend([
-        json!({"type": "ask", "id": "a-bash", "tool": "bash", "arguments": {"command": "ls"}, "tier": "exec"}),
-        json!({"type": "ask", "id": "a-write", "tool": "write", "arguments": {}, "tier": "write",
+        json!({"type": "ask", "id": "a-bash", "call": "a-bash", "tool": "bash", "arguments": {"command": "ls"}, "tier": "exec"}),
+        json!({"type": "ask", "id": "a-write", "call": "a-write", "tool": "write", "arguments": {}, "tier": "write",
             "targets": [fixture.home.join("made")]}),
-        json!({"type": "ask", "id": "a-read", "tool": "read", "arguments": {}, "tier": "read", "targets": [notes]}),
+        json!({"type": "ask", "id": "a-read", "call": "a-read", "tool": "read", "arguments": {}, "tier": "read", "targets": [notes]}),
     ]);
     fixture.next(&frames);
     let mut core = fixture.core(GOAL_DRIVER_ON);
@@ -440,6 +440,96 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
         fixture.sent("say")[said]["text"],
         rows[..2].join("\n\n").as_str()
     );
+}
+
+#[tokio::test]
+async fn a_running_goal_turn_is_said_the_persons_words_before_its_next_step() {
+    let fixture = fixture("hears").await;
+    let words = "Only vendors that deliver to Berlin.";
+    let gate = fixture.home.join("gate");
+    // The turn's one call waits for the gate, so the words come while the turn runs.
+    fixture.next(&[
+        json!({"type": "wait", "file": gate}),
+        json!({"type": "tool_call", "id": "h-list", "call": "h-list", "tool": "work_list", "arguments": arguments("work_list")}),
+    ]);
+    let mut core = fixture.core(GOAL_DRIVER_ON);
+    let deadline = Instant::now() + WAIT;
+    while fixture.sent("say").is_empty() {
+        assert!(Instant::now() < deadline, "the goal was not woken");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The person's words in their conversation with the agent, pointed at the goal as goal_tell points them.
+    let goal: Uuid = fixture
+        .owner
+        .query_one(
+            "SELECT item_id FROM work.items WHERE conversation_id = $1 AND kind = 'goal'",
+            &[&fixture.conversation],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let said: i64 = fixture
+        .owner
+        .query_one(
+            "WITH app AS (
+                INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id)
+             INSERT INTO memory.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content,
+                                          content_sha256, ts, native)
+             SELECT 'alpha:said', 'agent', 'alpha', conversation_id, 'user', 'owner', 'agent', $1, 'x', now(), $2
+             FROM app RETURNING message_id",
+            &[
+                &format!("[LINA app] 2026-01-01 10:00 UTC\n\n{words}"),
+                &json!({"ref": {"kind": "item", "id": goal.to_string()}}),
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    fs::write(&gate, "").unwrap();
+
+    let turns = fixture.ended(1).await;
+    core.terminate();
+
+    let says = fixture.sent("say");
+    let steers: Vec<&Value> = says
+        .iter()
+        .filter(|say| say["text"].as_str().unwrap().starts_with("[LINA note]"))
+        .collect();
+    assert_eq!(steers.len(), 1, "{says:?}");
+    let note = steers[0]["text"].as_str().unwrap();
+    assert_eq!(steers[0]["when"], "now");
+    assert!(
+        note.ends_with(&format!(
+            "The person said about this goal:\n- message {said}: {words}"
+        )),
+        "{note}"
+    );
+    assert!(steers[0].get("notes").is_none(), "{}", steers[0]);
+    // Said before the call's result, so the engine has it when the round ends.
+    let sent = fs::read_to_string(format!("{}.sent", fixture.record.display())).unwrap();
+    let at = |needle: &str| {
+        sent.find(needle)
+            .unwrap_or_else(|| panic!("no {needle}: {sent}"))
+    };
+    assert!(
+        at("The person said about this goal") < at(r#""type":"tool_result""#),
+        "{sent}"
+    );
+    // The note is a row of the turn, and the words are told by it: no wake follows for them.
+    assert_eq!(turns[0].1, "complete");
+    let rows = fixture.rows(turns[0].0, "user").await;
+    assert_eq!(rows.last().map(String::as_str), Some(note), "{rows:?}");
+    let told: Option<String> = fixture
+        .owner
+        .query_one(
+            "SELECT native ->> 'told' FROM memory.messages WHERE message_id = $1",
+            &[&said],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(told, Some(turns[0].0.to_string()));
 }
 
 #[tokio::test]

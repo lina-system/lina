@@ -5,6 +5,7 @@ pub(crate) mod env;
 pub(crate) mod group;
 
 pub use group::end_recorded;
+pub use group::kill_trees;
 
 use std::collections::HashSet;
 use std::io;

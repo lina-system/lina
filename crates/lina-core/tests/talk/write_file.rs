@@ -1,126 +1,128 @@
-//! What write_file asks the person, and what it writes without asking.
+//! What the engine's `write` asks the person, and what it writes without asking (lina#117). A write that asks ends the
+//! turn with a card, and runs only when the model calls it again in the turn the person's yes starts.
 
 use std::fs;
 
-use crate::magpie::{Magpie, Reply};
-use crate::server::{Core, TOKEN};
+use crate::magpie::{Magpie, Reply, Request};
 use crate::support;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::patch::folders;
-use super::{alpha, client, data, frames, read, results, send};
+use super::terminal::{answer, cards, ended};
+use super::{alpha, core_at, data, folders, post, results, text_of};
+
+/// What the model reads of a call that waits for the person's yes.
+pub(super) const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their \
+                               answer comes as a new message. Do not ask again, and do not try another way to the \
+                               same end. End the turn now.";
 
 fn write(path: &str, content: &str) -> Reply {
     Reply::Calls(vec![(
         "call_write".to_owned(),
-        "write_file".to_owned(),
+        "write".to_owned(),
         json!({"path": path, "content": content}),
     )])
 }
 
-/// The core's app paths, `http://<address>/api/lina`.
-pub(super) fn api(core: &Core) -> String {
-    core.agents.strip_suffix("/agents").unwrap().to_owned()
+/// The last result the request `n` carries: the result of the call the request answers.
+fn result(sent: &[Request], n: usize) -> String {
+    results(&sent[n].body).pop().unwrap().1
 }
 
-/// Reads the stream until its whole approval.request frame, and returns that frame's data.
-pub(super) async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
-    read(stream, body, Some("event: approval.request\n")).await;
-    while !body.ends_with("\n\n") {
-        read(stream, body, Some("\n\n")).await;
-    }
-    data(&frames(body), "approval.request")[0].clone()
-}
+/// The model writes AGENTS.md, an instruction file the write rules ask about: the turn ends with one card and the
+/// file is as it was. The person answers the card with `decision`, and in the turn the answer starts the model writes
+/// it again. The file, its path, and the requests the model was sent.
+async fn decided(name: &str, decision: &str) -> (String, String, Vec<Request>) {
+    let database = support::database(name);
+    alpha(&database);
+    let (workdir, home) = folders(&database, name);
+    let file = workdir.join("AGENTS.md");
+    fs::write(&file, "old\n").unwrap();
+    let magpie = Magpie::start(vec![
+        write("AGENTS.md", "new\n"),
+        Reply::Stream(vec!["I asked.".into()], None),
+        write("AGENTS.md", "new\n"),
+        Reply::Stream(vec!["Answered.".into()], None),
+    ]);
+    let core = core_at(&database, &magpie, &home);
 
-pub(super) async fn decide(api: &str, request: &Value, decision: &str) {
-    let id = request["request_id"].as_str().unwrap();
-    let response = client()
-        .post(format!("{api}/approvals/{id}"))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"decision": decision, "content_version": request["content_version"]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-}
+    let frames = post(&core, "alpha", "Rewrite the rules.").await;
 
-/// The result the model's second request carries for the call.
-fn result(magpie: &Magpie) -> Value {
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    serde_json::from_str(&results(&sent[1].body)[0].1).unwrap()
+    assert!(data(&frames, "approval.request").is_empty());
+    assert_eq!(result(&magpie.requests(), 1), CARD);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+    let cards = cards(&core).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(
+        cards[0]["title"],
+        format!("write: overwrite {}", file.display())
+    );
+    answer(&core, &cards[0], decision).await;
+    assert_eq!(ended(&database, 2).await, ["complete", "complete"]);
+    (
+        fs::read_to_string(&file).unwrap(),
+        file.display().to_string(),
+        magpie.requests(),
+    )
 }
 
 #[tokio::test]
 async fn an_instruction_file_is_written_once_the_person_approves() {
-    let database = support::database("talk_write_approve");
-    alpha(&database);
-    let (workdir, home) = folders(&database, "talk_write_approve");
-    let file = workdir.join("AGENTS.md");
-    fs::write(&file, "old\n").unwrap();
-    let magpie = Magpie::start(vec![
-        write("AGENTS.md", "new\n"),
-        Reply::Stream(vec!["Rewritten.".into()], None),
-    ]);
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
-    let mut stream = send(&core, "alpha", "Rewrite the rules.").await;
-    let mut body = String::new();
+    let (text, _, sent) = decided("talk_write_approve", "approve").await;
 
-    let request = asked(&mut stream, &mut body).await;
-
-    assert_eq!(request["target"], "AGENTS.md");
-    assert_eq!(
-        request["action_summary"],
-        "write_file: overwrite AGENTS.md (4 bytes)"
+    assert_eq!(text, "new\n");
+    assert_eq!(sent.len(), 4);
+    let written = result(&sent, 3);
+    assert!(
+        written.starts_with("[AGENTS.md#")
+            && written.ends_with("]\nSuccessfully wrote 4 bytes to AGENTS.md"),
+        "{written}"
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
-    decide(&api(&core), &request, "approve").await;
-    read(&mut stream, &mut body, None).await;
-    assert_eq!(fs::read_to_string(&file).unwrap(), "new\n");
-    assert_eq!(result(&magpie)["bytes_written"], 4);
 }
 
 #[tokio::test]
 async fn a_rejected_write_leaves_the_file_and_the_model_reads_the_refusal() {
-    let database = support::database("talk_write_reject");
-    alpha(&database);
-    let (workdir, home) = folders(&database, "talk_write_reject");
-    let file = workdir.join("AGENTS.md");
-    fs::write(&file, "old\n").unwrap();
-    let magpie = Magpie::start(vec![
-        write("AGENTS.md", "new\n"),
-        Reply::Stream(vec!["I left it.".into()], None),
-    ]);
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
-    let mut stream = send(&core, "alpha", "Rewrite the rules.").await;
-    let mut body = String::new();
-    let request = asked(&mut stream, &mut body).await;
+    let (text, path, sent) = decided("talk_write_reject", "reject").await;
 
-    decide(&api(&core), &request, "reject").await;
-    read(&mut stream, &mut body, None).await;
-
-    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
-    let error = result(&magpie)["error"].as_str().unwrap().to_owned();
-    assert!(error.contains("The person rejected this call"), "{error}");
+    assert_eq!(text, "old\n");
+    assert_eq!(sent.len(), 4);
+    let heard = sent[2].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|message| message["role"] == "user")
+        .map(text_of)
+        .unwrap();
+    assert!(
+        heard.contains(&format!("My answer to \"write: overwrite {path}\": reject")),
+        "{heard}"
+    );
+    // A refusal grants nothing: the same write asks again.
+    assert_eq!(result(&sent, 3), CARD);
 }
 
 #[tokio::test]
 async fn a_plain_file_is_created_without_asking() {
-    let database = support::database("talk_write_plain");
+    let name = "talk_write_plain";
+    let database = support::database(name);
     alpha(&database);
-    let (workdir, home) = folders(&database, "talk_write_plain");
+    let (workdir, home) = folders(&database, name);
     let magpie = Magpie::start(vec![
         write("notes.txt", "hello\n"),
         Reply::Stream(vec!["Written.".into()], None),
     ]);
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
+    let core = core_at(&database, &magpie, &home);
 
-    let frames = super::post(&core, "alpha", "Write the notes.").await;
+    let frames = post(&core, "alpha", "Write the notes.").await;
 
     assert!(data(&frames, "approval.request").is_empty());
+    assert!(cards(&core).await.is_empty());
     assert_eq!(
         fs::read_to_string(workdir.join("notes.txt")).unwrap(),
         "hello\n"
     );
-    assert_eq!(result(&magpie)["bytes_written"], 6);
+    let written = result(&magpie.requests(), 1);
+    assert!(
+        written.ends_with("]\nSuccessfully wrote 6 bytes to notes.txt"),
+        "{written}"
+    );
 }

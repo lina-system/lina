@@ -1,21 +1,46 @@
-//! The originals a tool read (lina#1899): a tool that read one leaves it on its result as a `source` member, as an MCP
-//! tool leaves `images`. No turn keeps them yet.
+//! The originals an agent read in a turn (lina#1899): a web page, a file, a tool's result. On a turn on the engine the
+//! tools that read are the engine's own: its `read` frame says what one read, and crate::talk::run keeps it once the
+//! call's tool row is stored (docs/core/engine.md). So what was read is kept whole, whether an answer used it or not.
+//! The core's own MCP client leaves one on a result as a `source` member, which no turn reads (issue #115).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::large_files::POINTER_LIMIT;
+use crate::store::{StoreError, Transaction};
+use crate::talk::Turn;
+
+/// A turn keeps an original once however often it reads it (the unique index sources_once), so a repeat adds nothing.
+/// The database takes the digest and size of a body itself, so the row can never disagree with the text it holds.
+const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+    VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text)
+    ON CONFLICT DO NOTHING";
+
+const KEEP_REFERENCE: &str =
+    "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT DO NOTHING";
 
 const MEMBER: &str = "source";
 
-/// What an original is. memory.sources also has the kinds pasted_text and channel_message, which nothing writes.
+/// What an original is; the other kinds of memory.sources are written where the person's words are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     WebPage,
     File,
     ToolResult,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WebPage => "web_page",
+            Self::File => "file",
+            Self::ToolResult => "tool_result",
+        }
+    }
 }
 
 /// What is kept of an original.
@@ -68,6 +93,44 @@ impl Original {
             );
         }
     }
+}
+
+/// Keeps an original, linked to the stored message that carried it into the conversation. An original the turn kept
+/// already adds nothing.
+pub async fn keep(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    message_id: i64,
+    original: &Original,
+) -> Result<(), StoreError> {
+    let (agent, kind) = (turn.agent.as_str(), original.kind.as_str());
+    match &original.held {
+        Held::Whole(text) => {
+            transaction
+                .execute(
+                    KEEP_WHOLE,
+                    &[&agent, &turn.id, &message_id, &kind, &original.origin, text],
+                )
+                .await?;
+        }
+        Held::Reference { sha256, bytes } => {
+            transaction
+                .execute(
+                    KEEP_REFERENCE,
+                    &[
+                        &agent,
+                        &turn.id,
+                        &message_id,
+                        &kind,
+                        &original.origin,
+                        sha256,
+                        &(*bytes as i64),
+                    ],
+                )
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

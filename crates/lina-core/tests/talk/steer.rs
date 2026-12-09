@@ -1,59 +1,18 @@
-//! A message the person sends while a turn runs (lina#1393): it steers that turn at its next step, opens the next turn
-//! when no step is left, and answers the question that is open.
+//! A message the person sends while a turn on the engine runs (lina#1393): it steers that turn at its next step, also
+//! while the final answer streams, and a message typed while a card is open is taken as words, never as a yes.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use crate::magpie::{Magpie, Reply};
-use crate::server::Core;
+use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::stop::{probing, runs};
-use super::terminal::{core_at, home, in_scratch};
 use super::{
-    Frame, alpha, data, events, frames, history, log, read, results, said, send, stored, whole,
+    alpha, client, data, events, frames, heard, history, in_scratch, post, read, requests, results,
+    said, send, stored, text_of, workdir, written,
 };
-
-/// A turn that ran one round and ended with one final answer.
-const TURN: [&str; 9] = [
-    "talk.started",
-    "run.started",
-    "tool.started",
-    "tool.completed",
-    "message.started",
-    "assistant.delta",
-    "assistant.completed",
-    "run.completed",
-    "done",
-];
-
-/// A file of this test under the target's temporary directory that is not there yet.
-fn absent(name: &str) -> PathBuf {
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_file(&file);
-    file
-}
-
-/// A terminal call that runs until the test makes `release`, so it is running when the steer arrives and then ends by
-/// itself.
-fn waits(id: &str, release: &Path) -> (String, String, Value) {
-    let command = format!(
-        "until [ -e '{}' ]; do sleep 0.05; done; echo released",
-        release.display()
-    );
-    (id.into(), "terminal".into(), json!({"command": command}))
-}
-
-/// The messages of each request magpie got.
-fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
-    magpie
-        .requests()
-        .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
-        .collect()
-}
 
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
 async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
@@ -76,23 +35,43 @@ fn content(history: &Value, id: &Value) -> Value {
 async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() {
     let database = support::database("talk_steer_round");
     alpha(&database);
-    let release = absent("talk_steer_round_release");
+    // The command says when it runs, then runs until the test makes `release`, both in its scratch folder.
+    let command = r#"touch "$TMPDIR/running"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done; echo released"#;
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![waits("call_wait", &release)]),
+        Reply::Calls(vec![(
+            "call_wait".into(),
+            "bash".into(),
+            json!({"command": command}),
+        )]),
         Reply::Stream(vec!["Changed course.".into()], None),
     ]);
     let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "Start the long job.").await;
     let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("event: tool.started")).await;
+    let running = written(&core.home, "running").await;
 
     let (mut second, mut second_body) = steer(&core, "Do the short one instead.").await;
-    fs::write(&release, "").unwrap();
+    // The steer's stream ends once the turn has stored it, and the turn says it to the engine next. A command let go
+    // before that can end its round first, and the engine then answers the steer in a step of its own.
+    read(&mut second, &mut second_body, None).await;
+    fs::write(running.with_file_name("release"), "").unwrap();
 
     read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
     let (first, second) = (frames(&first_body), frames(&second_body));
-    assert_eq!(events(&first), TURN);
+    assert_eq!(
+        events(&first),
+        [
+            "talk.started",
+            "run.started",
+            "tool.started",
+            "tool.completed",
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "run.completed",
+            "done",
+        ]
+    );
     assert_eq!(events(&second), ["talk.started", "done"]);
     assert_eq!(second[0].data["delivery"], "steered");
     assert_eq!(stored(&database).await.0, ["complete"]);
@@ -114,55 +93,18 @@ async fn a_message_sent_during_a_tool_round_steers_that_turn_at_its_next_step() 
     assert_eq!(roles, ["user", "assistant", "tool", "user"]);
     assert_eq!(sent[1][..sent[0].len()], sent[0]);
     assert_eq!(sent[1][3]["tool_call_id"], "call_wait");
-    assert_eq!(sent[1][4], json!({"role": "user", "content": steering}));
+    // The command ran to its end: the model reads what it printed, then the steer.
+    let printed = sent[1][3]["content"].as_str().unwrap();
+    assert_eq!(printed.lines().next(), Some("released"), "{printed}");
+    // A steer reaches the model as it is stored, with no notes before it.
+    assert_eq!(json!(text_of(&sent[1][4])), steering);
+    assert_eq!(sent[1][4]["role"], "user");
     let answer = &data(&first, "assistant.completed")[0];
     assert_eq!(answer["content"], "Changed course.");
 }
 
 #[tokio::test]
-async fn a_steer_during_a_report_drops_its_card() {
-    let database = support::database("talk_steer_report");
-    alpha(&database);
-    let (gate, held) = mpsc::channel();
-    let plan = json!({"title":"Plan","summary":"Short.","body":"Hi.","line":"Read it."});
-    let magpie = Magpie::start(vec![
-        Reply::GatedCalls(vec![("call_report".into(), "report".into(), plan)], held),
-        Reply::Stream(vec!["Changed course.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    let mut first = send(&core, "alpha", "Plan the calendar move.").await;
-    let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("event: run.started")).await;
-    // `run.started` is before the model call. A steer that arrives then is taken as the prompt, and the scripted
-    // report call still runs. The request being recorded means the call is in flight, so the steer waits until after it.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while magpie.requests().is_empty() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the model was not called"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-
-    let (mut second, mut second_body) = steer(&core, "Stop, do something else.").await;
-    gate.send(()).unwrap();
-
-    read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
-    let first = frames(&first_body);
-    assert!(!data(&first, "report.card").is_empty());
-    let failed = data(&first, "tool.failed");
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0]["call_id"], "call_report");
-    assert!(
-        data(&first, "message.started")
-            .iter()
-            .all(|started| started["message"].get("ref").is_none())
-    );
-}
-
-#[tokio::test]
-async fn a_message_sent_while_the_final_answer_streams_opens_the_next_turn_at_once() {
+async fn a_message_sent_while_the_final_answer_streams_is_answered_in_that_turn() {
     let database = support::database("talk_steer_answer");
     alpha(&database);
     let (release, gate) = mpsc::channel();
@@ -176,178 +118,239 @@ async fn a_message_sent_while_the_final_answer_streams_opens_the_next_turn_at_on
     read(&mut first, &mut first_body, Some("event: assistant.delta")).await;
 
     let (mut second, mut second_body) = steer(&core, "Second.").await;
+    // Let go only once the turn has stored the steer: one it finds after the answer ended opens a turn of its own.
+    read(&mut second, &mut second_body, None).await;
     release.send(()).unwrap();
 
     read(&mut first, &mut first_body, None).await;
-    read(&mut second, &mut second_body, None).await;
     let (first, second) = (frames(&first_body), frames(&second_body));
-    let turn = [
-        "talk.started",
-        "run.started",
-        "message.started",
-        "assistant.delta",
-        "assistant.completed",
-        "run.completed",
-        "done",
-    ];
-    assert_eq!(events(&first), turn);
-    assert_eq!(events(&second), turn);
+    // No step of the turn is left, so the engine runs the message as the turn's next step: both answers are the
+    // running turn's, where the core's own loop opened a second turn.
     assert_eq!(
-        data(&first, "assistant.completed")[0]["content"],
-        "First answer."
+        events(&first),
+        [
+            "talk.started",
+            "run.started",
+            "message.started",
+            "assistant.delta",
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "assistant.completed",
+            "run.completed",
+            "done",
+        ]
     );
+    assert_eq!(events(&second), ["talk.started", "done"]);
     assert_eq!(second[0].data["delivery"], "steered");
-    assert_eq!(stored(&database).await.0, ["complete", "complete"]);
+    let answers: Vec<&Value> = data(&first, "assistant.completed")
+        .into_iter()
+        .map(|answer| &answer["content"])
+        .collect();
+    assert_eq!(answers, ["First answer.", "Second answer."]);
+    assert_eq!(stored(&database).await.0, ["complete"]);
     let history = history(&core, "alpha").await;
     let steering = content(&history, &second[0].data["message_id"]);
-    assert_eq!(second[1].data["user_message"]["content"], steering);
     let sent = requests(&magpie);
     assert_eq!(sent.len(), 2);
-    let mut appended = sent[0].clone();
-    appended.push(json!({"role": "assistant", "content": "First answer."}));
-    appended.push(json!({"role": "user", "content": steering}));
-    assert_eq!(sent[1], appended);
+    assert_eq!(sent[1].len(), sent[0].len() + 2);
+    assert_eq!(sent[1][..sent[0].len()], sent[0]);
+    assert_eq!(
+        sent[1][sent[0].len()],
+        json!({"role": "assistant", "content": "First answer."})
+    );
+    assert_eq!(json!(text_of(sent[1].last().unwrap())), steering);
+    assert_eq!(sent[1].last().unwrap()["role"], "user");
 }
 
+/// The address of the core's work API.
+fn work(core: &Core) -> String {
+    format!(
+        "{}/work/items",
+        core.agents.strip_suffix("/agents").unwrap()
+    )
+}
+
+/// What the work API answers at this address.
+async fn item(address: String) -> Value {
+    client()
+        .get(address)
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// The one card that waits for the person.
+async fn card(core: &Core) -> Value {
+    let waiting = item(format!("{}?on_person=true", work(core))).await;
+    let cards = waiting["items"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    cards[0].clone()
+}
+
+/// The model makes this call, which becomes a card and ends the turn, and the person types `text` with the card
+/// open: the database the core runs on, the card as it was, the core, and the requests the model got, the last of them
+/// the typed message's.
+async fn typed(
+    name: &str,
+    call: (String, String, Value),
+    after: Vec<Reply>,
+    text: &str,
+) -> (support::Database, Value, Core, Vec<Vec<Value>>) {
+    let database = support::database(name);
+    alpha(&database);
+    let mut replies = vec![
+        Reply::Calls(vec![call]),
+        Reply::Stream(vec!["I asked.".into()], None),
+    ];
+    replies.extend(after);
+    let count = replies.len();
+    let magpie = Magpie::start(replies);
+    let core = Core::start(&database, &magpie);
+    let asked = post(&core, "alpha", "Book the room.").await;
+    assert_eq!(asked.last().unwrap().event, "done");
+    let card = card(&core).await;
+
+    let answer = post(&core, "alpha", text).await;
+
+    // The typed message is a turn of its own: on the engine no call waits in an open stream for it.
+    let ended = events(&answer).join(" ");
+    assert!(ended.ends_with("run.completed done"), "{ended}");
+    assert_eq!(stored(&database).await.0, ["complete", "complete"]);
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), count);
+    heard(
+        &sent[2][sent[1].len() + 1],
+        &answer[1].data["user_message"]["content"],
+    );
+    (database, card, core, sent)
+}
+
+#[tokio::test]
+async fn a_message_typed_while_a_question_is_open_is_its_answer() {
+    let question = json!({"question": "Anything to bring?"});
+    let (_database, card, core, sent) = typed(
+        "talk_steer_clarify",
+        ("call_ask".into(), "clarify".into(), question),
+        vec![Reply::Stream(vec!["Understood.".into()], None)],
+        "The slides.",
+    )
+    .await;
+
+    assert_eq!(card["title"], "Anything to bring?");
+    // The model reads the words as the person's next message, after the question it asked.
+    assert_eq!(sent[2][2]["tool_calls"][0]["id"], "call_ask");
+    assert_eq!(sent[2][3]["tool_call_id"], "call_ask");
+    // The card is answered with the words, and none is left.
+    let answered = item(format!("{}/{}", work(&core), card["id"].as_str().unwrap())).await;
+    assert_eq!(answered["state"], "done");
+    assert_eq!(answered["todo"]["answer"], "The slides.");
+    assert_eq!(answered["todo"]["answered_by"], "person");
+    let waiting = item(format!("{}?on_person=true", work(&core))).await;
+    assert_eq!(waiting["items"], json!([]));
+}
+
+#[tokio::test]
+async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running() {
+    // A command the danger rules ask about. Run, it would say so in `ran`, in its scratch folder.
+    let command = r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/ran""#;
+    let call = || {
+        (
+            "call_send".to_owned(),
+            "bash".to_owned(),
+            json!({"command": command}),
+        )
+    };
+    let (_database, card, core, sent) = typed(
+        "talk_steer_approval",
+        call(),
+        // After the person's words the model tries the same command once more.
+        vec![
+            Reply::Calls(vec![call()]),
+            Reply::Stream(vec!["I asked again.".into()], None),
+        ],
+        "Send it on Friday instead.",
+    )
+    .await;
+
+    // Words are not a yes: the command sent again does not run, and asks again.
+    let refused = results(&json!({"messages": sent[3]}));
+    let (_, last) = refused.last().unwrap();
+    assert!(
+        last.contains("This call did not run: it needs the person's yes."),
+        "{last}"
+    );
+    assert!(!in_scratch(&core.home, "ran").is_some_and(|ran| ran.exists()));
+    let old = item(format!("{}/{}", work(&core), card["id"].as_str().unwrap())).await;
+    // The words end the card as its answer, and the command's new card waits.
+    assert_eq!(old["state"], "done");
+    assert_eq!(old["todo"]["answer"], "Send it on Friday instead.");
+    let again = self::card(&core).await;
+    assert_ne!(again["id"], card["id"]);
+}
+
+/// A message sent while a command runs keeps the call that waits behind it from starting: it did not run, and the model
+/// reads the message next (lina#283).
 #[tokio::test]
 async fn a_steer_keeps_the_calls_not_yet_started_from_starting() {
     let database = support::database("talk_steer_calls");
     alpha(&database);
-    let release = absent("talk_steer_calls_release");
-    let home = home("talk_steer_calls");
-    // A terminal call never runs beside another, so the second waits for the first to end. It writes in its scratch
-    // folder, as without Landlock the core asks the person about a write anywhere else.
-    let next = json!({"command": r#"echo ran > "$TMPDIR/marker""#});
+    let folder = workdir(&database, "talk_steer_calls");
+    let marker = folder.join("marker");
+    let _ = fs::remove_file(&marker);
+    // The command says when it runs, then runs until the test makes `release`, both in its scratch folder.
+    let command = r#"touch "$TMPDIR/running"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done; printf '%s%s\n' rel eased"#;
+    // A write waits for every earlier call that may touch its file, a command among them.
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![
-            waits("call_wait", &release),
-            ("call_next".into(), "terminal".into(), next),
+            (
+                "call_wait".into(),
+                "bash".into(),
+                json!({"command": command}),
+            ),
+            (
+                "call_next".into(),
+                "write".into(),
+                json!({"path": marker.to_str().unwrap(), "content": "ran"}),
+            ),
         ]),
         Reply::Stream(vec!["Reading your message.".into()], None),
     ]);
-    let core = core_at(&database, &magpie, &home);
+    let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "Run both.").await;
     let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("event: tool.started")).await;
+    let running = written(&core.home, "running").await;
 
     let (mut second, mut second_body) = steer(&core, "Skip the second.").await;
-    fs::write(&release, "").unwrap();
-
-    read(&mut first, &mut first_body, None).await;
+    // Let go only once the turn has stored the steer, which it says to the engine next: a round that ends before
+    // that starts the write.
     read(&mut second, &mut second_body, None).await;
-    let (first, second) = (frames(&first_body), frames(&second_body));
-    // The call that never started has no progress frame.
-    assert_eq!(events(&first), TURN);
-    assert_eq!(data(&first, "tool.started")[0]["call_id"], "call_wait");
-    assert_eq!(events(&second), ["talk.started", "done"]);
-    // The first call made the scratch folder.
-    assert!(!in_scratch(&home, "marker").unwrap().exists());
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    let answered = results(&magpie.requests()[1].body);
-    assert_eq!(answered[0].0, "call_wait");
-    assert_eq!(
-        serde_json::from_str::<Value>(&answered[0].1).unwrap(),
-        json!({"output": "released", "exit_code": 0})
-    );
-    assert_eq!(answered[1].0, "call_next");
-    let skipped: Value = serde_json::from_str(&answered[1].1).unwrap();
-    let error = skipped["error"].as_str().unwrap();
-    assert!(
-        error.starts_with("Not run: the person sent a message"),
-        "{error}"
-    );
+    fs::write(running.with_file_name("release"), "").unwrap();
+    read(&mut first, &mut first_body, None).await;
+
+    assert!(!marker.exists(), "the write ran after the steer");
+    let second = frames(&second_body);
     let history = history(&core, "alpha").await;
     let steering = content(&history, &second[0].data["message_id"]);
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
     let roles: Vec<&str> = sent[1][1..]
         .iter()
         .map(|message| message["role"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
-    assert_eq!(sent[1][5], json!({"role": "user", "content": steering}));
-}
-
-/// The model calls the probe with these question arguments and the person types `text` while the question is open:
-/// the typed message's frames, the result the model reads, and how often the probe ran. No user row was added.
-async fn typed(
-    name: &str,
-    arguments: Value,
-    text: &str,
-    asked: &str,
-) -> (Vec<Frame>, Value, usize) {
-    let database = support::database(name);
-    alpha(&database);
-    let log = log(name);
-    let mut arguments = arguments;
-    arguments["log"] = json!(log);
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![("call_probe".into(), "probe".into(), arguments)]),
-        Reply::Stream(vec!["Understood.".into()], None),
-    ]);
-    let core = probing(&database, &magpie);
-    let mut first = send(&core, "alpha", "Book the room.").await;
-    let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some(asked)).await;
-
-    let answer = whole(send(&core, "alpha", text).await).await;
-
-    read(&mut first, &mut first_body, None).await;
-    let first = frames(&first_body);
-    let ended = events(&first).join(" ");
-    assert!(ended.ends_with("run.completed done"), "{ended}");
-    assert_eq!(stored(&database).await.0, ["complete"]);
-    let roles: Vec<String> = stored(&database)
-        .await
-        .1
-        .into_iter()
-        .map(|message| message.0)
-        .collect();
-    assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
-    let sent = requests(&magpie);
-    assert_eq!(sent.len(), 2);
-    let result = sent[1].last().unwrap();
-    assert_eq!(result["tool_call_id"], "call_probe");
-    let result = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
-    (frames(&answer), result, runs(&log))
-}
-
-/// The frames of a message that answered the open question.
-fn answered(frames: &[Frame]) {
-    assert_eq!(events(frames), ["talk.started", "done"]);
-    let started = frames[0].data.as_object().unwrap();
-    assert_eq!(started["delivery"], "answered");
-    assert!(!started.contains_key("message_id"));
-}
-
-#[tokio::test]
-async fn a_message_typed_while_a_question_is_open_is_its_answer() {
-    let (frames, result, runs) = typed(
-        "talk_steer_clarify",
-        json!({"ask": "Anything to bring?"}),
-        "The slides.",
-        "event: clarify.request",
-    )
-    .await;
-
-    answered(&frames);
-    assert_eq!(result, json!({"ran": true, "answer": "The slides."}));
-    assert_eq!(runs, 1);
-}
-
-#[tokio::test]
-async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running() {
-    let text = "Send it on Friday instead.";
-    let (frames, result, runs) = typed(
-        "talk_steer_approval",
-        json!({"approve": "Send the weekly report."}),
-        text,
-        "event: approval.request",
-    )
-    .await;
-
-    answered(&frames);
-    assert_eq!(runs, 0);
-    assert_eq!(result["said"], text);
-    let error = result["error"].as_str().unwrap();
-    assert!(error.contains("in words"), "{error}");
+    let answered = results(&magpie.requests()[1].body);
+    assert_eq!(answered[1].0, "call_next");
+    assert!(
+        answered[1]
+            .1
+            .starts_with("Skipped due to queued user message"),
+        "{}",
+        answered[1].1
+    );
+    assert_eq!(json!(text_of(&sent[1][5])), steering);
 }

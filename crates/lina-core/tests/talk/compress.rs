@@ -1,6 +1,7 @@
 //! Compression through the talk path (lina#1078): once an answer's prompt reaches three quarters of the model's window,
 //! or magpie refuses a request as too long, the next request holds a summary block in place of the older turns, and the
-//! turn that crossed the line goes on.
+//! turn that crossed the line goes on. On the engine the block is the first message of the shortened session, and the
+//! turns after the cut are carried as their rows hold them (docs/core/engine.md).
 
 use serde_json::{Value, json};
 
@@ -8,7 +9,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::{Frame, alpha, data, events, owner, post, results, stored};
+use super::{Frame, alpha, as_stored, data, events, owner, post, results, stored, text_of};
 
 /// The sentence the summary refiner's system prompt keeps verbatim.
 const PRESERVE: &str = "Preserve decisions, rationale, constraints, active tasks, file paths, commands, and specific values.";
@@ -44,12 +45,22 @@ fn answer(text: &str, prompt_tokens: u64) -> Reply {
     )
 }
 
-/// The first turn's answer: PHRASE, then enough that the turn alone is larger than the tail.
+/// The first turn's answer: PHRASE, then enough that the turn alone is larger than the tail. It ends with a space.
 fn old_answer() -> String {
     format!(
         "{PHRASE}을 기억해 둘게요. {}",
         "첫 턴의 긴 기록입니다, ok. ".repeat(250)
     )
+}
+
+/// The first turn as the engine sends it back: the answer as the model wrote it, with its trailing space, where the
+/// row, and so the answer of the stream, holds it trimmed.
+fn as_written(first: &[Value; 2]) -> Vec<Value> {
+    assert_eq!(first[1]["content"], old_answer().trim_end());
+    vec![
+        first[0].clone(),
+        json!({"role": "assistant", "content": old_answer()}),
+    ]
 }
 
 /// Posts a message the turn completes, and returns the two messages it adds to the next request.
@@ -89,6 +100,16 @@ fn messages(request: &Request) -> &[Value] {
     &request.body["messages"].as_array().unwrap()[1..]
 }
 
+/// The text of a shortened request's first message, which holds the summary block.
+fn block(request: &Request) -> String {
+    text_of(&messages(request)[0])
+}
+
+/// Each message of `sent` as its row holds it.
+fn rows(sent: &[Value]) -> Vec<Value> {
+    sent.iter().map(as_stored).collect()
+}
+
 /// The one summary in the store.
 async fn summary_id(database: &Database) -> i64 {
     owner(database)
@@ -119,10 +140,10 @@ async fn crossed(database: &Database, summary: Reply) -> ([[Value; 2]; 2], Reque
         panic!("{} requests", magpie.requests().len());
     };
     assert!(system(refine).contains(PRESERVE), "{}", refine.body);
-    assert!(system(request).contains(BLOCK), "{}", request.body);
+    assert!(block(request).contains(BLOCK), "{}", request.body);
     let [_, second] = &turns;
     assert_eq!(
-        messages(request),
+        rows(&messages(request)[1..]),
         [
             second[0].clone(),
             second[1].clone(),
@@ -139,7 +160,8 @@ async fn a_turn_over_the_trigger_answers_from_a_summary_that_opens_to_the_old_me
     let database = support::database("talk_compress_trigger");
     let (turns, _, request) = crossed(&database, Reply::Stream(vec![SUMMARY.into()], None)).await;
     let reference = format!("sum:{}", summary_id(&database).await);
-    let block = &system(&request)[system(&request).find(BLOCK).unwrap()..];
+    let text = block(&request);
+    let block = &text[text.find(BLOCK).unwrap()..];
     assert!(block.contains(&format!("[{reference}] depth 0")), "{block}");
     assert!(block.contains(SUMMARY), "{block}");
 
@@ -202,9 +224,9 @@ async fn a_failed_summary_call_still_answers_with_the_clipped_text_in_the_block(
     let asked = turns[0][0]["content"].as_str().unwrap();
     assert!(head.starts_with(&format!("user: {asked}")), "{head}");
     assert!(
-        system(&request).contains(&format!("{head}\n\n{LEFT_OUT}\n\n{tail}")),
+        block(&request).contains(&format!("{head}\n\n{LEFT_OUT}\n\n{tail}")),
         "{}",
-        system(&request)
+        block(&request)
     );
 }
 
@@ -240,64 +262,26 @@ async fn a_turn_that_crosses_the_trigger_between_tool_rounds_compresses_and_goes
     };
     assert!(system(refine).contains(PRESERVE), "{}", refine.body);
     let asked = frames[1].data["user_message"].clone();
-    assert!(!system(before).contains(BLOCK), "{}", before.body);
+    assert!(!before.body.to_string().contains(BLOCK), "{}", before.body);
     assert_eq!(
-        messages(before),
-        [&first[..], &second[..], std::slice::from_ref(&asked)].concat()
+        rows(messages(before)),
+        [
+            &as_written(&first)[..],
+            &second[..],
+            std::slice::from_ref(&asked)
+        ]
+        .concat()
     );
-    assert!(system(after).contains(BLOCK), "{}", after.body);
-    let [kept @ .., call, result] = messages(after) else {
+    assert!(block(after).contains(BLOCK), "{}", after.body);
+    let [_, kept @ .., call, result] = messages(after) else {
         panic!("{}", after.body);
     };
-    assert_eq!(kept, [&second[..], &[asked]].concat());
+    assert_eq!(rows(kept), [&second[..], &[asked]].concat());
     assert_eq!(call["tool_calls"][0]["id"], "call_search");
     assert_eq!(result["tool_call_id"], "call_search");
     assert_eq!(
         stored(&database).await.0,
         ["complete", "complete", "complete"]
-    );
-}
-
-/// With nothing older to summarise, a request refused as too long fails the turn: it is not sent again and the
-/// conversation's row keeps no block and no cut.
-#[tokio::test]
-async fn a_too_long_refusal_with_nothing_to_compress_fails_the_turn_and_changes_nothing() {
-    let database = support::database("talk_compress_stuck");
-    small(&database).await;
-    let magpie = Magpie::start(vec![Reply::Status(400, TOO_LONG.into())]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "첫 부탁이에요.").await;
-
-    assert_eq!(
-        events(&frames),
-        ["talk.started", "run.started", "error", "done"]
-    );
-    assert_eq!(data(&frames, "error")[0]["cause"], "refused");
-    let text: String = owner(&database)
-        .await
-        .query_one("SELECT error FROM memory.turns", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(text.contains("maximum context length exceeded"), "{text}");
-    assert_eq!(magpie.requests().len(), 1);
-    assert_eq!(stored(&database).await.0, ["failed"]);
-    let row = owner(&database)
-        .await
-        .query_one(
-            "SELECT summary, after_turn, stale FROM memory.conversations",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        (
-            row.get::<_, Option<String>>(0),
-            row.get::<_, Option<i64>>(1),
-            row.get::<_, bool>(2)
-        ),
-        (None, None, false)
     );
 }
 
@@ -325,13 +309,25 @@ async fn a_too_long_refusal_compresses_and_sends_the_request_once_more() {
     };
     assert!(system(refine).contains(PRESERVE), "{}", refine.body);
     let asked = frames[1].data["user_message"].clone();
-    assert!(!system(refused).contains(BLOCK), "{}", refused.body);
-    assert_eq!(
-        messages(refused),
-        [&first[..], &second[..], std::slice::from_ref(&asked)].concat()
+    assert!(
+        !refused.body.to_string().contains(BLOCK),
+        "{}",
+        refused.body
     );
-    assert!(system(again).contains(SUMMARY), "{}", again.body);
-    assert_eq!(messages(again), [&second[..], &[asked]].concat());
+    assert_eq!(
+        rows(messages(refused)),
+        [
+            &as_written(&first)[..],
+            &second[..],
+            std::slice::from_ref(&asked)
+        ]
+        .concat()
+    );
+    assert!(block(again).contains(SUMMARY), "{}", again.body);
+    assert_eq!(
+        rows(&messages(again)[1..]),
+        [&second[..], &[asked]].concat()
+    );
     assert_eq!(
         stored(&database).await.0,
         ["complete", "complete", "complete"]

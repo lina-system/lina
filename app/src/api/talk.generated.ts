@@ -308,7 +308,7 @@ export interface components {
              */
             after_this: boolean;
             /**
-             * @description The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in order. Together they are at most 20 MiB; more is refused with 413 `image_too_large` and nothing is stored.
+             * @description The core only. The images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in order. Together they are at most 20 MiB; more is refused with 413 `image_too_large`, and an entry that is not a base64 data URL of an image (`data:image/<type>;base64,<data>`) with 400 `invalid_image`. A refused message stores nothing.
              * @default []
              */
             images: string[];
@@ -436,7 +436,7 @@ export interface operations {
                     "text/event-stream": components["schemas"]["AgentTalkEvent"];
                 };
             };
-            /** @description The message is empty (`empty_message`). */
+            /** @description The message is empty (`empty_message`), or the core only, one of its images is not a base64 data URL of an image (`invalid_image`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -576,7 +576,7 @@ export interface operations {
                     "text/event-stream": components["schemas"]["TalkEvent"] | components["schemas"]["AgentTalkEvent"];
                 };
             };
-            /** @description The message is empty (`empty_message`). */
+            /** @description The message is empty (`empty_message`), or the core only, one of its images is not a base64 data URL of an image (`invalid_image`). */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -13,7 +13,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support;
 
-use super::{alpha, owner, post, results, stored_prompt};
+use super::{alpha, owner, post, results};
 
 const PAGE: &str = "person:owner";
 
@@ -121,7 +121,7 @@ async fn a_line_kept_in_one_conversation_is_found_by_that_agent_and_by_another()
             .unwrap_or_else(|| panic!("no line hit in {found}"));
         assert_eq!((&hit["ref"], &hit["excerpt"]), (&json!(line), &json!(FACT)));
     }
-    let card = stored_prompt(system(&sent[4]));
+    let card = system(&sent[4]);
     assert!(card.contains(&format!("- {FACT} (")), "{card}");
     assert!(card.contains(&format!(", {line})")), "{card}");
 }
@@ -258,7 +258,7 @@ async fn a_replaced_line_leaves_the_card_and_search_and_open_still_shows_it() {
         "{found}"
     );
 
-    let card = stored_prompt(system(&sent[4]));
+    let card = system(&sent[4]);
     assert!(card.contains(&format!("- {NEW} (")), "{card}");
     assert!(
         !card.contains("Lisbon") && !card.contains("oat milk"),
@@ -381,14 +381,18 @@ async fn a_call_the_tool_refuses_writes_nothing_and_a_secret_points_to_the_secre
     let refused = result(&sent[1], "call_secret");
     assert!(refused["error"].as_str().unwrap().contains("secrets tool"));
     assert!(!refused.to_string().contains(&token));
-    for call in ["call_empty", "call_long", "call_agent", "call_ref"] {
+    for call in ["call_empty", "call_long", "call_ref"] {
         assert!(result(&sent[1], call)["error"].is_string(), "{call}");
     }
+    // `about` is not one the tool's schema allows, so the engine refuses the call before the core's tool reads it.
+    let (_, invalid) = results(&sent[1].body)
+        .into_iter()
+        .find(|(call, _)| call == "call_agent")
+        .unwrap();
     assert!(
-        result(&sent[1], "call_agent")["error"]
-            .as_str()
-            .unwrap()
-            .contains("do not exist yet")
+        invalid.starts_with("Validation failed for tool \"remember\":")
+            && invalid.contains("about"),
+        "{invalid}"
     );
     assert_eq!(lines(&owner(&database).await).await, 0);
 }

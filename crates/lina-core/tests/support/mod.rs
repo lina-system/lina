@@ -220,8 +220,17 @@ impl Store {
     }
 }
 
+/// The folder that holds the test clusters: `LINA_TEST_PG_ROOT` when it is set, otherwise cargo's temporary folder
+/// in the target directory. A self-hosted runner sets it to a memory-backed folder, so the clusters write nothing to
+/// its disk, as on GitHub's runners, where the store runs in a container on tmpfs.
+fn cluster_root() -> PathBuf {
+    env::var_os("LINA_TEST_PG_ROOT")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
+}
+
 fn start_local(bin: PathBuf, name: &str) -> Store {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = cluster_root().join(name);
     let data = dir.join("data");
     let watchdog = watchdog(
         r#"cat >/dev/null; "$1/pg_ctl" -D "$2/data" -m immediate stop; rm -rf "$2""#,
@@ -247,9 +256,11 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
         .unwrap()
         .port()
         .to_string();
-    // No unix socket, so the length of the checkout's path never matters.
+    // No unix socket, so the length of the checkout's path never matters. The cluster is thrown away, so its WAL
+    // serves no replica, holds no full-page images and is never zero-filled: on a runner whose disk holds the
+    // cluster, that WAL was much of what a test run wrote.
     let options = format!(
-        "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS}"
+        "-c listen_addresses=127.0.0.1 -c port={port} -c unix_socket_directories='' -c fsync=off -c {MAX_CONNECTIONS} -c wal_level=minimal -c max_wal_senders=0 -c full_page_writes=off"
     );
     run(localized(
         Command::new(bin.join("pg_ctl"))
@@ -364,10 +375,20 @@ pub struct Database {
 
 pub fn database(name: &str) -> Database {
     let store = store();
-    run(store.client("createdb").args(["--template", "lina", name]));
+    // file_copy copies the template's files; the default strategy writes the whole template to the WAL as well.
+    run(store
+        .client("createdb")
+        .args(["--template", "lina", "--strategy", "file_copy", name]));
     Database {
         store,
         name: name.to_owned(),
+    }
+}
+
+impl Drop for Database {
+    // Gone before the kernel writes most of its copied files out, so a test's database seldom reaches the disk.
+    fn drop(&mut self) {
+        output(self.store.client("dropdb").args(["--force", &self.name]));
     }
 }
 

@@ -10,7 +10,7 @@ its own file, shell, and search tools, and asks the core before each call
 
 | Turn | Host tools |
 | --- | --- |
-| App conversation | `clarify`, `goal_open`, `goal_tell`, `open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `todo_close`, `todo_open`, `work_list` |
+| App conversation | `clarify`, `goal_open`, `goal_tell`, `open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `skill_view`, `skills_list`, `todo_close`, `todo_open`, `work_list` |
 | Goal | `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`, `todo_close`, `todo_open`, `verify`, `work_list` ([goal.md](goal.md#the-tools)) |
 | Voice check | the card tools ([voice.md](voice.md#on-the-engine)) |
 | Subagent run | `artifact` ([engine.md](engine.md#a-subagent-run-on-the-engine)) |
@@ -35,6 +35,8 @@ The goal tools are described together in [goal.md](goal.md#the-tools).
 - [`report`](tools/report.md)
 - [`search`](tools/search.md): a line hit names the page it is on, the shared one or the agent's own
 - [`secrets`](tools/secrets.md)
+- [`skill_view`](tools/skill_view.md)
+- [`skills_list`](tools/skills_list.md)
 - [`todo_close`](goal.md#the-tools): `source` is required, `this_turn`, `earlier` or `evidence`; only `this_turn` stores the person's message of the turn as the answer ([work.md](work.md))
 - [`todo_open`](goal.md#the-tools): `recommend` is left out when the agent has no real ground for it; with options, it opens nothing while the agent keeps an open to-do with the same set of choices, and answers with `held`, those to-dos with their ids, `what` and place, and an `error`; the agent calls again with `same_as` (a to-do id) or `different: true` ([work.md](work.md)); with the `what` of a to-do the agent keeps open, or closed with no answer, it changes that to-do in place; `own` true, offered only in a conversation with the person, records it as the person's own
 - [`verify`](goal.md#the-tools)

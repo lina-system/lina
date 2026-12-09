@@ -27,4 +27,8 @@ describe("the LINA gateway contract", () => {
 			expect(model.compat?.reasoningDisableMode).toBe("none-effort");
 		});
 	}
+
+	it("names the conversation in session-id, which turns the generic x-session-id off", () => {
+		expect(linaModel("undocumented-chat-model").compat?.sessionHeader).toBe("session-id");
+	});
 });

@@ -1,6 +1,5 @@
 //! What the tests of the talk route share: a posted message and its stream, each frame valid against the contract,
-//! the history, and the rows a turn leaves. tests/talk.rs runs on the core alone; tests/engine_talk.rs runs each turn
-//! on the real engine.
+//! the history, and the rows a turn leaves. tests/engine_talk.rs runs each turn on the real engine.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
 use crate::support::Database;
 pub use lina_core::store::{AgentId, Store};
@@ -252,6 +252,22 @@ pub fn stored_prompt(system: &str) -> &str {
         .1
 }
 
+/// A message of a request as its row holds it: every field of the message, and a user message's text without the notes
+/// a turn on the engine opens its first message with. The lines a compaction writes carry the row alone, so the notes
+/// are all that is taken off to compare the two. The engine sends a user message as text parts, the row holds a string.
+pub fn as_stored(message: &Value) -> Value {
+    let mut stored = message.clone();
+    if message["role"] == "user" {
+        let text = text_of(message);
+        let text = match text.find("\n\n[LINA app] ") {
+            Some(at) if text.starts_with("Today is ") => &text[at + 2..],
+            _ => &text,
+        };
+        stored["content"] = json!(text);
+    }
+    stored
+}
+
 /// The state of each turn in the store.
 pub async fn turns(database: &Database) -> Vec<String> {
     let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
@@ -280,6 +296,23 @@ pub fn workdir(database: &Database, name: &str) -> PathBuf {
         workdir.to_str().unwrap(),
     ]);
     workdir
+}
+
+/// A fresh Git working folder and LINA home of this test, with alpha working in the folder.
+pub fn folders(database: &Database, name: &str) -> (PathBuf, PathBuf) {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let home = target.join(format!("{name}_home"));
+    let _ = fs::remove_dir_all(target.join(name));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let workdir = workdir(database, name);
+    let init = Command::new("git")
+        .current_dir(&workdir)
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    (workdir, home)
 }
 
 /// A connection as the store's owner, which row-level security does not limit.
@@ -401,14 +434,15 @@ pub async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
         .unwrap()
 }
 
-/// An empty probe log of this name under the target's temporary directory.
+/// An empty probe log of this name under the target's temporary directory. Not for a `bash` command of a turn on the
+/// engine, which writes only in its scratch folder: [`written`] gives the file such a command wrote.
 pub fn log(name: &str) -> PathBuf {
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
     fs::write(&log, "").unwrap();
     log
 }
 
-/// The pid of the process a held probe started, once its log has it.
+/// The pid of the process a held call started, once its log has it.
 pub async fn pid(log: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -540,4 +574,79 @@ pub async fn failed(
         text,
         history: message,
     }
+}
+
+/// A fresh, empty folder of this test under the target's temporary directory.
+pub fn scratch(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
+pub fn home(name: &str) -> PathBuf {
+    let home = scratch(&format!("{name}-home"));
+    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    home
+}
+
+/// A core with its LINA_HOME at `home`.
+pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
+    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
+}
+
+/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
+pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
+    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
+    Some(folders.next()?.unwrap().path().join(name))
+}
+
+/// The core's app paths, `http://<address>/api/lina`.
+pub fn api(core: &Core) -> String {
+    core.agents.strip_suffix("/agents").unwrap().to_owned()
+}
+
+/// That file once a command wrote it as `"$TMPDIR/<name>"`, within 30 seconds. A command of a turn on the engine writes
+/// only in its scratch folder (lina#295), so this is the one way a test gets the path of a file its command leaves.
+pub async fn written(home: &Path, name: &str) -> PathBuf {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(file) = in_scratch(home, name).filter(|file| file.exists()) {
+            return file;
+        }
+        assert!(Instant::now() < deadline, "no {name} in a scratch folder");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A core that offers the probe tool beside the file tools.
+pub fn probing(database: &Database, magpie: &Magpie) -> Core {
+    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
+}
+
+/// How often a call that logs to `log` ran.
+pub fn runs(log: &Path) -> usize {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "run")
+        .count()
+}
+
+/// A file of this test under the target's temporary directory that is not there yet. Not for a `bash` command of a
+/// turn on the engine: see [`written`].
+pub fn absent(name: &str) -> PathBuf {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_file(&file);
+    file
+}
+
+/// The messages of each request magpie got.
+pub fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
+    magpie
+        .requests()
+        .iter()
+        .map(|request| request.body["messages"].as_array().unwrap().clone())
+        .collect()
 }

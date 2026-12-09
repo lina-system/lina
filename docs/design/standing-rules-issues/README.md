@@ -1,7 +1,7 @@
 # Follow-up issue drafts for lina#323
 
 Drafts from [standing-rules.md](../standing-rules.md). They are not filed; the owner's agent files them after review,
-replacing `NN` references with the issue numbers it gets. Each draft names its title, milestone and tool label.
+replacing `NN` references with the issue numbers it gets. Each draft names its title, milestone and labels.
 
 | Draft | Title | Milestone | Size | Depends on |
 | --- | --- | --- | --- | --- |

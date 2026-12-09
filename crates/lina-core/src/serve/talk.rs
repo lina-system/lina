@@ -111,6 +111,24 @@ fn too_large() -> Refusal {
     )
 }
 
+fn invalid_image() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_image",
+        "each image is a data URL, data:image/<type>;base64,<data>",
+    )
+}
+
+/// Whether `url` is an image's base64 data URL. Anything else would fail the turn, or pass for a model that takes no
+/// images.
+fn is_image(url: &str) -> bool {
+    url.strip_prefix("data:image/")
+        .and_then(|rest| rest.split_once(";base64,"))
+        .is_some_and(|(kind, data)| {
+            !kind.is_empty() && !kind.contains([';', ',']) && !data.is_empty()
+        })
+}
+
 fn references_too_large(TooLarge { limit }: TooLarge) -> Refusal {
     Refusal::new(
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -204,6 +222,9 @@ async fn said(
     }
     if request.images.iter().map(String::len).sum::<usize>() > MAX_IMAGE_BYTES {
         return Err(too_large());
+    }
+    if !request.images.iter().all(|url| is_image(url)) {
+        return Err(invalid_image());
     }
     // Before expansion, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();

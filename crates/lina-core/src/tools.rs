@@ -13,7 +13,9 @@ mod report;
 mod routine_set;
 mod run_note;
 mod search;
-mod secrets;
+pub(crate) mod secrets;
+mod skill_view;
+mod skills_list;
 mod todo_close;
 mod todo_open;
 mod verify;
@@ -154,9 +156,11 @@ impl Tools {
     }
 
     /// The host tools of a turn, by the kind of its conversation and [`AppTools`]. Each tool registers from its own
-    /// file; a new tool adds its file and one line here, in name order. An app conversation gets the record tools alone:
-    /// the engine runs its own file, terminal and search tools, and asks before each call (crate::policy::rule). No
-    /// MCP tool is offered there yet (issue #115).
+    /// file; a new tool adds its file and one line here, in name order. An app conversation gets the record tools and
+    /// the skill tools: the engine runs its own file, terminal and search tools, and asks before each call
+    /// (crate::policy::rule). skill_view asks for a skill's variable as a card, and the person's answer reaches the
+    /// engine's commands (crate::shells). No MCP tool of the core's is offered there (issue #115). A goal's turn gets
+    /// no skill tool: its note lists the library skills (crate::skills::library_note).
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match (needs.kind, needs.services.app_tools) {
@@ -172,6 +176,8 @@ impl Tools {
                 routine_set::register(&mut tools, needs);
                 search::register(&mut tools, needs);
                 secrets::register(&mut tools, needs);
+                skill_view::register(&mut tools, needs);
+                skills_list::register(&mut tools, needs);
                 todo_close::register(&mut tools, needs);
                 todo_open::register(&mut tools, needs);
                 work_list::register(&mut tools, needs);
@@ -348,6 +354,7 @@ mod tests {
     use tokio::sync::Barrier;
 
     use super::*;
+    use crate::shells::Shells;
     use crate::store::AgentId;
     use crate::talk::Turn;
 
@@ -507,6 +514,7 @@ mod tests {
             refine: tokio::sync::Notify::new(),
             secrets: None,
             servers: crate::mcp::Servers::none(home),
+            shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(),
             store: crate::store::Store::unconnected(),
             tool_limit: LIMIT,
@@ -610,6 +618,8 @@ mod tests {
             ("run_note", "goal"),
             ("search", "memory"),
             ("secrets", "other"),
+            ("skill_view", "reading_a_file"),
+            ("skills_list", "other"),
             ("todo_close", "todo_list"),
             ("todo_open", "todo_list"),
             ("verify", "goal"),

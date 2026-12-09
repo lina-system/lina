@@ -43,7 +43,7 @@ async fn core(
     let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
-        engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
+        engine: server::engine(),
         forge: None,
         goal_driver: goals,
         hold: Duration::from_secs(1800),

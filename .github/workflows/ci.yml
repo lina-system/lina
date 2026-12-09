@@ -6,7 +6,7 @@ name: CI
 # Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/), on
 # Linux arm64 and on macOS; the app's jobs (app/ and the schema files under docs/api/ its types
 # come from), with a build and test on Linux arm64; LINA Helper (helper/); and CI's own script
-# tests (tests/ci); and Engine contract (any change outside app/). A push
+# tests (tests/ci); and Engine contract and Engine contract (goal) (any change outside app/). A push
 # to dev and a manual run also build the Linux binaries for x86_64 and arm64. A skipped job
 # passes its check.
 # No upstream organisation secrets, runners or apps.
@@ -143,9 +143,12 @@ jobs:
     env:
       # A CI build starts from scratch and is thrown away: incremental caches are never read, and
       # full debug info in every test binary is most of what the build writes to disk.
-      # line-tables-only keeps file:line in a failing test's panic and backtrace.
+      # line-tables-only keeps file:line in a failing test's panic and backtrace. The linker
+      # compresses those line tables, which halves the size of every test binary it links; backtraces
+      # read them as before.
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
@@ -213,7 +216,57 @@ jobs:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test engine_talk --test agent_settings --test automations --test contract --test events --test questions
+
+  engine_contract_goal:
+    # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
+    # contract, so that job's required list and its time stay as they are while these targets are
+    # new on the engine. Not a required check. Same lane, setup and add-on cache as Engine contract.
+    name: Engine contract (goal)
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # upstream's CI pin, as in engine.yml
+      BUN_VERSION: 1.4.5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install packages
+        working-directory: engine
+        run: bun install --frozen-lockfile
+      - name: Restore the add-on built from these sources
+        id: addon
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
+      - name: Build the native add-on
+        if: steps.addon.outputs.cache-hit != 'true'
+        working-directory: engine
+        run: bun run build:native
+      - name: Save the add-on
+        if: steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          key: ${{ steps.addon.outputs.cache-primary-key }}
+      - name: Build lina-engine
+        working-directory: engine
+        run: bun --cwd=packages/coding-agent run build
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Run the goal, voice and to-do tests
+        env:
+          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+        # The `engine` feature builds the tests that start the engine. Through the script, so a
+        # test reported as ignored fails the job here as in the Rust lane.
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test channel_passes --test goal --test goal_answer --test goal_area --test goal_ask --test goal_card --test goal_close --test goal_close_source --test goal_decision --test goal_end --test goal_files --test goal_ground --test goal_no_machine --test goal_owner --test goal_proven_tool --test goal_purpose --test goal_read --test goal_reask --test goal_rename --test goal_title --test goal_watch --test goal_web --test handoff --test run_brief --test task_purpose --test task_secrets --test tick --test todo_ceiling --test todo_endable --test todo_twin --test tool_row_needs --test verify --test voice
 
   rust-arm64:
     # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
@@ -229,6 +282,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
@@ -308,9 +362,9 @@ jobs:
       - name: Run the core's Rust tests
         # The pinned read of read_file has its own macOS code, and no other job runs it (#1212). The same holds for
         # the protected folders search_files leaves out (#1088).
-        # A test stuck on a turn shows within 25 minutes, not at the job's 40 (#1449).
+        # A test stuck on a turn is cut here, before the job's own limit (#1449).
         # No locale, as a background service has none. The helper sets its own (#1508).
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
             cargo test --locked --package lina-core

@@ -1,5 +1,6 @@
 //! `lina-core serve` against a test database and a mock magpie, for the tests that talk to it over its paths.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
@@ -129,7 +130,32 @@ fn stand_in() -> PathBuf {
     script
 }
 
-/// A fresh, empty LINA_HOME.
+/// A home [`home`] made. Removing it removes nothing the engine extracted through `engine/natives`:
+/// that entry is a link, and the add-on stays in the one shared directory.
+struct Home {
+    path: PathBuf,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+thread_local! {
+    // A test reads files in the home after it has killed the core, so the directory outlives the
+    // core and goes when this thread ends.
+    static HOMES: RefCell<Vec<Home>> = const { RefCell::new(Vec::new()) };
+}
+
+fn claim_home(path: &Path) -> Option<Home> {
+    HOMES.with(|homes| {
+        let mut homes = homes.borrow_mut();
+        let index = homes.iter().position(|home| home.path == path)?;
+        Some(homes.swap_remove(index))
+    })
+}
+
 fn home() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -137,7 +163,33 @@ fn home() -> PathBuf {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("core-home-{}-{next}", process::id()));
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
+    share_natives(&home);
+    HOMES.with(|homes| homes.borrow_mut().push(Home { path: home.clone() }));
     home
+}
+
+fn share_natives(home: &Path) {
+    #[cfg(feature = "engine")]
+    {
+        let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine-natives");
+        fs::create_dir_all(&shared).unwrap();
+        let natives = home.join("engine/natives");
+        if fs::symlink_metadata(&natives).is_ok() {
+            return;
+        }
+        fs::create_dir_all(natives.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&shared, &natives).unwrap();
+    }
+    #[cfg(not(feature = "engine"))]
+    let _ = home;
+}
+
+fn env_path(command: &Command, key: &str) -> PathBuf {
+    command
+        .get_envs()
+        .find_map(|(name, value)| (name == key).then_some(value).flatten())
+        .map(PathBuf::from)
+        .unwrap()
 }
 
 impl Core {
@@ -176,17 +228,18 @@ impl Core {
         args: &[&str],
     ) -> Self {
         let mut command = command(database, magpie);
+        let created = env_path(&command, "LINA_HOME");
         command
             .args(args)
             .envs(vars.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // The last value set wins, so a test's own LINA_HOME among `vars` is the one read here.
-        let home = command
-            .get_envs()
-            .find_map(|(name, value)| (name == "LINA_HOME").then_some(value).flatten())
-            .map(PathBuf::from)
-            .unwrap();
+        let home = env_path(&command, "LINA_HOME");
+        if home != created {
+            drop(claim_home(&created));
+        }
+        share_natives(&home);
         let mut child = command.spawn().unwrap();
         // Read to its end, so a core that logs much never stops on a full pipe; a failing test still shows the lines.
         let stderr = Arc::new(Mutex::new(Vec::new()));

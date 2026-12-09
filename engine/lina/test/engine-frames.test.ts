@@ -57,6 +57,17 @@ function answerOf(frames: readonly Frame[]): string {
 		.join("");
 }
 
+/** The ids of the tool calls the session's lines carry: the model's own. */
+function calledIn(frames: readonly Frame[]): string[] {
+	return frames
+		.filter(frame => frame.type === "line")
+		.map(frame => JSON.parse(String(frame.line)))
+		.filter(line => line.message?.role === "assistant")
+		.flatMap(line => line.message.content)
+		.filter(part => part.type === "toolCall")
+		.map(part => part.id);
+}
+
 /** What one run of the scripted conversation left behind for the core and for the folders. */
 interface Conversation {
 	bodies: ChatBody[];
@@ -322,11 +333,51 @@ describe("a turn crosses the wire", () => {
 		});
 		const lines = engine.seen.filter(frame => frame.type === "line").map(frame => JSON.parse(String(frame.line)));
 		expect(lines.some(line => line.type === "message" && line.message?.role === "user")).toBe(true);
+		expect(call.call).toBe(calledIn(engine.seen)[0]);
 		expect(recorder.chatBodies).toHaveLength(2);
 		expect(recorder.chatBodies[1]!.messages.at(-1)).toMatchObject({
 			role: "tool",
 			content: "The last build passed.",
 		});
+	}, 90_000);
+
+	// The core refuses what a tool's schema does not allow. A call that reached it with the argument taken out would
+	// run as if the model had never sent it.
+	test("an argument a host tool's schema does not allow is refused by name, and the call never runs without it", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		const parameters = {
+			type: "object",
+			additionalProperties: false,
+			properties: {
+				query: { type: "string" },
+				needs: { type: "object", additionalProperties: false, properties: { os: { type: "string" } } },
+			},
+			required: ["query"],
+		};
+		engine.send(openFrame(recorder, { tools: [{ name: "search", description: "Searches the notes.", parameters }] }));
+		recorder.script(
+			{ toolCall: { name: "search", arguments: { query: "build status", needs: { cpus: 8 } } } },
+			{ toolCall: { name: "search", arguments: { query: "build status", depth: 2 } } },
+			{ text: "Both were refused." },
+		);
+		engine.send(say("Is the build green?"));
+		const reached: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "tool_call") continue;
+			reached.push(frame);
+			engine.send({ type: "tool_result", id: frame.id, text: "The last build passed.", is_error: false });
+		}
+
+		expect(reached).toEqual([]);
+		const refusals = recorder.chatBodies[2]!.messages
+			.filter(message => message.role === "tool")
+			.map(message => String(message.content));
+		expect(refusals).toHaveLength(2);
+		expect(refusals[0]).toContain("cpus");
+		expect(refusals[1]).toContain("depth");
 	}, 90_000);
 
 	test("the core's verdict decides whether one of the engine's own tools runs", async () => {
@@ -351,10 +402,91 @@ describe("a turn crosses the wire", () => {
 		const askedAgain = await engine.nextOfType("ask");
 		engine.send({ type: "verdict", id: askedAgain.id, verdict: "allow" });
 		await engine.untilSettled();
+		expect([asked.call, askedAgain.call]).toEqual(calledIn(engine.seen));
 		expect(JSON.stringify(recorder.chatBodies[3]!.messages.at(-1))).toContain("CANARY-CONTENT");
 		expect(engine.seen.filter(frame => frame.type === "read")).toEqual([
-			{ type: "read", tool: "read", source: "notes.txt" },
+			{
+				type: "read",
+				tool: "read",
+				call: expect.any(String),
+				kind: "file",
+				source: path.join(layout.project, "notes.txt"),
+				text: "CANARY-CONTENT\n",
+			},
 		]);
+	}, 90_000);
+
+	test("a read frame carries only what the tool held, and the digest of what is too large to keep", async () => {
+		// What the core would observe if it broke: a source with lines the tool never read, or a frame too long to send.
+		const layout = await makeLayout();
+		// Above the 4 MiB the tool buffers whole.
+		const large = Array.from({ length: 200_000 }, (_, n) => `entry ${n + 1} of a long log`).join("\n");
+		await Bun.write(path.join(layout.project, "long.txt"), large);
+		// Bytes that are no UTF-8 decode to three bytes each, which takes 3 MiB past the 8 MiB the core keeps whole.
+		await Bun.write(path.join(layout.project, "blob.txt"), Buffer.alloc(3 * 1024 * 1024, 0xff));
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		const read = (file: string) => ({ toolCall: { name: "read", arguments: { path: file } } });
+		recorder.script(
+			read("long.txt:3-4"),
+			read("long.txt:5-6,1000-1001"),
+			// Past the end: the tool shows no line, only a notice to the model.
+			read("long.txt:900000-900001"),
+			read("blob.txt:raw"),
+			{ text: "Read them." },
+		);
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2, 3, 4]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [part, ranges, blob, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(part!.text).toContain("entry 3 of a long log");
+		expect(part!.text).not.toContain("entry 1000 of a long log");
+		// The lines shown, without the header and line numbers the model reads.
+		expect(ranges!.text).toBe([5, 6, 1000, 1001].map(n => `entry ${n} of a long log`).join("\n"));
+		const stored = "\ufffd".repeat(3 * 1024 * 1024);
+		expect(blob).toMatchObject({
+			sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"),
+			bytes: Buffer.byteLength(stored),
+		});
+		expect(blob).not.toHaveProperty("text");
+	}, 90_000);
+
+	test("a read of an address carries what the tool rendered of it, and nothing for an image it could not show", async () => {
+		// What the core would observe if it broke: the tool's notice about an image kept as the page.
+		const layout = await makeLayout();
+		using server = Bun.serve({
+			port: 0,
+			fetch: request =>
+				new URL(request.url).pathname === "/a.json"
+					? Response.json({ name: "CANARY-NAME", other: "CANARY-OTHER" })
+					: new Response("not an image", { headers: { "content-type": "image/png" } }),
+		});
+		// Past the recorder, which stands as the proxy of every other request.
+		const engine = await start(layout, { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(recorder));
+		const read = (name: string) => ({
+			toolCall: { name: "read", arguments: { path: `http://127.0.0.1:${server.port}/${name}` } },
+		});
+		recorder.script(read("broken.png"), read("a.json?q=.name"), { text: "Read them." });
+
+		engine.send(say("read them"));
+		for (const _ of [1, 2]) {
+			const asked = await engine.nextOfType("ask");
+			engine.send({ type: "verdict", id: asked.id, verdict: "allow" });
+		}
+		await engine.untilSettled();
+
+		const [query, ...more] = engine.seen.filter(frame => frame.type === "read");
+		expect(more).toEqual([]);
+		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name") });
+		expect(query!.text).toContain("CANARY-NAME");
+		expect(query!.text).not.toContain("CANARY-OTHER");
 	}, 90_000);
 
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
@@ -440,6 +572,45 @@ describe("a turn crosses the wire", () => {
 			cases.map(({ tool, tier, targets }) => ({ tool, tier, targets })),
 		);
 	}, 120_000);
+
+	test("the model reads a tool's result as the core masked it, and none the core did not mask", async () => {
+		// What the core would observe if it broke: a request that holds a file's text or a command's output as the
+		// tool wrote it. The command prints its marker in two parts, so the call's own text does not hold it.
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.md"), "RAW-FILE-TEXT\n");
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script(
+			{ toolCall: { name: "read", arguments: { path: "notes.md" } } },
+			{ toolCall: { name: "bash", arguments: { command: "printf RA; echo W-COMMAND-OUTPUT; exit 3" } } },
+			{ toolCall: { name: "bash", arguments: { command: "echo later", async: true } } },
+			{ toolCall: { name: "read", arguments: { path: "notes.md" } } },
+			{ text: "Done." },
+		);
+		const masked: string[] = [];
+		let results = 0;
+		// The fourth result the core is asked about gets an answer that does not fit it, as a core that failed would give.
+		engine.masks = texts => {
+			masked.push(...texts);
+			return ++results === 4 ? [] : texts.map(text => text.replace(/RAW/g, "MASKED"));
+		};
+		engine.send(say("read the notes"));
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type === "ask") engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+
+		expect(masked.join("\n")).toContain("RAW-FILE-TEXT");
+		expect(masked.join("\n")).toContain("RAW-COMMAND-OUTPUT");
+		const read = recorder.chatBodies.slice(1).map(body => JSON.stringify(body.messages.at(-1)));
+		expect(read[0]).toContain("MASKED-FILE-TEXT");
+		expect(read[1]).toContain("MASKED-COMMAND-OUTPUT");
+		// A command does not run on in the background, where its output would reach the model in no result.
+		expect(read[2]).toContain("Async bash execution is disabled");
+		expect(read[3]).toContain("the core did not redact it");
+		expect(JSON.stringify(recorder.chatBodies)).not.toContain("RAW-");
+	});
 
 	test("a read of a missing path answers not found, never another file than the one the core judged", async () => {
 		// What the core would observe if it broke: the text of `sub/notes.md` in the answer to a read of `notes.md`.
@@ -991,3 +1162,40 @@ async function listTree(dir: string, skip: readonly string[] = []): Promise<stri
 		.filter(entry => !skip.includes(entry.split(path.sep)[0]!))
 		.sort();
 }
+
+describe("images", () => {
+	// 200x200: an image the engine sends as it is.
+	const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA";
+	const sees = (body: ChatBody) => JSON.stringify(body.messages).includes(url);
+
+	// The core reads `error.images` to know a refusal may be about the images, and asks again without them.
+	test("a refused request with images says so, and its retry without them sends none", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ status: 400, body: JSON.stringify({ error: { message: "no images" } }) });
+		engine.send({ ...say("What is this?"), images: [url] });
+		expect(await engine.untilSettled()).toMatchObject({ outcome: "failed", error: { status: 400, images: true } });
+
+		engine.send({ type: "retry", images: false });
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+
+	// A `say` and a `retry` can pass each other, so the engine may read the `retry` with a turn running.
+	test("a retry without images read during a turn holds for the requests after it", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder, { models: [modelSpec(recorder, { images: true })] }));
+		recorder.script({ neverEnds: "Looking." }, { text: "Done." });
+		engine.send({ ...say("What is this?"), images: [url] });
+		await engine.nextOfType("piece");
+		engine.send({ type: "retry", images: false });
+		engine.send({ type: "stop" });
+		expect((await engine.untilSettled()).outcome).toBe("stopped");
+
+		engine.send(say("And now?"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+		expect(recorder.chatBodies.map(sees)).toEqual([true, false]);
+	}, 90_000);
+});

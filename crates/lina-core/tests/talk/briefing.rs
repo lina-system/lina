@@ -1,7 +1,8 @@
 //! The briefing in a stored system prompt (lina#1410): the person's fixed rules, the person section and the relationship
 //! card, between the base texts and who the agent is. It is rendered when a conversation or a goal session is created
 //! and at a compression; a conversation renders again after a pause longer than the cache life (lina#1855), and a goal
-//! session once the fixed rules changed.
+//! session once the fixed rules changed. On the engine the system message is the stored prompt alone: the calendar opens
+//! the turn's first message, and a summary block is the first message of a shortened session (docs/core/engine.md).
 
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -10,13 +11,13 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::{alpha, base, client, data, events, owner, post, stored_prompt};
+use super::{alpha, base, client, data, events, owner, post, text_of};
 
 /// The sentences the summary refiner's and the person refiner's system prompts keep verbatim.
 const SUMMARISES: &str = "Preserve decisions, rationale, constraints, active tasks, file paths, commands, and specific values.";
 const EXTRACTS: &str = "never draw a fact from what the agent said";
 const SUMMARY: &str = "They planned the week.";
-const COMPRESSED: &str = "\n\n## Earlier in this conversation";
+const COMPRESSED: &str = "## Earlier in this conversation";
 
 const FILE: &str = "people/rowan-vale";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
@@ -204,7 +205,7 @@ async fn a_new_conversation_carries_the_rules_and_the_cards_before_who_the_agent
     );
     let first = &magpie.requests()[0];
     assert_eq!(
-        stored_prompt(system(first)),
+        system(first),
         [
             &base(),
             OPENING,
@@ -255,7 +256,7 @@ async fn nothing_to_brief_leaves_the_prompt_as_it_was_and_one_line_opens_the_bri
     let core = Core::start(&database, &magpie);
     post(&core, "alpha", "hi").await;
     assert_eq!(
-        stored_prompt(system(&magpie.requests()[0])),
+        system(&magpie.requests()[0]),
         [&base(), WHO, PERSONA].join("\n\n")
     );
 
@@ -358,34 +359,42 @@ async fn the_briefing_changes_only_at_a_compression() {
         assert!(events(&frames).contains(&end), "turn {turn}");
     }
 
-    let systems: Vec<String> = magpie
+    let requests: Vec<Request> = magpie
         .requests()
-        .iter()
+        .into_iter()
         .filter(|request| {
             !system(request).contains(SUMMARISES) && !system(request).contains(EXTRACTS)
         })
-        .map(|request| system(request).to_owned())
         .collect();
-    assert_eq!(systems.len(), 20);
+    assert_eq!(requests.len(), 20);
     let changed = |parts: &[&str]| -> Vec<usize> {
         (1..parts.len())
             .filter(|&index| parts[index] != parts[index - 1])
             .map(|index| index + 1)
             .collect()
     };
-    let stored: Vec<&str> = systems
-        .iter()
-        .map(|system| stored_prompt(system).split(COMPRESSED).next().unwrap())
-        .collect();
+    let stored: Vec<&str> = requests.iter().map(system).collect();
     assert_eq!(changed(&stored), [16]);
     assert!(stored[0].contains("Rowan keeps bees."));
     assert!(!stored[14].contains(ADDED));
     assert!(stored[15].contains(ADDED));
-    assert!(systems[15].contains(SUMMARY));
-    let whole: Vec<&str> = systems.iter().map(String::as_str).collect();
-    assert_eq!(changed(&whole), [12, 16]);
-    let day = |system: &str| system.split_whitespace().nth(3).unwrap().to_owned();
-    assert!(day(&systems[11]) > day(&systems[10]));
+    for (index, request) in requests.iter().enumerate().skip(15) {
+        let block = text_of(&request.body["messages"][1]);
+        assert!(block.contains(COMPRESSED), "request {}: {block}", index + 1);
+        assert!(block.contains(SUMMARY), "request {}: {block}", index + 1);
+    }
+    // The calendar opens the message the person sent, the last one of a turn's request, so the day changes there.
+    let calendars: Vec<String> = requests
+        .iter()
+        .map(|request| {
+            let said = text_of(request.body["messages"].as_array().unwrap().last().unwrap());
+            said.split_once("\n\n").unwrap().0.to_owned()
+        })
+        .collect();
+    let calendars: Vec<&str> = calendars.iter().map(String::as_str).collect();
+    assert_eq!(changed(&calendars), [12]);
+    let day = |calendar: &str| calendar.split_whitespace().nth(3).unwrap().to_owned();
+    assert!(day(calendars[11]) > day(calendars[10]));
     assert!(
         magpie
             .requests()
@@ -419,7 +428,7 @@ async fn file_says(owner: &Client, text: &str) {
 /// The stored part of the system message of the newest request.
 fn newest(magpie: &Magpie) -> String {
     let requests = magpie.requests();
-    stored_prompt(system(requests.last().unwrap())).to_owned()
+    system(requests.last().unwrap()).to_owned()
 }
 
 /// A marked file changed inside the cache life is not in the next turn's request; after a pause it is, with no
@@ -461,7 +470,16 @@ async fn after_a_pause_longer_than_the_cache_life_a_turn_carries_the_briefing_as
     post(&core, "alpha", "back again").await;
     let after = newest(&magpie);
     assert!(after.contains(HENS), "{after}");
-    assert!(after.ends_with(&format!("\n\n{BLOCK}")), "{after}");
+    // A block reaches the engine only in the lines a compaction writes, so the row is where it stays as it was.
+    let block: Option<String> = owner
+        .query_one(
+            "SELECT summary FROM memory.conversations WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(block.as_deref(), Some(BLOCK));
 
     pause(&owner).await;
     file_says(&owner, GOATS).await;
@@ -502,10 +520,7 @@ async fn after_a_pause_an_unchanged_briefing_stores_nothing() {
     post(&core, "alpha", "back again").await;
     assert_eq!(version().await, before);
     let requests = magpie.requests();
-    assert_eq!(
-        stored_prompt(system(&requests[1])),
-        stored_prompt(system(&requests[0]))
-    );
+    assert_eq!(system(&requests[1]), system(&requests[0]));
 }
 
 /// The goal session's requests offer `plan`; every other request is a conversation's.
@@ -597,7 +612,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         let frames = post(&core, agent, "Plan the harvest.").await;
         assert_eq!(data(&frames, "run.completed").len(), 1);
     }
-    let chat = stored_prompt(system(&magpie.requests()[0])).to_owned();
+    let chat = system(&magpie.requests()[0]).to_owned();
     line(
         &owner,
         "person:owner",
@@ -609,7 +624,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
 
     let of_a = told(&core, &owner, &magpie, "a").await;
     assert_eq!(
-        stored_prompt(&of_a),
+        of_a,
         format!("{chat}\n\n{}", include_str!("../../src/goal.md").trim())
     );
     assert!(of_a.contains("Rowan asks a about bees."));
@@ -637,5 +652,5 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         .await
         .unwrap()
         .get(0);
-    assert_eq!(kept, stored_prompt(&again));
+    assert_eq!(kept, again);
 }

@@ -227,8 +227,7 @@ async fn settled(owner: &Client, count: usize) -> Vec<(Uuid, String)> {
 
 /// An `ask` as the engine sends it for its own tool: the tier and the targets the tool reports, when it reports any.
 fn ask(id: &str, tool: &str, arguments: Value, tier: &str, targets: Option<&[&Path]>) -> Value {
-    let mut frame =
-        json!({"type": "ask", "id": id, "tool": tool, "arguments": arguments, "tier": tier});
+    let mut frame = json!({"type": "ask", "id": id, "call": id, "tool": tool, "arguments": arguments, "tier": tier});
     if let Some(targets) = targets {
         frame["targets"] = json!(targets);
     }
@@ -241,7 +240,7 @@ fn command(id: &str, text: &str) -> Value {
 }
 
 fn tool_call(id: &str, tool: &str, arguments: Value) -> Value {
-    json!({"type": "tool_call", "id": id, "tool": tool, "arguments": arguments})
+    json!({"type": "tool_call", "id": id, "call": id, "tool": tool, "arguments": arguments})
 }
 
 #[tokio::test]
@@ -366,6 +365,8 @@ fn arguments(tool: &str) -> Value {
         "routine_set" => json!({"name": "daily-notes"}),
         "search" => json!({"query": "notes"}),
         "secrets" => json!({"action": "list"}),
+        "skill_view" => json!({"name": "no-such-skill"}),
+        "skills_list" => json!({}),
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Read the notes"}),
         "work_list" => json!({}),
@@ -709,9 +710,15 @@ async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lin
         .collect();
     let opened: Vec<String> =
         serde_json::from_str(&fs::read_to_string(&engine.record).unwrap()).unwrap();
+    // After them come only the lines the stop carried for the next turn (lina#282), and never the held one.
     assert_eq!(
-        stored, opened,
-        "the session holds a line the engine of its last turn was not opened with"
+        stored[..opened.len()],
+        opened,
+        "the session changed a line the engine of its last turn was opened with"
+    );
+    assert!(
+        !stored.iter().any(|line| line == "held"),
+        "the session holds the line the first engine wrote after the next turn read the lines"
     );
 }
 
@@ -929,6 +936,54 @@ async fn the_stream_shows_each_tool_call_from_its_start_to_its_end() {
     assert!(last_tool < completed, "{stream:?}");
 }
 
+/// The engine writes a session's lines again in a `rewrite` rather than appending one, a tool result's among them.
+#[tokio::test]
+async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
+    let database = support::database("engine_turn_read_rewrite");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let engine = engine("read-rewrite");
+    let core = engine.core(&database, &magpie);
+    let call = json!({
+        "type": "message",
+        "id": "t1",
+        "message": {"role": "assistant", "timestamp": 1, "content": [
+            {"type": "toolCall", "id": "f-1", "name": "read", "arguments": {"path": "plan.md"}},
+        ]},
+    })
+    .to_string();
+    let result = result_line("r1", "f-1", "read", false);
+    let size = call.len() + result.len() + 2;
+    let frames = [
+        json!({"type": "line", "line": call}),
+        json!({"type": "read", "tool": "read", "call": "f-1", "kind": "file",
+            "source": "/srv/work/plan.md", "text": "The plan.\n"}),
+        json!({"type": "rewrite", "from": 0, "lines": [call, result], "size": size}),
+    ];
+
+    post(&core, &sending(&frames)).await;
+
+    let owner = owner(&database).await;
+    assert_eq!(settled(&owner, 1).await[0].1, "complete");
+    let kept: Vec<(String, String, String)> = owner
+        .query(
+            "SELECT s.origin, s.body, m.tool_call_id FROM memory.sources s
+             JOIN memory.messages m USING (message_id) WHERE s.agent_id = 'alpha' AND s.kind = 'file'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    let expected = (
+        "/srv/work/plan.md".to_owned(),
+        "The plan.\n".to_owned(),
+        "f-1".to_owned(),
+    );
+    assert_eq!(kept, [expected]);
+}
+
 #[tokio::test]
 async fn a_call_the_engine_never_answered_ends_failed_with_the_turn() {
     let database = support::database("engine_turn_open_call");
@@ -1045,20 +1100,18 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
     }
 }
 
-fn skill(home: &Path, name: &str, description: &str) -> PathBuf {
+fn skill(home: &Path, name: &str, description: &str) {
     let folder = home.join("skills").join(name);
     fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("SKILL.md");
     fs::write(
-        &file,
+        folder.join("SKILL.md"),
         format!("---\nname: {name}\ndescription: {description}\n---\n\nDo it.\n"),
     )
     .unwrap();
-    file
 }
 
 #[tokio::test]
-async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_old_loop_told() {
+async fn the_skills_note_names_skill_view_and_tells_each_skill_once() {
     let database = support::database("engine_turn_skills_note");
     alpha(&database);
     let magpie = Magpie::answering(|_| magpie::Reply::Stream(vec!["Hi.".to_owned()], None));
@@ -1068,11 +1121,11 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_o
     fs::create_dir_all(&home).unwrap();
     let lina_home = [("LINA_HOME", home.to_str().unwrap())];
     let engine_args = ["--engine", engine.script.to_str().unwrap()];
-    let tidy = skill(&home, "tidy", "Tidies the notes.");
-    let mut core = Core::launch(&database, &magpie, &lina_home, &[]);
-    post(&core, "First.").await;
+    skill(&home, "tidy", "Tidies the notes.");
+    let mut core = Core::launch(&database, &magpie, &lina_home, &engine_args);
+    post(&core, &awaiting(&json!([]))).await;
     core.terminate();
-    let sort = skill(&home, "sort", "Sorts the notes.");
+    skill(&home, "sort", "Sorts the notes.");
 
     let mut core = Core::launch(&database, &magpie, &lina_home, &engine_args);
     post(&core, &awaiting(&json!([]))).await;
@@ -1080,38 +1133,21 @@ async fn the_skills_note_on_the_engine_names_each_skill_file_once_whatever_the_o
     core.terminate();
 
     let says = engine.says();
-    let notes = says[0]["notes"]
+    let first = says[0]["notes"]
         .as_str()
         .expect("the opening say has notes");
-    assert!(!notes.contains("skill_view"), "{notes}");
-    assert!(notes.contains("with read"), "{notes}");
-    // The old loop's note named tidy without the file the engine's read needs.
-    for (line, file) in [
-        ("- tidy: Tidies the notes.", &tidy),
-        ("- sort: Sorts the notes.", &sort),
-    ] {
-        assert!(
-            notes.contains(&format!("{line} ({})", file.display())),
-            "{notes}"
-        );
-    }
-    let again = says[1]["notes"].as_str().unwrap_or_default();
+    assert!(first.contains("with skill_view(name)"), "{first}");
+    assert!(first.contains("- tidy: Tidies the notes."), "{first}");
+    // A skill told once is not told again, by the core that told it or by the next.
+    let second = says[1]["notes"]
+        .as_str()
+        .expect("the say after a new skill has notes");
+    assert!(!second.contains("tidy"), "{second}");
+    assert!(second.contains("- sort: Sorts the notes."), "{second}");
+    let again = says[2]["notes"].as_str().unwrap_or_default();
     assert!(
         !again.contains("tidy") && !again.contains("sort"),
-        "the engine's note told them: {again}"
-    );
-    let core = Core::launch(&database, &magpie, &lina_home, &[]);
-    post(&core, "Third.").await;
-    let last = magpie.requests().pop().unwrap().body.to_string();
-    assert_eq!(
-        last.matches("- tidy: Tidies the notes.").count(),
-        2,
-        "the old loop's note and the engine's note told it: {last}"
-    );
-    assert_eq!(
-        last.matches("- sort: Sorts the notes.").count(),
-        1,
-        "the engine's note told it: {last}"
+        "the note told them again: {again}"
     );
 }
 

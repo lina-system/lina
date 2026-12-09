@@ -27,6 +27,9 @@ pub enum Question {
         recommend: Option<String>,
         /// A decision on the person's ground: the to-do an unanswered question becomes is a judgement.
         judgement: bool,
+        /// The variable of the conversation's shell a secret answer sets. A secret answer is never stored, on the call
+        /// or on the to-do the question becomes: the history shows only that it came, by whom and when.
+        secret: Option<String>,
     },
 }
 
@@ -46,6 +49,9 @@ pub struct Asked {
     pub code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+    /// The variable a secret answer sets, kept with the question so its to-do's answer is not stored either.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
 }
 
 impl Question {
@@ -58,19 +64,21 @@ impl Question {
                 data,
             } => Asked {
                 kind: todo::Kind::Approval,
-                what: redact::file_content(summary, true),
+                what: redact::card(summary, &[]),
                 options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
                 recommend: None,
                 judgement: true,
-                target: Some(redact::file_content(target, true)),
+                target: Some(redact::card(target, &[])),
                 code: *code,
                 data: data.clone(),
+                secret: None,
             },
             Question::Clarify {
                 question,
                 choices,
                 recommend,
                 judgement,
+                secret,
             } => Asked {
                 kind: todo::Kind::Clarify,
                 what: question.clone(),
@@ -80,6 +88,7 @@ impl Question {
                 target: None,
                 code: None,
                 data: None,
+                secret: secret.clone(),
             },
         }
     }

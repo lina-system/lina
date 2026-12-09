@@ -220,6 +220,9 @@ export const W = {
   approvalApprove: "승인",
   /** A decided approval's fold when the app was not shown its rule or command (lina-app#372). */
   approvalAsked: "승인",
+  /** A secret share's link: how long it opens, and that it opens once. */
+  linkFor: (span: string) => `${span} 유효`,
+  opensOnce: "한 번만 열림",
   /** An archived secret the person can bring back. */
   restorable: "복원 가능",
 

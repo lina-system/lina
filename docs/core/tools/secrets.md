@@ -25,7 +25,8 @@ A field has a `label` and a `source`, where its value comes from:
 | `text` with `text` | the call's text, for a field that is not secret, such as a user name or an address | plain |
 | `text` with `text` and `concealed: true` | the call's text, a value the person typed in the conversation and asked to have stored | concealed |
 
-The scratch folder is `scratch/<conversation>` in the LINA home. A
+The scratch folder is `scratch/<conversation>` in the LINA home, the `TMPDIR` of the engine and each command it runs
+for a turn of an app conversation ([engine.md](../engine.md#the-engines-environment)), so a
 command writes a credential it got from a service there and the next call stores it. `path` is resolved in that folder
 with its symlinks followed, and a path that ends outside it is refused: the tool reads and removes no other file. A
 call with a `file` source reads from it. The core removes the file once the backend has made the write; a
@@ -75,8 +76,8 @@ A refusal is `{"error": ...}` with one of these, and nothing is written in the v
 | an `add` with no field | `add needs at least one field` |
 | a `share` with no address, or with an empty one | `share needs at least one address, and no empty one` |
 | an empty title or label | `a write needs a title, and each of its fields a label` |
-| a `file` outside the scratch folder | `<path> is not in this conversation's scratch folder ($TMPDIR)` |
-| a `file` that cannot be read, or a scratch folder no command has made yet | `could not read <path>: <reason>` |
+| a `file` outside the scratch folder, also while that folder does not exist | `<path> is not in this conversation's scratch folder ($TMPDIR)` |
+| a `file` that does not exist or cannot be read | `could not read <path>: <reason>` |
 | a `file` that is not UTF-8 | `<path> is not UTF-8 text` |
 | no item carries the title, on `change`, `archive`, `delete`, `share` or `list` with a title | `No item is titled "<title>" in this install's vault.` |
 | two or more items carry the title, on `change`, `archive`, `delete`, `share` or `list` with a title | `<count> items are titled "<title>"` |

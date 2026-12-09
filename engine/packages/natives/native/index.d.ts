@@ -5134,7 +5134,8 @@ export interface SnapcompactRenderOptions {
 export declare function spawnBreakaway(options: SpawnRawOptions): number
 
 /**
- * Spawn in its own process group with three pipes; parent-side fds are
+ * Spawn with three pipes, in its own process group unless `ownProcessGroup` is
+ * `false`; parent-side fds are
  * CLOEXEC raw fds owned by the caller.
  */
 export declare function spawnRaw(options: SpawnRawOptions): RawChild
@@ -5149,6 +5150,11 @@ export interface SpawnRawOptions {
   env: Record<string, string>
   /** Working directory of the child. */
   cwd: string
+  /**
+   * `false` leaves a `spawnRaw` child in this process's group (Unix only).
+   * Defaults to `true`.
+   */
+  ownProcessGroup?: boolean
 }
 
 /** A misspelled span measured in JavaScript/UTF-16 code units. */

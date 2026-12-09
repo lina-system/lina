@@ -244,7 +244,7 @@ The system message of every conversation and goal session has two parts.
 
 A goal session that works a part another agent handed it has one more part in its briefing, after the self card: **the card about that agent** (see "What a card is").
 
-After a compression, the summary block follows the persona in the same message, as it does today. The briefing is parts 2 to 6. Parts 1 to 5, 7 and 9 are built (#1410, `crates/lina-core/tests/talk/briefing.rs:206-219`). Parts 6 and 8 are new.
+After a compression, the summary block follows the persona in the same message, as it does today. The briefing is parts 2 to 6. Parts 1 to 5, 7 and 9 are built (#1410, `the_briefing_changes_only_at_a_compression` in `crates/lina-core/tests/talk/briefing.rs`). Parts 6 and 8 are new.
 
 The persona goes last because the voice rests on it. Measured on the voice check's nine agents: three lines appended after the text an agent's voice rests on cost about 0.05 of the mean score, and the same three lines at the head cost nothing. This design puts up to 14,000 characters in the briefing, and 16,000 in the goal session of a handed part, so it goes before the persona. The self card goes there for the same reason: it is the part that speaks of the agent, and the persona after it has the last word. The order does not change how often the cache is written, since each part is frozen until the next render. The measurement runs both orders, and the voice check decides.
 

@@ -14,7 +14,9 @@ use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, run::Engine};
 use crate::verify;
-use crate::wire::frame::{Effort, Open, Outcome, Tool, UnknownEffort, Usage, Verdict, When};
+use crate::wire::frame::{
+    CommandEnv, Effort, Open, Outcome, Tool, UnknownEffort, Usage, Verdict, When,
+};
 use crate::wire::lines::{self, Derived};
 use crate::wire::pump::{self, Launch, Report};
 use crate::wire::session::Event;
@@ -180,6 +182,10 @@ async fn on_engine(
         )],
         model: worker.model.clone(),
         effort,
+        session: claimed.run.0.to_string(),
+        mcp_servers: Vec::new(),
+        tool_limit: services.tool_limit.as_secs(),
+        env: CommandEnv::default(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -254,7 +260,7 @@ async fn on_engine(
                 retries.piece(&answer, &text);
                 continue;
             }
-            Some(Report::Event(Event::Read(_))) => continue,
+            Some(Report::Event(Event::Read(_) | Event::Held)) => continue,
             Some(Report::Event(Event::Settled { outcome, .. })) => {
                 if let Some(wait) = retries.wait(&outcome) {
                     again = Some(Instant::now() + wait);
