@@ -277,11 +277,7 @@ impl Magpie {
     }
 
     async fn open(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
-        let session =
-            HeaderValue::from_str(request.conversation).map_err(|_| ModelError::Final {
-                cause: Cause::Refused,
-                message: "the conversation id is not a valid header value".into(),
-            })?;
+        let session = session_header(request.conversation)?;
         let messages: Vec<Value> =
             std::iter::once(json!({"role": "system", "content": request.system}))
                 .chain(request.messages.iter().map(|each| message(each, images)))
@@ -690,5 +686,57 @@ pub(super) fn failure(context: &str, detail: &str, key: &str) -> String {
     } else {
         let capped: String = clean.chars().take(MAX_DETAIL_CHARS).collect();
         format!("{context}: {capped}")
+    }
+}
+
+fn session_header(conversation: &str) -> Result<HeaderValue, ModelError> {
+    let invalid = || ModelError::Final {
+        cause: Cause::Refused,
+        message: "the conversation id is not a valid header value".into(),
+    };
+    if conversation.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(invalid());
+    }
+    if conversation.is_ascii() {
+        return HeaderValue::from_str(conversation).map_err(|_| invalid());
+    }
+    let mut encoded = String::with_capacity(conversation.len());
+    for byte in conversation.bytes() {
+        if byte == b'%' || byte >= 0x80 {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        } else {
+            encoded.push(byte as char);
+        }
+    }
+    HeaderValue::from_str(&encoded).map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_header_encodes_non_ascii_slugs_and_keeps_ascii() {
+        let ascii = session_header("alice:person:owner").expect("ascii slug");
+        assert_eq!(ascii.to_str().unwrap(), "alice:person:owner");
+
+        let korean = session_header("alice:person:홍길동").expect("korean slug");
+        let wiki = session_header("나비").expect("bare korean slug");
+        assert_ne!(korean, wiki);
+        assert_eq!(
+            korean.to_str().unwrap(),
+            "alice:person:%ED%99%8D%EA%B8%B8%EB%8F%99"
+        );
+        assert_eq!(wiki.to_str().unwrap(), "%EB%82%98%EB%B9%84");
+
+        let err = session_header("bad\r\nid").unwrap_err();
+        assert!(matches!(
+            err,
+            ModelError::Final {
+                cause: Cause::Refused,
+                ..
+            }
+        ));
     }
 }
