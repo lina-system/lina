@@ -6,20 +6,19 @@ program at a pinned version.
 
 ## Where it comes from
 
-`engine/` holds oh-my-pi's `main` branch at commit `e8c09171198f8efaff4aefd54c8ce892a529b742` (version 19.4.6),
-brought in with `git subtree add --squash --prefix engine`. `engine/UPSTREAM` records the commit of the last upstream
-merge. The import is one squash commit rather than upstream's history: that history would have grown the repository
-from about 46 MB to about 855 MB and listed upstream's authors as contributors to this repository. Upstream's history
-stays in its own repository, and the squash commit names the upstream commit it holds.
+`engine/` was forked from oh-my-pi's `main` branch at commit `e8c09171198f8efaff4aefd54c8ce892a529b742` (version 19.4.6,
+recorded in `engine/UPSTREAM`) and is now maintained directly as LINA's own fork without tracking upstream merges.
+Importing a single baseline squash commit rather than oh-my-pi's full git history avoided inflating the repository from
+about 46 MB to about 855 MB.
 
 oh-my-pi is under the MIT License. `engine/LICENSE` and the licence and notice files of its crates and packages stay
-where upstream keeps them, and the repository's `README.md` names the engine and its licence.
+where upstream kept them, and the repository's `README.md` and `docs/licenses.md` name the engine and its licence.
 
 `engine/` keeps its own package workspace (`engine/package.json`, bun) and its own Cargo workspace
 (`engine/Cargo.toml`). The core's Cargo workspace (`Cargo.toml`, `crates/*`) does not include it.
 
-LINA's own code in the engine lives in one folder, `engine/lina/`. A change elsewhere under `engine/` needs a reason in
-its commit message, so upstream merges stay small (`engine/AGENTS.md`).
+LINA's own entrypoint, binary build, compliance checks, and wire integration tests live in `engine/lina/`
+(`engine/AGENTS.md`).
 
 ## Build
 
@@ -904,18 +903,3 @@ A headless start sends no request to the outside before the first model call. Th
 the providers' public model lists, the package registry read, the connection prewarm, the marketplace check, the update
 check and the quality-report tool are off in code, not by a setting. `engine/lina/test/startup-requests.test.ts` starts
 the engine with every outbound address pointed at a local recorder and fails if one request arrives.
-
-## Upstream merges
-
-`scripts/engine-upstream-pr.sh` merges upstream's `main` into `engine/` with `git subtree pull --squash` and opens one
-pull request into `dev` on a new branch `engine/upstream-<sha>`, labelled `no-issue`. It never pushes `dev` or `main`.
-Upstream changes to a file LINA deleted stay dropped, and a file the merge brings that the sign-in check flags is
-removed (or put back to LINA's version). The pull request body lists every dropped path, every conflict (committed
-with its markers, so the lane fails until it is resolved) and the result of the engine tests it ran. It exits without a pull request when upstream has not moved. It is a command run by hand;
-whether it also runs on a schedule is decided separately.
-
-```
-scripts/engine-upstream-pr.sh            # merge, run the engine tests, push the branch, open the pull request
-scripts/engine-upstream-pr.sh --no-test  # leave the tests to the engine lane
-scripts/engine-upstream-pr.sh --no-push  # try the merge in a temporary worktree and print the body
-```
