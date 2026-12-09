@@ -18,7 +18,7 @@ x-honcho: &honcho
 
 services:
   db:
-    image: pgvector/pgvector:0.8.7-pg15-bookworm@sha256:88164492558c9773a1e17a8305abaca7863e05b3d8bbcdb792774890a2047e06
+    image: pgvector/pgvector:0.8.7-pg15-bookworm@sha256:e0b617fffc06dd37323ee99873c7a8683f19f1dce34633670262b0113ce32638
     restart: unless-stopped
     command: ["postgres", "-c", "max_connections=200"]
     # Docker gives a container 64 MB of /dev/shm; Postgres parallel queries over a populated store need more
