@@ -662,7 +662,10 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
     // A caller with no machine token is refused before its body is read, so a body that is not JSON is not why.
     let anyone = machine
         .client
-        .post(format!("{}/runs/{run}/large-artifacts/{name}", machine.base))
+        .post(format!(
+            "{}/runs/{run}/large-artifacts/{name}",
+            machine.base
+        ))
         .body("not json")
         .send()
         .await
