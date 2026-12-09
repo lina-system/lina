@@ -12,6 +12,17 @@ use crate::support;
 
 use super::{alpha, data, frames, read, send};
 
+#[path = "not_on_engine/point.rs"]
+mod point;
+#[path = "not_on_engine/references.rs"]
+mod references;
+#[path = "not_on_engine/roles.rs"]
+mod roles;
+#[path = "not_on_engine/secrets.rs"]
+mod secrets;
+#[path = "not_on_engine/skills.rs"]
+mod skills;
+
 /// Sends a message while the first turn runs and reads its stream to its `talk.started`.
 async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
     let mut stream = send(core, "alpha", message).await;

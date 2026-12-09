@@ -1,18 +1,16 @@
-//! The secrets tool (lina#1669): one item of the install's vault listed, added, changed and archived against the
-//! stand-in, each write's data as its result and its rows in the record, no value in a result or a row, and the calls
-//! it refuses. A delete and a share (lina#1670) ask the person first, and only a yes reaches the vault.
+//! The secrets tool (lina#1669) in a turn on the engine: off without a vault, and a share (lina#1670) asks the person
+//! with a card first, so a no reaches no vault.
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::magpie::{Magpie, Reply};
-use crate::server::Core;
+use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::write_file::{api, asked, decide};
-use super::{alpha, owner, post, read, results, send};
-use super::{home, in_scratch};
+use super::{alpha, api, client, home, in_scratch, owner, post, results, turns};
 
 const VAULT: &str = "test-vault";
 
@@ -94,6 +92,123 @@ async fn uses(database: &support::Database) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_core_started_without_secrets_answers_that_they_are_off() {
+    let name = "talk_secrets_off";
+    let database = support::database(name);
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        secrets("call_list", json!({"action": "list"})),
+        answers(),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "What is in the vault?").await;
+
+    assert_eq!(
+        result(&magpie, "call_list"),
+        json!({"error": "Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN."})
+    );
+}
+
+#[tokio::test]
+async fn a_share_asks_with_its_addresses_and_a_no_makes_no_link_and_no_row() {
+    let name = "talk_secrets_share";
+    let database = support::database(name);
+    alpha(&database);
+    let home = home(name);
+    let share = json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true});
+    let magpie = Magpie::start(vec![
+        secrets(
+            "call_empty",
+            json!({"action": "share", "title": "mail", "addresses": []}),
+        ),
+        secrets("call_share", share),
+        answers(),
+        answers(),
+    ]);
+    let items = json!({"mail": {"password": "a-password-of-some-length"}});
+    let core = core_with_items(&database, &magpie, &home, &items);
+
+    post(&core, "alpha", "Share the mail login with my friend.").await;
+
+    let empty = result(&magpie, "call_empty")["error"].to_string();
+    assert!(
+        empty.contains("share needs at least one address"),
+        "{empty}"
+    );
+    let (_, refused) = sent(&magpie).pop().unwrap();
+    assert!(
+        refused.contains("This call did not run: it needs the person's yes."),
+        "{refused}"
+    );
+    let cards = on_person(&core).await;
+    let [card] = &cards[..] else {
+        panic!("one card: {cards:?}");
+    };
+    let approval = &card["todo"]["approval"];
+    assert_eq!(
+        (&approval["code"], &approval["data"]),
+        (
+            &json!("secret_share"),
+            &json!({
+                "title": "mail",
+                "vault": VAULT,
+                "addresses": ["friend@example.com"],
+                "expires_in": 604_800,
+                "once": true
+            })
+        )
+    );
+    assert!(uses(&database).await.is_empty());
+
+    answer(&core, card, "reject").await;
+
+    // The no queues a turn that carries it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while turns(&database).await != ["complete", "complete"] {
+        assert!(Instant::now() < deadline, "the answer opened no turn");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !magpie
+            .requests()
+            .iter()
+            .any(|request| { request.body.to_string().contains("share.invalid") })
+    );
+    assert!(uses(&database).await.is_empty());
+}
+
+/// Gives the card this answer.
+async fn answer(core: &Core, card: &Value, option: &str) {
+    let answered = client()
+        .post(format!(
+            "{}/work/items/{}/answer",
+            api(core),
+            card["id"].as_str().unwrap()
+        ))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"option": option}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+}
+
+/// The open to-dos that wait on the person.
+async fn on_person(core: &Core) -> Vec<Value> {
+    let items: Value = client()
+        .get(format!("{}/work/items?on_person=true", api(core)))
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    items["items"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
 async fn an_item_is_added_listed_changed_and_archived_and_no_value_reaches_a_result_or_a_row() {
     let name = "talk_secrets_writes";
     let database = support::database(name);
@@ -106,19 +221,17 @@ async fn an_item_is_added_listed_changed_and_archived_and_no_value_reaches_a_res
         {"label": "pin", "source": "text", "text": TYPED, "concealed": true}
     ]);
     let magpie = Magpie::start(vec![
-        // The add runs after the command of its own reply that writes its file.
-        calls(&[
-            (
-                "call_write",
-                "terminal",
-                json!({"command": format!(r#"printf '{FROM_FILE}\n' > "$TMPDIR/token.txt""#)}),
-            ),
-            (
-                "call_add",
-                "secrets",
-                json!({"action": "add", "title": "mail", "fields": fields}),
-            ),
-        ]),
+        // The command writes the file in a reply of its own: the add of the same reply does not wait for it (lina#340).
+        calls(&[(
+            "call_write",
+            "bash",
+            json!({"command": format!(r#"printf '{FROM_FILE}\n' > "$TMPDIR/token.txt""#)}),
+        )]),
+        calls(&[(
+            "call_add",
+            "secrets",
+            json!({"action": "add", "title": "mail", "fields": fields}),
+        )]),
         secrets("call_titles", json!({"action": "list"})),
         secrets("call_labels", json!({"action": "list", "title": "mail"})),
         secrets(
@@ -202,25 +315,6 @@ async fn an_item_is_added_listed_changed_and_archived_and_no_value_reaches_a_res
 }
 
 #[tokio::test]
-async fn a_core_started_without_secrets_answers_that_they_are_off() {
-    let name = "talk_secrets_off";
-    let database = support::database(name);
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        secrets("call_list", json!({"action": "list"})),
-        answers(),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "What is in the vault?").await;
-
-    assert_eq!(
-        result(&magpie, "call_list"),
-        json!({"error": "Secrets are off on this install. The operator starts the core with --secrets and LINA_SECRETS_TOKEN."})
-    );
-}
-
-#[tokio::test]
 async fn a_write_of_a_list_of_titles_or_of_a_file_outside_the_scratch_folder_is_refused() {
     let name = "talk_secrets_refused";
     let database = support::database(name);
@@ -232,7 +326,7 @@ async fn a_write_of_a_list_of_titles_or_of_a_file_outside_the_scratch_folder_is_
     fs::write(&kept, "a-key-outside-the-scratch-folder\n").unwrap();
     let magpie = Magpie::start(vec![
         // A command makes the scratch folder, so the outside file is refused for where it is.
-        calls(&[("call_shell", "terminal", json!({"command": "true"}))]),
+        calls(&[("call_shell", "bash", json!({"command": "true"}))]),
         secrets(
             "call_add",
             json!({"action": "add", "title": "mail", "fields": [{"label": "username", "source": "text", "text": "person@example.com"}]}),
@@ -252,8 +346,9 @@ async fn a_write_of_a_list_of_titles_or_of_a_file_outside_the_scratch_folder_is_
 
     post(&core, "alpha", "Archive everything.").await;
 
+    // The list reaches the tool as text, so it names no item (lina#341): refused, and nothing is archived.
     let many = result(&magpie, "call_many")["error"].to_string();
-    assert!(many.contains("secrets arguments"), "{many}");
+    assert!(many.contains("No item is titled"), "{many}");
     let outside = result(&magpie, "call_outside")["error"].to_string();
     assert!(
         outside.contains("is not in this conversation's scratch folder"),
@@ -285,39 +380,45 @@ async fn a_delete_asks_with_its_code_and_data_and_runs_after_a_yes() {
     let database = support::database(name);
     alpha(&database);
     let home = home(name);
+    let delete = json!({"action": "delete", "title": "mail"});
     let magpie = Magpie::start(vec![
-        secrets("call_delete", json!({"action": "delete", "title": "mail"})),
+        secrets("call_delete", delete.clone()),
+        answers(),
+        // After the yes the model makes the call again, and it runs.
+        secrets("call_again", delete),
         secrets("call_after", json!({"action": "list"})),
         answers(),
     ]);
     let items = json!({"mail": {"password": "a-password-of-some-length"}});
     let core = core_with_items(&database, &magpie, &home, &items);
-    let mut stream = send(&core, "alpha", "Delete the mail login.").await;
-    let mut body = String::new();
 
-    let request = asked(&mut stream, &mut body).await;
+    post(&core, "alpha", "Delete the mail login.").await;
 
+    let cards = on_person(&core).await;
+    let [card] = &cards[..] else {
+        panic!("one card: {cards:?}");
+    };
+    let (_, asked) = sent(&magpie).pop().unwrap();
+    assert!(
+        asked.contains("This call did not run: it needs the person's yes."),
+        "{asked}"
+    );
     let data = json!({"title": "mail", "vault": VAULT});
+    assert_eq!(card["title"], "secret_delete", "{card}");
     assert_eq!(
-        (
-            &request["target"],
-            &request["action_summary"],
-            &request["code"],
-            &request["data"]
-        ),
-        (
-            &json!("mail"),
-            &json!("secret_delete"),
-            &json!("secret_delete"),
-            &data
-        )
+        card["todo"]["approval"],
+        json!({"target": "mail", "code": "secret_delete", "data": data})
     );
     assert!(uses(&database).await.is_empty());
-    decide(&api(&core), &request, "approve").await;
-    read(&mut stream, &mut body, None).await;
+    answer(&core, card, "approve").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while turns(&database).await != ["complete", "complete"] {
+        assert!(Instant::now() < deadline, "the yes opened no turn");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     assert_eq!(
-        result(&magpie, "call_delete"),
+        result(&magpie, "call_again"),
         json!({"action": "delete", "title": "mail", "vault": VAULT})
     );
     assert_eq!(result(&magpie, "call_after"), json!({"titles": []}));
@@ -325,7 +426,7 @@ async fn a_delete_asks_with_its_code_and_data_and_runs_after_a_yes() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (&rows[0]["action"], &rows[0]["title"], &rows[0]["call_id"]),
-        (&json!("delete"), &json!("mail"), &json!("call_delete"))
+        (&json!("delete"), &json!("mail"), &json!("call_again"))
     );
     assert!(!rows[0]["item"].as_str().unwrap().is_empty());
     let (question, answer) = kept(&database, "call_delete").await;
@@ -333,58 +434,4 @@ async fn a_delete_asks_with_its_code_and_data_and_runs_after_a_yes() {
         (&question["code"], &question["data"], answer.as_deref()),
         (&json!("secret_delete"), &data, Some("approve"))
     );
-}
-
-#[tokio::test]
-async fn a_share_asks_with_its_addresses_and_a_no_makes_no_link_and_no_row() {
-    let name = "talk_secrets_share";
-    let database = support::database(name);
-    alpha(&database);
-    let home = home(name);
-    let magpie = Magpie::start(vec![
-        secrets(
-            "call_empty",
-            json!({"action": "share", "title": "mail", "addresses": []}),
-        ),
-        secrets(
-            "call_share",
-            json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true}),
-        ),
-        answers(),
-    ]);
-    let items = json!({"mail": {"password": "a-password-of-some-length"}});
-    let core = core_with_items(&database, &magpie, &home, &items);
-    let mut stream = send(&core, "alpha", "Share the mail login with my friend.").await;
-    let mut body = String::new();
-
-    let request = asked(&mut stream, &mut body).await;
-
-    assert_eq!(
-        (&request["code"], &request["data"]),
-        (
-            &json!("secret_share"),
-            &json!({
-                "title": "mail",
-                "vault": VAULT,
-                "addresses": ["friend@example.com"],
-                "expires_in": 604_800,
-                "once": true
-            })
-        )
-    );
-    decide(&api(&core), &request, "reject").await;
-    read(&mut stream, &mut body, None).await;
-
-    let empty = result(&magpie, "call_empty")["error"].to_string();
-    assert!(
-        empty.contains("share needs at least one address"),
-        "{empty}"
-    );
-    let refused = result(&magpie, "call_share").to_string();
-    assert!(
-        refused.contains("The person rejected this call"),
-        "{refused}"
-    );
-    assert!(!refused.contains("share.invalid"), "{refused}");
-    assert!(uses(&database).await.is_empty());
 }

@@ -9,8 +9,12 @@ mod support;
 
 #[path = "talk/approval_card.rs"]
 mod approval_card;
+#[path = "talk/brain.rs"]
+mod brain;
 #[path = "talk/call_records.rs"]
 mod call_records;
+#[path = "talk/channels.rs"]
+mod channels;
 #[path = "talk/clarify.rs"]
 mod clarify;
 #[path = "talk/compact.rs"]
@@ -31,26 +35,62 @@ mod engine_sources;
 mod engine_todo;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
+#[path = "talk/external.rs"]
+mod external;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/images.rs"]
+mod images;
+#[path = "talk/look_up.rs"]
+mod look_up;
 #[path = "talk/mcp_servers.rs"]
 mod mcp_servers;
+#[path = "talk/memory.rs"]
+mod memory;
 #[path = "talk/model_calls.rs"]
 mod model_calls;
+#[path = "talk/nightly.rs"]
+mod nightly;
+#[path = "talk/pages.rs"]
+mod pages;
+#[path = "talk/point.rs"]
+mod point;
 #[path = "talk/question_limit.rs"]
 mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/references.rs"]
+mod references;
+#[path = "talk/remember.rs"]
+mod remember;
+#[path = "talk/roles.rs"]
+mod roles;
+#[path = "talk/secrets.rs"]
+mod secrets;
 #[path = "talk/secrets_file.rs"]
 mod secrets_file;
+#[path = "talk/skills.rs"]
+mod skills;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
 #[path = "talk/stop_cards.rs"]
 mod stop_cards;
+#[path = "talk/telegram.rs"]
+mod telegram;
+#[path = "talk/todo_close.rs"]
+mod todo_close;
+#[path = "talk/todo_own.rs"]
+mod todo_own;
 #[path = "talk/turn.rs"]
 mod turn;
+#[path = "talk/vectors.rs"]
+mod vectors;
+#[path = "talk/work_list.rs"]
+mod work_list;
+#[path = "talk/work_search.rs"]
+mod work_search;
 
 // What both talk targets share. A target uses the helpers its modules need.
 #[allow(

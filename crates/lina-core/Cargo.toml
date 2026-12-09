@@ -39,6 +39,26 @@ path = "tests/engine_talk.rs"
 required-features = ["engine"]
 
 [[test]]
+name = "agent_settings"
+path = "tests/agent_settings.rs"
+required-features = ["engine"]
+
+[[test]]
+name = "automations"
+path = "tests/automations.rs"
+required-features = ["engine"]
+
+[[test]]
+name = "contract"
+path = "tests/contract.rs"
+required-features = ["engine"]
+
+[[test]]
+name = "events"
+path = "tests/events.rs"
+required-features = ["engine"]
+
+[[test]]
 name = "questions"
 path = "tests/questions.rs"
 required-features = ["engine"]

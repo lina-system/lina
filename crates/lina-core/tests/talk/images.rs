@@ -7,13 +7,44 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
 
-use super::{alpha, client, data, events, frames, history, owner, post, said, talk, whole};
+use super::engine_images::url;
+use super::{
+    alpha, client, data, events, frames, history, owner, post, said, talk, text_of, whole,
+};
 
-/// The base64 of a 1x1 PNG.
-const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+#[tokio::test]
+async fn images_over_the_limit_are_refused_and_nothing_is_stored() {
+    let database = support::database("images_too_large");
+    alpha(&database);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&database, &magpie);
+    // One byte over 20 MiB of data URL.
+    let large = format!(
+        "data:image/png;base64,{}",
+        "A".repeat(20 * 1024 * 1024 - 21)
+    );
 
-fn url() -> String {
-    format!("data:image/png;base64,{PNG}")
+    let response = client()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"message": "Look at this.", "images": [large]}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 413);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "image_too_large");
+    assert!(magpie.requests().is_empty());
+    let counts = owner(&database)
+        .await
+        .query_one(
+            "SELECT (SELECT count(*) FROM memory.turns), (SELECT count(*) FROM memory.messages)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (0, 0));
 }
 
 fn image() -> Value {
@@ -61,10 +92,19 @@ async fn a_message_with_an_image_is_sent_as_text_and_image_parts_and_kept() {
     assert!(text.ends_with(" UTC\n\nWhat is this?"), "{summary:?}");
     let parts = json!([{"type": "text", "text": text}, image()]);
     let sent = requests(&magpie);
-    assert_eq!(
-        sent[0].last(),
-        Some(&json!({"role": "user", "content": parts}))
+    // The model reads the stored text after the turn's notes, and the image as it was sent.
+    let first = sent[0].last().unwrap();
+    assert_eq!(first["role"], "user");
+    let read = first["content"][0]["text"].as_str().unwrap();
+    let notes = read
+        .strip_suffix(text)
+        .unwrap_or_else(|| panic!("{read:?}"));
+    assert!(
+        notes.starts_with("Today is ") && notes.ends_with("\n\n"),
+        "{read:?}"
     );
+    assert_eq!(first["content"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(first["content"][1], image());
     let row = owner(&database)
         .await
         .query_one(
@@ -120,41 +160,7 @@ async fn the_next_turn_sends_the_earlier_image_again_in_place() {
         second[first.len()],
         json!({"role": "assistant", "content": "A red dot."})
     );
-    let next = second[first.len() + 1]["content"].as_str().unwrap();
+    assert_eq!(second[first.len() + 1]["role"], "user");
+    let next = text_of(&second[first.len() + 1]);
     assert!(next.ends_with(" UTC\n\nAnd now?"), "{next:?}");
-}
-
-#[tokio::test]
-async fn images_over_the_limit_are_refused_and_nothing_is_stored() {
-    let database = support::database("images_too_large");
-    alpha(&database);
-    let magpie = Magpie::start(Vec::new());
-    let core = Core::start(&database, &magpie);
-    // One byte over 20 MiB of data URL.
-    let large = format!(
-        "data:image/png;base64,{}",
-        "A".repeat(20 * 1024 * 1024 - 21)
-    );
-
-    let response = client()
-        .post(format!("{}/alpha/talk", core.agents))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"message": "Look at this.", "images": [large]}))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), 413);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "image_too_large");
-    assert!(magpie.requests().is_empty());
-    let counts = owner(&database)
-        .await
-        .query_one(
-            "SELECT (SELECT count(*) FROM memory.turns), (SELECT count(*) FROM memory.messages)",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (0, 0));
 }
