@@ -698,8 +698,8 @@ own. A call id the conversation has already keeps its first row.
 The row is the core's record of a tool it runs, and no more. The core's own turn loop stored every call before it ran it
 and four behaviours rested on that row. The engine path decides each:
 
-- **A call of the engine's own tools** (`read`, `grep`, `edit`, `bash`, the to-do list) runs inside the engine and has no
-  row unless it became a card. Its record is the session's lines, which the core stores.
+- **A call of the engine's own tools** (`read`, `grep`, `edit`, `bash`, the to-do list) runs inside the engine and
+  has no row unless it became a card. Its record is the session's lines, which the core stores.
 - **A call id the conversation already has** is not answered from a stored result. The engine takes it as a new call,
   renames it (`<id>_dup1`) within the run and runs it: a provider or gateway may reuse an id for a call that must run
   (a read after an edit, a command run twice on purpose), so a repeated id is the model asking again, or a second
