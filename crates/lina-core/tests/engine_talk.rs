@@ -11,6 +11,8 @@ mod support;
 mod approval_card;
 #[path = "talk/brain.rs"]
 mod brain;
+#[path = "talk/briefing.rs"]
+mod briefing;
 #[path = "talk/call_records.rs"]
 mod call_records;
 #[path = "talk/channels.rs"]
@@ -19,6 +21,10 @@ mod channels;
 mod clarify;
 #[path = "talk/compact.rs"]
 mod compact;
+#[path = "talk/compress.rs"]
+mod compress;
+#[path = "talk/compress_order.rs"]
+mod compress_order;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
 #[path = "talk/engine_folder_gone.rs"]
@@ -77,6 +83,8 @@ mod queue;
 mod read_file;
 #[path = "talk/references.rs"]
 mod references;
+#[path = "talk/refine.rs"]
+mod refine;
 #[path = "talk/remember.rs"]
 mod remember;
 #[path = "talk/roles.rs"]
