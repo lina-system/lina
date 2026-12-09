@@ -185,3 +185,25 @@ test("scans a tracked symlink by its target path and never reads through it", ()
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("checks exactly the given files: a planted finding fails and a clean file passes", () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "check-personal-data-"));
+  const previous = process.env.PERSONAL_DATA_NAMES;
+  delete process.env.PERSONAL_DATA_NAMES;
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    writeFileSync(path.join(cwd, "clean.md"), "# Notes\n\nA clean page.\n");
+    writeFileSync(path.join(cwd, "planted.md"), ["# Notes", "", joined("/home/", "zzyzx", "/repo")].join("\n"));
+
+    expect(main(["--files", "clean.md"], cwd)).toBe(0);
+    expect(main(["--files", "clean.md", "planted.md"], cwd)).toBe(1);
+    expect(error.mock.calls.flat().join("\n")).toContain("personal-data: planted.md:3: home-path");
+    expect(main(["--files"], cwd)).toBe(2);
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+    restoreConfiguredNames(previous);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
