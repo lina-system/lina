@@ -60,7 +60,14 @@ fn messages(request: &Request) -> Vec<Value> {
 }
 
 fn content(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or_default()
+    match &message["content"] {
+        // A turn on the engine sends a message's text as its first part.
+        Value::Array(parts) => parts
+            .iter()
+            .find_map(|part| part["text"].as_str())
+            .unwrap_or_default(),
+        text => text.as_str().unwrap_or_default(),
+    }
 }
 
 /// One call of the tool, under an id no other call of the test binary has.

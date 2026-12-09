@@ -751,6 +751,10 @@ async fn setup(
             .iter()
             .map(|row| row.get::<_, String>(0)),
     );
+    if kind == Kind::App {
+        // A goal's turn starts with no history, so it holds no call of a stopped one.
+        notes.extend(crate::ask::todo::withdrawn(transaction, turn.id).await?);
+    }
     Ok(Setup {
         kind,
         said: Words {
@@ -771,9 +775,43 @@ async fn setup(
     })
 }
 
-/// The folder the engine runs in: the agent's working folder, else the engine's home.
+/// The folder the engine runs in: the agent's working folder, else the engine's home. A working folder that is gone
+/// counts as none: no process starts in a folder that is not there, and the turn would end before the model is asked.
 fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
-    setup.workdir.clone().unwrap_or_else(|| engine.home.clone())
+    setup
+        .workdir
+        .clone()
+        .filter(|workdir| workdir.is_dir())
+        .unwrap_or_else(|| engine.home.clone())
+}
+
+/// The note a goal's turn stored when one of its answers was ready, to say before that answer.
+type Heard = Result<Option<String>, StoreError>;
+
+/// Reads, beside an answer of the turn, what the person said about its goal elsewhere since the goal's session last
+/// read it. The old loop stored that note before every model request; on the engine a request follows a round's
+/// answers, so each answer reads it. On a task of the answer, not the turn's: an answer that waits may hold a
+/// connection of the store.
+struct Hearing<'a> {
+    services: &'a Services,
+    turn: &'a Turn,
+    /// The agent's time zone in a goal's turn; None in any other, which hears nothing here.
+    timezone: Option<String>,
+}
+
+impl Hearing<'_> {
+    /// Stores the words as the turn's note row and marks them told by it. Returns the row's content.
+    async fn hear(&self) -> Heard {
+        let Some(timezone) = &self.timezone else {
+            return Ok(None);
+        };
+        self.services
+            .store
+            .scoped(&self.turn.agent, async |transaction| {
+                goal::hear(transaction, self.turn, timezone).await
+            })
+            .await
+    }
 }
 
 /// What the turn keeps while an engine runs it.
@@ -810,7 +848,7 @@ impl<'a> Conversing<'a, '_> {
         // The says sent that no `settled` has counted yet: the opening one so far.
         let mut pending: u32 = 1;
         let mut pushes = self.services.steers.pushes();
-        let mut answers: FuturesUnordered<BoxFuture<'_, Answer>> = FuturesUnordered::new();
+        let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
         match self.steers().await {
             Ok(said) => pending += said,
             Err(failure) => return Ended::Failed(failure),
@@ -883,27 +921,44 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some(answer) = answers.next() => match &mut length {
-                    Length::Covering { kept, .. } => kept.push(answer),
-                    _ => self.answer(answer),
-                },
+                Some((answer, heard)) = answers.next() => {
+                    match heard {
+                        // A model request follows a round's answers: the engine holds what is said before the last
+                        // one for that request. A turn that is stopping says nothing more, and ends interrupted, so
+                        // the words its note holds are read again by the goal's next turn.
+                        Ok(Some(note)) if course == Course::Running => {
+                            let note = Words::from(note);
+                            self.handle.say(note.clone(), When::Now, None);
+                            self.steered.push(note);
+                            pending += 1;
+                        }
+                        Ok(_) => {}
+                        Err(error) => return Ended::Failed(Failure::store(error)),
+                    }
+                    match &mut length {
+                        Length::Covering { kept, .. } => kept.push(answer),
+                        _ => self.answer(answer),
+                    }
+                }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
                         self.covers(&mut length);
+                        let hearing = self.hearing();
                         answers.push(Box::pin(async move {
                             let (text, is_error) = host.tool_call(&call).await;
-                            Answer::Result { id: call.id, text, is_error }
+                            (Answer::Result { id: call.id, text, is_error }, hearing.hear().await)
                         }));
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
                         self.covers(&mut length);
                         let refused = self.refused(ask.tier);
+                        let hearing = self.hearing();
                         answers.push(Box::pin(async move {
                             let verdict = match refused {
                                 Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                 None => host.ask(&ask).await,
                             };
-                            Answer::Verdict { id: ask.id, verdict }
+                            (Answer::Verdict { id: ask.id, verdict }, hearing.hear().await)
                         }));
                     }
                     Some(Report::Event(Event::Piece { answer, text })) => {
@@ -1111,6 +1166,15 @@ impl<'a> Conversing<'a, '_> {
         let said = u32::try_from(stored.len()).unwrap_or(u32::MAX);
         self.steered.extend(stored);
         Ok(said)
+    }
+
+    /// What an answer of this turn reads of the goal's words once it is ready.
+    fn hearing(&self) -> Hearing<'a> {
+        Hearing {
+            services: self.services,
+            turn: self.turn,
+            timezone: (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone()),
+        }
     }
 
     /// Keeps what the call of a tool result's stored `line` read as the turn's sources, linked to that row. A read
@@ -1352,6 +1416,9 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let interrupted = services
         .store
         .scoped(&turn.agent, async |transaction| {
+            // The cards the turn's calls opened end with it. Before the turn's row: a work change takes the events
+            // lock first.
+            crate::ask::todo::withdraw(transaction, turn.id).await?;
             if super::interrupted(transaction, turn).await? {
                 events::append(transaction, &turn.agent).await?;
             }

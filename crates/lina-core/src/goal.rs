@@ -555,6 +555,30 @@ pub async fn note(
     Ok(())
 }
 
+/// What the person said about the goal elsewhere since its session last read it, stored as a note row of the goal's
+/// running `turn`: the row's content, for a turn on the engine to say at its next step. None when nothing is new.
+pub async fn hear(
+    transaction: &Transaction<'_>,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<Option<String>, StoreError> {
+    let Some((words, native)) = heard(transaction, turn).await? else {
+        return Ok(None);
+    };
+    let content = talk::insert_message(
+        transaction,
+        turn,
+        &talk::uid(&turn.agent),
+        timezone,
+        Opener::Note,
+        &words,
+        &[],
+        Some(native),
+    )
+    .await?;
+    Ok(Some(content))
+}
+
 /// A goal turn's note: what the person said about the goal elsewhere since its session last read it.
 async fn heard(
     transaction: &Transaction<'_>,

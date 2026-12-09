@@ -183,6 +183,10 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
   no date or folder reminder (`noDateCwdReminder`, one of the two options this entry added to the engine's session
   builder; the other is `fileMentions`, below).
+- The engine holds a host tool's call to the schema of `open` before it sends `tool_call`, and a call that does not
+  fit gets the engine's validation error as its result and never leaves. An argument the schema does not allow
+  (`additionalProperties: false`), at any depth, is such a call, and the error names the argument: the engine's
+  repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
@@ -232,8 +236,13 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
   off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, the loop
   guard that cuts an answer which repeats itself and asks again, describing an image with a second model, notices added
-  to the person's words, and the request that keeps a cache warm. A `say` with `now` during a turn is sent as the core
-  wrote it, with no notice wrapped around those bytes.
+  to the person's words, the request that keeps a cache warm, and the reminder about open `todo` items: at the end of a
+  turn it would ask the model again with a message of its own, and in a long turn it would add one to the next request
+  (`todo.reminders` is off, and the mid-run reminder reads it too). The engine's other push to write a list, a hidden
+  message before the first request, is off by the engine's default (`todo.eager` is `default`). A new `todo` list
+  would also have a model name the session again, in two requests of the engine's own, though the entry asks for no
+  title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
+  wrapped around those bytes.
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
@@ -390,7 +399,7 @@ turn on one.
 `lina-core serve --engine <lina-engine>` runs each turn of a conversation on the engine (`talk::run`), a routine's
 fire and a goal's turn among them; every turn of a core started without the flag runs on the core's own loop. The flag
 is temporary: it goes when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
-its home when the agent has none.
+its home when the agent has none or its folder is gone: the turn still runs, and a file its message names is refused.
 
 One engine process runs one turn of the core. For an app conversation the core starts it on the conversation's stored
 lines; for a goal's it starts empty ([A goal's turn](#a-goals-turn)). It opens it with the conversation's stored
@@ -452,6 +461,16 @@ stored before the conversation's next turn reads the lines or a compaction repla
   stops. A call that had written text is not retried, and a steer
   takes the retry's place. A `stop` during the wait ends the turn as interrupted. Each attempt is its own row of
   `memory.model_calls`. A subagent's run on the engine retries the same way.
+- **The `todo` list.** The engine's `todo` list lives for the conversation, not for one turn as the old loop's
+  `checklist` did. Each turn's engine rebuilds it from the stored lines, the last result of a `todo` call that changed
+  it, so the next turn and a turn after the core restarts have it. The model sees it only where it saw it before: in
+  its earlier `todo` calls and their results in the history, and in the result of a `todo` call it makes now. No
+  prompt, note or message of the engine's own carries it. Until a compaction, what the history shows of the list is
+  what the tool holds, and `init` replaces it, so an old list does not show the model work it was not given. A list
+  for one turn, emptied when the entry opens the session, would leave the history showing items the tool no longer
+  holds on every later turn: a `done` for one of them would fail. A compaction does empty the list: the lines the
+  core writes for the shortened history carry no tool's details, so a `todo` call after it finds no list, also where
+  the kept part of the history still shows one, and the tool's answer says the list is empty.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, when
@@ -508,6 +527,12 @@ goal's session. It differs from an app conversation's turn in this:
   and after it the person's message when they opened the turn.
 - **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
   stored prompt is rendered again only when its fixed rules changed, as on the old loop.
+- **Words during the turn.** What the person says about the goal elsewhere while its turn runs reaches the model at
+  the turn's next step, as on the old loop. Each time a tool call or an `ask` of the turn has its answer, the core
+  reads those words; when there are new ones it stores them as a note row of the turn, marks them told by it, and
+  sends the note as a `say` with `when` `now` before that answer. The engine takes it in as it does a steer
+  (**Steers** under [A turn on the engine](#a-turn-on-the-engine)): the model reads it after the results of the
+  round. Words that come after the turn's last answer wake the goal, as before.
 - **Skills.** A goal loads no skill: it names them on a task. Its skills note, written on every turn since the session
   is new, is the list `skills_list` returns for a goal ([tools/skills_list.md](tools/skills_list.md)): each library skill
   a worker of the agent's role is given, as its folder name and one line, or that there is none. The note says these are
@@ -556,6 +581,16 @@ the turn. A `clarify` call gets a result that says the question is a card and it
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
+
+A stop of the turn ends the cards its calls opened: each open to-do a call of that turn asked for ends as the core's
+(`ended_by` core), with no answer, in the commit that ends the turn as `interrupted`. It no longer waits for the
+person, and an answer sent for it afterwards is answered 409 `not_open`, so an `approve` writes no row of
+`memory.call_grants` and words start no turn. The same call made in a later turn asks again, with a new to-do.
+The result each of those calls got still says its answer comes as a new message, so the conversation's next turn says
+in its notes, beside the calendar, that the questions are withdrawn, that no answer to them will come and that they
+are not to be asked again unless the person brings them up, with each question's words. It names the questions of
+every stopped turn since the conversation's last turn that ended another way, so a turn after one that was not
+stopped says nothing of them.
 
 ### What the core records
 

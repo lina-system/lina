@@ -1594,6 +1594,7 @@ function coerceArgsFromIssues(
 	args: unknown,
 	issues: FlatIssue[],
 	droppedRootKeys?: Map<string, unknown>,
+	keepUnknownKeys = false,
 ): { value: unknown; changed: boolean } {
 	if (issues.length === 0) return { value: args, changed: false };
 
@@ -1608,7 +1609,7 @@ function coerceArgsFromIssues(
 		// Failed union branches still contribute schema-directed type repairs.
 		// Container-to-string conversion remains enabled for string branches.
 		if (issue.keyword === "unrecognized") {
-			if (issue.unionBranch) continue;
+			if (issue.unionBranch || keepUnknownKeys) continue;
 			if (droppedRootKeys) {
 				const segments = decodeJsonPointer(issue.instancePath);
 				const dropped = segments.length === 1 ? getValueAtPointer(nextArgs, issue.instancePath) : undefined;
@@ -1962,6 +1963,13 @@ export interface ValidateToolArgumentsOptions {
 	 * fields the model sent rather than run without them.
 	 */
 	keepUnknownRootKeys?: boolean;
+	/**
+	 * Leave every key a closed schema does not allow where the model put it, at
+	 * any depth, so the call fails validation and its error names the key. Set
+	 * for tools whose owner must not run a call with an argument taken out
+	 * (`refuseUnknownArgs`).
+	 */
+	keepUnknownKeys?: boolean;
 }
 
 /**
@@ -2065,7 +2073,15 @@ export function validateToolArguments(
 	if (result.success) return result.value as ToolCall["arguments"];
 
 	const droppedRootKeys = options.keepUnknownRootKeys ? new Map<string, unknown>() : undefined;
-	const coercionOutcome = runCoercionPasses(ctx, normalizedArgs, result, true, false, droppedRootKeys);
+	const coercionOutcome = runCoercionPasses(
+		ctx,
+		normalizedArgs,
+		result,
+		true,
+		false,
+		droppedRootKeys,
+		options.keepUnknownKeys,
+	);
 	normalizedArgs = coercionOutcome.args;
 	changed ||= coercionOutcome.changed;
 	result = coercionOutcome.result;
@@ -2081,7 +2097,15 @@ export function validateToolArguments(
 		changed = true;
 		result = validateContext(ctx, normalizedArgs);
 		if (!result.success) {
-			const healedOutcome = runCoercionPasses(ctx, normalizedArgs, result, true, false, droppedRootKeys);
+			const healedOutcome = runCoercionPasses(
+				ctx,
+				normalizedArgs,
+				result,
+				true,
+				false,
+				droppedRootKeys,
+				options.keepUnknownKeys,
+			);
 			normalizedArgs = healedOutcome.args;
 			result = healedOutcome.result;
 		}
@@ -2122,6 +2146,7 @@ function runCoercionPasses(
 	isRoot = true,
 	insideContent = false,
 	droppedRootKeys?: Map<string, unknown>,
+	keepUnknownKeys = false,
 ): { args: unknown; result: ContextValidationResult; changed: boolean } {
 	const { json } = ctx;
 	const root = ctx.kind === "json" ? (ctx.root ?? json) : json;
@@ -2130,7 +2155,7 @@ function runCoercionPasses(
 	let changed = false;
 	for (let pass = 0; pass < MAX_COERCION_PASSES; pass += 1) {
 		if (result.success) break;
-		const coercion = coerceArgsFromIssues(normalizedArgs, result.flatIssues, droppedRootKeys);
+		const coercion = coerceArgsFromIssues(normalizedArgs, result.flatIssues, droppedRootKeys, keepUnknownKeys);
 		let passChanged = coercion.changed;
 		normalizedArgs = coercion.value;
 
