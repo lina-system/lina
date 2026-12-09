@@ -5,6 +5,9 @@
 #
 #   scripts/mock-core.sh [script.json] [-- command [args...]]
 #
+# Every turn runs on the engine, so the core needs one: LINA_ENGINE names the `lina-engine` binary, else the one built
+# under engine/ is used (docs/core/engine.md says how to build it).
+#
 # Prints the core's address, its token and the agent's name. With a command, runs it with
 # LINA_CORE_URL and LINA_APP_TOKEN set and exits with its status; without one, waits until
 # interrupted or until the core ends.
@@ -22,6 +25,12 @@ if [ $# -gt 0 ]; then
         exit 2
     fi
     shift
+fi
+
+engine=${LINA_ENGINE:-$root/engine/packages/coding-agent/dist/lina-engine}
+if [ ! -x "$engine" ]; then
+    echo "mock-core: no engine at $engine: build it under engine/ or name one with LINA_ENGINE" >&2
+    exit 2
 fi
 
 cargo build --locked --manifest-path "$root/Cargo.toml" --bin lina-core --bin lina-mock-magpie
@@ -101,7 +110,7 @@ mkdir "$dir/home"
 # "mock" would be masked out of every reply that says it.
 LINA_STORE_DSN="host=$dir user=lina_app dbname=lina" LINA_STORE_OWNER_DSN=$owner LINA_APP_TOKEN=$token \
     MAGPIE_API_KEY=$(secret) MAGPIE_BASE_URL=$magpie LINA_HOME="$dir/home" \
-    "$target/lina-core" serve --listen 127.0.0.1:0 --web-seed off >"$dir/core.out" &
+    "$target/lina-core" serve --listen 127.0.0.1:0 --web-seed off --engine "$engine" >"$dir/core.out" &
 core_pid=$!
 core="http://$(listening lina-core "$core_pid" "$dir/core.out")"
 

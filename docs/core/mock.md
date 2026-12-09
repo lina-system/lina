@@ -62,7 +62,8 @@ the test scripted for it. `LINA_MOCK_MAGPIE` names the program for those tests; 
 ## Run a core against the mock
 
 `scripts/mock-core.sh [script.json] [-- command [args...]]` serves a real core against the mock. It needs `cargo`
-and a PostgreSQL with pgvector whose `pg_config` is on `PATH`. Without a script file it plays
+and a PostgreSQL with pgvector whose `pg_config` is on `PATH`, and the `lina-engine` binary, since every turn runs on
+the engine: the one built under `engine/` ([engine.md](engine.md)), or the one `LINA_ENGINE` names. Without a script file it plays
 `crates/lina-mock-magpie/script.example.json`. The script does these steps:
 
 1. Builds `lina-core` and `lina-mock-magpie`.
