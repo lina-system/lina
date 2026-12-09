@@ -90,6 +90,8 @@ export class Engine {
 	#agentStarted = false;
 	/** `say` and `retry` frames read since the last `settled`; the core counts them to know when it is idle. */
 	#says = 0;
+	/** Says of the running turn not on the session's queues yet: one with images waits for them to be prepared. */
+	#queuing = new Set<Promise<void>>();
 	/** The failure the last `settled` carried, until another turn starts: what `retry` runs again. */
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
@@ -319,11 +321,14 @@ export class Engine {
 			// A held turn takes in nothing: its lines are what the core reopens.
 			if (this.#turn.hold === "reached" || this.#turn.hold === "sent") return;
 			const id = this.#turn.id;
-			const queued =
+			const queued = (
 				frame.when === "now"
 					? this.#session.steer(text, frame.images, { keepBytes: true })
-					: this.#session.followUp(text, frame.images);
-			queued.catch(error => this.#failed(id, error));
+					: this.#session.followUp(text, frame.images)
+			)
+				.catch(error => this.#failed(id, error))
+				.finally(() => this.#queuing.delete(queued));
+			this.#queuing.add(queued);
 			return;
 		}
 		const id = this.#start();
@@ -421,6 +426,9 @@ export class Engine {
 		this.#results.cancelAll(new Error("stopped"));
 		this.#verdicts.cancelAll(new Error("stopped"));
 		this.#masks.cancelAll(new Error("stopped"));
+		// A say queued after the clear would run as a turn of its own once the abort is out. With none on its way the
+		// abort goes out at once.
+		if (this.#queuing.size > 0) await Promise.all(this.#queuing);
 		this.#session.clearQueue();
 		await this.#session.abort();
 		await this.#settle.check();
