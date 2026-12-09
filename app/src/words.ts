@@ -450,6 +450,8 @@ export const REPORT_WORD = {
   close: "닫기",
   resize: "보고서 폭 조절",
   textSize: "글자 크기",
+  /** The letter each size button draws at its size. */
+  sizeSample: "가",
   sizes: { s: "작게", m: "보통", l: "크게" } as const,
   missing: "보고서를 찾을 수 없음",
   failed: "보고서를 읽지 못함",
@@ -465,6 +467,7 @@ export const REPORT_WORD = {
   // Report blocks (lina-app#83).
   blockBroken: (kind: string) => `${kind} 블록을 그리지 못함`,
   chart: "차트",
+  chartKinds: { bar: "막대", line: "선", donut: "비율", stacked: "비율 막대" },
   diagram: "다이어그램",
   callout: "알림 상자",
   fold: "접힌 부분",
