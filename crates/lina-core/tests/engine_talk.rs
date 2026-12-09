@@ -49,6 +49,8 @@ mod engine_skill_view;
 mod engine_skills;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_task_effort.rs"]
+mod engine_task_effort;
 #[path = "talk/engine_todo.rs"]
 mod engine_todo;
 #[path = "talk/engine_tool_limit.rs"]
