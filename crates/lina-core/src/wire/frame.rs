@@ -163,6 +163,14 @@ pub struct Open {
     /// the engine does: the values the person gave the conversation for a skill's variables.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,
+    /// How many of the stored lines, from the first, are of turns that have ended: every request carries a long tool
+    /// result among them cut, the same way each time. 0 when none is.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ended_lines: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// Variable names and values for the commands of a session. The values are secrets, so no log of a frame prints them.

@@ -25,6 +25,8 @@ const MAX_DETAIL_CHARS: usize = 512;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// A search waits on its query's vector inside a tool call, so a call that hangs must fail well within the tool limit.
 const EMBED_TIMEOUT: Duration = Duration::from_secs(30);
+/// The one short text of the start-up embeddings call.
+const PROBE_TEXT: &str = "ping";
 /// The bare model id. A route prefix belongs to one gateway, so it is not part of the default. The name keys every
 /// stored vector.
 const EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
@@ -36,8 +38,8 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     embedding_model: String,
-    /// Set when the embed refiner must not ask again. The gateway's list omitted the model, or an embeddings call was
-    /// refused as an unknown model.
+    /// Set when the embed refiner must not ask again. The start-up embeddings call or a later one was refused as an
+    /// unknown model, or the start-up call answered a vector narrower than the store's.
     embed_stopped: Arc<AtomicBool>,
     /// The models that refused a request with image parts, for the life of the process: magpie alone knows which take
     /// images, so a model's later requests carry the summary of each message with images straight away.
@@ -160,20 +162,38 @@ impl Magpie {
         }
     }
 
-    /// Stops the embed refiner when `GET /models` can be read and does not name the embedding model. An unread list
-    /// leaves the refiner to try, and a later refusal of the name stops it.
-    pub async fn stop_unlisted_embedding(&self) {
-        let Ok(listing) = self.read("/models").await else {
-            return;
-        };
-        if lists(&listing, &self.embedding_model) {
-            return;
+    /// Asks the gateway to embed one short text with the embedding model, as the refiner will, and stops the refiner
+    /// when the gateway refuses the name as unknown or answers a vector narrower than the store's. A name that answers
+    /// is on, whether or not `GET /models` lists it. A call that fails for another reason (the gateway unreachable, a
+    /// 5xx, a limit, no answer within the read timeout) leaves the refiner to try, as an unread list did, and a later
+    /// refusal of the name stops it.
+    pub async fn probe_embedding(&self) {
+        let embedding = self.embedding();
+        let texts = [PROBE_TEXT.to_owned()];
+        match tokio::time::timeout(READ_TIMEOUT, embedding.fetch(&texts)).await {
+            Ok(Ok(vectors)) => {
+                if let Some(width) = vectors.iter().map(Vec::len).find(|width| *width < WIDTH) {
+                    embedding.stop();
+                    eprintln!(
+                        "lina-core: the embedding model {} answered a vector of {width} values, narrower than the {WIDTH} the store keeps; embedding is off. Set LINA_EMBEDDING_MODEL to a model that answers {WIDTH} or more. The name keys every stored vector",
+                        self.embedding_model
+                    );
+                }
+            }
+            Ok(Err(error)) if crate::refine::embed::unknown_model(&error) => {
+                crate::refine::embed::report_unknown(&embedding, error);
+            }
+            Ok(Err(error)) => eprintln!(
+                "lina-core: the embedding model {} was not checked at start: {}",
+                self.embedding_model,
+                error.into_message()
+            ),
+            Err(_) => eprintln!(
+                "lina-core: the embedding model {} was not checked at start: no answer within {} s",
+                self.embedding_model,
+                READ_TIMEOUT.as_secs()
+            ),
         }
-        eprintln!(
-            "lina-core: the gateway does not list the embedding model {}; set LINA_EMBEDDING_MODEL to a name it lists. The name keys every stored vector",
-            self.embedding_model
-        );
-        self.embed_stopped.store(true, Ordering::Relaxed);
     }
 
     /// The URL of `path` below the base URL.
@@ -425,7 +445,7 @@ pub(crate) async fn record(
 }
 
 /// Magpie's embeddings. A failed call is not repeated here: the refine loop asks again at its next wake, and a search
-/// answers from its words. A model the gateway does not list, or refuses as unknown, is not asked again.
+/// answers from its words. A model the gateway refuses as unknown is not asked again.
 #[derive(Clone)]
 pub struct Embedding {
     http: Client,
@@ -448,15 +468,6 @@ impl Embedding {
     }
 }
 
-/// Whether `listing` is a model list that names `model`.
-fn lists(listing: &Value, model: &str) -> bool {
-    listing["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| row["id"].as_str() == Some(model))
-}
-
 #[derive(Deserialize)]
 struct Embedded {
     data: Vec<Vector>,
@@ -468,8 +479,9 @@ struct Vector {
     embedding: Vec<f32>,
 }
 
-impl Embed for Embedding {
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+impl Embedding {
+    /// One embeddings call, the vectors as the gateway answered them.
+    async fn fetch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
         let fail = |message| ModelError::Final {
             cause: Cause::Unreachable,
             message,
@@ -532,12 +544,24 @@ impl Embed for Embedding {
                 texts.len()
             )));
         }
-        answer
+        Ok(answer
             .data
             .into_iter()
+            .map(|vector| vector.embedding)
+            .collect())
+    }
+}
+
+impl Embed for Embedding {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+        self.fetch(texts)
+            .await?
+            .into_iter()
             .map(|vector| {
-                matryoshka(vector.embedding)
-                    .ok_or_else(|| fail(format!("magpie answered a vector narrower than {WIDTH}")))
+                matryoshka(vector).ok_or_else(|| ModelError::Final {
+                    cause: Cause::Unreachable,
+                    message: format!("magpie answered a vector narrower than {WIDTH}"),
+                })
             })
             .collect()
     }

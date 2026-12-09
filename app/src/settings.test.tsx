@@ -159,12 +159,12 @@ describe("the settings screen", () => {
   });
 
   test("생각 깊이 offers every effort the core knows; 접근 권한 and 대체 모델 save the same way", async () => {
-    const { view, synthetic } = await open("#/settings/runner/omo/effort");
+    const { view, synthetic } = await open("#/settings/runner/claude/effort");
     expect(view.getAllByRole("radio").map((choice) => choice.textContent)).toEqual(["없음", "최소", "낮음", "보통", "높음", "매우 높음"]);
     const patch = vi.spyOn(synthetic, "patchSettings");
     fireEvent.click(view.getByRole("radio", { name: "낮음" }));
     await waitFor(() => expect(synthetic.scene.settings.revisions).toHaveLength(5));
-    expect(patch).toHaveBeenLastCalledWith({ worker: { runners: { omo: { model: "anthropic/model-a:low" } } } }, expect.any(String));
+    expect(patch).toHaveBeenLastCalledWith({ worker: { runners: { claude: { model: "anthropic/model-a:low" } } } }, expect.any(String));
     view.unmount();
 
     const access = await open("#/settings/runner/dsh/access", { source: again(synthetic) });
@@ -242,7 +242,7 @@ describe("the settings screen", () => {
     const { view, synthetic } = await open("#/settings");
     fireEvent.click(switchOf(view, "model-a 켜기"));
     expect(switchOf(view, "model-a 켜기").getAttribute("aria-checked")).toBe("false");
-    await waitFor(() => expect(view.getByTestId("write-error").textContent).toBe("worker.default_runner: runner 'omo' is off"));
+    await waitFor(() => expect(view.getByTestId("write-error").textContent).toBe("worker.default_runner: runner 'claude' is off"));
     expect(switchOf(view, "model-a 켜기").getAttribute("aria-checked")).toBe("true");
     expect(view.getByTestId("write-error").closest("li")?.contains(switchOf(view, "model-a 켜기"))).toBe(true);
     expect(synthetic.settingsWrites).toEqual([{ kind: "patch", ifMatch: "r3", status: 422 }]);
@@ -378,7 +378,7 @@ describe("the settings screen", () => {
 
   test("on a device that may only read, every settings page opened by its address has no enabled control", async () => {
     const synthetic = source("readonly");
-    const pages = ["default-runner", "fallback", "runner/omo", "runner/codex", "runner/codex/model", "runner/codex/effort", "runner/codex/access", "runner/codex/fallback", "device/모래톱", "device/징검돌", "device/나침반", "rule-new", "models", "history"];
+    const pages = ["default-runner", "fallback", "runner/claude", "runner/codex", "runner/codex/model", "runner/codex/effort", "runner/codex/access", "runner/codex/fallback", "device/모래톱", "device/징검돌", "device/나침반", "rule-new", "models", "history"];
     for (const wide of [false, true]) {
       for (const page of pages) {
         const { view } = await open(`#/settings/${page}`, { source: again(synthetic), wide });
@@ -395,12 +395,20 @@ describe("the settings screen", () => {
   test("settings never written: the groups show the defaults and there is nothing to roll back", async () => {
     const { view } = await open("#/settings", { source: source("empty") });
     expect(view.getByTestId("screen-settings").dataset.revision).toBe("r0");
-    expect(view.getByTestId("settings-defaults").textContent).toContain("기본 모델없음");
-    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["없음"]);
-    expect(view.getByTestId("settings-runners").querySelector("a, [role=switch]")).toBeNull();
-    expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 없음");
+    expect(view.getByTestId("settings-defaults").textContent).toContain("기본 모델자체 모델");
+    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((row) => row.textContent)).toEqual(["자체 모델"]);
+    expect(view.getByTestId("settings-runners").querySelector("a")?.getAttribute("href")).toMatch(/runner\/claude$/);
+    expect(view.getByTestId("rule-other").textContent).toBe("그 외 → 자체 모델");
     expect(view.queryAllByTestId("history-row")).toHaveLength(0);
     expect(view.getByTestId("rollback")).toHaveProperty("disabled", true);
+  });
+
+  test("choosing a model on settings never written writes the built-in runner, never omo", async () => {
+    const { view, synthetic } = await open("#/settings/runner/claude/model", { source: source("empty") });
+    const patch = vi.spyOn(synthetic, "patchSettings");
+    fireEvent.click(view.getAllByRole("radio")[0]);
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(patch).toHaveBeenCalledWith({ worker: { runners: { claude: { type: "claude", model: "anthropic/model-a" } } } }, expect.any(String));
   });
 
   test("the models not read: one grey line with the time of the last good list, every model 확인 못 함, the warnings say how old", async () => {
@@ -474,14 +482,14 @@ describe("the settings screen", () => {
 describe("what a history line says changed", () => {
   const line = (changes: SettingsAuditLine["changes"]): SettingsAuditLine => ({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes });
 
-  // Runners still in the table, with no model, read 없음. A runner the table no longer holds reads 작업 모델.
+  // Runners still in the table, with no model, read 자체 모델. A runner the table no longer holds reads 작업 모델.
   const settings: Settings = { worker: { runners: { codex: { type: "command" }, dsh: { type: "command" } } } };
 
   test("it names the thing: a device or runner added or removed whole, a field with its new value; a runner reads its model", () => {
     expect(changesLine(line([{ path: "devices.workers.build-a", from: null, to: { role: "work", cap: 2 } }]), {}, [])).toBe("build-a 추가");
     expect(changesLine(line([{ path: "worker.runners.dsh", from: { type: "command" }, to: null }]), {}, [])).toBe("작업 모델 삭제");
     expect(changesLine(line([{ path: "devices.workers.모래톱.cap", from: 1, to: 2 }]), {}, [])).toBe("모래톱 동시 작업 2");
-    expect(changesLine(line([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), settings, [])).toBe("없음 접근 권한 전체");
+    expect(changesLine(line([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), settings, [])).toBe("자체 모델 접근 권한 전체");
   });
 
   test("a whole section splits into the things in it, never a bare section word", () => {
@@ -498,6 +506,6 @@ describe("what a history line says changed", () => {
     expect(changesLine(line([{ path, from: [docs], to: [docs, quick] }]), {}, [])).toBe("quick · S 규칙 추가");
     expect(changesLine(line([{ path, from: [docs, quick], to: [docs] }]), {}, [])).toBe("quick · S 규칙 삭제");
     expect(changesLine(line([{ path, from: [docs, quick], to: [quick, docs] }]), {}, [])).toBe("배정 규칙 순서");
-    expect(changesLine(line([{ path, from: [docs], to: [{ ...docs, runner: "dsh" }] }]), settings, [])).toBe("docs → 없음");
+    expect(changesLine(line([{ path, from: [docs], to: [{ ...docs, runner: "dsh" }] }]), settings, [])).toBe("docs → 자체 모델");
   });
 });

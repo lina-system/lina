@@ -58,7 +58,12 @@ fn entry(view: View) -> Entry {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "The skill's name, as skills_list gives it"},
-                "file_path": {"type": "string", "description": "A file inside the skill's folder, e.g. 'references/api.md'; omit for SKILL.md"}
+                "file_path": {"type": "string", "description": "A file inside the skill's folder, e.g. 'references/api.md'; omit for SKILL.md"},
+                "ask": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Names of this skill's variables the person skipped earlier and now wants to give: each is asked again on a card. Omit unless the person asks to give one."
+                }
             },
             "required": ["name"]
         }),
@@ -88,6 +93,20 @@ fn file_path(args: &Value) -> Option<&str> {
     args["file_path"].as_str()
 }
 
+/// The variable names the call asks to be asked for again; a value that is not a list of names asks for none.
+fn ask_again(args: &Value) -> Vec<&str> {
+    args["ask"]
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl View {
     /// The skill `name` resolves to, or the refusal.
     fn skill(&self, name: &str) -> Result<Skill, String> {
@@ -112,22 +131,25 @@ impl View {
     }
 
     /// The first variable the skill needs that the conversation's shell does not have and the person did not choose to
-    /// give no value.
-    fn unset<'a>(&self, skill: &'a Skill) -> Option<&'a Required> {
+    /// give no value, unless the call names it in `again`. A name in `again` that is not one of the skill's variables,
+    /// or is given, or was never skipped, changes nothing.
+    fn unset<'a>(&self, skill: &'a Skill, again: &[&str]) -> Option<&'a Required> {
         skill.required.iter().find(|variable| {
             !self.shells.has(self.conversation, &variable.name)
-                && !self.shells.declined(self.conversation, &variable.name)
+                && (!self.shells.declined(self.conversation, &variable.name)
+                    || again.contains(&variable.name.as_str()))
         })
     }
 
     /// The question for the first unset variable of the skill a SKILL.md call names; one question per call. None once
-    /// each is set or the person chose to give it no value: the skill comes with its note.
+    /// each is set or the person chose to give it no value and the call does not ask again (`ask`): the skill comes
+    /// with its note, which says how to ask again.
     fn question(&self, args: &Value) -> Option<Question> {
         if file_path(args).is_some() {
             return None;
         }
         let skill = self.skill(name(args)).ok()?;
-        let variable = self.unset(&skill)?;
+        let variable = self.unset(&skill, &ask_again(args))?;
         let prompt = variable
             .prompt
             .as_deref()
@@ -206,6 +228,19 @@ impl View {
                 missing.join(", ")
             ));
             result["missing_environment_variables"] = json!(missing);
+        }
+        let skipped: Vec<&str> = missing
+            .iter()
+            .copied()
+            .filter(|name| self.shells.declined(self.conversation, name))
+            .collect();
+        if !skipped.is_empty() {
+            notes.push(format!(
+                "The person skipped {}. If they want to give the value, call skill_view again with ask set to the \
+                 variable names, for example ask: [\"{}\"]; that opens its card again.",
+                skipped.join(", "),
+                skipped[0]
+            ));
         }
         if !skill.unsettable.is_empty() {
             notes.push(format!(
