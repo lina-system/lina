@@ -14,7 +14,12 @@ use server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
 use support::Database;
 use uuid::Uuid;
 
-async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
+async fn open_with_key(
+    store: &Store,
+    what: &str,
+    once_key: Option<&str>,
+    by: Option<EndedBy>,
+) -> TodoId {
     let keeper = AgentId::new("alpha");
     let new = NewTodo {
         goal: None,
@@ -23,7 +28,7 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
         why: "",
         recommend: "",
         material: "",
-        once_key: None,
+        once_key,
         options: &[],
         due: None,
         judgement: false,
@@ -34,7 +39,7 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
         .shared(async |transaction| {
             let todo = work::todo_open(transaction, &keeper, new)
                 .await?
-                .expect("a to-do with no once_key opens");
+                .expect("a to-do with no open once_key conflict opens");
             if let Some(by) = by {
                 assert!(work::todo_close(transaction, todo, Some("done"), by, None).await?);
             }
@@ -42,6 +47,10 @@ async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
         })
         .await
         .unwrap()
+}
+
+async fn ended(store: &Store, what: &str, by: Option<EndedBy>) -> TodoId {
+    open_with_key(store, what, None, by).await
 }
 
 async fn store(database: &Database) -> Store {
@@ -260,6 +269,55 @@ async fn ending_and_opening_again_follow_one_rule_whether_or_not_owner_devices_a
     for from in [Some(OWNER_ADDRESS), Some(OTHER_ADDRESS), None] {
         ends_and_opens_again(&store, &with_devices, from).await;
     }
+}
+
+#[tokio::test]
+async fn reopening_a_closed_once_key_to_do_is_refused_while_another_open_to_do_holds_that_key() {
+    let database = support::database("reopen_once_key_conflict");
+    prepare(&database);
+    let store = store(&database).await;
+    let first = open_with_key(
+        &store,
+        "First stuck notice",
+        Some("stuck:goal-1"),
+        Some(EndedBy::Person),
+    )
+    .await;
+    let second = open_with_key(&store, "Second stuck notice", Some("stuck:goal-1"), None).await;
+    let (core, _magpie) = launch(&database, "once-key");
+
+    let before = rows(&store, first).await;
+    let seq = cursor(&store).await;
+    let (status, body) = call(
+        &core,
+        &format!("/work/items/{}/reopen", first.0),
+        Some(OWNER_ADDRESS),
+    )
+    .await;
+
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "not_reopenable");
+    assert_eq!(rows(&store, first).await, before);
+    assert!(events_after(&store, seq).await.is_empty());
+
+    store
+        .shared(async |transaction| {
+            assert!(
+                work::todo_close(transaction, second, Some("done"), EndedBy::Person, None).await?
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (status, item) = call(
+        &core,
+        &format!("/work/items/{}/reopen", first.0),
+        Some(OWNER_ADDRESS),
+    )
+    .await;
+    assert_eq!(status, 200, "{item}");
+    assert_eq!(rows(&store, first).await, ("open".to_owned(), None, None));
 }
 
 async fn call_get(core: &Core, path: &str) -> Value {

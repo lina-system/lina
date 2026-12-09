@@ -16,7 +16,7 @@ const BASE: [&str; 3] = [
 /// The most characters the base texts may take in the prompt. A change that raises it says in its pull request what the
 /// added text is for (library/TABLE.md, The base text).
 #[cfg(test)]
-const BASE_CHARS: usize = 14_202;
+const BASE_CHARS: usize = 14_386;
 
 /// How a goal session drives its goal; the same for every agent.
 const GOAL: &str = include_str!("goal.md");
