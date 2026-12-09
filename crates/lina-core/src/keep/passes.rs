@@ -27,13 +27,13 @@ const REFUSED: &[&str] = &[
 ];
 
 /// A good pass is taken only when it is newer than the stored one and the row is not held. It ends a fault, and so
-/// clears `told`, only when it is after the failed pass; a replay of an old report leaves `told` as it is.
+/// clears `told` and `lifted`, only when it is after the failed pass; a replay of an old report leaves them as they are.
 const GOOD: &str = "INSERT INTO channel.passes (channel, machine, good_at, good_messages)
      VALUES ($1, $2, $3::text::timestamptz, $4)
      ON CONFLICT (channel, machine) DO UPDATE SET good_at = EXCLUDED.good_at,
          good_messages = EXCLUDED.good_messages,
          told = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity') THEN false ELSE passes.told END,
-         lifted = false
+         lifted = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity'::timestamptz) THEN false ELSE passes.lifted END
      WHERE passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(passes.good_at, '-infinity')";
 
 /// A failed pass is taken only when it is newer than the stored one and the row is not held, and leaves `told` as it
