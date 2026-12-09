@@ -31,7 +31,8 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
    files (`licenses/`).
 
    ```sh
-   mkdir -p ~/lina && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina --strip-components=1
+   # An upgrade unpacks over the same folder: clear the old skills first, so a removed one does not stay.
+   rm -rf ~/lina/skills && mkdir -p ~/lina && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina --strip-components=1
    cd ~/lina && ./lina-core --version
    ```
 
