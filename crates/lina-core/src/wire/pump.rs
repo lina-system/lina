@@ -13,11 +13,12 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::signal::unix::{Signal as UnixSignal, SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
@@ -382,7 +383,7 @@ struct Pump {
 impl Pump {
     async fn run(self, open: Open, lines: Vec<String>) {
         let Self {
-            mut child,
+            child,
             group: listed,
             stdout,
             errors,
@@ -394,6 +395,8 @@ impl Pump {
         } = self;
         let (mut session, mut acts) = Session::start(open, lines);
         let group = listed.as_ref().map(|listed| listed.0);
+        // Created before polling `waitid`, so an exit after the check cannot miss its signal.
+        let mut sigchld = signal(SignalKind::child()).ok();
         // Set when the engine exits: its output is read until then and no longer, however often a line still comes.
         let mut drained: Option<Instant> = None;
         let mut lines = Lines {
@@ -439,7 +442,7 @@ impl Pump {
                     },
                     Ok(false) | Err(_) => session.output_closed(),
                 },
-                _ = child.wait(), if drained.is_none() => {
+                _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => {
                     drained = Some(Instant::now() + DRAIN);
                     Vec::new()
                 }
@@ -471,7 +474,7 @@ impl Pump {
                 }
             };
         };
-        reap(child, group, writes, &end, stop_time).await;
+        reap(child, listed, writes, &end, stop_time, sigchld).await;
         drain(&mut lines, &reports).await;
         // The tail is whole when the end is reported, unless something the engine started still holds the pipe.
         let _ = time::timeout(DRAIN, errors).await;
@@ -479,20 +482,46 @@ impl Pump {
     }
 }
 
-/// Closes the engine's input and kills its whole process group, then reaps it. A session that ended normally lets the
-/// engine exit by itself first. The group is killed even after the engine exited, since what it started may not have.
-/// An engine killed while it lives had no chance to stop the commands it runs, each a session of its own outside the
-/// group, so they are killed with it (lina#358).
+/// Waits until `pid` has exited without reaping it (`WNOWAIT`), keeping its PID pinned until [`reap`] finishes
+/// killing its process tree and removes it from [`RUNNING`].
+async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
+    let (Some(pid), Some(sigchld)) = (pid, sigchld.as_mut()) else {
+        return future::pending().await;
+    };
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(error) if error == rustix::io::Errno::INTR => continue,
+            Err(_) => return,
+        }
+        if sigchld.recv().await.is_none() {
+            return future::pending().await;
+        }
+    }
+}
+
+/// Closes the engine's input and kills its whole process group, then drops `listed` and reaps it. A session that
+/// ended normally lets the engine exit by itself first without reaping its PID early. The group is killed even after
+/// the engine exited, since what it started may not have. An engine killed while it lives had no chance to stop the
+/// commands it runs, each a session of its own outside the group, so they are killed with it (lina#358).
 async fn reap(
     mut child: Child,
-    group: Option<Pid>,
+    listed: Option<Listed>,
     writes: mpsc::UnboundedSender<Vec<u8>>,
     end: &End,
     stop_time: Duration,
+    mut sigchld: Option<UnixSignal>,
 ) {
+    let group = listed.as_ref().map(|listed| listed.0);
     let exited = *end == End::Closed && {
         drop(writes);
-        time::timeout(stop_time, child.wait()).await.is_ok()
+        time::timeout(stop_time, exited_unreaped(group, &mut sigchld))
+            .await
+            .is_ok()
     };
     // Any other end kills before the input closes: an engine that read the end of its input would start to exit
     // by itself and could write a line on the way.
@@ -504,6 +533,9 @@ async fn reap(
             let _ = tokio::task::spawn_blocking(move || kill_trees(&[group])).await;
         }
     }
+    // Remove from `RUNNING.groups` (and wait for any in-flight `end_engines`) before reaping so the OS cannot
+    // reuse `child`'s PID while a tree kill still targets it.
+    drop(listed);
     let _ = child.wait().await;
 }
 
@@ -531,6 +563,8 @@ async fn drain<R: AsyncBufRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    use rustix::process::{kill_process, test_kill_process};
+
     use super::*;
 
     #[test]
@@ -575,6 +609,203 @@ mod tests {
         assert!(
             !lines.next().await.unwrap(),
             "bytes with no newline are no line"
+        );
+    }
+
+    struct Cleanup {
+        dir: PathBuf,
+        pids: Vec<i32>,
+    }
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for &pid in &self.pids {
+                if !gone(pid)
+                    && let Some(pid) = Pid::from_raw(pid)
+                {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn gone(pid: i32) -> bool {
+        let killed = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        });
+        killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+    }
+
+    fn test_open() -> Open {
+        Open {
+            system_prompt: String::new(),
+            tools: Vec::new(),
+            models: Vec::new(),
+            model: String::new(),
+            effort: super::super::frame::Effort::None,
+            session: "unreaped-exit-test".to_owned(),
+            mcp_servers: Vec::new(),
+            tool_limit: 60,
+            env: super::super::frame::CommandEnv::default(),
+            ended_lines: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn exited_engine_stays_unreaped_until_tree_cleanup_and_groups_removal() {
+        let dir = std::env::temp_dir().join(format!("lina-core-pump-reap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let pid_file = dir.join("child.pid");
+        let mut cleanup = Cleanup {
+            dir: dir.clone(),
+            pids: Vec::new(),
+        };
+
+        let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir, home);
+        // The child inherits stdout so Pump stays in its 1s DRAIN window after the engine exits.
+        // Reading two lines (`open` and `say`) ensures a turn is in flight (`End::Exited`) when `sh` exits.
+        launch.args = vec![
+            "-c".into(),
+            concat!(
+                "sleep 30 & ",
+                "printf '%s\\n' \"$!\" > \"$1.tmp\" && ",
+                "mv \"$1.tmp\" \"$1\" && ",
+                "printf '{\"type\":\"hello\",\"version\":1}\\n' && ",
+                "printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && ",
+                "IFS= read -r _ && ",
+                "IFS= read -r _ && ",
+                "exit 0",
+            )
+            .into(),
+            "dummy-engine".into(),
+            pid_file.clone().into_os_string(),
+        ];
+
+        let (handle, mut reports) = start(test_open(), Vec::new(), launch).unwrap();
+        let engine_pid_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();
+        let engine_pid = Pid::from_raw(engine_pid_raw).unwrap();
+        cleanup.pids.push(engine_pid_raw);
+
+        time::timeout(Duration::from_secs(5), async {
+            loop {
+                match reports.recv().await.expect("engine emits ready line") {
+                    Report::Event(Event::Line(line)) if line == "ready" => break,
+                    Report::Event(_) => {}
+                    Report::End(end) => panic!("engine ended before ready: {}", end.name()),
+                }
+            }
+        })
+        .await
+        .expect("engine did not become ready in time");
+
+        handle.say("mid-turn", super::super::frame::When::Now, None);
+
+        let child_pid: i32 = time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && let Ok(pid) = text.trim().parse()
+                {
+                    return pid;
+                }
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("child pid file did not appear in time");
+        cleanup.pids.push(child_pid);
+
+        let exit_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match waitid(
+                WaitId::Pid(engine_pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            ) {
+                Ok(Some(_)) => break,
+                Ok(None) => {}
+                Err(error) => {
+                    panic!(
+                        "exited engine {engine_pid_raw} was already reaped before observation: {error}"
+                    )
+                }
+            }
+            assert!(
+                Instant::now() < exit_deadline,
+                "engine did not exit in time"
+            );
+            time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Stay well inside the 1s DRAIN window and verify the exited engine remains unreaped
+        // while still in RUNNING.groups and while its descendant is still alive.
+        let observe_until = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < observe_until {
+            assert!(
+                !matches!(reports.try_recv(), Ok(Report::End(_))),
+                "session reported end before drain and tree cleanup"
+            );
+            let in_groups = running().groups.contains(&engine_pid);
+            assert!(
+                in_groups,
+                "engine left RUNNING.groups before tree cleanup finished"
+            );
+            assert!(
+                !gone(child_pid),
+                "child {child_pid} died before tree cleanup"
+            );
+            assert!(
+                matches!(
+                    waitid(
+                        WaitId::Pid(engine_pid),
+                        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+                    ),
+                    Ok(Some(_))
+                ),
+                "exited engine {engine_pid_raw} was reaped before tree cleanup and RUNNING.groups removal"
+            );
+            time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let end = time::timeout(Duration::from_secs(10), async {
+            loop {
+                match reports.recv().await.expect("session reports end") {
+                    Report::Event(_) => {}
+                    Report::End(end) => return end,
+                }
+            }
+        })
+        .await
+        .expect("session did not end in time");
+        assert_eq!(end, End::Exited);
+
+        let still_in_groups = running().groups.contains(&engine_pid);
+        assert!(
+            !still_in_groups,
+            "engine stayed in RUNNING.groups after session ended"
+        );
+        assert!(
+            matches!(
+                waitid(
+                    WaitId::Pid(engine_pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+                ),
+                Err(rustix::io::Errno::CHILD)
+            ),
+            "engine {engine_pid_raw} was not reaped after cleanup"
+        );
+
+        let reap_deadline = Instant::now() + Duration::from_secs(2);
+        while !gone(child_pid) && Instant::now() < reap_deadline {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            gone(child_pid),
+            "child {child_pid} survived session tree cleanup"
         );
     }
 }
