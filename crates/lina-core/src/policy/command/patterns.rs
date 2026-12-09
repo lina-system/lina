@@ -378,7 +378,7 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     ),
     (
         Plain,
-        r"%CMDPOS%(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%mailx?\s[^;|&\n]*-s\b",
+        r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]",
         "send mail",
         "mail_send",
     ),
@@ -646,7 +646,7 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// terminal multiplexer's server, a scheduler, or a command word read from a variable, which could be any of them.
 pub(super) static REACHES_PAST_HOLD: LazyLock<Regex> = LazyLock::new(|| {
     compile(
-        r#"\b(?:ssh|sshpass|scp|sftp|rsync|mosh|docker|podman|nerdctl|kubectl|lxc|incus|multipass|limactl|vagrant|systemd-run|machinectl|nsenter|tmux|crontab|eval)\b|%CMDPOS%(?:at|batch|screen|ctr)\b|%CMDPOS%["']?\$"#,
+        r#"\b(?:ssh|sshpass|scp|sftp|rsync|mosh|docker|podman|nerdctl|kubectl|lxc|incus|multipass|limactl|vagrant|systemd-run|machinectl|nsenter|tmux|crontab|eval)\b|%CMDPOS%(?:\S*/)?(?:at|batch|screen|ctr)\b|%CMDPOS%["']?\$"#,
     )
 });
 

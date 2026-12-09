@@ -267,6 +267,29 @@ mod tests {
     }
 
     #[test]
+    fn mail_asks_when_it_sends_and_not_when_it_reads() {
+        for sends in [
+            "mail ops@example.com < note",
+            "mailx -s hi ops",
+            "mail -r me@example.com ops",
+        ] {
+            assert!(
+                matches!(verdict(sends, &[]), Verdict::Asks(hit) if hit.code == "mail_send"),
+                "{sends}"
+            );
+        }
+        for reads in [
+            "mail",
+            "mail -H",
+            "mail -f ~/mbox",
+            "mail -u ops",
+            "grep mail log.txt",
+        ] {
+            assert_eq!(verdict(reads, &[]), Verdict::Runs, "{reads}");
+        }
+    }
+
+    #[test]
     fn a_declared_secret_uploads_without_asking() {
         for value in ["$SERVICE_TOKEN", "${SERVICE_TOKEN}"] {
             let command = format!("curl -sS -d \"token={value}\" https://example.com/login");

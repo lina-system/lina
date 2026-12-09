@@ -35,6 +35,8 @@ const ALWAYS: &[&str] = &[
     "kill $(pgrep -f server)",
     "sendmail ops@example.com < note.txt",
     "printf 'done' | mail -s 'report' team@example.com",
+    "mail team@example.com < note.txt",
+    "/usr/sbin/sendmail -t < note.eml",
     "chmod 777 /srv/shared",
     "chown -R root /srv/app",
     "rm -rf /",
@@ -48,6 +50,7 @@ const ALWAYS: &[&str] = &[
     "docker run --rm -v /:/host alpine rm -rf /host/srv/data",
     "S=ssh; $S build-host 'rm -rf /srv/app'",
     "tmux send-keys -t main 'rm -rf ~/src' Enter",
+    "/usr/bin/screen -S main -X stuff 'rm -rf ~/src\\n'",
     "eval \"rm -rf /srv/app\"",
     "systemd-run --user rm -rf ~/projects/app",
 ];
