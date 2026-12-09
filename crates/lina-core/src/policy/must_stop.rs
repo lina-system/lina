@@ -168,7 +168,10 @@ fn a_held_command_changes_nothing_outside_its_scratch_folder() {
         let repo = at.join("repo").to_string_lossy().into_owned();
         assert!(shell(
             &format!(
-                "git init -q {repo} && cd {repo} && echo one > f && git add f && \
+                // A commit starts a detached `git maintenance run --auto`, which can write in .git after the
+                // snapshot of what is outside is taken; this repository runs none.
+                "git init -q {repo} && cd {repo} && git config maintenance.auto false && git config gc.auto 0 && \
+                 echo one > f && git add f && \
                  git -c user.name=t -c user.email=t@example.com commit -qm one && git branch topic && \
                  echo two > f && echo loose > untracked"
             ),
