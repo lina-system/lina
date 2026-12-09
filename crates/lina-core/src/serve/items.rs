@@ -506,6 +506,20 @@ async fn answer_todo(
         .store
         .scoped(keeper, async |transaction| {
             let row = crate::talk::agent(transaction, keeper).await?;
+            if let Answer::Text(words) = answer
+                && let Some(told) = work::todo_told(transaction, todo).await?
+                && let Some(once_key) = told.once_key.as_deref()
+                && Setting::of(once_key, words).is_some_and(|setting| !setting.long_enough())
+            {
+                return Ok(Err(bad_request(
+                    "secret_too_short",
+                    &format!(
+                        "a value for a skill's variable needs at least {} characters, so that it can be masked \
+                         wherever a command shows it; the card stays open",
+                        crate::ask::todo::SHORTEST_SECRET
+                    ),
+                )));
+            }
             let todos = match work::todo_answer(transaction, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),

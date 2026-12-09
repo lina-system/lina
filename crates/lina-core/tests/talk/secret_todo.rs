@@ -180,3 +180,47 @@ async fn words_typed_to_the_conversation_set_the_variable_a_secret_todo_asked_fo
 
     assert_eq!(length(&magpie), "21");
 }
+
+#[tokio::test]
+async fn a_secret_answer_too_short_to_mask_is_refused_and_the_card_stays_open() {
+    let database = support::database("talk_secret_short");
+    alpha(&database);
+    let magpie = deploys();
+    let (core, _) = asked(&database, &magpie).await;
+    let api = core.agents.strip_suffix("/agents").unwrap();
+    let open = move || async move {
+        let (status, listed) =
+            exchange(client().get(format!("{api}/work/items?on_person=true"))).await;
+        assert_eq!(status, 200);
+        listed["items"].as_array().unwrap().clone()
+    };
+    let todos = open().await;
+    assert_eq!(todos.len(), 1);
+    let id = todos[0]["id"].as_str().unwrap();
+
+    let (status, refused) = exchange(
+        client()
+            .post(format!("{api}/work/items/{id}/answer"))
+            .json(&json!({"text": "short"})),
+    )
+    .await;
+
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"]["code"], "secret_too_short", "{refused}");
+    assert_eq!(open().await.len(), 1, "the card closed");
+    let kept: i64 = owner(&database)
+        .await
+        .query_one(
+            "SELECT count(*) FROM work.todos WHERE answer IS NOT NULL OR state <> 'open'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 0);
+    assert_eq!(
+        magpie.requests().len(),
+        1,
+        "a refused answer started a turn"
+    );
+}
