@@ -12,20 +12,25 @@ mod opening;
 mod server;
 mod support;
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::work::{
-    self, Check, Claim, End, GoalId, NewTask, NewTodo, OpenedBy, Reading, RunId, SettingsEdit,
-    SettingsWrite, Stand, TaskId, TaskKind,
+    self, Answer, Check, Claim, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId,
+    SettingsEdit, SettingsWrite, Stand, StartedBy, TaskId, TaskKind,
 };
 use magpie::{Magpie, Reply, Request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
+use tokio::net::TcpListener;
+use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
 /// A result that names the file its run made; the run is proven only once that file is uploaded.
@@ -2251,4 +2256,352 @@ async fn a_goal_opened_at_the_ceiling_is_not_woken_until_a_judgement_is_answered
     let digest = content(&messages[0]);
     assert!(digest.contains("Paint the door"), "{digest}");
     assert!(digest.contains("Why you are woken: plan"), "{digest}");
+}
+
+async fn owner_client(database: &Database) -> Client {
+    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    // Keep startup routine ticks from racing the goal driver for events::LOCK.
+    owner
+        .execute(
+            "UPDATE work.routines SET next_due = now() + interval '1 hour' WHERE state = 'on'",
+            &[],
+        )
+        .await
+        .unwrap();
+    owner
+}
+
+fn stand_in_engine(home: &Path) -> PathBuf {
+    let script = home.join("stand-in-engine");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' '{d}/env' '{d}/pids' hello '{d}/record'\n",
+            env!("CARGO_BIN_EXE_engine-stand-in"),
+            d = home.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+async fn start_driver_core(
+    name: &str,
+    database: &Database,
+    magpie: &Magpie,
+) -> (tokio::task::JoinHandle<()>, Store) {
+    let store = Store::connect(&database.app_dsn(), 8).await.unwrap();
+    let notify_store = store.clone();
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap();
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let engine = std::env::var_os("LINA_ENGINE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| stand_in_engine(&home));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core = lina_core::serve::Core {
+        cors: None,
+        engine,
+        forge: None,
+        goal_driver: true,
+        hold: Duration::from_secs(1800),
+        home,
+        large_files: None,
+        lease: Duration::from_secs(90),
+        model,
+        owner: lina_core::serve::Owner {
+            agents: Vec::new(),
+            devices: Vec::new(),
+            login: String::new(),
+            tailscale: "tailscale".into(),
+        },
+        owner_store: lina_core::store::OwnerStore::connect(
+            database.owner_dsn().parse().unwrap(),
+            2,
+        )
+        .await
+        .unwrap(),
+        secrets: None,
+        spool: None,
+        store,
+        ticket_life: Duration::from_secs(30),
+        tool_limit: Duration::from_secs(60),
+        token: TOKEN.into(),
+    };
+    let handle = tokio::spawn(async move {
+        lina_core::serve::serve(listener, core).await.unwrap();
+    });
+    // Let startup passes (tick 0 of routines, refine, and empty goals) settle before locking.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (handle, notify_store)
+}
+
+async fn wait_for_events_lock_contention(owner: &Client) {
+    until("driver did not block on events::LOCK", async || {
+        owner
+            .query_one(
+                "SELECT EXISTS (
+                    SELECT FROM pg_locks l
+                    JOIN pg_database d ON d.oid = l.database
+                    WHERE d.datname = current_database()
+                      AND l.locktype = 'advisory'
+                      AND NOT l.granted
+                )",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
+    let (database, store) = store("goal_stale_done").await;
+    let owner = owner_client(&database).await;
+    let magpie = Magpie::keyed(session, Vec::new());
+    let (server, core_store) = start_driver_core("goal_stale_done", &database, &magpie).await;
+
+    let (goal_a, conversation_a, _) = goal(&store, "Target goal", Vec::new()).await;
+    // An answered to-do would wake an open goal on the next pass.
+    store
+        .shared(async |transaction| {
+            let new = NewTodo {
+                goal: Some(goal_a),
+                task: None,
+                what: "Confirm finish",
+                why: "need owner ok",
+                recommend: "",
+                material: "",
+                once_key: None,
+                options: &[],
+                due: None,
+                judgement: false,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            let todo = work::todo_open(transaction, &AgentId::new("alpha"), new)
+                .await?
+                .unwrap();
+            work::todo_answer(transaction, todo, Answer::Text("Yes.")).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Sentinel goal ordered after goal_a; its ready task proves the pass drove past goal_a.
+    let (sentinel, _, _) = goal(
+        &store,
+        "Sentinel goal",
+        vec![task("Collect vendors", TaskKind::Other { doer: None })],
+    )
+    .await;
+
+    owner
+        .execute(
+            "SELECT pg_advisory_lock(hashtextextended('memory.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+    core_store.notify();
+    wait_for_events_lock_contention(&owner).await;
+
+    // Transition goal_a to done while drive::drive is waiting on events::LOCK with stale state.
+    owner
+        .execute(
+            "UPDATE work.goals
+             SET state = 'done', state_why = 'person', state_at = now(), changed_at = now()
+             WHERE goal_id = $1",
+            &[&goal_a.0],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "SELECT pg_advisory_unlock(hashtextextended('memory.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    until("sentinel goal did not queue its run", async || {
+        !goal_runs(&store, sentinel).await.is_empty()
+    })
+    .await;
+
+    assert!(turns(&store, conversation_a).await.is_empty());
+    assert_eq!(goal_state(&store, goal_a).await, "done");
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_resumed_goal_uses_fresh_wakes_inside_drive_lock() {
+    let (database, store) = store("goal_stale_wakes").await;
+    let owner = owner_client(&database).await;
+    let magpie = Magpie::keyed(session, Vec::new());
+    let (server, core_store) = start_driver_core("goal_stale_wakes", &database, &magpie).await;
+
+    let (goal_a, _, task_a) = one_task(&store).await;
+    // A queued run keeps Reading::Waiting so the driver neither wakes nor queues a run when wakes = 0.
+    store
+        .shared(async |transaction| {
+            work::run_queue(
+                transaction,
+                task_a,
+                NewRun {
+                    brief: "waiting",
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    owner
+        .execute(
+            "UPDATE work.goals SET wakes = 60 WHERE goal_id = $1",
+            &[&goal_a.0],
+        )
+        .await
+        .unwrap();
+
+    let (sentinel, _, _) = goal(
+        &store,
+        "Sentinel goal",
+        vec![task("Collect vendors", TaskKind::Other { doer: None })],
+    )
+    .await;
+
+    owner
+        .execute(
+            "SELECT pg_advisory_lock(hashtextextended('memory.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+    core_store.notify();
+    wait_for_events_lock_contention(&owner).await;
+
+    // Simulate concurrent goal_resume resetting wakes = 0 while drive::drive waits on events::LOCK.
+    owner
+        .execute(
+            "UPDATE work.goals
+             SET state = 'open', state_why = '', wakes = 0, wake_tries = 0, state_at = now(), changed_at = now()
+             WHERE goal_id = $1",
+            &[&goal_a.0],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "SELECT pg_advisory_unlock(hashtextextended('memory.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    until("sentinel goal did not queue its run", async || {
+        !goal_runs(&store, sentinel).await.is_empty()
+    })
+    .await;
+
+    assert_eq!(goal_state(&store, goal_a).await, "open");
+    server.abort();
+}
+
+#[tokio::test]
+async fn goal_end_skips_goal_no_longer_done_or_stopped() {
+    let (database, store) = store("goal_end_stale_state").await;
+    let owner = owner_client(&database).await;
+    let magpie = Magpie::keyed(session, vec![("app", text("Noted."))]);
+    let (server, core_store) = start_driver_core("goal_end_stale_state", &database, &magpie).await;
+
+    let (goal_a, _, _) = goal(&store, "Resumed goal", Vec::new()).await;
+    let (sentinel, _, _) = goal(&store, "Ended sentinel", Vec::new()).await;
+
+    // Mark both done with no open/stopped goals so drive::pass skips drive::drive and goes straight to goal_end::admit.
+    owner
+        .execute(
+            "UPDATE work.goals SET state = 'done', state_why = '', state_at = now() WHERE goal_id = $1",
+            &[&goal_a.0],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE work.goals SET state = 'done', state_why = '', state_at = now() + interval '1 second' WHERE goal_id = $1",
+            &[&sentinel.0],
+        )
+        .await
+        .unwrap();
+
+    owner
+        .execute(
+            "SELECT pg_advisory_lock(hashtextextended('memory.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+    core_store.notify();
+    wait_for_events_lock_contention(&owner).await;
+
+    // Goal A becomes open again before goal_end::tell acquires events::LOCK.
+    owner
+        .execute(
+            "UPDATE work.goals
+             SET state = 'open', state_why = '', wakes = 0, wake_tries = 0, state_at = now(), changed_at = now()
+             WHERE goal_id = $1",
+            &[&goal_a.0],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "SELECT pg_advisory_unlock(hashtextextended('memory.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    until("sentinel goal end was not admitted", async || {
+        store
+            .scoped(&AgentId::new("alpha"), async |transaction| {
+                Ok(transaction
+                    .query_one(
+                        "SELECT EXISTS (SELECT FROM memory.messages WHERE native #>> '{ended,goal}' = $1)",
+                        &[&sentinel.0.to_string()],
+                    )
+                    .await?
+                    .get::<_, bool>(0))
+            })
+            .await
+            .unwrap()
+    })
+    .await;
+
+    let ended: Vec<String> = store
+        .scoped(&AgentId::new("alpha"), async |transaction| {
+            let rows = transaction
+                .query(
+                    "SELECT native #>> '{ended,goal}'
+                     FROM memory.messages
+                     WHERE native ? 'ended'
+                     ORDER BY message_id",
+                    &[],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await
+        .unwrap();
+    assert_eq!(ended, vec![sentinel.0.to_string()]);
+    server.abort();
 }
