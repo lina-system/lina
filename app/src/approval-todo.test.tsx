@@ -48,7 +48,7 @@ test.each([
   ["a secret share", todo("ap-share", "secret_share", SHARE), "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
   ["a dangerous command", todo("ap-find", "find -delete", FIND), "찾은 파일 삭제", COMMAND, /^[^·]+$/],
   // lina#428: a yes covers the same kind of command on that machine for the rest of the conversation.
-  ["a command over ssh", todo("ap-ssh", "recursive delete", LASTING), "폴더째 삭제", OVER_SSH, / · build-host · 이 대화 끝까지$/],
+  ["a command over ssh", todo("ap-ssh", "recursive delete", LASTING), "폴더째 삭제", OVER_SSH, / · build-host · 이 대화 동안$/],
 ])("%s's to-do card reads in words, and a tap sends the code", async (_name, row, label, line, status) => {
   const { source, card } = await openCard(row);
   const answer = vi.spyOn(source, "answer");

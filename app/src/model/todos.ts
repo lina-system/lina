@@ -41,7 +41,7 @@ export function approvalData(approval: { readonly data?: Record<string, unknown>
     typeof data.expires_in === "number" && data.expires_in > 0 ? W.linkFor(span(data.expires_in)) : null,
     data.once === true ? W.opensOnce : null,
     text(data.host),
-    data.lasts === "conversation" ? W.untilConversationEnds : null,
+    data.lasts === "conversation" ? W.duringConversation : null,
   ];
   return { title: text(data.title), beside: beside.filter((part): part is string => part !== null) };
 }

@@ -669,7 +669,7 @@ A card of a `bash` command that is one `ssh` call and nothing else, to a machine
 command in single quotes and no option that runs a local program (`-F`, `ProxyCommand`, `LocalCommand`), carries that
 machine and every rule that asks about the command: its `data` is `{"host": <machine>, "lasts":
 "conversation", "codes": [<code>, ...]}`, and the app's card shows the first rule's label, the machine and "이 대화
-끝까지" (lina#428). `approve` on it also writes one row `lasting:<code>@<machine>` for each code, which is never marked
+동안" (lina#428). `approve` on it also writes one row `lasting:<code>@<machine>` for each code, which is never marked
 used. In that conversation a later command over `ssh` to that machine runs without a card when it has such a row for
 every rule that asks about it. A rule with no row, another machine, another conversation and any command a rule asks
 about on this machine still card. Any other command, a second command beside the `ssh` call, a redirection, a remote
