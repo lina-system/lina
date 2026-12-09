@@ -47,6 +47,7 @@ import {
 	createToolLimitExtension,
 	Replies,
 } from "./host-tools";
+import { createEndedResultsExtension, endedResults } from "./ended";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
@@ -271,6 +272,7 @@ export class Engine {
 					createScratchNoteExtension(),
 					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
+					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,
