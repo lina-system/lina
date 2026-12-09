@@ -244,6 +244,15 @@ pub fn opening(system: &str) -> String {
     system.chars().take(300).collect()
 }
 
+/// The stored prompt a request's system message carries, without the calendar the core puts before it.
+pub fn stored_prompt(system: &str) -> &str {
+    system
+        .strip_prefix("Today is ")
+        .and_then(|rest| rest.split_once("\n\n"))
+        .unwrap_or_else(|| panic!("{:?} does not start with the calendar", opening(system)))
+        .1
+}
+
 /// A message of a request as its row holds it: the role and the text. A turn on the engine opens its first message
 /// with its notes, and the lines a compaction writes carry the row alone, so the notes are taken off to compare the two.
 pub fn as_stored(message: &Value) -> Value {

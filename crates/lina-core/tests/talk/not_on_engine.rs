@@ -13,8 +13,14 @@ use crate::support;
 use super::{alpha, data, frames, home, read, send};
 
 // The tests of a talk module that stay here, each in a file of its own module's name.
+#[path = "not_on_engine/briefing.rs"]
+mod briefing;
 #[path = "not_on_engine/checklist.rs"]
 mod checklist;
+#[path = "not_on_engine/compress.rs"]
+mod compress;
+#[path = "not_on_engine/compress_order.rs"]
+mod compress_order;
 #[path = "not_on_engine/desk_inbox.rs"]
 mod desk_inbox;
 #[path = "not_on_engine/ended.rs"]
