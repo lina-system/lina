@@ -105,7 +105,7 @@ function showsModels(page: string): boolean {
   return kind === "fallback" || kind === "models" || (kind === "runner" && (field === "model" || field === "fallback"));
 }
 
-/** A runner's patch; omo is there without being listed, so writing it first gives it its type. */
+/** A runner's patch; the built-in runner is there without being listed, so writing it first gives it its type. */
 function runnerPatch(settings: Settings, name: string, fields: Partial<Record<keyof SettingsRunner, unknown>>): SettingsPatch {
   const listed = Boolean(settings.worker?.runners?.[name]);
   return { worker: { runners: { [name]: !listed && name === BUILTIN_RUNNER ? { type: BUILTIN_RUNNER, ...fields } : fields } } };
@@ -300,8 +300,7 @@ function RunnersGroup() {
   const { edits, settings, models, locked } = useSettings();
   return (
     <Group title={W.workModels} testid="settings-runners">
-      {runnerTable(settings).map(([name, runner]) =>
-        runner.model ? (
+      {runnerTable(settings).map(([name, runner]) => (
           <LinkSwitchRow
             key={name}
             to={pageHref(`runner/${name}`)}
@@ -312,10 +311,7 @@ function RunnersGroup() {
             onChange={(on) => edits.change(`runner:${name}:on`, runnerPatch(settings, name, { on }))}
             error={edits.error(`runner:${name}:on`)}
           />
-        ) : (
-          <PlainRow key={name} title={W.empty} />
-        ),
-      )}
+      ))}
     </Group>
   );
 }
