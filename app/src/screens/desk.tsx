@@ -45,13 +45,13 @@ export function DeskScreen() {
               const key = `area:${area}`;
               const own = repos.length === 1 && repos[0].repo === area;
               return (
-                <Folder key={key} name={area} depth={0} open={open.has(key)} onToggle={() => toggle(key)}>
+                <Folder key={key} name={area} depth={0} open={open.has(key)} empty={own ? deskNodes(repos[0]).length === 0 : repos.length === 0} onToggle={() => toggle(key)}>
                   {own
                     ? nodes(repos[0], 1)
                     : repos.map((repo) => {
                         const repoKey = `repo:${repo.repo}`;
                         return (
-                          <Folder key={repoKey} name={repo.repo} depth={1} open={open.has(repoKey)} onToggle={() => toggle(repoKey)}>
+                          <Folder key={repoKey} name={repo.repo} depth={1} open={open.has(repoKey)} empty={deskNodes(repo).length === 0} onToggle={() => toggle(repoKey)}>
                             {nodes(repo, 2)}
                           </Folder>
                         );

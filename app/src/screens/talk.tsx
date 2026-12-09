@@ -964,6 +964,8 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
  * A running turn's reply so far (lina-app#368). `messages` hides it until the turn is stored. It is drawn under the
  * message that opened the turn. A page that is streaming that turn draws its stream instead (`withTurns`).
  */
+const RUNNING_KEY = "r-running";
+
 function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): ThreadLine[] {
   const seen = new Set(lines.flatMap((line) => (line.id === undefined ? [] : [line.id])));
   const reply = history.reply ?? [];
@@ -973,7 +975,7 @@ function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): Threa
   if (!pending.length && !waiting) return lines;
   const extra = pending.length
     ? pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }))
-    : [{ key: "r-running", mine: false, text: "", at: null, state: "streaming" } satisfies ThreadLine];
+    : [{ key: RUNNING_KEY, mine: false, text: "", at: null, state: "streaming" } satisfies ThreadLine];
   const at = runningEnd(lines, history);
   return [...lines.slice(0, at), ...extra, ...lines.slice(at)];
 }
@@ -1287,7 +1289,9 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     const held = holdOf(kept, read, turn, used);
     if (!held) continue;
     for (const index of held) used.add(index);
-    const assistants = held.slice(1).filter((index) => !kept[index].asked).length;
+    // The typing line of a running turn stands for no reply: it never confirms a turn, and the page's own lines replace it.
+    const assistants = held.slice(1).filter((index) => !kept[index].asked && kept[index].key !== RUNNING_KEY).length;
+    for (const index of held) if (kept[index].key === RUNNING_KEY) left.add(index);
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
     // A steer whose reply this page did not stream, after a reload, is drawn from the history's reply (lina-app#371).
