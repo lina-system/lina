@@ -8,7 +8,7 @@ use crate::support;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
-use super::{alpha, post, workdir};
+use crate::{alpha, post, workdir};
 
 /// The text of the one tool message of a request's messages.
 fn result(messages: &[Value]) -> &str {
@@ -20,6 +20,7 @@ fn result(messages: &[Value]) -> &str {
     tools[0]["content"].as_str().unwrap()
 }
 
+/// lina#322: a turn on the engine sends an ended turn's result whole.
 #[tokio::test]
 async fn an_ended_turns_result_goes_out_cut_and_the_same_every_time() {
     let database = support::database("talk_ended_result");

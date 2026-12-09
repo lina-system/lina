@@ -283,6 +283,23 @@ pub fn workdir(database: &Database, name: &str) -> PathBuf {
     workdir
 }
 
+/// A fresh Git working folder and LINA home of this test, with alpha working in the folder.
+pub fn folders(database: &Database, name: &str) -> (PathBuf, PathBuf) {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let home = target.join(format!("{name}_home"));
+    let _ = fs::remove_dir_all(target.join(name));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let workdir = workdir(database, name);
+    let init = Command::new("git")
+        .current_dir(&workdir)
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    (workdir, home)
+}
+
 /// A connection as the store's owner, which row-level security does not limit.
 pub async fn owner(database: &Database) -> Client {
     let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)

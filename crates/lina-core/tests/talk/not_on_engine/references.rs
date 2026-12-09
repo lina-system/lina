@@ -35,7 +35,8 @@ fn answers(frames: &[crate::Frame]) {
     );
 }
 
-/// lina#299.
+/// lina#106: on the engine the turn starts in another folder and the reference is refused there
+/// (`talk/engine_folder_gone.rs`); the test goes with the core's own loop.
 #[tokio::test]
 async fn a_working_folder_that_is_gone_refuses_a_file_reference() {
     let database = support::database("references_folder_gone");
