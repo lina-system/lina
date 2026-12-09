@@ -1,5 +1,4 @@
 import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
-import { APP_VERSION } from "../version";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -20,6 +19,9 @@ function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   return { items: rows.filter(closed).sort((a, b) => b.since - a.since).slice(0, limit) };
 }
 
+/** The version the synthetic core reports. */
+export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic";
+
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   switch (name) {
     case "items":
@@ -37,8 +39,8 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "devices":
       return scene.devices;
     case "status":
-      // The synthetic scene stands in for a core built from the same commit as the app.
-      return { version: 1, at: nowSeconds(), core_version: APP_VERSION, checks: [] };
+      // A fixed version: this module also loads outside a build (the Playwright specs), where the app's is not defined.
+      return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
     case "report": {
       const [report, version] = (id ?? "").split("@");
       const found = scene.reports[report];
