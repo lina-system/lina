@@ -3,7 +3,7 @@ import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
 /** The runner `lina worker` uses when the settings name none, and that is there even when not listed. */
-export const BUILTIN_RUNNER = "omo";
+export const BUILTIN_RUNNER = "claude";
 /** A device's caps start at 1; the stepper stops at this many runs. */
 export const CAP_MIN = 1;
 export const CAP_MAX = 16;
@@ -37,7 +37,7 @@ export function diffSettings(before: unknown, after: unknown, path = ""): Settin
   return [{ path, from: before ?? null, to: after ?? null }];
 }
 
-/** The runners as `lina worker` sees them: omo first, there even when not listed. */
+/** The runners as `lina worker` sees them: the built-in one first, there even when not listed. */
 export function runnerTable(settings: Settings): [string, SettingsRunner][] {
   const table = new Map<string, SettingsRunner>([[BUILTIN_RUNNER, { type: BUILTIN_RUNNER }]]);
   for (const [name, runner] of Object.entries(settings.worker?.runners ?? {})) table.set(name, runner);
@@ -45,13 +45,13 @@ export function runnerTable(settings: Settings): [string, SettingsRunner][] {
 }
 
 /**
- * A runner as the screens name it: the model it runs (`modelLabel`), or `없음` when that model is empty. Its key
- * in the settings (`omo`, `codex`) never shows. A runner the table no longer holds is just `작업 모델`.
+ * A runner as the screens name it: the model it runs (`modelLabel`), or `자체 모델` when it names none (the tool runs its own). Its key
+ * in the settings (`claude`, `codex`) never shows. A runner the table no longer holds is just `작업 모델`.
  */
 export function runnerName(name: string, settings: Settings): string {
   const row = runnerTable(settings).find(([key]) => key === name);
   if (!row) return W.workModels;
-  return row[1].model ? modelLabel(row[1].model, settings, []) : W.empty;
+  return row[1].model ? modelLabel(row[1].model, settings, []) : W.ownModel;
 }
 
 export function defaultRunner(settings: Settings): string {

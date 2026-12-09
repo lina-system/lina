@@ -1,6 +1,6 @@
 import type { Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../api/client";
 import type { SettingsScene } from "../fixtures/synthetic";
-import { ACCESS, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable } from "../model/settings";
+import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable } from "../model/settings";
 
 /**
  * The core's work settings over a synthetic scene (lina docs/api/settings-client.yaml): the view, the history, the
@@ -113,7 +113,7 @@ export function validate(settings: Settings): { path: string; message: string }[
     const runner = runners.get(chosen);
     if (!runner) errors.push({ path: "worker.default_runner", message: `unknown runner '${chosen}'` });
     else if (runner.on === false) errors.push({ path: "worker.default_runner", message: `runner '${chosen}' is off` });
-  } else if (runners.get("omo")?.on === false) errors.push({ path: "worker.default_runner", message: "runner 'omo' is off" });
+  } else if (runners.get(BUILTIN_RUNNER)?.on === false) errors.push({ path: "worker.default_runner", message: `runner '${BUILTIN_RUNNER}' is off` });
   const names = new Set<string>();
   (settings.worker?.routing ?? []).forEach((rule, index) => {
     const at = `worker.routing[${index}]`;

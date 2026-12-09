@@ -194,7 +194,7 @@ impl Vectors<'_> {
 }
 
 /// The gateway refused the embedding model as unknown. The same name will be refused on the next pass.
-fn unknown_model(error: &ModelError) -> bool {
+pub(crate) fn unknown_model(error: &ModelError) -> bool {
     matches!(
         error,
         ModelError::Final {
@@ -205,7 +205,7 @@ fn unknown_model(error: &ModelError) -> bool {
 }
 
 /// One report, then the refiner stops asking until the process starts again.
-fn report_unknown(embedding: &Embedding, error: ModelError) {
+pub(crate) fn report_unknown(embedding: &Embedding, error: ModelError) {
     embedding.stop();
     eprintln!(
         "lina-core: the gateway does not know the embedding model {}: {}. Set LINA_EMBEDDING_MODEL to a name it lists. The name keys every stored vector",
