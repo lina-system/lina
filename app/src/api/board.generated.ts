@@ -170,7 +170,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` entry, newest `at` first. A missing folder is an empty list; a file that is malformed, over 64 KB or not a regular file is one error row naming it and its reason, never a failed response. */
+        /** The core's version and the hub's own health checks (lina#233): one row per `<LINA root>/status/*.json` entry, newest `at` first. A missing folder is an empty list; a file that is malformed, over 64 KB or not a regular file is one error row naming it and its reason, never a failed response. */
         get: operations["getStatusChecks"];
         put?: never;
         post?: never;
@@ -1113,6 +1113,8 @@ export interface components {
             at: number;
             /** @description Newest `at` first. */
             checks: components["schemas"]["StatusCheck"][];
+            /** @description The version of the core that answers (docs/versioning.md): `0.0.1-alpha.1` on a release's own build, `<last release>+dev.<commits since it>.<commit>` on any other. */
+            core_version: string;
             /** @enum {integer} */
             version: 1;
         };

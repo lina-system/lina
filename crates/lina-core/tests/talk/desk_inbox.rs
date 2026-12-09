@@ -1,5 +1,5 @@
 //! The Desk's inbox is visible to the agents (lina#1422): a file the person puts there through the core is read by the
-//! engine's `read` at the inbox folder. Naming that folder to the model is lina#321.
+//! engine's `read` at the inbox folder, and the turn's first request names that folder to the model (lina#321).
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{alpha, client, events, post, results};
 
 #[tokio::test]
-async fn a_file_the_person_puts_in_the_inbox_is_read_by_the_engines_read() {
+async fn a_file_the_person_puts_in_the_inbox_is_read_at_the_folder_the_request_names() {
     let database = support::database("talk_desk_inbox");
     alpha(&database);
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("talk_desk_inbox");
@@ -75,6 +75,11 @@ async fn a_file_the_person_puts_in_the_inbox_is_read_by_the_engines_read() {
     assert_eq!(events(&frames).last(), Some(&"done"));
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
+    let first = sent[0].body.to_string();
+    assert!(
+        first.contains(&format!("is the folder {}.", inbox.display())),
+        "{first}"
+    );
     let results = results(&sent[1].body);
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, "call_inbox");

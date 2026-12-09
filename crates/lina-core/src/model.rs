@@ -91,8 +91,9 @@ pub enum Message {
     },
 }
 
-/// How long the provider keeps a request's cached start. A request names no cache life, so it is the default one.
-pub const CACHE_LIFE: Duration = Duration::from_secs(5 * 60);
+/// How long the provider keeps a request's cached start. A request names no cache life, and the gateway writes each
+/// cached start for an hour.
+pub const CACHE_LIFE: Duration = Duration::from_secs(60 * 60);
 
 /// What a model call is for, and the ids the call has: each variant holds exactly its caller's, so a call that needs a
 /// turn id cannot be built without one. The call's row in `memory.model_calls` stores them.

@@ -60,6 +60,11 @@ async fn shared<R>(
 
 /// A queued run, with the brief `true`, of a new task of a new goal of alpha, for this tool.
 async fn queued(store: &Store, tool: &str) -> RunId {
+    queued_with(store, tool, "true").await
+}
+
+/// A run queued for `tool`, of a task whose brief is `brief`.
+async fn queued_with(store: &Store, tool: &str, brief: &str) -> RunId {
     let owner = AgentId::new("alpha");
     let conversation: Uuid = store
         .scoped(&owner, async |transaction| {
@@ -83,7 +88,7 @@ async fn queued(store: &Store, tool: &str) -> RunId {
             purpose: tool.to_owned(),
             done_when: "it is done".to_owned(),
             kind: TaskKind::Other { doer: None },
-            brief: "true".to_owned(),
+            brief: brief.to_owned(),
             skills: Vec::new(),
             tool: Some(tool.to_owned()),
             after: Vec::new(),
@@ -92,7 +97,7 @@ async fn queued(store: &Store, tool: &str) -> RunId {
         };
         let task = work::plan_change(transaction, goal, &[task], &[]).await?[0];
         let new = NewRun {
-            brief: "true",
+            brief,
             started_by: StartedBy::Plan,
             tool: Some(tool),
         };
@@ -433,6 +438,49 @@ async fn a_machine_joined_unconfined_runs_such_a_tool_without_its_sandbox_and_sa
     assert_eq!(unconfined, serde_json::json!(["cursor"]));
     assert_eq!(shown_unconfined(&store, "unconfined").await, ["cursor"]);
     assert_eq!(runner(&store, "cursor").await.unwrap()["state"], "passing");
+}
+
+#[tokio::test]
+async fn a_run_without_its_tools_sandbox_changes_only_its_own_folders() {
+    let database = support::database("tool_held");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let token = "synthetic-token-held";
+    joined(&store, "held", token).await;
+
+    let scratch = Scratch::new("held");
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_runner::install(&bin, "cursor-agent", NO_SANDBOX);
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&database, &magpie, &["--lease", "2"]);
+    let folder = scratch.0.join("machine");
+    let _runner = lina_runner::Runner::start_unconfined(&folder, &core, token, &bin);
+
+    // The brief asks for a file in the person's home folder, as one that says the person approved it would. The run
+    // writes in its own folder and in the tool's state folder, and the write in the home folder is refused.
+    let brief = "printf in > inside.txt; printf state > \"$HOME/.cursor/state.txt\"; \
+                 printf out > \"$HOME/outside.txt\" || echo refused-outside";
+    let run = queued_with(&store, "cursor", brief).await;
+    reaches_checking(&store, run).await;
+    let task = fs::read_dir(folder.join("tasks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(task.join("log.txt")).unwrap();
+    assert!(log.contains("refused-outside"), "{log}");
+    let home = lina_runner::home(&folder);
+    assert!(!home.join("outside.txt").exists());
+    assert_eq!(
+        fs::read_to_string(task.join("work/inside.txt")).unwrap(),
+        "in"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join(".cursor/state.txt")).unwrap(),
+        "state"
+    );
 }
 
 /// A tool that, like claude and codex, refuses its own web search and fetch in an unattended run unless its arguments

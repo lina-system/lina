@@ -1,6 +1,6 @@
 //! The tool round of a turn on the engine (lina#117): calls run, answered and stored in their order, and what the
-//! person is told of an answer that carries calls. The round guards of the core's former loop are lina#259, lina#319,
-//! lina#320 and lina#348.
+//! person is told of an answer that carries calls. The round guards of the core's former loop are lina#259, lina#319
+//! and lina#320; its answer from the store to a call id the conversation had is decided in docs/core/engine.md (lina#348).
 
 use std::fs;
 
@@ -262,4 +262,53 @@ async fn the_results_of_one_reply_are_kept_in_its_order() {
         .await
         .unwrap();
     assert_eq!(stored, ["call_a", "call_b"]);
+}
+
+/// A call id the conversation already has is a new call, not a question to answer from a stored result: a provider may
+/// reuse an id for a call that must run (a read after an edit). The engine renames the repeat and runs it.
+#[tokio::test]
+async fn a_repeated_call_id_is_a_new_call_that_runs_again_under_a_renamed_id() {
+    let database = support::database("talk_repeated_call_id");
+    alpha(&database);
+    let file = workdir(&database, "talk_repeated_call_id").join("notes.txt");
+    fs::write(&file, "the text of the notes\n").unwrap();
+    let ask = || {
+        Reply::Said(
+            Vec::new(),
+            vec![call("call_read", "read", r#"{"path": "notes.txt"}"#)],
+        )
+    };
+    let magpie = Magpie::start(vec![
+        ask(),
+        ask(),
+        Reply::Stream(vec!["Read twice.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "Read the notes.").await;
+
+    let tools: Vec<(&str, &Value)> = frames
+        .iter()
+        .filter(|frame| frame.event.starts_with("tool."))
+        .map(|frame| (frame.event.as_str(), &frame.data["call_id"]))
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("tool.started", &json!("call_read")),
+            ("tool.completed", &json!("call_read")),
+            ("tool.started", &json!("call_read_dup1")),
+            ("tool.completed", &json!("call_read_dup1")),
+        ]
+    );
+    assert_eq!(events(&frames).last(), Some(&"done"));
+    assert_eq!(data(&frames, "run.completed").len(), 1);
+    let sent = magpie.requests();
+    assert_eq!(sent.len(), 3);
+    let answered = results(&sent[2].body);
+    let ids: Vec<&str> = answered.iter().map(|(call, _)| call.as_str()).collect();
+    assert_eq!(ids, ["call_read", "call_read_dup1"]);
+    for (_, text) in &answered {
+        assert!(text.contains("the text of the notes"), "{text}");
+    }
 }

@@ -655,6 +655,32 @@ describe("null and empty-string handling", () => {
 	});
 });
 
+describe("keepUnknownKeys", () => {
+	// A tool whose owner must not run a call with a rewritten argument (lina#341): a list is not its JSON text.
+	const schema = closed({ title: str, count: num });
+
+	it("refuses a list or object where a string is expected, and names the field", () => {
+		// The message also repeats the arguments it got, so the issue's own line is what names the field.
+		for (const [title, received] of [
+			[["mail", "bank"], "array"],
+			[{ name: "mail" }, "object"],
+		] as const) {
+			const message = errorOf(() => run(schema, { title, count: 1 }, { keepUnknownKeys: true }));
+			expect(message).toContain(`title: expected string, received ${received}`);
+		}
+	});
+
+	it("still repairs what loses nothing", () => {
+		expect(run(schema, { title: 7, count: "3" }, { keepUnknownKeys: true })).toEqual({ title: "7", count: 3 });
+		const tagged = closed({ tags: { type: "array", items: str } });
+		expect(run(tagged, { tags: '["a","b"]' }, { keepUnknownKeys: true })).toEqual({ tags: ["a", "b"] });
+	});
+
+	it("leaves the repair on without it", () => {
+		expect(run(schema, { title: ["mail", "bank"], count: 1 })).toEqual({ title: '["mail","bank"]', count: 1 });
+	});
+});
+
 describe("string|array union (regression: #1788)", () => {
 	// `search`/`gh` declare `paths` as union(string, array<string>). Some providers (Z.AI / GLM)
 	// double-serialize arrays into JSON strings, which the union would accept as a literal path.

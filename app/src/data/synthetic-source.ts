@@ -19,6 +19,9 @@ function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   return { items: rows.filter(closed).sort((a, b) => b.since - a.since).slice(0, limit) };
 }
 
+/** The version the synthetic core reports. */
+export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic";
+
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   switch (name) {
     case "items":
@@ -35,6 +38,9 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
       return modelsView(scene.settings, Math.floor(nowSeconds()));
     case "devices":
       return scene.devices;
+    case "status":
+      // A fixed version: this module also loads outside a build (the Playwright specs), where the app's is not defined.
+      return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
     case "report": {
       const [report, version] = (id ?? "").split("@");
       const found = scene.reports[report];
