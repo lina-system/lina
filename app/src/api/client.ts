@@ -102,6 +102,8 @@ export type Routes = {
   settingsHistory: Json<SettingsPaths["/work/settings/history"]["get"]>;
   settingsModels: Json<SettingsPaths["/work/settings/models"]["get"]>;
   devices: Json<BoardPaths["/devices"]["get"]>;
+  /** The core's version and the hub's own health checks. */
+  status: Json<BoardPaths["/status/checks"]["get"]>;
   /** The reports of one item: the route's id is the item's id. */
   reports: Json<WorkPaths["/reports"]["get"]>;
   /** One report: the route's id is the report's id, or `<id>@<version>` for an earlier version (see reportKey). */
@@ -260,6 +262,8 @@ export function routePath(name: RouteName, id?: string): string {
       return `${SETTINGS_PATH}/models`;
     case "devices":
       return `${BOARD_BASE}/devices`;
+    case "status":
+      return `${BOARD_BASE}/status/checks`;
     case "reports":
       return `${BOARD_BASE}/reports?item=${enc}`;
     case "report": {

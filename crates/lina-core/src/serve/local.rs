@@ -41,7 +41,10 @@ async fn status_checks(State(app): State<Arc<App>>, headers: HeaderMap) -> Respo
     let checks = tokio::task::spawn_blocking(move || status::checks(&folder, now()))
         .await
         .unwrap_or_default();
-    tagged(&headers, &stamped(json!({"checks": checks})))
+    tagged(
+        &headers,
+        &stamped(json!({"core_version": crate::VERSION, "checks": checks})),
+    )
 }
 
 async fn avatar(
