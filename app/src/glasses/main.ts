@@ -7,16 +7,11 @@ import { Lens } from "./lens";
 
 declare const __LINA_GLASSES_CORE__: string;
 
-/**
- * The glasses client is served by the maker's phone app, not by the core: the core's origin is fixed at build time
- * (its manifest names the same one), and every read goes there with the app token kept in this web view.
- */
 function coreSource(): HttpSource {
   const core = __LINA_GLASSES_CORE__;
   return new HttpSource({ fetch: (input, init) => fetch(new URL(String(input), core), init), location: { href: core } });
 }
 
-/** The phone's own screen: the app token, asked while none is kept or the core refused the one kept. */
 function tokenForm(root: HTMLElement): void {
   const form = document.createElement("form");
   const input = Object.assign(document.createElement("input"), { type: "password", placeholder: W.appToken, autocomplete: "off" });

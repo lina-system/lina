@@ -1,50 +1,34 @@
-# The work settings over the client API (lina#256): devices and caps, runners and their models, model aliases,
-# defaults per mode and fallback, routing rules; their revisions, one-step rollback, the magpie model list and the route
-# resolver; and the app's paired devices, each with its own token (lina#1424). `lina-core serve` (crates/lina-core)
-# serves every path here but /pair behind the token check of /api/lina; PATCH, rollback, a new pairing and a removal
-# also pass its owner-device gate (docs/core/settings.md). The change stream's settings events
-# (SettingsChangeEvent) come on /api/lina/events (docs/api/board-client.yaml, ChangeMessage).
-# crates/lina-core/tests/contract.rs and crates/lina-core/tests/settings.rs validate served JSON against it, so a shape
-# change here and in the code land together.
 openapi: 3.0.3
 info:
   title: LINA work settings API
   version: 0.1.0
-  description: >
-    The work settings (devices.workers, worker.default_runner, worker.runners, worker.models, worker.routing,
-    worker.access), held as revisions in the core's store. Every change is a new revision with one audit line; the ETag
-    of GET is the revision's, and PATCH and rollback need it back as If-Match. Times are Unix epoch seconds. Every
-    error is `{error: {code, message}}` (Error).
+  description: LINA work settings API
 servers:
   - url: /api/lina
 paths:
   /work/settings:
     get:
       operationId: getWorkSettings
-      summary: The settings now, their revision and whether this caller may write.
       parameters:
-        - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
-        "200":
-          description: The settings.
+        '200':
           headers:
             ETag:
-              $ref: "#/components/headers/ETag"
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SettingsView"
-        "304":
-          description: Unchanged since the ETag sent.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/SettingsView'
+        '304': {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
     patch:
       operationId: patchWorkSettings
-      summary: Change the settings with a JSON Merge Patch (RFC 7396); null removes a key.
       parameters:
-        - $ref: "#/components/parameters/IfMatch"
+        - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
         content:
@@ -55,30 +39,25 @@ paths:
             schema:
               type: object
       responses:
-        "200":
-          $ref: "#/components/responses/Written"
-        "400":
-          description: "`invalid_patch`: the body is not a JSON object; nothing written."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "412":
-          $ref: "#/components/responses/Stale"
-        "422":
-          $ref: "#/components/responses/InvalidSettings"
-        "428":
-          $ref: "#/components/responses/PreconditionRequired"
-        "500":
-          $ref: "#/components/responses/StoreError"
+        '200':
+          $ref: '#/components/responses/Written'
+        '400':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/InvalidSettings'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /work/settings/history:
     get:
       operationId: getWorkSettingsHistory
-      summary: The audit lines, newest first.
       parameters:
         - name: limit
           in: query
@@ -87,229 +66,178 @@ paths:
             default: 20
             minimum: 1
             maximum: 500
-          description: "Out of range, or not a whole number: 400 `invalid_limit`."
       responses:
-        "200":
-          description: The history.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HistoryView"
-        "400":
-          $ref: "#/components/responses/CoreRefused"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/HistoryView'
+        '400':
+          $ref: '#/components/responses/CoreRefused'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /work/settings/history/{rev}:
     get:
       operationId: getWorkSettingsRevision
-      summary: One revision's settings.
       parameters:
         - name: rev
           in: path
           required: true
           schema:
             type: string
-            example: r42
-          description: "`r42` or `42`; one that names no revision is 404 `unknown_revision`."
       responses:
-        "200":
-          description: The revision.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RevisionView"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/CoreRefused"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/RevisionView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/CoreRefused'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /work/settings/rollback:
     post:
       operationId: rollbackWorkSettings
-      summary: Write the revision before the newest as a new revision (a second rollback undoes the first).
       parameters:
-        - $ref: "#/components/parameters/IfMatch"
+        - $ref: '#/components/parameters/IfMatch'
       responses:
-        "200":
-          $ref: "#/components/responses/Written"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "412":
-          $ref: "#/components/responses/Stale"
-        "422":
-          $ref: "#/components/responses/InvalidSettings"
-        "428":
-          $ref: "#/components/responses/PreconditionRequired"
-        "500":
-          $ref: "#/components/responses/StoreError"
+        '200':
+          $ref: '#/components/responses/Written'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/InvalidSettings'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /work/settings/models:
     get:
       operationId: getWorkSettingsModels
-      summary: magpie's models with state, quota left, reset and usable accounts, and whether each runner's model is usable now.
       parameters:
-        - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
-        "200":
-          description: The model list.
+        '200':
           headers:
             ETag:
-              $ref: "#/components/headers/ETag"
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ModelsView"
-        "304":
-          description: Unchanged since the ETag sent.
-        "401":
-          description: "`unauthorized`: no token, or a wrong one."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          description: "`store_error`: the settings cannot be read."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                $ref: '#/components/schemas/ModelsView'
+        '304': {}
+        '401':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '500':
+          $ref: '#/components/responses/NotOwnerDevice'
   /work/settings/route:
     post:
       operationId: routeWorkSettings
-      summary: Which runner the routing rules pick for an issue (a read; POST only for the body).
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RouteRequest"
+              $ref: '#/components/schemas/RouteRequest'
       responses:
-        "200":
-          description: The runner.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RouteView"
-        "400":
-          $ref: "#/components/responses/CoreRefused"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/RouteView'
+        '400':
+          $ref: '#/components/responses/CoreRefused'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /connections:
     get:
       operationId: getConnections
-      summary: The vault items the core reads, and what the last real read of each found.
-      description: >
-        One entry for each item of the vault the core started with that the core has read, ordered by title. No
-        value, and nothing taken from one (hash, length, prefix), is in the answer. A core with secrets off answers an
-        empty list, and a core started with another vault does not list what an earlier start read.
       responses:
-        "200":
-          description: The connections.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ConnectionsView"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/ConnectionsView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /pairings:
     get:
       operationId: getPairings
-      summary: The paired devices, oldest paired first; one started and not yet paired, or removed, is not listed.
       parameters:
-        - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
-        "200":
-          description: The paired devices.
+        '200':
           headers:
             ETag:
-              description: A hash of the view without its `at`.
               schema:
                 type: string
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PairingsView"
-        "304":
-          description: Unchanged since the ETag sent.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/PairingsView'
+        '304': {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
     post:
       operationId: startPairing
-      summary: >
-        Start a pairing: a code a new device trades once at /pair for its own token, within `expires_in` seconds.
-        The code goes only in a JSON body, never in an address.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PairingRequest"
+              $ref: '#/components/schemas/PairingRequest'
       responses:
-        "200":
-          description: The pairing and its code; only this answer carries the code.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PairingStarted"
-        "400":
-          description: "`invalid_name`: the name, trimmed, is not 1 to 64 characters; nothing written."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/PairingStarted'
+        '400':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /pair:
     post:
       operationId: pair
-      summary: >
-        Trade a pairing code for this device's own token, which then goes in X-Hermes-Session-Token. The one call with
-        no token. The code and the token go only in a JSON body, never in an address.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PairRequest"
+              $ref: '#/components/schemas/PairRequest'
       responses:
-        "200":
-          description: The device's token; only this answer carries it.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Paired"
-        "400":
-          description: "`invalid_code`: the body is not {code: text}."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          description: "`bad_code`: the code is unknown, used or past its time."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/Paired'
+        '400':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '401':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /pairings/{id}/remove:
     post:
       operationId: removePairing
-      summary: Take a device's token back; its next call is refused 401. The other devices keep theirs.
       parameters:
         - name: id
           in: path
@@ -318,20 +246,17 @@ paths:
             type: string
             format: uuid
       responses:
-        "200":
-          description: >
-            `removed` false when the id names no pairing or one removed already, so a second removal answers the same
-            state.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PairingRemoved"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/PairingRemoved'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '500':
+          $ref: '#/components/responses/StoreError'
 components:
   parameters:
     IfNoneMatch:
@@ -344,75 +269,59 @@ components:
       name: If-Match
       in: header
       required: true
-      description: The ETag of the settings read last (a leading W/ is ignored); missing = 428, not the newest = 412.
       schema:
         type: string
   headers:
     ETag:
-      description: >
-        "r<n>-<hash>": the revision and a hash of its settings. When `lina_agent`, `watch_agent`, a person's name or a
-        person's picture is set, the hash covers those too, so a read after `lina-core person set` or a new picture is not a
-        304 of the previous body. With none of them set, the hash is of the settings alone. A read by a caller that
-        may not write (`writable` false) answers "r<n>-<hash>-ro", so its next read is not a 304 once it may write.
       schema:
         type: string
   responses:
     Written:
-      description: The new revision; the newest one and no changes when the change changed nothing.
       headers:
         ETag:
-          $ref: "#/components/headers/ETag"
+          $ref: '#/components/headers/ETag'
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/WriteResult"
+            $ref: '#/components/schemas/WriteResult'
     NotOwnerDevice:
-      description: "`not_owner_device`: the caller is not one of the owner's devices or agent machines; nothing written."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     PreconditionRequired:
-      description: "`precondition_required`: no If-Match; nothing written."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     CoreRefused:
-      description: Refused. `invalid_limit`, `unknown_revision` and `invalid_route`.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: "`unauthorized`: no token, or a wrong one."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     StoreError:
-      description: "`store_error`: the store cannot be read or written."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     Stale:
-      description: "`stale`: the settings changed since the ETag sent; nothing written. The header carries the newest ETag."
       headers:
         ETag:
-          $ref: "#/components/headers/ETag"
+          $ref: '#/components/headers/ETag'
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     InvalidSettings:
-      description: >
-        `invalid_settings`: the settings would not be valid; nothing written. The message is the first fault as
-        "<dotted path>: <why>", then " (+N more)" when there are more.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
   schemas:
     Error:
       type: object
@@ -426,16 +335,8 @@ components:
               type: string
             message:
               type: string
-    Detail:
-      type: object
-      description: Served by the Python relay until it goes; the core answers Error. No path of this file declares it.
-      required: [detail]
-      properties:
-        detail:
-          type: string
     ValidationError:
       type: object
-      description: Served by the Python relay until it goes; the core answers Error. No path of this file declares it.
       additionalProperties: false
       required: [detail, errors]
       properties:
@@ -444,7 +345,7 @@ components:
         errors:
           type: array
           items:
-            $ref: "#/components/schemas/PathError"
+            $ref: '#/components/schemas/PathError'
     PathError:
       type: object
       additionalProperties: false
@@ -452,7 +353,6 @@ components:
       properties:
         path:
           type: string
-          example: devices.workers.laptop.cap
         message:
           type: string
     SourceError:
@@ -462,13 +362,11 @@ components:
       properties:
         source:
           type: string
-          example: magpie
         message:
           type: string
     By:
       type: object
       nullable: true
-      description: Null only in r0's `Revision`, which no one wrote.
       additionalProperties: false
       required: [kind, principal, device]
       properties:
@@ -477,10 +375,8 @@ components:
           enum: [cli, app, outside, rollback]
         principal:
           type: string
-          description: The OS user (cli), the tailnet login (app); empty for outside.
         device:
           type: string
-          description: local (cli), the owner's device name (app); empty for outside.
     Change:
       type: object
       additionalProperties: false
@@ -488,7 +384,6 @@ components:
       properties:
         path:
           type: string
-          example: worker.runners.codex.model
         from:
           nullable: true
         to:
@@ -500,13 +395,11 @@ components:
       properties:
         id:
           type: string
-          example: r42
-          description: r0 is the empty start, before any revision.
         at:
           type: number
           nullable: true
         by:
-          $ref: "#/components/schemas/By"
+          $ref: '#/components/schemas/By'
         base:
           type: string
           nullable: true
@@ -520,25 +413,21 @@ components:
         at:
           type: number
         by:
-          $ref: "#/components/schemas/By"
+          $ref: '#/components/schemas/By'
         base:
           type: string
         changes:
           type: array
           items:
-            $ref: "#/components/schemas/Change"
+            $ref: '#/components/schemas/Change'
         rollback_of:
           type: string
     Settings:
       type: object
       additionalProperties: false
-      description: >
-        The work settings. A runner's env and credential-like keys are never part of it. The rules a write must pass:
-        docs/core/settings.md.
       properties:
         channels:
           type: object
-          description: Which channels are switched on, by name. A channel with no key is off.
           additionalProperties:
             type: boolean
         devices:
@@ -548,24 +437,21 @@ components:
             workers:
               type: object
               additionalProperties:
-                $ref: "#/components/schemas/Device"
+                $ref: '#/components/schemas/Device'
         todos:
           type: object
           additionalProperties: false
-          description: New judgement to-dos of goal sessions, held until a set time.
           properties:
             ceiling:
               type: integer
               minimum: 1
-              description: How many are shown at set times in one day of the person's time zone. Five when unset.
             times:
               type: array
-              description: The set times in the person's time zone. 09:00 and 18:00 when unset.
               minItems: 1
               maxItems: 24
               items:
                 type: string
-                pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+                pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
         worker:
           type: object
           additionalProperties: false
@@ -574,17 +460,13 @@ components:
               type: string
             access:
               type: object
-              description: >-
-                Per-agent access ceilings read at submit, distinct from runner access. Agent names use
-                letters, digits, hyphens and underscores (up to 41 characters, starting with a letter or digit).
-                Included in revisions and rollback like every work setting.
               additionalProperties:
                 type: string
                 enum: [read-only, workspace-write, full]
             runners:
               type: object
               additionalProperties:
-                $ref: "#/components/schemas/Runner"
+                $ref: '#/components/schemas/Runner'
             models:
               type: object
               additionalProperties: false
@@ -609,14 +491,9 @@ components:
             routing:
               type: array
               items:
-                $ref: "#/components/schemas/Rule"
+                $ref: '#/components/schemas/Rule'
     Device:
       type: object
-      description: >-
-        A person device carries only host (its SSH alias for status and tool versions)
-        and role (person), optionally kind (lina). Its host is required; node fields such as cap, named_cap,
-        last and auto are not allowed. Kind defaults to lina. Only kind file accepts deny, volumes,
-        root, model_check and scan_s; its role defaults to files and cannot be work or person.
       properties:
         host:
           type: string
@@ -633,23 +510,23 @@ components:
           items:
             type: string
             minLength: 1
-            pattern: '\S'
+            pattern: \S
         volumes:
           type: array
           default: []
           items:
             type: string
             minLength: 1
-            pattern: '\S'
+            pattern: \S
         root:
           type: string
           minLength: 1
-          pattern: '\S'
+          pattern: \S
           default: lina-file-node
         model_check:
           type: string
           format: uri
-          pattern: '^https?://[^/\s?#]+(?:[/?#]|$)'
+          pattern: ^https?://[^/\s?#]+(?:[/?#]|$)
           default: http://127.0.0.1:3425/v1/models
         scan_s:
           type: integer
@@ -669,7 +546,7 @@ components:
           type: boolean
         no_repo:
           type: boolean
-        off:
+        'off':
           type: boolean
         auto:
           type: boolean
@@ -692,11 +569,10 @@ components:
           type: array
           items:
             type: string
-        "on":
+        'on':
           type: boolean
         model:
           type: string
-          example: codex/impl-model:high
         fallback_model:
           type: string
         access:
@@ -734,41 +610,28 @@ components:
         at:
           type: number
         revision:
-          $ref: "#/components/schemas/Revision"
+          $ref: '#/components/schemas/Revision'
         settings:
-          $ref: "#/components/schemas/Settings"
+          $ref: '#/components/schemas/Settings'
         writable:
           type: boolean
-          description: >
-            Whether the core's owner-device gate admits this caller, so its PATCH and rollback are not refused 403.
         lina_agent:
           type: string
-          description: >
-            The id of the agent that is Lina, one of `GET /agents`. Absent when unset. Written only by
-            `lina-core person set`.
         watch_agent:
           type: string
-          description: >
-            The id of the agent that watches all goals, one of `GET /agents`. Absent when unset, and then no agent
-            watches them. Written only by `lina-core person set`.
         person_name:
           type: string
-          description: The person's display name. Absent when none is set. `lina-core person set` writes it.
         person_picture:
           type: boolean
           enum: [true]
-          description: >
-            Present only when the person has a picture (`GET /person/avatar` of the board contract).
         warnings:
           type: array
-          description: >
-            Empty: only the core's own validated writes change the settings, so they are never invalid.
           items:
-            $ref: "#/components/schemas/PathError"
+            $ref: '#/components/schemas/PathError'
         errors:
           type: array
           items:
-            $ref: "#/components/schemas/SourceError"
+            $ref: '#/components/schemas/SourceError'
     WriteResult:
       type: object
       additionalProperties: false
@@ -777,11 +640,11 @@ components:
         ok:
           type: boolean
         revision:
-          $ref: "#/components/schemas/Revision"
+          $ref: '#/components/schemas/Revision'
         changes:
           type: array
           items:
-            $ref: "#/components/schemas/Change"
+            $ref: '#/components/schemas/Change'
     HistoryView:
       type: object
       additionalProperties: false
@@ -794,7 +657,7 @@ components:
         revisions:
           type: array
           items:
-            $ref: "#/components/schemas/AuditLine"
+            $ref: '#/components/schemas/AuditLine'
     RevisionView:
       type: object
       additionalProperties: false
@@ -805,12 +668,12 @@ components:
         at:
           type: number
         revision:
-          $ref: "#/components/schemas/Revision"
+          $ref: '#/components/schemas/Revision'
         settings:
-          $ref: "#/components/schemas/Settings"
+          $ref: '#/components/schemas/Settings'
     ModelState:
       type: string
-      enum: [ok, "off", out_of_quota, no_account, unknown]
+      enum: [ok, 'off', out_of_quota, no_account, unknown]
     Model:
       type: object
       additionalProperties: false
@@ -821,17 +684,15 @@ components:
         id:
           type: string
         state:
-          $ref: "#/components/schemas/ModelState"
+          $ref: '#/components/schemas/ModelState'
         left:
           type: number
           nullable: true
-          description: 100 - the used percent of the best usable account's binding window.
         resetAt:
           type: number
           nullable: true
         accounts:
           type: integer
-          description: Usable accounts of the provider (not paused, not waiting to sign in again).
     ModelCheck:
       type: object
       required: [model, state, usable, fallback, warning]
@@ -842,12 +703,10 @@ components:
         identity:
           type: string
           nullable: true
-          description: "<provider>/<id> of the model value, null when none is named."
         state:
           type: string
           nullable: true
-          enum: [ok, "off", out_of_quota, no_account, unknown, null]
-          description: Null when no model is named.
+          enum: [ok, 'off', out_of_quota, no_account, unknown, null]
         usable:
           type: boolean
         fallback:
@@ -856,7 +715,6 @@ components:
         warning:
           type: string
           nullable: true
-          description: One Korean line when the model is not usable now.
     ModelsView:
       type: object
       additionalProperties: false
@@ -869,12 +727,12 @@ components:
         models:
           type: array
           items:
-            $ref: "#/components/schemas/Model"
+            $ref: '#/components/schemas/Model'
         runners:
           type: array
           items:
             allOf:
-              - $ref: "#/components/schemas/ModelCheck"
+              - $ref: '#/components/schemas/ModelCheck'
               - type: object
                 required: [name]
                 properties:
@@ -884,25 +742,22 @@ components:
           type: array
           items:
             allOf:
-              - $ref: "#/components/schemas/ModelCheck"
+              - $ref: '#/components/schemas/ModelCheck'
               - type: object
                 required: [mode]
                 properties:
                   mode:
                     type: string
         fallback:
-          $ref: "#/components/schemas/ModelCheck"
+          $ref: '#/components/schemas/ModelCheck'
         warnings:
           type: array
           items:
             type: string
         errors:
           type: array
-          description: >
-            {source: magpie} when magpie could not be read. The core: `models` is empty and the state of every named
-            model is unknown. (The Python route: `models` is the last good list, up to 10 min.)
           items:
-            $ref: "#/components/schemas/SourceError"
+            $ref: '#/components/schemas/SourceError'
     RouteRequest:
       type: object
       properties:
@@ -936,7 +791,6 @@ components:
       properties:
         name:
           type: string
-          description: The device's name, trimmed; 1 to 64 characters.
     PairingStarted:
       type: object
       additionalProperties: false
@@ -951,12 +805,8 @@ components:
           type: string
         code:
           type: string
-          description: >
-            10 letters and digits of ABCDEFGHJKLMNPQRSTUVWXYZ23456789. /pair reads only its letters and digits,
-            upper-cased, so one typed in lower case or with a dash still pairs.
         expires_in:
           type: integer
-          description: Seconds the code works.
     PairRequest:
       type: object
       required: [code]
@@ -995,28 +845,23 @@ components:
         connections:
           type: array
           items:
-            $ref: "#/components/schemas/Connection"
+            $ref: '#/components/schemas/Connection'
     Connection:
       type: object
       additionalProperties: false
-      description: One vault item and its last real read. It holds no value and nothing taken from one.
       required: [name, vault, ok, at, error]
       properties:
         name:
           type: string
-          description: The item's title.
         vault:
           type: string
         ok:
           type: boolean
-          description: Whether the last real read worked.
         at:
           type: integer
-          description: When that read was made, in Unix epoch seconds.
         error:
           type: string
           nullable: true
-          description: The error line of the read; null when it worked.
     PairingsView:
       type: object
       additionalProperties: false
@@ -1029,7 +874,7 @@ components:
         pairings:
           type: array
           items:
-            $ref: "#/components/schemas/Pairing"
+            $ref: '#/components/schemas/Pairing'
     PairingRemoved:
       type: object
       additionalProperties: false
@@ -1042,9 +887,6 @@ components:
     SettingsChangeEvent:
       type: object
       additionalProperties: false
-      description: >
-        A settings event on /api/lina/events, one for each new revision: `revised` for a PATCH, `rolled_back` for a
-        rollback. Refetch GET /work/settings.
       required: [source, kind, id, at]
       properties:
         source:
@@ -1053,10 +895,8 @@ components:
         kind:
           type: string
           enum: [revised, rolled_back, outside]
-          description: The core sends `revised` and `rolled_back`. `outside` is the Python relay's, until it goes.
         id:
           type: string
-          description: The revision, e.g. r42.
         at:
           type: integer
           nullable: true

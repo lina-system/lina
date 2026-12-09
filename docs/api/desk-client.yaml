@@ -1,100 +1,64 @@
-# The Desk over the client API (lina#1422, lina#1505): the workbench the person and the agents share, held as the
-# forge's repositories, one for each area, the repository `inbox`, and the repository `brain` when the forge has it.
-# `lina-core serve` (crates/lina-core) serves every path here behind the token check of /api/lina; PUT /desk/file,
-# POST /desk/large-file, POST /desk/restore and POST /desk/accept also pass its owner-device gate.
-# crates/lina-core/tests/contract.rs and crates/lina-core/tests/desk.rs validate what it serves against this file.
-# Artifact and ArtifactLookup here are the core's shapes; those of work-client.yaml stay the relay's.
 openapi: 3.0.3
 info:
   title: LINA Desk API
   version: 0.1.0
-  description: >
-    The Desk's files, as the forge holds them. A Desk repository is `inbox`, `brain` when the forge has that repository,
-    or an area some goal names; a file is `(repo, path)`, `path` relative to the repository's root and `/` separated. A
-    write is one commit on the head of the
-    repository's default branch, and a restore is a new commit on top, never a rewrite. Every operation needs the token
-    in X-Hermes-Session-Token. Errors are `{error: {code, message}}` (Error). Times are Unix epoch seconds.
+  description: LINA Desk API
 servers:
   - url: /api/lina
 paths:
   /desk/tree:
     get:
       operationId: getDeskTree
-      summary: Every folder and file of every Desk repository.
       responses:
-        "200":
-          description: The tree.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeskTree"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
+                $ref: '#/components/schemas/DeskTree'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
   /desk/file:
     get:
       operationId: getDeskFile
-      summary: A file's bytes, at the head or at a commit.
-      description: >
-        A large file, one whose bytes at the commit are a pointer, is answered with a signed address of its bytes in the
-        large-file store, signed for the app's address. When the app cannot reach that address, it shows the file's name
-        and size and the error `This device cannot reach the large-file store. Set the app's address on the core.`
       parameters:
-        - $ref: "#/components/parameters/Repo"
-        - $ref: "#/components/parameters/Path"
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/Path'
         - name: commit
           in: query
           required: false
-          description: The commit to read the file at; the head of the default branch when absent.
           schema:
             type: string
       responses:
-        "200":
-          description: >
-            The file. `Content-Type` is the file's type by its extension, else application/octet-stream. For a large file
-            it is application/vnd.lina.large-file+json, and the body is the address to fetch the bytes from.
+        '200':
           content:
-            "*/*":
+            '*/*':
               schema:
                 type: string
                 format: binary
             application/vnd.lina.large-file+json:
               schema:
-                $ref: "#/components/schemas/LargeFile"
-        "400":
-          description: "`invalid_path`: no `path`, or not a file's path. `invalid_commit`: a `commit` that is not 40 or 64 lowercase hex digits."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/UnknownRepoOrFile"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
-        "503":
-          description: "`large_files_off`: the file is a large file, and the core has no large-file store."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                $ref: '#/components/schemas/LargeFile'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/UnknownRepoOrFile'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
+        '503':
+          $ref: '#/components/responses/ForgeError'
     put:
       operationId: putDeskFile
-      summary: Write a file as one commit on the head; a new version when the file is there.
-      description: >
-        The commit is by the person on the owner's device that sent it, with the message `Save <path>`. When the head
-        holds these bytes already, no commit is made and the answer is the head. On a core with a large-file store a body
-        may be up to 8 MiB, and on a core with none up to 64 MiB. For a file over 8 MiB the app asks
-        POST /desk/large-file first, and sends it here only when that answers `503 large_files_off`.
       parameters:
-        - $ref: "#/components/parameters/Repo"
-        - $ref: "#/components/parameters/Path"
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/Path'
       requestBody:
         required: true
         content:
@@ -103,145 +67,90 @@ paths:
               type: string
               format: binary
       responses:
-        "200":
-          $ref: "#/components/responses/Committed"
-        "400":
-          description: "`invalid_path`: no `path`, or not a file's path."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "404":
-          $ref: "#/components/responses/UnknownRepo"
-        "413":
-          description: >
-            Nothing written. `large_file`: on a core with a large-file store, the body is over 8 MiB; the file goes by
-            POST /desk/large-file. On a core with none, a body over 64 MiB is refused with no Error body.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "422":
-          description: >
-            `pointer_as_file`: the body is exactly a pointer's three lines (`lina-large-file 1`, `sha256 <hex>`,
-            `size <bytes>`), which only the core writes; nothing written.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
+        '200':
+          $ref: '#/components/responses/Committed'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '404':
+          $ref: '#/components/responses/UnknownRepo'
+        '413':
+          $ref: '#/components/responses/ForgeError'
+        '422':
+          $ref: '#/components/responses/ForgeError'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
   /desk/large-file:
     post:
       operationId: saveDeskLargeFile
-      summary: Save a file over 8 MiB through the large-file store, as a pointer committed on the head.
-      description: >
-        For a file over 8 MiB the app asks this path first. `503 large_files_off` says that the core has no store, and
-        the app then sends the file by PUT /desk/file. On `202` the app sends `PUT <url>` with exactly those headers and
-        the file's bytes, then asks this path again. When it cannot reach the url, it shows the file's name and size and
-        the error `This device cannot reach the large-file store. Set the app's address on the core.` When the store
-        holds an object of this sha256 and size, the core commits the file's pointer, by the person on the owner's device
-        that sent it, with the message `Save <path>`. The core never reads the bytes and keeps nothing between the two
-        asks, so the request is safe to repeat. A body that is not a LargeFileAsk is refused with a plain-text answer.
       parameters:
-        - $ref: "#/components/parameters/Repo"
-        - $ref: "#/components/parameters/Path"
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/Path'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LargeFileAsk"
+              $ref: '#/components/schemas/LargeFileAsk'
       responses:
-        "200":
-          $ref: "#/components/responses/Committed"
-        "202":
-          description: The store does not hold the object. Upload it to this address, then send the request again.
+        '200':
+          $ref: '#/components/responses/Committed'
+        '202':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Upload"
-        "400":
-          description: "`invalid_path`: no `path`, or not a file's path."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "404":
-          $ref: "#/components/responses/UnknownRepo"
-        "413":
-          description: "`too_large`: the size is over 5 GiB, the most one PUT to the store carries."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "422":
-          description: "`small_file`: the size is 8 MiB or less, and the file goes by PUT /desk/file."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          description: >
-            `forge_error`: the core runs with no forge, or the forge cannot be reached. `large_files_error`: the
-            large-file store cannot be asked. Nothing is written.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "503":
-          description: "`large_files_off`: the core has no large-file store."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                $ref: '#/components/schemas/Upload'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '404':
+          $ref: '#/components/responses/UnknownRepo'
+        '413':
+          $ref: '#/components/responses/ForgeError'
+        '422':
+          $ref: '#/components/responses/ForgeError'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
+        '503':
+          $ref: '#/components/responses/ForgeError'
   /desk/history:
     get:
       operationId: getDeskHistory
-      summary: The versions of a file, newest first.
       parameters:
-        - $ref: "#/components/parameters/Repo"
-        - $ref: "#/components/parameters/Path"
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/Path'
       responses:
-        "200":
-          description: The versions.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeskHistory"
-        "400":
-          description: "`invalid_path`: no `path`, or not a file's path."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/UnknownRepoOrFile"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
+                $ref: '#/components/schemas/DeskHistory'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/UnknownRepoOrFile'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
   /desk/diff:
     get:
       operationId: getDeskDiff
-      summary: How a file changed from one version to another.
       parameters:
-        - $ref: "#/components/parameters/Repo"
-        - $ref: "#/components/parameters/Path"
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/Path'
         - name: from
           in: query
           required: true
@@ -253,128 +162,93 @@ paths:
           schema:
             type: string
       responses:
-        "200":
-          description: The diff.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeskDiff"
-        "400":
-          description: "`invalid_path`: no `path`, or not a file's path. `invalid_commit`: no `from` or `to`, or one that is not 40 or 64 lowercase hex digits."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/UnknownRepoOrFile"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
+                $ref: '#/components/schemas/DeskDiff'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/UnknownRepoOrFile'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
   /desk/accept:
     post:
       operationId: acceptDeskFile
-      summary: The person accepts a run's file, which makes it final.
-      description: >
-        Every run's file the lookup of `(repo, path)` names becomes `final`, and the core records when; a file accepted
-        before keeps its time. It writes only the store, so it answers with no forge, and it answers the lookup. A
-        path no run wrote changes nothing.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/DeskAccept"
+              $ref: '#/components/schemas/DeskAccept'
       responses:
-        "200":
-          description: The lookup after the acceptance.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ArtifactLookup"
-        "400":
-          description: "`invalid_body`: the body is not a DeskAccept. `invalid_path`: not a file's path."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "404":
-          $ref: "#/components/responses/UnknownRepo"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/ArtifactLookup'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '404':
+          $ref: '#/components/responses/UnknownRepo'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /desk/lookup:
     get:
       operationId: getDeskLookup
-      summary: The runs, tasks and goals that wrote a file.
-      description: >
-        Reads only the store, so it answers with no forge. A file no run wrote has every list empty.
       parameters:
-        - $ref: "#/components/parameters/Repo"
-        - $ref: "#/components/parameters/Path"
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/Path'
       responses:
-        "200":
-          description: The lookup.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ArtifactLookup"
-        "400":
-          description: "`invalid_path`: no `path`, or not a file's path."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/UnknownRepo"
-        "500":
-          $ref: "#/components/responses/StoreError"
+                $ref: '#/components/schemas/ArtifactLookup'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/UnknownRepo'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /desk/restore:
     post:
       operationId: restoreDeskFile
-      summary: Make an earlier version of a file the head's, as one new commit on top.
-      description: >
-        The commit is by the person on the owner's device that sent it, with the message
-        `Restore <path> to <first 12 digits of commit>`. The earlier commits stay the branch's history.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/DeskRestore"
+              $ref: '#/components/schemas/DeskRestore'
       responses:
-        "200":
-          $ref: "#/components/responses/Committed"
-        "400":
-          description: "`invalid_body`: the body is not a DeskRestore. `invalid_path`: not a file's path. `invalid_commit`: not 40 or 64 lowercase hex digits."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/NotOwnerDevice"
-        "404":
-          $ref: "#/components/responses/UnknownRepoOrFile"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
+        '200':
+          $ref: '#/components/responses/Committed'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotOwnerDevice'
+        '404':
+          $ref: '#/components/responses/UnknownRepoOrFile'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
   /desk/search:
     get:
       operationId: searchDesk
-      summary: The files whose name, and the lines of text files that, hold `q`.
-      description: >
-        Matching ignores case and takes `q` literally. The inbox first, then `brain` when the forge has it, then the areas
-        in name order; in a repository the name hits, then the text hits. At most 200 hits.
       parameters:
         - name: q
           in: query
@@ -383,88 +257,73 @@ paths:
             type: string
             minLength: 1
       responses:
-        "200":
-          description: The hits.
+        '200':
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DeskSearch"
-        "400":
-          description: "`invalid_query`: no `q`, or an empty one."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/StoreError"
-        "502":
-          $ref: "#/components/responses/ForgeError"
+                $ref: '#/components/schemas/DeskSearch'
+        '400':
+          $ref: '#/components/responses/ForgeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/StoreError'
+        '502':
+          $ref: '#/components/responses/ForgeError'
 components:
   parameters:
     Path:
       name: path
       in: query
       required: true
-      description: The file's path relative to the repository's root, `/` separated.
       schema:
         type: string
     Repo:
       name: repo
       in: query
       required: true
-      description: A Desk repository, `inbox`, `brain` when the forge has that repository, or an area.
       schema:
         type: string
   responses:
     Committed:
-      description: The commit that holds the bytes.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/DeskCommit"
+            $ref: '#/components/schemas/DeskCommit'
     ForgeError:
-      description: "`forge_error`: the core runs with no forge, or the forge cannot be reached."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     NotOwnerDevice:
-      description: "`not_owner_device`: not from one of the owner's devices or agent machines; nothing written."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     StoreError:
-      description: "`store_error`: the store cannot be read."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: "`unauthorized`: no token, or a wrong one."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     UnknownRepoOrFile:
-      description: "`unknown_repo`: no `repo`, or not a Desk repository. `unknown_file`: the repository has no such file or version."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
     UnknownRepo:
-      description: "`unknown_repo`: no `repo`, or not a Desk repository."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            $ref: '#/components/schemas/Error'
   schemas:
     Artifact:
       type: object
       additionalProperties: false
-      description: One file a run wrote, as its artifact row names it.
       required: [run, task, goal, repo, path, commit, kind]
       properties:
         run:
@@ -483,17 +342,12 @@ components:
         commit:
           type: string
           nullable: true
-          description: Null while the file is only staged.
         kind:
           type: string
           enum: [draft, final]
-          description: >
-            `draft` until the person accepts the file, whatever the run's state: on the Desk (POST /desk/accept) or by
-            marking its goal done (POST /work/items/{id}/done of work-client.yaml). Then `final`.
     ArtifactLookup:
       type: object
       additionalProperties: false
-      description: The runs, tasks and goals that touched the file, each id once, in the order of `artifacts`.
       required: [repo, path, artifacts, runs, tasks, goals]
       properties:
         repo:
@@ -503,7 +357,7 @@ components:
         artifacts:
           type: array
           items:
-            $ref: "#/components/schemas/Artifact"
+            $ref: '#/components/schemas/Artifact'
         runs:
           type: array
           items:
@@ -531,7 +385,6 @@ components:
     DeskArea:
       type: object
       additionalProperties: false
-      description: An area and its repositories; today one, named as the area.
       required: [area, repos]
       properties:
         area:
@@ -539,7 +392,7 @@ components:
         repos:
           type: array
           items:
-            $ref: "#/components/schemas/DeskRepo"
+            $ref: '#/components/schemas/DeskRepo'
     DeskAuthor:
       type: object
       additionalProperties: false
@@ -548,7 +401,6 @@ components:
         kind:
           type: string
           enum: [person, agent]
-          description: "`agent` for a commit the core authored as itself, `person` for any other author."
         name:
           type: string
     DeskCommit:
@@ -565,7 +417,6 @@ components:
       properties:
         diff:
           type: string
-          description: git's unified diff of the file from `from` to `to`.
     DeskEntry:
       type: object
       additionalProperties: false
@@ -578,26 +429,15 @@ components:
           enum: [folder, file]
         changed_at:
           type: integer
-          description: >
-            For a file, the time of the last commit that changed it. For a folder, the newest `changed_at` of the
-            entries under it; for a goal's folder that holds no file yet, the goal's `started_at`.
         size:
           type: integer
-          description: >
-            A file's size in bytes; for a large file, the size of the file its pointer names. Absent on a folder.
         changed_by:
-          description: The author of the last commit that changed the file. Absent on a folder.
-          $ref: "#/components/schemas/DeskAuthor"
+          $ref: '#/components/schemas/DeskAuthor'
         goal:
-          description: >
-            Present when this folder's path is a goal's id. Absent on every other entry.
-          $ref: "#/components/schemas/DeskGoal"
+          $ref: '#/components/schemas/DeskGoal'
     DeskGoal:
       type: object
       additionalProperties: false
-      description: >
-        The goal this folder belongs to. The folder's path is the goal's id, so it stays when the goal is renamed or
-        moves to another area; `title` is the title the goal has now, so a rename shows on the next read.
       required: [id, title, started_at, state]
       properties:
         id:
@@ -607,11 +447,9 @@ components:
           type: string
         started_at:
           type: integer
-          description: When the goal was opened.
         state:
           type: string
           enum: [open, done]
-          description: "`done` once the goal is done; `open` before, a stopped goal included."
     DeskHistory:
       type: object
       additionalProperties: false
@@ -619,15 +457,11 @@ components:
       properties:
         versions:
           type: array
-          description: Newest first.
           items:
-            $ref: "#/components/schemas/DeskVersion"
+            $ref: '#/components/schemas/DeskVersion'
     DeskHit:
       type: object
       additionalProperties: false
-      description: >
-        A file whose name holds `q` has `line` and `text` null; a line of a text file that holds `q` has its 1-based
-        line number and the line.
       required: [repo, path, line, text]
       properties:
         repo:
@@ -649,11 +483,8 @@ components:
           type: string
         entries:
           type: array
-          description: >
-            Every folder and file at the head of the default branch, in path order, and the folder of each goal whose
-            files go to this repository and that has no file yet; none in an empty repository with no such goal.
           items:
-            $ref: "#/components/schemas/DeskEntry"
+            $ref: '#/components/schemas/DeskEntry'
     DeskRestore:
       type: object
       additionalProperties: false
@@ -674,7 +505,7 @@ components:
           type: array
           maxItems: 200
           items:
-            $ref: "#/components/schemas/DeskHit"
+            $ref: '#/components/schemas/DeskHit'
     DeskTree:
       type: object
       additionalProperties: false
@@ -682,14 +513,12 @@ components:
       properties:
         areas:
           type: array
-          description: In name order.
           items:
-            $ref: "#/components/schemas/DeskArea"
+            $ref: '#/components/schemas/DeskArea'
         inbox:
-          $ref: "#/components/schemas/DeskRepo"
+          $ref: '#/components/schemas/DeskRepo'
         brain:
-          description: The `brain` repository when the forge has one. Absent when it does not.
-          $ref: "#/components/schemas/DeskRepo"
+          $ref: '#/components/schemas/DeskRepo'
     DeskVersion:
       type: object
       additionalProperties: false
@@ -700,7 +529,7 @@ components:
         at:
           type: integer
         author:
-          $ref: "#/components/schemas/DeskAuthor"
+          $ref: '#/components/schemas/DeskAuthor'
         message:
           type: string
     Error:
@@ -718,33 +547,25 @@ components:
     LargeFile:
       type: object
       additionalProperties: false
-      description: >
-        A file over 8 MiB, held by the large-file store under its sha256. The address is a signed GET of its bytes; past
-        `expires_at`, read the file again for a new one.
       required: [sha256, size, url, expires_at]
       properties:
         sha256:
           type: string
-          description: The file's sha256, 64 lowercase hex digits.
         size:
           type: integer
-          description: The file's bytes.
         url:
           type: string
         expires_at:
           type: integer
-          description: When the address stops working, in seconds since the epoch; one hour after it was signed.
     LargeFileAsk:
       type: object
       required: [sha256, size]
       properties:
         sha256:
           type: string
-          description: The file's sha256, 64 lowercase hex digits.
         size:
           type: integer
           minimum: 0
-          description: The file's bytes.
     Upload:
       type: object
       additionalProperties: false
@@ -752,14 +573,9 @@ components:
       properties:
         url:
           type: string
-          description: A signed PUT of the object, keyed by its sha256, for the app's address.
         headers:
           type: object
           additionalProperties:
             type: string
-          description: >
-            The headers the PUT must carry, exactly: `x-amz-checksum-sha256`, so the store refuses other bytes, and the
-            `content-type` of the path's extension.
         expires_at:
           type: integer
-          description: When the address stops working, in seconds since the epoch; one hour after it was signed.

@@ -1,35 +1,24 @@
 import type { CoreReport, CoreReportSummary } from "../api/client";
 
-/**
- * Synthetic reports for the viewer (lina-app#50, #83, #114): made-up words and numbers, generated images, no real
- * report text. `&reports=demo` puts them in the scene, links the long one to k-101, and has the first agent
- * send reference lines for them in its window. The images are SVG drawn here, served as the report's own images 0-2.
- */
 export const REPORT_IDS = { long: "rep_5e1f0a7c2b90", legacy: "rep_0b5d3c6e8a14", broken: "rep_9c2e7f41d6a3", nested: "rep_3a7c0e5f9b21", slow: "rep_6c1e8d3f5a27", negative: "rep_7d4b2e9a1c06" } as const;
 
-/** How late the synthetic core answers the slow report's first image (rep_6c1e8d3f5a27, images/0). */
 export const SLOW_IMAGE_MS = 2500;
 
-/** The page address a reference line carries: the core's `/reports/<id>/page` on a host that resolves nowhere. */
 export function pageOf(id: string): string {
   return `https://hub.invalid/reports/${id}/page`;
 }
 
 export interface SceneReport {
   readonly summary: Omit<CoreReportSummary, "title" | "summary" | "version" | "updatedAt">;
-  /** Every version, oldest first: its number, time, title, line and body. */
+
   readonly versions: { version: number; at: number; title: string; summary: string; body: string }[];
-  /**
-   * How many times its images were replaced without a new version: a Desk sync that changes only the image files
-   * sends the `reports` event and leaves the report's version, time and body as they were (hermes_cli/desk_reports.py).
-   */
+
   imageRevision?: number;
 }
 
 const MIN = 60;
 const HOUR = 3600;
 
-/** A report as GET /reports/{id} serves it: the newest version, or the one asked for; null for a version it lacks. */
 export function reportOf(report: SceneReport, version?: number): CoreReport | null {
   const newest = report.versions[report.versions.length - 1];
   const shown = version === undefined ? newest : report.versions.find((each) => each.version === version);
@@ -57,7 +46,6 @@ const IMAGE_SHAPES = [
   { width: 900, height: 640, hue: 28, word: "가상 화면 3 · 확인 표" },
 ] as const;
 
-/** One of the long report's three images: a generated SVG with a word on it, as a data address; a replaced one says so. */
 export function reportImageData(position: number, revision = 0): string | null {
   const shape = IMAGE_SHAPES[position];
   if (!shape) return null;
@@ -310,7 +298,6 @@ const NEGATIVE_BODY = [
   "```",
 ].join("\n");
 
-/** The reports at `now`: the long one with three versions (on k-101), the legacy one, the broken one, and one whose images sit only inside blocks. */
 export function syntheticReports(now: number, agents: readonly string[], options: { item: string }): Record<string, SceneReport> {
   const base = { private: false };
   return {
@@ -345,14 +332,12 @@ export function syntheticReports(now: number, agents: readonly string[], options
   };
 }
 
-/** The long report edited again by its agent: one more version, a paragraph longer. */
 export function editedReport(report: SceneReport, now: number): void {
   const newest = report.versions[report.versions.length - 1];
   const edits = report.versions.length - 2;
   report.versions.push({ version: newest.version + 1, at: now, title: newest.title, summary: `추가 문단 ${edits}개`, body: report.summary.id === REPORT_IDS.long ? longBody(edits) : `${newest.body}\n\n> 추가된 문단 ${edits}` });
 }
 
-/** What the first agent sent in its window for the reports: a line and a reference each, and page links in a sentence. */
 export function reportMessages(at: number): { id: string; role: "assistant"; content: string; timestamp: number }[] {
   return [
     { id: "report-mid", role: "assistant", content: `중간 보고를 올렸어요.\n[[report:${REPORT_IDS.long}|${pageOf(REPORT_IDS.long)}|가상 릴리스 변경 정리 · 중간 보고]]`, timestamp: at },

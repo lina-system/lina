@@ -88,7 +88,7 @@ describe.each([
     expect(text).not.toMatch(/#\d+/);
     expect(text).not.toMatch(/(?:^|[\s(])\/[\w.-]+\/[\w./-]*/);
     expect(text).not.toMatch(/\b[0-9a-f]{7,40}\b/);
-    expect(text).not.toMatch(/\b(?:ulw|research|mass|omo|claude|quick-issue|lina-worker|kanban|worker|session)\b/i);
+    expect(text).not.toMatch(/\b(?:ulw|research|mass|omo|claude|quick-issue|kanban|worker|session)\b/i);
     expect(text).not.toMatch(/\b\d+\s*(?:h|m|s|min)\b|\d+시간(?![째 전후])/);
     for (const word of BANNED_WORDS) expect(text).not.toContain(word);
     const scene = new SyntheticSource().scene;

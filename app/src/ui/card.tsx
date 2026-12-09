@@ -6,7 +6,6 @@ import { useActions } from "./actions";
 import { AgentMark, ErrorLine, useApp } from "./parts";
 import { useOpen } from "./side-nav";
 
-/** Each row's card (lina-app#293): its mark and status are the ones the same item's card in the chat draws. */
 export function useCards(): (item: Item) => Card {
   const { model, store } = useApp();
   const actions = useActions();
@@ -14,10 +13,6 @@ export function useCards(): (item: Item) => Card {
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
-/**
- * A card's mark, for its card in the chat and its row in a list alike. Only the checkbox is a control: a tap shows the
- * tick, and a second tap before its answer goes takes it back (Actions.tick).
- */
 export function CardMark({ card }: { card: Card }) {
   const { model } = useApp();
   const actions = useActions();
@@ -38,11 +33,6 @@ export function CardMark({ card }: { card: Card }) {
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
 }
 
-/**
- * The item `id` as one card (lina-app#293): a full-width row with its mark, its title and one status line, a question's
- * tiles under it, and a done card's file. It is drawn from the item as the store holds it, the open rows, the final rows
- * or one read of the item, so a change of the item redraws it in place. Nothing until the item is read.
- */
 export function ItemCard({ id }: { id: string }) {
   const { model, store } = useApp();
   const actions = useActions();
@@ -66,22 +56,12 @@ export function ItemCard({ id }: { id: string }) {
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">
-          <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>
-            {card.title}
-          </button>
+          <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>
           {card.approval?.line ? <span class="item-card-command">{card.approval.line}</span> : null}
           {card.folded ? (
-            card.status ? (
-              <span class="item-card-answer">
-                <span class="item-card-sep">{SEP}</span>
-                {card.status}
-              </span>
-            ) : null
+            card.status ? <span class="item-card-answer"><span class="item-card-sep">{SEP}</span>{card.status}</span> : null
           ) : (
-            <span class="item-card-status">
-              <AgentMark id={card.agent} />
-              <span class={card.approval?.wraps ? undefined : "one-line"}>{card.status}</span>
-            </span>
+            <span class="item-card-status"><AgentMark id={card.agent} /><span class={card.approval?.wraps ? undefined : "one-line"}>{card.status}</span></span>
           )}
         </span>
       </div>
@@ -95,16 +75,8 @@ export function ItemCard({ id }: { id: string }) {
           ))}
         </div>
       ) : null}
-      {card.rest ? (
-        <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>
-          {W.restAsRecommended}
-        </button>
-      ) : null}
-      {file ? (
-        <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>
-          {file.name}
-        </button>
-      ) : null}
+      {card.rest ? <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>{W.restAsRecommended}</button> : null}
+      {file ? <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>{file.name}</button> : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>
   );

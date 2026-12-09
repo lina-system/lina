@@ -2,11 +2,6 @@ import type { Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, 
 import type { SettingsScene } from "../fixtures/synthetic";
 import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable } from "../model/settings";
 
-/**
- * The core's work settings over a synthetic scene (lina docs/api/settings-client.yaml): the view, the history, the
- * models view with its warnings, and the checks a write must pass. The source decides who writes and when.
- */
-
 export function currentSettings(scene: SettingsScene): Settings {
   return scene.revisions[scene.revisions.length - 1];
 }
@@ -64,10 +59,8 @@ function check(who: string, value: string | undefined, fallback: string | null, 
   return { model: value, state, usable: false, fallback, warning: `${WARN[state]?.(who) ?? who}${tail}` };
 }
 
-/** What the core says when OCX does not answer and it serves the last good list. */
-const OCX_DOWN = { source: "ocx", message: "ocx did not answer; the models are the last good list" };
+const MODELS_DOWN = { source: "magpie", message: "magpie did not answer; the models are the last good list" };
 
-/** OCX's models and, for each runner that is on, each mode's default and the fallback, whether it runs now. */
 export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const settings = currentSettings(scene);
   const fallback = settings.worker?.models?.fallback ?? null;
@@ -77,8 +70,8 @@ export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const modes = Object.entries(settings.worker?.models?.defaults ?? {}).map(([mode, value]) => ({ mode, ...check(`${mode} 기본`, value, fallback, settings, scene) }));
   const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
   const warnings = [...runners, ...modes, fallbackCheck].map((each) => each.warning).filter((line): line is string => Boolean(line));
-  const down = scene.ocxReadAt !== null;
-  return { version: 1, at: down ? scene.ocxReadAt : at, errors: down ? [OCX_DOWN] : [], models: structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
+  const down = scene.modelsReadAt !== null;
+  return { version: 1, at: down ? scene.modelsReadAt : at, errors: down ? [MODELS_DOWN] : [], models: structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
 }
 
 const RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
@@ -88,7 +81,6 @@ function isCap(value: unknown): boolean {
   return value === undefined || (Number.isInteger(value) && (value as number) >= 1);
 }
 
-/** What the core's validation refuses, the subset the app can write: devices, runners, the default runner, routing. */
 export function validate(settings: Settings): { path: string; message: string }[] {
   const errors: { path: string; message: string }[] = [];
   for (const [name, device] of Object.entries(settings.devices?.workers ?? {})) {
@@ -126,13 +118,11 @@ export function validate(settings: Settings): { path: string; message: string }[
   return errors;
 }
 
-/** The 422 `detail`: the first error, and how many more. */
 export function invalidDetail(errors: readonly { path: string; message: string }[]): string {
   const [first] = errors;
   return `${first.path}: ${first.message}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ""}`;
 }
 
-/** Writes `next` as a new revision when anything changed; the audit line says who and from what. */
 export function writeRevision(scene: SettingsScene, next: Settings, by: SettingsAuditLine["by"], at: number, rollbackOf?: string): SettingsAuditLine | null {
   const changes = diffSettings(currentSettings(scene), next);
   if (!changes.length) return null;

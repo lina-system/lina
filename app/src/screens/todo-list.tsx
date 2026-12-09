@@ -15,12 +15,10 @@ import { GoalScreen } from "./details";
 import { DueDate, MoreRow } from "../ui/rows";
 import { AgentTalk, TalkHead } from "./talk";
 
-/** An agent's chat in the panel, at the card of `card` when one is named, else at its newest line. */
 export function openChat(agent: string, card?: string): void {
   openTodoPanel(card ? { kind: "chat", agent, card } : { kind: "chat", agent });
 }
 
-/** Closes the panel: back to the list it was opened over, else the list alone in its place. */
 export function closePanel(): void {
   const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [];
   const below = stack.length > 1 ? parse(stack[stack.length - 2]) : null;
@@ -30,11 +28,6 @@ export function closePanel(): void {
 
 const GROUP_WORD: Readonly<Record<TodoGroup["id"], string>> = { today: W.dueToday, week: W.dueWeek, later: W.todoLater };
 
-/**
- * The to-do list (lina-app#295): one list for everything, rows and not cards. The quick-add row, the person's to-dos by
- * when, then each agent's open goals under its heading, then the finished rows folded. No agent has a list of its own;
- * a chat or a goal's detail opens in the panel beside it, and the list stays as it is.
- */
 export function TodoListScreen() {
   const { model, store } = useApp();
   const [opened, setOpened] = useState<string | null>(null);
@@ -51,13 +44,9 @@ export function TodoListScreen() {
       </ul>
       {groups.map((group) => (
         <section key={group.id} class="list-section" data-testid={`todo-group-${group.id}`}>
-          <h2 class="section-head">
-            <span>{GROUP_WORD[group.id]}</span>
-          </h2>
+          <h2 class="section-head"><span>{GROUP_WORD[group.id]}</span></h2>
           <ul class="rows" aria-label={GROUP_WORD[group.id]}>
-            {group.rows.map((row) => (
-              <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />
-            ))}
+            {group.rows.map((row) => <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />)}
           </ul>
         </section>
       ))}
@@ -69,11 +58,7 @@ export function TodoListScreen() {
               <span class="one-line">{agent.name}</span>
             </button>
           </h2>
-          <ul class="rows" aria-label={agent.name}>
-            {goals.map((goal) => (
-              <GoalRowView key={goal.id} goal={goal} card={cardFor(goal.item)} />
-            ))}
-          </ul>
+          <ul class="rows" aria-label={agent.name}>{goals.map((goal) => <GoalRowView key={goal.id} goal={goal} card={cardFor(goal.item)} />)}</ul>
         </section>
       ))}
       <FinishedFold cardFor={cardFor} />
@@ -82,11 +67,6 @@ export function TodoListScreen() {
   );
 }
 
-/**
- * A to-do's row: its card's mark (lina-app#293: a question's dashed circle, else the checkbox it is ticked with), its
- * title, then its due day (marked today), its goal and its keeper's face. A question opens its keeper's chat at its
- * card, where it is answered; any other opens in place, with its note, who keeps it and the way to that chat.
- */
 function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void }) {
   const { model } = useApp();
   const actions = useActions();
@@ -97,9 +77,7 @@ function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; 
       <div class="todo-line">
         <CardMark card={card} />
         <button type="button" class="row-button" aria-expanded={question ? undefined : open} onClick={question ? () => openChat(row.keeper, row.id) : onToggle}>
-          <span class="lines">
-            <span class="title wrap-line">{row.title}</span>
-          </span>
+          <span class="lines"><span class="title wrap-line">{row.title}</span></span>
           {row.due ? <DueDate day={row.due} /> : null}
           {row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}
           <AgentMark id={row.keeper} />
@@ -121,8 +99,6 @@ function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; 
   );
 }
 
-
-/** An agent's goal: its card's ring (empty before its plan), its title and its status; it opens the goal's detail. */
 function GoalRowView({ goal, card }: { goal: GoalLine; card: Card }) {
   const open = useOpen();
   return (
@@ -140,10 +116,6 @@ function GoalRowView({ goal, card }: { goal: GoalLine; card: Card }) {
   );
 }
 
-/**
- * The finished rows, folded under 완료 and their count. A full page may not be the last: the count says `n+` and the
- * fold's last row reads a page more (Store.readMoreFinal).
- */
 function FinishedFold({ cardFor }: { cardFor: (item: Item) => Card }) {
   const { model, store } = useApp();
   const { rows, more } = model.todoList.finished;
@@ -178,10 +150,6 @@ function FinishedFold({ cardFor }: { cardFor: (item: Item) => Card }) {
   );
 }
 
-/**
- * A finished row: its card's mark, done or dropped, the day it closed and whose it was; it opens its detail. The mark of a
- * to-do the person ended opens it again (lina-app#398).
- */
 function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
   const actions = useActions();
   const open = useOpen();
@@ -209,11 +177,6 @@ function FinishedRowView({ row, card }: { row: FinishedRow; card: Card }) {
   );
 }
 
-/**
- * The panel's head: the face and name of the agent whose chat or goal it holds, then, for a goal, the way to that
- * agent's chat in the panel; that chat in the main area; and 닫기. On a phone it is the bar's (`bar`), where the name is
- * the screen's title.
- */
 export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: boolean }) {
   const { model } = useApp();
   const agent = panel.kind === "chat" ? panel.agent : chatHolding(model, panel.id);
@@ -250,7 +213,6 @@ export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: 
   );
 }
 
-/** What the panel holds: the agent's chat, at the card it names, or the item's detail that openDetail opens. */
 export function TodoPanelBody({ panel }: { panel: TodoPanel }) {
   if (panel.kind === "chat") return <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} />;
   return <GoalScreen key={panel.id} id={panel.id} />;

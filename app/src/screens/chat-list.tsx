@@ -16,7 +16,6 @@ import { W } from "../words";
 import { Bell } from "./bell";
 import { TalkNameLine, TalkPreview } from "./talk";
 
-/** One sidebar row. An agent row passes its own lines and its `name`. */
 export function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
   const { wide } = useApp();
   const target = href(to);
@@ -32,7 +31,6 @@ export function NavRow({ to, icon, label, name, count, current, testid, children
   );
 }
 
-/** One thing the search finds: where it opens, its words and, beside them, whose it is or what it is. */
 interface Found {
   readonly key: string;
   readonly kind: "agent" | "goal" | "todo";
@@ -42,11 +40,6 @@ interface Found {
   readonly to: Route;
 }
 
-/**
- * What the search holds (lina-app#514): the agents, the agents' open goals and the person's open to-dos, in that order.
- * The text filters as it is typed; with none, everything is listed. A to-do opens the to-do list with its keeper's chat
- * in the panel at the to-do's card, as the row's own way to that chat does; with no keeper in the list it opens the list alone.
- */
 function found(model: Model, goals: AgentGoals, text: string): readonly Found[] {
   const query = text.trim().toLowerCase();
   const match = (title: string) => !query || containsText(query)(title.toLowerCase());
@@ -64,14 +57,10 @@ function found(model: Model, goals: AgentGoals, text: string): readonly Found[] 
   return [...agents, ...open, ...todos];
 }
 
-/**
- * The search (lina-app#514): a palette over the app. Choosing a row opens it and closes the palette; Escape or a press
- * outside closes it. With text typed and nothing found it says so.
- */
 function SearchPalette({ onClose }: { onClose: () => void }) {
-  const { model, store } = useApp();
+  const { model } = useApp();
   const [text, setText] = useState("");
-  const rows = found(model, store.record()?.agentGoals ?? [], text);
+  const rows = found(model, model.agentGoals, text);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing) onClose();
@@ -98,16 +87,7 @@ function SearchPalette({ onClose }: { onClose: () => void }) {
           <ul class="search-list">
             {rows.map((row) => (
               <li key={row.key}>
-                <button
-                  type="button"
-                  class="search-row"
-                  data-testid="search-row"
-                  data-kind={row.kind}
-                  onClick={() => {
-                    onClose();
-                    navigate(row.to);
-                  }}
-                >
+                <button type="button" class="search-row" data-testid="search-row" data-kind={row.kind} onClick={() => { onClose(); navigate(row.to); }}>
                   {row.agent ? <AgentMark id={row.agent} /> : <span class="search-dot" aria-hidden="true" />}
                   <span class="one-line">{row.title}</span>
                   {row.meta ? <span class="sub one-line">{row.meta}</span> : null}
@@ -115,27 +95,17 @@ function SearchPalette({ onClose }: { onClose: () => void }) {
               </li>
             ))}
           </ul>
-        ) : text.trim() ? (
-          <p class="empty" data-testid="search-none">
-            {W.searchNone}
-          </p>
-        ) : null}
+        ) : text.trim() ? <p class="empty" data-testid="search-none">{W.searchNone}</p> : null}
       </div>
     </div>,
     document.body,
   );
 }
 
-/**
- * The app's frame (lina-app#294, #514): the wordmark, the bell and the search, then the to-do entry and the agents newest
- * message first, and a footer that stays while they scroll. An agent's row opens its chat, with its sidebar's top when that
- * sidebar is open (wide). It shows a mark while one of its goals runs and, when it waits on the person, a dot.
- */
 export function AppSidebar({ current }: { current?: Route }) {
   const { model, wide } = useApp();
   const side = useSideNav();
   const [searching, setSearching] = useState(false);
-  // Heard from the moment the list is drawn: an effect would attach it only after the first paint.
   useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
@@ -154,20 +124,13 @@ export function AppSidebar({ current }: { current?: Route }) {
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
       <div class="sidebar-head">
-        <a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">
-          {W.wordmark}
-        </a>
+        <a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">{W.wordmark}</a>
         {wide ? null : <InstallLabel />}
         <Bell />
       </div>
-      <button type="button" class="search-field" onClick={() => setSearching(true)} data-testid="chat-search">
-        <SearchIcon />
-        <span>{W.search}</span>
-      </button>
+      <button type="button" class="search-field" onClick={() => setSearching(true)} data-testid="chat-search"><SearchIcon /><span>{W.search}</span></button>
       <div class="sidebar-scroll">
-        <ul class="nav-group">
-          <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />
-        </ul>
+        <ul class="nav-group"><NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" /></ul>
         <h2 class="nav-head">{W.agents}</h2>
         <ul class="nav-group" aria-label={W.agents}>
           {agents.map((agent) => (
@@ -192,14 +155,11 @@ export function AppSidebar({ current }: { current?: Route }) {
   );
 }
 
-/** The work-only build's sidebar: the to-do view. */
 function WorkSidebar({ current }: { current?: Route }) {
   const { model } = useApp();
   return (
     <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      <ul class="nav-group">
-        <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={current?.name === "todos"} testid="nav-todos" />
-      </ul>
+      <ul class="nav-group"><NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={current?.name === "todos"} testid="nav-todos" /></ul>
     </nav>
   );
 }

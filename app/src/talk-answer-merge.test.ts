@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { AgentTalkHistory } from "./api/client";
-import { keptLines, threadOf, withTurns, type Sent } from "./screens/talk";
+import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent } from "./screens/talk";
 
 // lina-app#380: the answer to an agent's to-do keeps its place in the thread merge.
 
@@ -54,4 +54,40 @@ test("a read taken before the first text, returned after the local reply finishe
   const shown = withTurns(stale, 1, [done]);
   expect(shown.confirmed).toEqual([]);
   expect(shown.lines.map((line) => [line.mine, line.text])).toEqual([[true, "정리해줘"], [false, "정리했어요."]]);
+});
+
+test("QA #3: an answered question whose to-do is missing from lists or has whitespace differences draws once", () => {
+  const question = { options: ["네", "아니오"], recommend: null, state: "answered", answer: "네", answered_by: "person", answered_at: 102 };
+  const messages = [
+    { role: "clarify", content: "계속  진행할까요?", timestamp: 101, id: "call_1", question },
+    { role: "user", content: "Answer to todo-1: 네", timestamp: 103, id: "m_u2", answers: "todo-1", state: "complete" },
+  ] as Message[];
+  const lines = lapsedInPlace(keptLines(history(messages)), () => undefined);
+  const parts = threadOf([...lines], 200).map((part) => part.kind).filter((kind) => kind !== "day");
+  expect(parts).toEqual(["asked"]);
+});
+
+test("QA #9c: reload mid-turn after a stored assistant bubble shows typing dots while still running", () => {
+  const messages = [
+    { role: "user", content: "정리해줘", timestamp: 100, id: "m_u1", state: "running" },
+    { role: "assistant", content: "먼저 파일을 봤어요.", timestamp: 101, id: "m_a1" },
+  ] as Message[];
+  const lines = keptLines({ ...history(messages), reply: [{ id: "m_a1", content: "먼저 파일을 봤어요." }] });
+  expect(lines.map((line) => [line.mine, line.text, line.state])).toEqual([
+    [true, "정리해줘", "kept"],
+    [false, "먼저 파일을 봤어요.", "kept"],
+    [false, "", "streaming"],
+  ]);
+});
+
+test("QA #9e: an answered card breaks the prior bubble group before the next message", () => {
+  const messages = [
+    { role: "user", content: "첫 질문", timestamp: 100, id: "m_u1", state: "complete" },
+    { role: "assistant", content: "", timestamp: 101, id: "m_c1", ref: { kind: "item", id: "todo-1" } },
+    { role: "user", content: "Answer to todo-1: 예", timestamp: 102, id: "m_u2", answers: "todo-1", state: "complete" },
+    { role: "user", content: "다음 질문", timestamp: 103, id: "m_u3", state: "complete" },
+  ] as Message[];
+  const groups = threadOf(keptLines(history(messages)), 200).filter((part) => part.kind === "group");
+  expect(groups).toHaveLength(2);
+  expect(groups.map((group) => group.lines.map((line) => line.text))).toEqual([["첫 질문"], ["다음 질문"]]);
 });

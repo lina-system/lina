@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { GoalItem } from "../api/client";
 import { cardOf } from "./card";
-import { workCard } from "./items";
+import { readingOf } from "./items";
 
 // lina-app#383: a stuck goal's card shows the agent's line or the stuck word alone, never the core's English from
 // `detail`; what a goal waits for comes from `goal.waits`.
@@ -35,15 +35,15 @@ test("a stuck goal's card reads the agent's line after the stuck word, or the st
 
 test("a waiting goal waits on the person by its goal.waits, not by an English line in detail", () => {
   const onPerson = goal({ state: "waiting", waits: [{ kind: "todo", todo: "두 시간 확인" }] });
-  expect(workCard(onPerson, null, 0)).toMatchObject({ state: "waiting", reason: "decision" });
+  expect(readingOf(onPerson)).toEqual({ state: "waiting", reason: "decision" });
   const onTask = goal({ state: "waiting", detail: ["person: 두 시간 확인"], waits: [{ kind: "running", task: "t2" }] });
-  expect(workCard(onTask, null, 0).reason).toBeNull();
+  expect(readingOf(onTask).reason).toBeNull();
 });
 
 // lina-app#411: a queued wait names what the goal waits for, but the person's move still reads 결정 필요.
 test("a waiting goal that waits on a queued task and on the person reads 결정 필요, one that waits only on the line reads 대기열", () => {
   const both = [{ kind: "queued" as const, task: "t1" }, { kind: "todo" as const, todo: "두 시간 확인" }];
-  expect(workCard(goal({ state: "waiting", waits: both }), null, 0)).toMatchObject({ state: "waiting", reason: "decision" });
-  expect(workCard(goal({ state: "waiting", waits: [...both].reverse() }), null, 0)).toMatchObject({ state: "waiting", reason: "decision" });
-  expect(workCard(goal({ state: "waiting", waits: [both[0]!] }), null, 0)).toMatchObject({ state: "waiting", reason: "queued" });
+  expect(readingOf(goal({ state: "waiting", waits: both }))).toEqual({ state: "waiting", reason: "decision" });
+  expect(readingOf(goal({ state: "waiting", waits: [...both].reverse() }))).toEqual({ state: "waiting", reason: "decision" });
+  expect(readingOf(goal({ state: "waiting", waits: [both[0]!] }))).toEqual({ state: "waiting", reason: "queued" });
 });

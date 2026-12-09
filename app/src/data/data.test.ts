@@ -3,8 +3,8 @@ import { bootstrapLabel, HttpSource } from "./http-source";
 import { chooseSource } from "./select";
 import { Store } from "./store";
 import { headerToken } from "./token";
-import { BOARD_BASE, type ChangeMessage, type ItemTalkEvent, type TalkEvent } from "../api/client";
-import { STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./synthetic-source";
+import { BOARD_BASE, type AgentTalkEvent, type ChangeMessage } from "../api/client";
+import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./synthetic-source";
 
 test("reads each route on the core's path under /api/lina with the session token and the last ETag", async () => {
   const calls: { url: string; headers: Record<string, string> }[] = [];
@@ -191,7 +191,7 @@ test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart,
       const row = source.scene.rows.find((each) => each.id === "k-101")!;
       const result = await source.talk("k-101", { message: "  입력 폼 봐 주세요  ", after_this: false, images: [] });
       if (!result.ok) throw new Error("refused");
-      const seen: TalkEvent[] = [];
+      const seen: AgentTalkEvent[] = [];
       const reading = (async () => {
         for await (const event of result.events) seen.push(event);
       })();
@@ -201,13 +201,13 @@ test("the synthetic talk turn streams the core's frames one TALK_FRAME_MS apart,
       expect(seen.map((event) => event.event)).toEqual(["talk.started"]);
       await vi.advanceTimersByTimeAsync(TALK_FRAME_MS * 20);
       await reading;
-      expect(seen.map((event) => event.event)).toEqual(["talk.started", "run.started", "message.started", ...TALK_REPLY_DELTAS.map(() => "assistant.delta"), "assistant.completed", "talk.carried", "run.completed", "done"]);
+      expect(seen.map((event) => event.event)).toEqual(["talk.started", "run.started", "message.started", ...AGENT_REPLY_DELTAS.map(() => "assistant.delta"), "assistant.completed", "run.completed", "done"]);
       const started = seen[0];
-      expect(started.event === "talk.started" && started.data).toMatchObject({ item: { id: "k-101", title: row.title }, agent: row.doer ?? row.agent });
+      expect(started.event === "talk.started" && started.data).toMatchObject({ agent: row.doer ?? row.agent });
       const run = seen[1];
       expect(run.event === "run.started" && run.data.user_message).toEqual({ role: "user", content: "입력 폼 봐 주세요" });
       const completed = seen.find((event) => event.event === "assistant.completed");
-      expect(completed?.event === "assistant.completed" && completed.data.content).toBe(TALK_REPLY_DELTAS.join(""));
+      expect(completed?.event === "assistant.completed" && completed.data.content).toBe(AGENT_REPLY_DELTAS.join(""));
       runs.push(seen.map((event) => JSON.stringify(event)));
     }
     expect(runs[0]).toEqual(runs[1]);
@@ -235,7 +235,7 @@ test("the synthetic talk turn refuses like the core: one status per case", async
 
 test("talk posts the message with the session token and reads the reply off the fetch body as server-sent events", async () => {
   const calls: { url: string; init: RequestInit }[] = [];
-  const stream = 'event: talk.started\r\ndata: {"item":{"id":"T1","title":"t"},"agent":"a","session_id":"s"}\r\n\r\n: keepalive\r\n\r\nevent: assistant.delta\r\ndata: {"session_id":"s","run_id":"r","seq":1,"ts":1,"message_id":"m","delta":"안녕"}\r\n\r\n';
+  const stream = 'event: talk.started\r\ndata: {"agent":"a","session_id":"s"}\r\n\r\n: keepalive\r\n\r\nevent: assistant.delta\r\ndata: {"session_id":"s","run_id":"r","seq":1,"ts":1,"message_id":"m","delta":"안녕"}\r\n\r\n';
   const bytes = new TextEncoder().encode(stream);
   const fetchImpl = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
@@ -252,7 +252,7 @@ test("talk posts the message with the session token and reads the reply off the 
   const source = new HttpSource({ fetch: fetchImpl, token: () => "token-a" });
   const result = await source.talk("T1", { message: "안녕", after_this: false, images: [] });
   if (!result.ok) throw new Error("refused");
-  const events: ItemTalkEvent[] = [];
+  const events: AgentTalkEvent[] = [];
   for await (const event of result.events) events.push(event);
   expect(events.map((event) => event.event)).toEqual(["talk.started", "assistant.delta"]);
   expect(events[1].event === "assistant.delta" && events[1].data.delta).toBe("안녕");
@@ -313,7 +313,7 @@ test("a settings write is a merge patch (or a bare rollback) with the ETag of th
   expect(calls[2]).toMatchObject({ method: "GET", url: "/api/lina/work/settings", headers: { "If-None-Match": '"r3-aaa"' } });
 });
 
-test("the settings, their history by limit and the OCX model list are read on the settings schema's urls", async () => {
+test("the settings, their history by limit and the model catalog are read on the settings schema's urls", async () => {
   const { calls, fetchImpl } = recordingFetch(() => new Response("{}", { status: 200 }));
   const source = new HttpSource({ fetch: fetchImpl });
   await source.read("settingsHistory", "5");
@@ -354,12 +354,12 @@ test("&settings=race: another device writes right after the page's first write l
   expect(source.settingsWrites).toEqual([{ kind: "patch", ifMatch: "r3", status: 200 }]);
 });
 
-test("&settings=ocx-down: the models view is the last good list, timed when it was read, with OCX's error", async () => {
-  const source = new SyntheticSource({ settings: "ocx-down" });
+test("&settings=models-down: the models view is the last good list, timed when it was read, with the error", async () => {
+  const source = new SyntheticSource({ settings: "models-down" });
   const read = await source.read("settingsModels");
   const view = read.kind === "data" ? read.data : null;
-  expect(view?.errors).toEqual([{ source: "ocx", message: "ocx did not answer; the models are the last good list" }]);
-  expect(view?.at).toBe(source.scene.settings.ocxReadAt);
+  expect(view?.errors).toEqual([{ source: "magpie", message: "magpie did not answer; the models are the last good list" }]);
+  expect(view?.at).toBe(source.scene.settings.modelsReadAt);
   expect(view?.models).toHaveLength(3);
   const fine = await new SyntheticSource().read("settingsModels");
   expect(fine.kind === "data" ? fine.data.errors : null).toEqual([]);

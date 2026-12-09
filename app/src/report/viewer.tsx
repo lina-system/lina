@@ -11,15 +11,9 @@ import { REPORT_WORD, SEP, W } from "../words";
 import { ReportBody } from "./body";
 import { reportOfPage, type ReportReference } from "./reference";
 
-/**
- * A click on a report's page address in a message (`…/reports/<id>/page`) opens the viewer instead (`open`, lina-app#50):
- * in the agent's sidebar. A modified or middle click, and any other address (the old dashboard's `/r/…` among them),
- * stays the browser's.
- */
 export function reportLinkClick(event: MouseEvent, open: (item: SideItem) => void): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  // A click can reach the bubble with the link's text node as its target (an accessibility press, some engines): the
-  // link is then that node's parent.
+
   const target = event.target as Node | null;
   const element = target instanceof Element ? target : (target?.parentElement ?? null);
   const anchor = element?.closest("a[href]");
@@ -29,7 +23,6 @@ export function reportLinkClick(event: MouseEvent, open: (item: SideItem) => voi
   open({ kind: "report", id });
 }
 
-/** Reads a report a chat card draws without making it the open screen's; a card given its summary reads nothing. */
 function useReport(id: string, known?: CoreReportSummary): CoreReportSummary | undefined {
   const { store } = useApp();
   useEffect(() => {
@@ -38,11 +31,6 @@ function useReport(id: string, known?: CoreReportSummary): CoreReportSummary | u
   return store.get("report", id) ?? known;
 }
 
-/**
- * One report as a card (lina-app#50, #293), the same row as an item's card: its document mark, its conclusion (the
- * summary, else the title) as the title, and the agent's face with `action`, the agent's line on what the person must
- * do, else the agent's name. The whole row opens the report in the viewer. No body and no time.
- */
 export function ReportCard({ id, reference, known, action }: { id: string; reference?: ReportReference; known?: CoreReportSummary; action?: string }) {
   const { model } = useApp();
   const open = useOpen();
@@ -69,44 +57,26 @@ export function ReportCard({ id, reference, known, action }: { id: string; refer
 function ReportRow({ title, agent, status }: { title: string; agent: string | undefined; status: string }) {
   return (
     <span class="item-card-row">
-      <span class="item-card-mark is-report">
-        <ReportIcon />
-      </span>
+      <span class="item-card-mark is-report"><ReportIcon /></span>
       <span class="item-card-text">
         <span class="item-card-title">{title}</span>
-        <span class="item-card-status">
-          <AgentMark id={agent} />
-          <span class="one-line">{status}</span>
-        </span>
+        <span class="item-card-status"><AgentMark id={agent} /><span class="one-line">{status}</span></span>
       </span>
     </span>
   );
 }
 
-/** A report still being written (lina-app#415): the same card with the title and line so far. It has no id yet, so it opens nothing. */
-export function DraftReportCard({ title, line, agent }: { title: string; line: string; agent: string | undefined }) {
-  return (
-    <div class="item-card report-card" data-testid="report-draft">
-      <ReportRow title={title || REPORT_WORD.report} agent={agent} status={line} />
-    </div>
-  );
-}
+export const DraftReportCard = ({ title, line, agent }: { title: string; line: string; agent: string | undefined }) => (
+  <div class="item-card report-card" data-testid="report-draft"><ReportRow title={title || REPORT_WORD.report} agent={agent} status={line} /></div>
+);
 
-/**
- * The reports that belong to a work card, as the same cards the conversation shows (lina-app#50): a report is reachable
- * from its work as well as from the chat. Nothing when the card has none, or the core serves no reports.
- */
 export function CardReports({ id }: { id: string }) {
   const { store } = useApp();
   const reports = store.get("reports", id)?.reports ?? [];
   if (!reports.length) return null;
   return (
     <Box title={REPORT_WORD.report} testid="card-reports">
-      <div class="report-cards">
-        {reports.map((report) => (
-          <ReportCard key={report.id} id={report.id} known={report} />
-        ))}
-      </div>
+      <div class="report-cards">{reports.map((report) => <ReportCard key={report.id} id={report.id} known={report} />)}</div>
     </Box>
   );
 }
@@ -123,17 +93,6 @@ function savedSize(): TextSize {
   }
 }
 
-/**
- * The report viewer (lina-app#114, #50): the document alone, its title, the agent that wrote it, when, and its goal,
- * then the body at a reading width in one of three text sizes. One viewer for the inspector, the sheet and the detail
- * pane. The open report follows the core's change event in place, with a small mark when a newer version came in, and
- * every earlier version is one tap away.
- */
-/**
- * The viewer's Escape (lina-app#50): it closes the inspector, the pane or the sheet, as Esc closes a detail pane
- * (details.tsx FrameClose). Esc typed while a syllable is composed, already taken, while the bell's list is open, or
- * while a large image is open (it closes only itself), is not this one's.
- */
 export function useEscape(close: (() => void) | undefined): void {
   useEffect(() => {
     if (!close) return;
@@ -156,7 +115,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
   const status = store.status("report", key);
   const [size, setSize] = useState<TextSize>(savedSize);
   const [history, setHistory] = useState(false);
-  // The version on screen when the viewer opened or the owner last looked at the mark.
+
   const [seen, setSeen] = useState<number | null>(null);
   useEscape(onEscape ?? onClose);
   useEffect(() => {
@@ -170,24 +129,13 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
       // A private window keeps the size for this report only.
     }
   };
-  const close = onClose ? (
-    <button type="button" class="text-button report-close" onClick={onClose} data-testid="report-close">
-      {REPORT_WORD.close}
-    </button>
-  ) : null;
+  const close = onClose ? <button type="button" class="text-button report-close" onClick={onClose} data-testid="report-close">{REPORT_WORD.close}</button> : null;
   if (!report) {
     const line = status === "missing" ? REPORT_WORD.missing : status === "failed" ? REPORT_WORD.failed : W.loading;
-    return (
-      <article class="report" data-testid="report">
-        <div class="report-tools">{close}</div>
-        <p class="empty" data-testid="report-state">
-          {line}
-        </p>
-      </article>
-    );
+    return <article class="report" data-testid="report"><div class="report-tools">{close}</div><p class="empty" data-testid="report-state">{line}</p></article>;
   }
   const updated = version === undefined && seen !== null && report.version > seen;
-  // The time of the version on screen: `updatedAt` is the report's newest change, an earlier version's is its own (`versions[].at`).
+
   const shownAt = report.versions.find((each) => each.version === report.shownVersion)?.at ?? report.updatedAt;
   const item = report.item_id ? (store.get("item", report.item_id)?.title ?? model.items.get(report.item_id)?.title ?? null) : null;
   const versions = [...report.versions].sort((a, b) => b.version - a.version);
@@ -197,14 +145,10 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
       <div class="report-tools">
         <div class="report-sizes" role="radiogroup" aria-label={REPORT_WORD.textSize}>
           {(["s", "m", "l"] as const).map((each) => (
-            <button key={each} type="button" role="radio" aria-checked={size === each} class="report-size" data-size={each} onClick={() => choose(each)} aria-label={REPORT_WORD.sizes[each]}>
-              {REPORT_WORD.sizeSample}
-            </button>
+            <button key={each} type="button" role="radio" aria-checked={size === each} class="report-size" data-size={each} onClick={() => choose(each)} aria-label={REPORT_WORD.sizes[each]}>{REPORT_WORD.sizeSample}</button>
           ))}
         </div>
-        <button type="button" class="text-button" aria-expanded={history} onClick={() => setHistory(!history)} data-testid="report-history">
-          {REPORT_WORD.versions(versions.length)}
-        </button>
+        <button type="button" class="text-button" aria-expanded={history} onClick={() => setHistory(!history)} data-testid="report-history">{REPORT_WORD.versions(versions.length)}</button>
         {close}
       </div>
       <header class="report-head">
@@ -212,31 +156,14 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
         <p class="report-meta">
           <span>{agentName(model, report.agent)}</span>
           {SEP}
-          <time dateTime={new Date(shownAt * 1000).toISOString()} title={dateClock(shownAt)} data-testid="report-time">
-            {`${REPORT_WORD.updated} ${ago(Math.max(0, now - shownAt))}`}
-          </time>
+          <time dateTime={new Date(shownAt * 1000).toISOString()} title={dateClock(shownAt)} data-testid="report-time">{`${REPORT_WORD.updated} ${ago(Math.max(0, now - shownAt))}`}</time>
           {SEP}
           <span>{REPORT_WORD.version(report.shownVersion)}</span>
-          {updated ? (
-            <button type="button" class="report-updated" data-testid="report-updated" onClick={() => setSeen(report.version)}>
-              {REPORT_WORD.updatedNow}
-            </button>
-          ) : null}
+          {updated ? <button type="button" class="report-updated" data-testid="report-updated" onClick={() => setSeen(report.version)}>{REPORT_WORD.updatedNow}</button> : null}
         </p>
-        {report.item_id ? (
-          <a class="report-goal" onClick={linkClick} href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">
-            {[REPORT_WORD.goal, item ?? report.item_id].join(SEP)}
-          </a>
-        ) : null}
+        {report.item_id ? <a class="report-goal" onClick={linkClick} href={href({ name: model.items.get(report.item_id)?.kind === "goal" ? "goal" : "item", id: report.item_id })} data-testid="report-goal">{[REPORT_WORD.goal, item ?? report.item_id].join(SEP)}</a> : null}
       </header>
-      {version !== undefined ? (
-        <p class="report-older" data-testid="report-older">
-          {REPORT_WORD.olderShown(report.shownVersion)}
-          <button type="button" class="text-button" onClick={() => open({ kind: "report", id })}>
-            {REPORT_WORD.newest}
-          </button>
-        </p>
-      ) : null}
+      {version !== undefined ? <p class="report-older" data-testid="report-older">{REPORT_WORD.olderShown(report.shownVersion)}<button type="button" class="text-button" onClick={() => open({ kind: "report", id })}>{REPORT_WORD.newest}</button></p> : null}
       {history ? (
         <ol class="report-versions" aria-label={REPORT_WORD.history} data-testid="report-versions">
           {versions.map((each) => (
@@ -257,7 +184,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
 
 const WIDTH_KEY = "lina.report.width";
 const MIN_WIDTH = 320;
-/** The conversation keeps at least this much beside the inspector, inside its own separator line. */
+
 const CHAT_ROOM = 360;
 
 function savedWidth(): number {
@@ -269,16 +196,9 @@ function savedWidth(): number {
   }
 }
 
-/**
- * The inspector on a wide window (lina-app#50): the report beside the conversation, which stays usable. Its left edge
- * drags (or takes the arrow keys) to make it wider or narrower, and the width is kept for the next report. It `fits` only
- * while the window holds the chat's 360 px, its line and the inspector's 320 px; else the report takes the narrow
- * screen's sheet and the kept width waits for a wider window (lina-app#274).
- */
 export function useInspectorWidth(panes: { current: HTMLElement | null }): { width: number; fits: boolean; handle: ComponentChildren } {
   const [width, setWidth] = useState(savedWidth);
-  // The panes' room as laid out, its fraction kept (clientWidth rounds it), measured again when the window resizes. It
-  // is their parent's width: the panes themselves grow past a narrowed window to hold a wide inspector.
+
   const [room, setRoom] = useState(0);
   useLayoutEffect(() => {
     const box = panes.current?.parentElement;
@@ -290,8 +210,7 @@ export function useInspectorWidth(panes: { current: HTMLElement | null }): { wid
     observer.observe(box);
     return () => observer.disconnect();
   }, []);
-  // The widest the inspector may be (lina-app#274): the conversation keeps CHAT_ROOM inside its separator line, at the
-  // width that line is drawn (0.5 px on a 2x screen, 1 px on others), rounded down so no fraction takes from it.
+
   const widest = () => {
     const chat = panes.current?.firstElementChild;
     if (!room || !chat) return Infinity;
@@ -347,21 +266,14 @@ export function useInspectorWidth(panes: { current: HTMLElement | null }): { wid
   return { width: shown, fits: max >= MIN_WIDTH, handle };
 }
 
-/** How far down a sheet at half height must be dragged to close: a quarter of its height. */
 const CLOSE_SHARE = 0.25;
 
-/**
- * A phone's sheet (lina-app#50, #514): it opens at about half the screen, its bar drags up to the whole screen, down
- * from there to half, and down again past a quarter of its height to close (the same close as its button and back); a
- * shorter drag snaps back. `key` names what the sheet holds (a report's id, an agent's id): empty while none is open, and
- * the sheet starts at half again for each key it opens.
- */
 export function useSheetDrag(onClose: () => void, key: string): { height: "half" | "full"; offset: number; bar: Record<string, unknown> } {
-  // The height belongs to the key it was set for: another one reads half from its first frame.
+
   const [kept, setKept] = useState<{ key: string; height: "half" | "full" }>({ key, height: "half" });
   const height = kept.key === key ? kept.height : "half";
   const setHeight = (next: "half" | "full") => setKept({ key, height: next });
-  // Closed: the next opening, of this key too, starts at half (nothing is drawn while none is open).
+
   useEffect(() => {
     if (!key && kept.key) setKept({ key: "", height: "half" });
   }, [key]);

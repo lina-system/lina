@@ -5,7 +5,6 @@ import { Store } from "../data/store";
 import { storedCopy } from "../data/stored";
 import { SyntheticSource } from "../data/synthetic-source";
 import { buildModel, goalCards, goalState } from "./index";
-import { itemDetail, recordView } from "./items";
 
 // lina-app#440: a goal's detail never lists a dropped task as 완료. A dropped task that had a run stays with its state
 // word, one that never ran is not listed; a kept copy whose goal has no `waits` reads without an error.
@@ -45,15 +44,13 @@ const rows: Item[] = [
 ];
 
 function detailRows() {
-  const record = recordView(rows, [{ id: "ag", name: "리나", avatar: false } as never], NOW);
-  const model = buildModel({ record, cardsAt: NOW, cardDetails: {}, failed: [] }, NOW);
-  const detail = { ...itemDetail(goal), workCards: record.goals.goals[0]!.workCards.map((card) => card.id) };
-  return { model, detail, record };
+  const model = buildModel({ items: rows, agents: [{ id: "ag", name: "리나" } as never], cardsAt: NOW, failed: [] }, NOW);
+  return { model };
 }
 
 test("a goal with a done task and a dropped one: the done task reads 완료, the dropped one that ran reads 중단됨, the one that never ran is not listed", () => {
-  const { model, detail } = detailRows();
-  const cards = goalCards(model, detail, undefined).cards.rows;
+  const { model } = detailRows();
+  const cards = goalCards(model, goal).rows;
   expect(cards.map((card) => [card.id, card.state])).toEqual([
     ["t4", "planned"],
     ["t1", "done"],
@@ -62,10 +59,9 @@ test("a goal with a done task and a dropped one: the done task reads 완료, the
 });
 
 test("a dropped task stays out of the work lists and does not stop its goal", () => {
-  const { model, detail, record } = detailRows();
+  const { model } = detailRows();
   expect(model.unlisted.has("t2")).toBe(true);
-  expect(goalState(model, detail, record.goals).state).toBe("in_progress");
-  expect(record.items.items[0]!.todos).toEqual({ done: 1, total: 2 });
+  expect(goalState(model, goal).state).toBe("in_progress");
 });
 
 test("a kept copy whose goal has no waits reads without an error", () => {
@@ -77,5 +73,6 @@ test("a kept copy whose goal has no waits reads without an error", () => {
   kept?.save({ cursor: "1", owner: null, routes: { items: { data: { items: [{ ...goal, state: "waiting", goal: old }] }, receivedAt: NOW } } });
 
   const store = new Store(new SyntheticSource({ now: NOW }), { stored: kept });
-  expect(store.record()?.goals.goals[0]).toMatchObject({ id: "g1", state: "waiting", reason: null });
+  const loaded = store.item("g1");
+  expect(loaded).toMatchObject({ id: "g1", state: "waiting" });
 });

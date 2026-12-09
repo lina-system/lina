@@ -6,10 +6,6 @@ import { W } from "../words";
 
 export const PushCtx = createContext<Push | null>(null);
 
-/**
- * One Push per page: it reads the core's key once and resends a held subscription, without asking for anything. The key
- * is read once `ready` resolves, after the open screen's first lists are on screen (lina-app#186).
- */
 export function usePushFor(source: Source, host: PushHost, ready: Promise<void>, open: (request: OpenRequest) => void): Push {
   const [, setTick] = useState(0);
   const push = useMemo(() => new Push(source, host, () => setTick((value) => value + 1)), [source, host]);
@@ -27,10 +23,6 @@ const LINE: Partial<Record<PushState, string>> = {
   blocked: W.pushBlocked,
 };
 
-/**
- * 알림 받기 in the bell: a switch when this device can take push (permission is asked from it, once), otherwise the
- * one line that says why not.
- */
 export function PushRow() {
   const push = useContext(PushCtx);
   if (!push || push.state === "loading") return null;

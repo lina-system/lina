@@ -8,10 +8,8 @@ import { mergePatch } from "../model/settings";
 import { W } from "../words";
 import type { Actions } from "./actions";
 
-/** The row a refused rollback says why under. */
 export const ROLLBACK_KEY = "rollback";
 
-/** A refused write's one line: the core's own `detail` (422 names the path and why), or the shared lines. */
 export function settingsError(result: Extract<WriteResult<unknown>, { ok: false }>): string {
   if (result.status === 429) return W.errTooMany;
   return result.detail ?? W.writeFailed;
@@ -23,16 +21,6 @@ interface Edit {
   readonly patch: SettingsPatch;
 }
 
-/**
- * The owner's changes to the work settings. Each control saves when it changes: its patch is drawn over the settings
- * at once and sent in turn, one write at a time. The changes on their way are drawn over one revision, moved on only
- * by this page's own writes; a change goes only when the settings read last are still that revision, with their ETag.
- * A write the core takes reads the settings again before its patch stops being drawn; a stale one (412, or another
- * writer's revision read before the next change goes) drops every change not sent yet, reads the settings again and
- * says so in one toast; any other refusal (422, 429, no answer) keeps the reason under its row and drops every change
- * not sent yet the same way, since each was drawn over the refused one. A change goes only after every change before
- * it was taken.
- */
 export class SettingsEdits {
   private edits: Edit[] = [];
   private readonly errors = new Map<string, string>();
@@ -42,7 +30,7 @@ export class SettingsEdits {
   private rolling = false;
   private asking = false;
   private editing = false;
-  /** The revision the changes on their way are drawn over, and how many are on their way. */
+
   private basis: string | null = null;
   private pending = 0;
   version = 0;
@@ -53,31 +41,15 @@ export class SettingsEdits {
     private readonly onChange: () => void,
   ) {}
 
-  get view(): SettingsView | undefined {
-    return this.store.get("settings");
-  }
-
-  get writable(): boolean {
-    return this.view?.writable === true;
-  }
-
-  get rollingBack(): boolean {
-    return this.rolling;
-  }
-
-  /** The one question before a rollback is open. */
-  get askingRollback(): boolean {
-    return this.asking;
-  }
+  get view(): SettingsView | undefined { return this.store.get("settings"); }
+  get writable(): boolean { return this.view?.writable === true; }
+  get rollingBack(): boolean { return this.rolling; }
+  get askingRollback(): boolean { return this.asking; }
+  get editingRules(): boolean { return this.editing && this.writable; }
 
   askRollback(asking: boolean): void {
     this.asking = asking && this.writable && !this.rolling;
     this.notify();
-  }
-
-  /** 편집 on the rules: on until 완료 or until the page leaves the settings, across the lists they push. */
-  get editingRules(): boolean {
-    return this.editing && this.writable;
   }
 
   editRules(editing: boolean): void {
@@ -86,7 +58,6 @@ export class SettingsEdits {
     this.notify();
   }
 
-  /** The settings as the core holds them, with the changes on their way drawn over them. */
   settings(): Settings {
     return this.edits.reduce<Settings>((settings, edit) => mergePatch(settings, edit.patch), this.view?.settings ?? {});
   }
@@ -119,7 +90,6 @@ export class SettingsEdits {
     });
   }
 
-  /** One write after the ones before it, sent only while the settings read last are the revision it was drawn over. */
   private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
     if (this.pending++ === 0) this.basis = this.view?.revision.id ?? null;
     const generation = this.generation;
@@ -151,14 +121,12 @@ export class SettingsEdits {
     }
   }
 
-  /** Every change not sent yet was drawn over a change the core did not take: none goes, and the settings are read again. */
   private async dropQueued(): Promise<void> {
     this.generation += 1;
     this.edits = [];
     await this.store.invalidate(SETTINGS_REVISED);
   }
 
-  /** Every change not sent yet is dropped, the settings are read again, and one toast says so. */
   private async stale(): Promise<void> {
     await this.dropQueued();
     this.actions.note(W.settingsStale);

@@ -4,17 +4,17 @@ type Props = {
   label: string;
   value: string;
   onValue: (value: string) => void;
-  /** Shows the label inside the empty field instead of before it; the field keeps it as its accessible name. */
+
   inline?: boolean;
-  /** Enter sends, outside a form: an Enter that ends a Hangul composition only commits the syllable. */
+
   onEnter?: () => void;
-  /** Escape leaves the field; it is marked handled, so the frame around the field stays open. */
+
   onEscape?: () => void;
   onBlur?: () => void;
-  /** Takes focus, the caret at the end, as it appears and again when it is enabled again. */
+
   autoFocus?: boolean;
   disabled?: boolean;
-  /** A field that grows with its lines up to its CSS max-height, then scrolls: Enter sends, Shift+Enter breaks a line. */
+
   multiline?: boolean;
 };
 
@@ -24,7 +24,6 @@ function isImeEvent(event: KeyboardEvent): boolean {
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
-/** Sets a multi-line field's height to its lines and its border; its CSS max-height stops it and it scrolls from there. */
 function grow(element: Field) {
   if (!(element instanceof HTMLTextAreaElement)) return;
   element.style.height = "auto";
@@ -35,8 +34,6 @@ export function KoreanInput({ label, value, onValue, inline = false, onEnter, on
   const ref = useRef<Field>(null);
   const composing = useRef(false);
 
-  // Sync before paint: a passive effect can run a frame late and overwrite keys
-  // typed in between.
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || composing.current) return;

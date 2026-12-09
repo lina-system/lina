@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
-/** A file's contents: its own bytes, or the address a large file is read from. */
 export type Content = Blob | string;
 
-/** An address a media or image element can load the contents from: the large file's own, or one made for its bytes. */
 export function useAddress(content: Content): string | null {
   const [url, setUrl] = useState<string | null>(typeof content === "string" ? content : null);
   useEffect(() => {
@@ -18,10 +16,8 @@ export function useAddress(content: Content): string | null {
   return url;
 }
 
-/** How many bars the waveform is drawn with, whatever its width. */
 const BARS = 240;
 
-/** The loudest sample of each of BARS equal spans, across every channel, from 0 to 1. */
 async function peaksOf(blob: Blob): Promise<Float32Array> {
   const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await blob.arrayBuffer());
   const peaks = new Float32Array(BARS);
@@ -39,10 +35,6 @@ async function peaksOf(blob: Blob): Promise<Float32Array> {
   return peaks.map((peak) => peak / loudest);
 }
 
-/**
- * An audio file (lina-app#392): its waveform, drawn from its decoded samples, the played part in the accent colour and
- * a tap seeking there, above the browser's own player. A large file read from its address has the player only.
- */
 export function AudioPreview({ content }: { content: Content }) {
   const src = useAddress(content);
   const player = useRef<HTMLAudioElement>(null);
@@ -93,7 +85,6 @@ export function AudioPreview({ content }: { content: Content }) {
   );
 }
 
-/** A video (lina-app#392), played in place by the browser's own player. */
 export function VideoPreview({ content }: { content: Content }) {
   const src = useAddress(content);
   return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} /> : null;

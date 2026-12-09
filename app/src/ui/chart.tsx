@@ -1,13 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { REPORT_WORD } from "../words";
 
-/**
- * Bar, line and share charts drawn as SVG in the app's colours (lina-app#83). lina-app#66 plans one chart component
- * for agent-built views; until it lands this is the one the report viewer draws, and the one #66 can grow from.
- *
- * Up to four series. A share chart of one series is a donut; of several, one bar per label split by series (stacked).
- * One row of values is no chart at all: each value stands as a number with its name (a stat row).
- */
 export type ChartKind = "bar" | "line" | "donut" | "stacked";
 
 export interface ChartSeries {
@@ -27,7 +20,6 @@ export const MAX_SERIES = 4;
 const HEIGHT = 220;
 const PAD = { top: 12, right: 12, bottom: 28, left: 44 };
 
-/** The width the chart is drawn at: its box's, so its words keep the reading size at every width. */
 function useWidth(): [{ current: HTMLDivElement | null }, number] {
   const ref = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(560);
@@ -41,12 +33,10 @@ function useWidth(): [{ current: HTMLDivElement | null }, number] {
   return [ref, width];
 }
 
-/** A number the way the chart's labels read it: grouped, at most two decimals. */
 export function chartNumber(value: number): string {
   return value.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
 }
 
-/** The top of the value axis: the largest value rounded up to 1, 2, 2.5 or 5 times a power of ten. */
 function niceMax(value: number): number {
   if (value <= 0) return 1;
   const power = 10 ** Math.floor(Math.log10(value));
@@ -118,7 +108,7 @@ function Axes({ data }: { data: ChartData }) {
   const y = (value: number) => PAD.top + plotH - ((value - bottom) / span) * plotH;
   const slot = plotW / data.labels.length;
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((share) => bottom + share * span);
-  // A label every few slots when they would collide on a narrow box.
+
   const every = Math.max(1, Math.ceil(data.labels.length / Math.max(1, Math.floor(plotW / 56))));
   return (
     <div class="chart-box" ref={ref}>
@@ -126,18 +116,12 @@ function Axes({ data }: { data: ChartData }) {
         {ticks.map((tick) => (
           <g key={tick}>
             <line class="chart-grid" x1={PAD.left} x2={width - PAD.right} y1={y(tick)} y2={y(tick)} />
-            <text class="chart-tick" x={PAD.left - 6} y={y(tick) + 4} text-anchor="end">
-              {chartNumber(tick)}
-            </text>
+            <text class="chart-tick" x={PAD.left - 6} y={y(tick) + 4} text-anchor="end">{chartNumber(tick)}</text>
           </g>
         ))}
-        {data.labels.map((label, index) =>
-          index % every ? null : (
-            <text key={index} class="chart-tick" x={PAD.left + slot * index + slot / 2} y={HEIGHT - 8} text-anchor="middle">
-              {label.length > 10 ? `${label.slice(0, 9)}…` : label}
-            </text>
-          ),
-        )}
+        {data.labels.map((label, index) => index % every ? null : (
+          <text key={index} class="chart-tick" x={PAD.left + slot * index + slot / 2} y={HEIGHT - 8} text-anchor="middle">{label.length > 10 ? `${label.slice(0, 9)}…` : label}</text>
+        ))}
         {data.kind === "line" ? <Lines data={data} slot={slot} y={y} /> : stacked ? <Stacks data={data} slot={slot} y={y} /> : <Bars data={data} slot={slot} y={y} />}
       </svg>
     </div>
@@ -212,12 +196,8 @@ function Donut({ data }: { data: ChartData }) {
             return arc;
           })}
         </g>
-        <text class="chart-total" x={100} y={96} text-anchor="middle">
-          {REPORT_WORD.total}
-        </text>
-        <text class="chart-total-value" x={100} y={118} text-anchor="middle">
-          {chartNumber(values.reduce((total, value) => total + value, 0))}
-        </text>
+        <text class="chart-total" x={100} y={96} text-anchor="middle">{REPORT_WORD.total}</text>
+        <text class="chart-total-value" x={100} y={118} text-anchor="middle">{chartNumber(values.reduce((total, value) => total + value, 0))}</text>
       </svg>
     </div>
   );

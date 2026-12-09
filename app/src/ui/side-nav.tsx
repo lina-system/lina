@@ -3,13 +3,8 @@ import { useContext, useMemo, useRef } from "preact/hooks";
 import { back, href, linkClick, navigate, openTodoPanel, parse, sideOfFrame, type Route } from "../router";
 import { opened, popped, synced, type SideItem, type SideStack } from "../side";
 
-/** Where an item was opened from: the chat, or the sidebar itself (lina-app#514). */
 export type OpenedFrom = "chat" | "panel";
 
-/**
- * The sidebar's navigation (lina-app#514). `agent` is the agent whose chat is the screen, else null: only a chat has a
- * sidebar. Each agent keeps its own stack; the address says which entry is on top.
- */
 export interface SideNav {
   readonly agent: string | null;
   stackOf(agent: string): SideStack;
@@ -23,7 +18,6 @@ const NO_SIDE: SideNav = { agent: null, stackOf: () => [], open: () => {}, back:
 export const SideNavCtx = createContext<SideNav>(NO_SIDE);
 const FromCtx = createContext<OpenedFrom>("chat");
 
-/** Everything drawn inside the sidebar opens its items from the panel, on top of the stack. */
 export function FromPanel({ children }: { children: ComponentChildren }) {
   return <FromCtx.Provider value="panel">{children}</FromCtx.Provider>;
 }
@@ -37,12 +31,6 @@ function chatAddress(agent: string, route: Route, side?: SideItem): Route {
   return { name: "talk", id: agent, ...(side ? { side } : {}), ...(card ? { card } : {}) };
 }
 
-/**
- * The navigation of the screen shown. The stacks live in a ref, one per agent, and the shown agent's follows its address
- * (`synced`) on every route: a stack is cleared by closing, or by the plain conversation's address, and otherwise stays
- * while another agent's chat is shown. A move while this agent's sidebar is open replaces the history entry; opening it
- * from the plain conversation pushes one, so the browser's back returns to the plain conversation.
- */
 export function useSideNavFor(route: Route, history: readonly string[]): SideNav {
   const stacks = useRef(new Map<string, SideStack>());
   const shown = route.name === "talk" ? route : null;
@@ -73,7 +61,6 @@ export function useSideNavFor(route: Route, history: readonly string[]): SideNav
   }, [agent]);
 }
 
-/** An item opened where there is no chat's sidebar: the to-do list's panel, or the standalone screen of that item. */
 function openAlone(item: SideItem): void {
   const shown = parse(window.location.hash);
   switch (item.kind) {
@@ -89,17 +76,12 @@ function openAlone(item: SideItem): void {
   }
 }
 
-/**
- * Opens an item (lina-app#514): in the sidebar of the agent whose chat is shown, from the chat or from the panel by where
- * this component stands; elsewhere (the to-do list and its panel, a standalone screen) as it always did.
- */
 export function useOpen(): (item: SideItem) => void {
   const nav = useSideNav();
   const from = useContext(FromCtx);
   return (item) => (nav.agent ? nav.open(nav.agent, item, from) : openAlone(item));
 }
 
-/** Click handler for an in-app link: a link to a goal, a to-do, a report or a run's file opens by `useOpen`, any other as `linkClick`. */
 export function useLinkClick(): (event: MouseEvent) => void {
   const open = useOpen();
   const nav = useSideNav();

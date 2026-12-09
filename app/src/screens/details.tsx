@@ -1,63 +1,38 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Answer } from "../api/client";
-import type { ItemDetail } from "../api/client";
+import type { Answer, GoalItem, Item } from "../api/client";
 import { KoreanInput } from "../korean-input";
-import { chatHolding, storedTitle, goalCards, goalState, itemContext, itemLine, itemWords, todoState, type ItemLine, type Model } from "../model";
+import { WORK_ONLY } from "../mode";
+import { chatHolding, goalCards, itemChoices, itemContext, itemLine, itemWords, storedTitle, type ItemLine, type Model } from "../model";
 import { nowMayShow } from "../model/fold";
 import { endable, stopResult } from "../model/items";
-import { answerOf } from "../model/timeline";
 import { plainText } from "../model/plain";
-import { answerLabel } from "../model/todos";
-import { WORK_ONLY } from "../mode";
+import { answerOf } from "../model/timeline";
+import { answerLabel, goalAsk, todoTitle } from "../model/todos";
 import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
+import { CardReports } from "../report/viewer";
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, useCards } from "../ui/card";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp } from "../ui/parts";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
-import { FinishedLine } from "../ui/rows";
 import { StoryBoxes } from "./item-detail";
-import { CardReports } from "../report/viewer";
 
-function Missing() {
-  return <p class="empty">{W.notFound}</p>;
-}
+const Missing = () => <p class="empty">{W.notFound}</p>;
+const Loading = () => <p class="empty" data-testid="detail-loading">{W.loading}</p>;
 
-function Loading() {
-  return (
-    <p class="empty" data-testid="detail-loading">
-      {W.loading}
-    </p>
-  );
-}
-
-/**
- * A detail head. `line` is its second line when the head reads the two lines of the row that was pressed
- * (lina-app#157); it is no `.sub`, so the state line stays the head's first grey line.
- */
 export function Header({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) {
   return (
     <header class="detail-head">
       <FrameClose />
       <h1 class="detail-title">{title}</h1>
-      {line ? (
-        <p class="head-line" data-testid="head-line">
-          {line}
-        </p>
-      ) : null}
+      {line ? <p class="head-line" data-testid="head-line">{line}</p> : null}
       {children}
     </header>
   );
 }
 
-/**
- * Closes the detail frame the way the phone sheet's 닫기 does, one step back (or to the screen under it when the frame
- * was opened directly), then puts focus back on the list row that opened it (lina-app#161). Every record opened in the
- * frame since it opened is one step: 닫기 goes back past them all, so the frame closes at once, and the list keeps the
- * scroll it has now (lina-app#166).
- */
 function closeFrame() {
   const hash = window.location.hash || "#/";
   const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [hash];
@@ -81,11 +56,6 @@ function closeFrame() {
   }
 }
 
-/**
- * 닫기 in the head of the desktop pane, and Esc, which close it (lina-app#161). The phone sheet has its own 닫기 in its bar,
- * and a detail in an agent's sidebar has the sidebar's, so neither draws one here. Esc typed while a Korean syllable is
- * being composed, or while the bell's list is open, is theirs.
- */
 function FrameClose() {
   const { wide } = useApp();
   const shown = wide && isFrame(parse(window.location.hash || "#/"));
@@ -106,33 +76,10 @@ function FrameClose() {
   );
 }
 
-/**
- * An item's head title: its goal's name, then its own (itemContext), in every state, the line 1 its 결정 필요 row reads
- * (lina-app#157, #170); the record's title when neither may be drawn. The head never changes as a decision is answered.
- */
-function itemHead(model: Model, detail: ItemDetail): string {
-  return itemContext(model.items, detail) || detail.title;
+function itemHead(model: Model, item: Item): string {
+  return itemContext(model.items, item) || item.title;
 }
 
-/**
- * The 결정 필요 row an item's open decision is listed as in 수신함: the item's head reads that row's question as its second
- * line, under the name the row reads (itemHead), so the detail opens with the row that was pressed (lina-app#157).
- */
-function useDecisionRow(id: string): { text: string } | null {
-  const { model } = useApp();
-  const answering = useAnswering();
-  const pressed = useRef<{ id: string; row: { text: string } } | null>(null);
-  const row = model.inbox.rows.find((each) => each.type === "decide" && each.target.kind === "item" && each.target.id === id);
-  const shown = row?.type === "decide" ? { text: row.text } : null;
-  if (shown) pressed.current = { id, row: shown };
-  // The row leaves 수신함 as its answer is sent; the head keeps the line that was pressed (lina-app#166).
-  return shown ?? (answering(`decide:${id}`) && pressed.current?.id === id ? pressed.current.row : null);
-}
-
-/**
- * A pending decision or a card's question, drawn the same way on a goal, a to-do or a work card. The head's state line is
- * the one place the state word is said (lina-app#161, #179, #395), so the box has no head and no state word.
- */
 function DecisionBox({ text, agent, at }: { text: string | null; agent: string | null; at: number | null }) {
   const { model, now } = useApp();
   return (
@@ -143,10 +90,6 @@ function DecisionBox({ text, agent, at }: { text: string | null; agent: string |
   );
 }
 
-/**
- * Where the owner answers, in the detail frame (lina-app#142): the choices, or a field with 보내기. The answer goes
- * the way it goes from 수신함 (Actions.answer, keyed as its 수신함 row), so the row leaves there too.
- */
 function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (choice) => choice, recommended = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; labelOf?: (choice: string) => string; recommended?: string | null; draft?: string | null; onSend?: (answer: string) => void; testid: string }) {
   const actions = useActions();
   const error = actions.error(answerKey);
@@ -163,7 +106,6 @@ function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (choice
     <div class="answer-place" data-testid={testid}>
       {choices.length ? (
         <div class="choices" role="group" aria-label={label}>
-          {/* The recommended choice first and filled, with no word, as the chat card's tiles (lina-app#430). */}
           {[...choices].sort((a, b) => Number(b === recommended) - Number(a === recommended)).map((choice) => (
             <button key={choice} type="button" class={`choice${choice === recommended ? " is-filled" : ""}`} disabled={busy} onClick={() => send(choice)}>
               {labelOf(choice)}
@@ -192,78 +134,46 @@ function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (choice
   );
 }
 
-/** Whether an answer under this key waits for its toast: its decision leaves the frame as its row leaves 수신함. */
 function useAnswering(): (key: string) => boolean {
   const actions = useActions();
   return (key) => actions.pending().hidden.has(key);
 }
 
-/**
- * An answered decision where its box stood (lina-app#153): the owner's answer; its question is the why above. `sent` is
- * an answer still waiting for its toast (lina-app#166): it shows at once, with no age yet.
- */
-function AnsweredDecision({ detail, sent = null }: { detail: ItemDetail; sent?: string | null }) {
+function AnsweredDecision({ item, sent = null }: { item: Item; sent?: string | null }) {
   const { model, now } = useApp();
-  const answer = sent === null ? answerOf(detail) : { text: sent, at: null };
-  if (!detail.decision) return null;
+  const answer = sent === null ? answerOf(item) : { text: sent, at: null };
+  if (item.kind !== "todo") return null;
   return (
-    <Box title={[detail.decision.kind === "ask" ? W.ask : W.act, W.answer].join(SEP)} testid="decision-answered">
+    <Box title={[W.ask, W.answer].join(SEP)} testid="decision-answered">
       {answer ? <p class="box-text">{plainText(answer.text)}</p> : null}
-      <span class="sub">{[agentName(model, detail.agent), W.answered, answer?.at ? ago(now - answer.at) : null].filter(Boolean).join(SEP)}</span>
+      <span class="sub">{[agentName(model, item.agent), W.answered, answer?.at ? ago(now - answer.at) : null].filter(Boolean).join(SEP)}</span>
     </Box>
   );
 }
 
-/** A to-do the person ticked, with no choices and no answer: nobody asked, so the detail draws no 질문 · 답 (lina-app#372). */
-function tickedQuiet(detail: ItemDetail): boolean {
-  const decision = detail.decision;
-  return Boolean(decision?.answered && decision.choices.length === 0 && !answerOf(detail)?.text);
+function tickedQuiet(item: Item): boolean {
+  if (item.kind !== "todo") return false;
+  return item.todo.answered_by !== null && itemChoices(item).length === 0 && !answerOf(item)?.text;
 }
 
-function ItemDecision({ detail }: { detail: ItemDetail }) {
-  const { store } = useApp();
-  const item = store.get("item", detail.id);
-  const labelOf = (choice: string) => (item ? answerLabel(item, choice) : choice);
+function ItemDecision({ item }: { item: Item }) {
+  const labelOf = (choice: string) => answerLabel(item, choice);
   const answering = useAnswering();
-  const key = `decide:${detail.id}`;
+  const key = `decide:${item.id}`;
   const [sent, setSent] = useState<string | null>(null);
-  if (tickedQuiet(detail)) return null;
-  if (detail.decision?.answered) return <AnsweredDecision detail={detail} />;
-  if (!detail.decision) return null;
-  // While the answer waits for its toast, the answer just sent stands where the box stood; 되돌리기
-  // brings the box back with the answer in its field (lina-app#166).
-  if (answering(key)) return <AnsweredDecision detail={detail} sent={sent === null ? null : labelOf(sent)} />;
-  const waiting = detail.children.filter((child) => child.reason === "blocked_by_item").map((child) => child.title);
+  if (item.kind !== "todo") return null;
+  if (tickedQuiet(item)) return null;
+  if (item.todo.answered_by !== null) return <AnsweredDecision item={item} />;
+  if (answering(key)) return <AnsweredDecision item={item} sent={sent === null ? null : labelOf(sent)} />;
+  const choices = itemChoices(item);
   return (
     <>
-      <DecisionBox text={null} agent={detail.agent} at={null} />
-      {waiting.length ? (
-        <p class="sub waiting-on" data-testid="waiting-on">
-          {W.waitingOn(waiting.join(", "))}
-        </p>
-      ) : null}
-      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: detail.id }} label={W.answerField} choices={detail.decision.choices} labelOf={labelOf} recommended={detail.decision.recommended} draft={sent} onSend={setSent} testid="decision-answer" />
+      <DecisionBox text={null} agent={item.agent} at={null} />
+      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: item.id }} label={W.answerField} choices={choices} labelOf={labelOf} recommended={item.todo.recommend || null} draft={sent} onSend={setSent} testid="decision-answer" />
     </>
   );
 }
 
-/**
- * A goal's or to-do's state line on its own page (itemLine): a goal reads the same fold of its cards as the work tab, a
- * stopped card makes it 중단됨 (lina-app#148); so does a to-do, of the cards its runs take it on in (lina-app#170). An open
- * decision dates it as its 수신함 row does, from when it was asked (lina-app#149, #179).
- */
-function useItemLine(detail: ItemDetail): ItemLine {
-  const { model } = useApp();
-  // A goal's head reads the fold its rows read, the lists' one snapshot (lina-app#157, #231); only a goal no list holds
-  // folds its detail's own cards.
-  const goal = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id) ?? goalState(model, detail, undefined)) : null;
-  return itemLine(model, detail.id, goal ?? todoState(model, detail), detail.decision, detail.due);
-}
-
-/**
- * A goal's or to-do's state line with its time: its state words, 지남 when it is overdue (itemWords, lina-app#221). A goal
- * held at the judgement ceiling links to the to-dos that hold it (lina-app#511).
- */
 function ItemState({ line, time }: { line: ItemLine; time: string }) {
   return (
     <span class="sub">
@@ -275,28 +185,20 @@ function ItemState({ line, time }: { line: ItemLine; time: string }) {
   );
 }
 
-/** The head's state line, a goal's question, its due date and the agent it was handed to. */
-function DoneHead({ detail }: { detail: ItemDetail }) {
+function DoneHead({ item }: { item: Item }) {
   const answering = useAnswering();
-  const { model, now, store } = useApp();
+  const { model, now } = useApp();
   const cardFor = useCards();
   const actions = useActions();
-  const line = useItemLine(detail);
-  // A stopped task's result from its runs, under its state; nothing when it has none (lina-app#406).
-  const item = store.get("item", detail.id);
-  const stopped = item?.kind === "task" && line.state === "stopped" && !line.reason;
+  const line = itemLine(model, item);
+  const stopped = item.kind === "task" && line.state === "stopped" && !line.reason;
   const result = stopped ? stopResult(item) : null;
-  // An open task's current line, as its card page drew it, unless the result above already says it.
-  const current = item?.kind === "task" && (line.state === "in_progress" || line.state === "waiting" || line.state === "stopped") && detail.why && detail.why !== result && nowMayShow(detail.why, true) ? detail.why : null;
-  // An answered decision no longer waits on the owner: the head reads 답함 and when, until the item moves on (lina-app#153).
-  // So does one whose answer waits for its toast (lina-app#166).
-  const answered = (detail.decision?.answered || (detail.decision && answering(`decide:${detail.id}`))) && detail.state !== "done";
-  const answer = answered && detail.decision?.answered ? answerOf(detail) : null;
-  // A goal whose record disagrees with itself says how in one line under its state, as its rows do (lina-app#237, #242).
-  const why = detail.kind === "goal" ? (model.goals.find((each) => each.id === detail.id)?.why ?? null) : null;
-  // A to-do the core says ends with nothing said is no decision: it ends here by its checkbox (lina-app#386, #509).
-  const plain = item?.kind === "todo" && endable(item);
-  const decision = !(plain && line.reason === "decision");
+  const whyLine = item.kind === "todo" && goalAsk(item) ? null : item.line || null;
+  const current = item.kind === "task" && (line.state === "in_progress" || line.state === "waiting" || line.state === "stopped") && whyLine && whyLine !== result && nowMayShow(whyLine, true) ? whyLine : null;
+  const answered = item.kind === "todo" && (item.todo.answered_by !== null || answering(`decide:${item.id}`)) && item.state !== "done";
+  const answer = answered && item.todo.answered_by !== null ? answerOf(item) : null;
+  const plain = item.kind === "todo" && endable(item);
+  const showState = !(plain && line.reason === "decision");
   const card = plain ? cardFor(item) : null;
   return (
     <>
@@ -304,67 +206,38 @@ function DoneHead({ detail }: { detail: ItemDetail }) {
         {card?.mark.kind === "checkbox" ? <CardMark card={card} /> : null}
         {answered ? (
           <span class="sub">
-            <span class="state" data-testid="state">
-              {W.answered}
-            </span>
+            <span class="state" data-testid="state">{W.answered}</span>
             {answer ? <span class="time">{`${SEP}${ago(now - answer.at)}`}</span> : null}
           </span>
-        ) : decision ? (
+        ) : showState ? (
           <ItemState line={line} time={itemTime(line, now)} />
         ) : null}
       </div>
-      {card?.mark.kind === "checkbox" ? <ErrorLine line={actions.cardError(detail.id)} /> : null}
+      {card?.mark.kind === "checkbox" ? <ErrorLine line={actions.cardError(item.id)} /> : null}
       {result ? <WholeReason text={result} /> : null}
-      {current ? (
-        <span class="sub" data-testid="task-line">
-          {current}
-        </span>
-      ) : null}
-      {/* The one sentence the agent wrote for the goal's state (lina-app#337). */}
-      {detail.kind === "goal" && detail.why ? (
-        <span class="sub" data-testid="goal-line">
-          {detail.why}
-        </span>
-      ) : null}
-      {why ? (
-        <span class="sub" data-testid="goal-why">
-          {why}
-        </span>
-      ) : null}
-      {/* The due date its row shows, in the same colours (lina-app#161). */}
-      {detail.due ? (
+      {current ? <span class="sub" data-testid="task-line">{current}</span> : null}
+      {item.kind === "goal" && whyLine ? <span class="sub" data-testid="goal-line">{whyLine}</span> : null}
+      {item.due ? (
         <span class="sub item-due" data-testid="item-due">
           {`${W.due}${SEP}`}
-          <span class={`due-date${detail.due < model.today ? " is-overdue" : detail.due === model.today ? " is-today" : ""}`}>{dayLabel(detail.due)}</span>
+          <span class={`due-date${item.due < model.today ? " is-overdue" : item.due === model.today ? " is-today" : ""}`}>{dayLabel(item.due)}</span>
         </span>
       ) : null}
-      {WORK_ONLY && detail.agent && model.agents.some((each) => each.id === detail.agent) ? (
-        <span class="sub" data-testid="assigned-bot">
-          {W.assignedBot(agentName(model, detail.agent))}
-        </span>
-      ) : null}
+      {WORK_ONLY && item.agent && model.agents.some((each) => each.id === item.agent) ? <span class="sub" data-testid="assigned-bot">{W.assignedBot(agentName(model, item.agent))}</span> : null}
     </>
   );
 }
 
-/** The key a goal title's write and its line go under, as Actions.rename keys them. */
 const titleKey = (id: string) => `title:${id}`;
 
-/**
- * A goal's head title, changed in place (lina-app#412): Enter sends, Escape leaves it, and leaving the field sends a
- * changed title. An empty field sends nothing and stays open. A refusal keeps the field open with what was typed; the
- * app's line for the core's code stands under the head (lina-app#505).
- */
-function GoalTitle({ detail, shown }: { detail: ItemDetail; shown: string }) {
+function GoalTitle({ item, shown }: { item: Item; shown: string }) {
   const actions = useActions();
-  const key = titleKey(detail.id);
-  /** What the open field started from and reads now; null once closed, so the blur of a field that is going sends nothing. */
+  const key = titleKey(item.id);
   const field = useRef<{ from: string; text: string } | null>(null);
   const [text, setText] = useState<string | null>(null);
-  /** False after a send from leaving the field, so its refusal does not pull focus back. */
   const [holdFocus, setHoldFocus] = useState(true);
   const open = () => {
-    const from = storedTitle(detail.title) ?? detail.title;
+    const from = storedTitle(item.title) ?? item.title;
     actions.dismiss(key);
     field.current = { from, text: from };
     setHoldFocus(true);
@@ -378,9 +251,8 @@ function GoalTitle({ detail, shown }: { detail: ItemDetail; shown: string }) {
   const send = async (fromEnter: boolean) => {
     if (!field.current || actions.busy(key) || !field.current.text.trim()) return;
     setHoldFocus(fromEnter);
-    if (await actions.rename(detail.id, field.current.text)) close();
+    if (await actions.rename(item.id, field.current.text)) close();
   };
-  // A field disabled by its own send may blur: that send is already out.
   const leave = () => {
     if (!field.current || actions.busy(key)) return;
     if (field.current.text === field.current.from) close();
@@ -411,110 +283,69 @@ function GoalTitle({ detail, shown }: { detail: ItemDetail; shown: string }) {
   );
 }
 
-function GoalBody({ detail }: { detail: ItemDetail }) {
+function TodoKeeper({ item }: { item: Item }) {
   const { model } = useApp();
-  const actions = useActions();
-  const { cards } = goalCards(model, detail, undefined);
-  const words = detail.basis.map((basis) => basis.text).filter((text, index, all) => Boolean(text) && all.indexOf(text) === index);
-  const decisionRow = useDecisionRow(detail.id);
-  return (
-    <article class="detail" data-testid="screen-goal">
-      <Header title={<GoalTitle key={detail.id} detail={detail} shown={itemHead(model, detail)} />} line={decisionRow?.text}>
-        <ErrorLine line={actions.error(titleKey(detail.id))?.line} />
-        <DoneHead detail={detail} />
-        {WORK_ONLY ? null : <TodoKeeper detail={detail} />}
-      </Header>
-      <StoryBoxes id={detail.id} />
-      <ItemDecision key={detail.id} detail={detail} />
-      {words.length ? (
-        <details class="box fold">
-          <summary class="box-head">{W.ownerWords}</summary>
-          {words.map((text) => (
-            <p key={text} class="box-text">
-              {text}
-            </p>
-          ))}
-        </details>
-      ) : null}
-      {/* Every linked card, a stopped one too (`count` leaves those out): the rows the work tab shows (lina-app#170). */}
-      {!WORK_ONLY && cards.rows.length ? (
-        <Box title={W.cards}>
-          <ul class="rows" aria-label={W.cards}>
-            {/* The finished cards nothing names are one line, drawn as 완료 draws it (lina-app#242). */}
-            {cards.rows.map((card) => (card.repeat ? <FinishedLine key={card.key} line={card} /> : <CardRowView key={card.key} card={card} />))}
-          </ul>
-        </Box>
-      ) : null}
-    </article>
-  );
-}
-
-/**
- * Who keeps a goal or a to-do and the one way to that agent's chat, opened at its card (lina-app#386, #430): in the 할 일 view
- * its panel's chat, else the agent's window. In that agent's own sidebar its window is already there, so no way.
- */
-function TodoKeeper({ detail }: { detail: ItemDetail }) {
-  const { model } = useApp();
-  // A row in no loaded list (a dropped goal, a finished one past the first page) falls back to its record's agent.
-  const keeper = chatHolding(model, detail.id) ?? (model.agents.some((agent) => agent.id === detail.agent) ? detail.agent : null);
+  const owner = item.doer ?? item.agent;
+  const keeper = chatHolding(model, item.id) ?? (model.agents.some((agent) => agent.id === owner) ? owner : null);
   if (!keeper) return null;
   const name = agentName(model, keeper);
   const route = parse(window.location.hash || "#/");
   const beside = route.name === "talk" && route.id === keeper;
-  const go = () => (route.name === "todos" ? openTodoPanel({ kind: "chat", agent: keeper, card: detail.id }) : navigate({ name: "talk", id: keeper, card: detail.id }));
+  const go = () => (route.name === "todos" ? openTodoPanel({ kind: "chat", agent: keeper, card: item.id }) : navigate({ name: "talk", id: keeper, card: item.id }));
   return (
     <>
-      <span class="sub" data-testid="item-keeper">
-        {W.kept(name)}
-      </span>
-      {beside ? null : (
-        <div>
-          <button type="button" class="text-button" onClick={go} data-testid="item-chat">
-            {W.talkTo(name)}
-          </button>
-        </div>
-      )}
+      <span class="sub" data-testid="item-keeper">{W.kept(name)}</span>
+      {!beside && <div><button type="button" class="text-button" onClick={go} data-testid="item-chat">{W.talkTo(name)}</button></div>}
     </>
   );
 }
 
-function TodoBody({ detail }: { detail: ItemDetail }) {
+function GoalBody({ item }: { item: GoalItem }) {
   const { model } = useApp();
-  const parent = !WORK_ONLY && detail.parent ? model.items.get(detail.parent) : null;
-  const parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
-  const ownName = storedTitle(detail.title) ?? detail.title;
-  const title = parent && parentTitle ? (
-    <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</>
-  ) : itemHead(model, detail);
-  const cards = detail.workCards.flatMap((id) => model.cards.get(id) ?? []);
-  const decisionRow = useDecisionRow(detail.id);
+  const actions = useActions();
+  const { rows } = goalCards(model, item);
   return (
-    <article class="detail" data-testid="screen-item">
-      <Header title={title} line={decisionRow?.text}>
-        <DoneHead detail={detail} />
-        {WORK_ONLY ? null : <TodoKeeper detail={detail} />}
-        {parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}
+    <article class="detail" data-testid="screen-goal">
+      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}>
+        <ErrorLine line={actions.error(titleKey(item.id))?.line} />
+        <DoneHead item={item} />
+        {WORK_ONLY ? null : <TodoKeeper item={item} />}
       </Header>
-      <StoryBoxes id={detail.id} />
-      {/* The work install has no chat: its to-do is answered here (lina-app#386 keeps it). */}
-      {WORK_ONLY ? <ItemDecision key={detail.id} detail={detail} /> : null}
-      {/* A task's reports, as its card page shows them (lina-app#50): a task opened from the chat keeps them. */}
-      {WORK_ONLY ? null : <CardReports id={detail.id} />}
-      {!WORK_ONLY && cards.length ? (
-        <Box title={W.runs}>
-          <ul class="rows" aria-label={W.cards}>
-            {cards.map((card) => <CardRowView key={card.id} card={card} />)}
-          </ul>
+      <StoryBoxes id={item.id} />
+      {!WORK_ONLY && rows.length ? (
+        <Box title={W.cards}>
+          <ul class="rows" aria-label={W.cards}>{rows.map((card) => <CardRowView key={card.key} card={card} />)}</ul>
         </Box>
       ) : null}
     </article>
   );
 }
 
-/**
- * A stop's reason that the one gate passes, all of it (lina-app#241): three lines at most until 더 보기 opens it, so the
- * question it asks the owner is always in it or one tap away; 더 보기 shows only when the three lines cut it.
- */
+function TodoBody({ item }: { item: Item }) {
+  const { model } = useApp();
+  const parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null;
+  const parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
+  const ownName = item.kind === "todo" && goalAsk(item) ? todoTitle(item, undefined) : (storedTitle(item.title) ?? item.title);
+  const title = parent && parentTitle ? (
+    <>
+      <Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>
+      {ownName && `${CRUMB}${ownName}`}
+    </>
+  ) : itemHead(model, item);
+  return (
+    <article class="detail" data-testid="screen-item">
+      <Header title={title}>
+        <DoneHead item={item} />
+        {WORK_ONLY ? null : <TodoKeeper item={item} />}
+        {parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}
+      </Header>
+      <StoryBoxes id={item.id} />
+      {WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : null}
+      {WORK_ONLY ? null : <CardReports id={item.id} />}
+    </article>
+  );
+}
+
 function WholeReason({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false);
@@ -541,10 +372,10 @@ function WholeReason({ text }: { text: string }) {
 
 export function ItemScreen({ id }: { id: string }) {
   const { store } = useApp();
-  const detail = store.itemDetail(id);
+  const item = store.item(id);
   const status = store.status("item", id);
-  if (!detail) return status === "missing" ? <Missing /> : <Loading />;
-  return detail.kind === "goal" ? <GoalBody detail={detail} /> : <TodoBody detail={detail} />;
+  if (!item) return status === "missing" ? <Missing /> : <Loading />;
+  return item.kind === "goal" ? <GoalBody item={item} /> : <TodoBody item={item} />;
 }
 
 export const GoalScreen = ItemScreen;

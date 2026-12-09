@@ -11,7 +11,6 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Whether push is set up, and the public VAPID key to subscribe with (applicationServerKey). */
         get: operations["getPushKey"];
         put?: never;
         post?: never;
@@ -30,10 +29,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Add or refresh this device's subscription (idempotent by endpoint).
-         * @description The body is the browser's `PushSubscription.toJSON()`. The endpoint must be `https` on a known push service host (Apple, Google, Mozilla, Microsoft).
-         */
         post: operations["savePushSubscription"];
         delete?: never;
         options?: never;
@@ -50,7 +45,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Remove this device's subscription. */
         post: operations["removePushSubscription"];
         delete?: never;
         options?: never;
@@ -69,26 +63,18 @@ export interface components {
             /** @enum {integer} */
             v: 1;
         };
-        /** @description Every refusal of the core, on every path of this file (build 5 contract design, open point 8). */
         CoreError: {
             error: {
                 code: string;
                 message: string;
             };
         };
-        /** @description Served by the Python relay until it goes; the core answers CoreError. No path of this file declares it. */
-        Error: {
-            detail: string;
-        };
         PushKey: {
-            /** @description False when the core has no VAPID key; then nothing is sent and subscribing answers 503. */
             enabled: boolean;
-            /** @description base64url of the uncompressed P-256 public key (65 bytes); null when push is off. */
             publicKey: string | null;
             /** @enum {integer} */
             version: 1;
         };
-        /** @description What the service worker receives (the decrypted payload). */
         PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
         RemoveRequest: {
             endpoint: string;
@@ -99,20 +85,12 @@ export interface components {
             removed: boolean;
         };
         ShowMessage: {
-            /** @description Seconds since the epoch of the to-do's last change, the item's `since`. */
             at: number;
-            /** @description The keeping agent's name, then ` · ` and the goal's title when the to-do has a goal. */
             body: string;
-            /**
-             * @description The core sends only `ask`. The other three are the Python relay's, until it goes.
-             * @enum {string}
-             */
+            /** @enum {string} */
             kind: "ask" | "reply" | "blocked" | "question";
-            /** @description The notification tag, `todo:<item id>`. */
             tag: string;
-            /** @description The item id of the to-do, to open. */
             target: string;
-            /** @description The to-do's title, as every view names the item. */
             title: string;
             /** @enum {string} */
             type: "show";
@@ -121,7 +99,6 @@ export interface components {
         };
         SubscriptionRequest: {
             endpoint: string;
-            /** @description Milliseconds since the epoch; past it the core forgets the subscription. */
             expirationTime?: number | null;
             keys: {
                 auth: string;
@@ -129,7 +106,6 @@ export interface components {
             };
         };
         SubscriptionResult: {
-            /** @description False when this endpoint was already stored and is now refreshed. */
             created: boolean;
             id: string;
             /** @enum {boolean} */
@@ -157,7 +133,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The key view. `ETag` is set; a matching `If-None-Match` answers 304. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -166,14 +141,12 @@ export interface operations {
                     "application/json": components["schemas"]["PushKey"];
                 };
             };
-            /** @description Not changed since the given ETag. */
             304: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The session token is missing or wrong (`unauthorized`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -197,7 +170,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Stored. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -206,7 +178,6 @@ export interface operations {
                     "application/json": components["schemas"]["SubscriptionResult"];
                 };
             };
-            /** @description The body is malformed, the endpoint is refused, or the keys are not a P-256 key and 16-byte secret (`invalid_subscription`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -215,7 +186,6 @@ export interface operations {
                     "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description The session token is missing or wrong (`unauthorized`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -224,7 +194,6 @@ export interface operations {
                     "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description The store failed (`store_error`). */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -233,7 +202,6 @@ export interface operations {
                     "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description Push is not set up on this core, which has no VAPID key (`push_off`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -257,7 +225,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Removed, or there was none for this endpoint (`removed` false). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -266,7 +233,6 @@ export interface operations {
                     "application/json": components["schemas"]["RemoveResult"];
                 };
             };
-            /** @description The body is malformed (`invalid_subscription`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -275,7 +241,6 @@ export interface operations {
                     "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description The session token is missing or wrong (`unauthorized`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -284,7 +249,6 @@ export interface operations {
                     "application/json": components["schemas"]["CoreError"];
                 };
             };
-            /** @description The store failed (`store_error`). */
             500: {
                 headers: {
                     [name: string]: unknown;

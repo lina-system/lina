@@ -3,10 +3,6 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { W } from "../words";
 
-/**
- * Every page of a PDF, drawn to the width it stands in (lina-app#79). pdf.js draws it because Chromium on Android shows
- * no PDF in a frame; it is loaded when a PDF is first opened.
- */
 export function PdfPages({ content }: { content: Blob | string }) {
   const pages = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<"loading" | "drawn" | "failed">("loading");

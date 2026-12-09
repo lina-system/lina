@@ -1,43 +1,24 @@
-import type {
-  GoalList,
-  ItemDetail,
-  ItemSummary,
-  WorkCardDetail,
-  WorkCardSummary,
-  WorkGoal,
-  WorkState,
-} from "../api/client";
-import { BANNED_WORDS, CRUMB, KIND_TITLE, NOW_WORD, SEP, SOURCE_WORD, STOP_WAIT, STOP_WORD, W, reasonWord, stateLabel } from "../words";
+import type { AgentCard, GoalItem, Item, TaskItem, TodoItem, WorkState } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import { href } from "../router";
 import { clockAt } from "../time";
 import { holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
+import { buildRecordLists, readingOf, runningAgents, stopResult, todoList, type AgentGoals, type TodoList } from "./items";
 import { cardKind, type CardKind } from "./kind";
-import { runningAgents, todoList, type RecordView, type TodoList } from "./items";
+import { choices, todoTitle } from "./todos";
+import { CRUMB, KIND_TITLE, NOW_WORD, SEP, SOURCE_WORD, STOP_WAIT, STOP_WORD, W, reasonWord, stateLabel } from "../words";
 
 export interface ModelInput {
-  /** The work record in the v1 shapes (recordView): the agents, goals, cards, questions and to-dos. */
-  readonly record?: RecordView;
-  /** When the cards list was received; `elapsedSeconds` counts from here. */
+  readonly items?: readonly Item[];
+  readonly agents?: readonly AgentCard[];
   readonly cardsAt?: number;
-  /** The final rows' last read came back full: older ones may remain, a page more away (Store.readMoreFinal, lina-app#295). */
   readonly finalMore?: boolean;
-  readonly cardDetails: Readonly<Record<string, WorkCardDetail>>;
   readonly failed: readonly string[];
-  /** What the owner's writes in flight change in the lists (see Actions); counts follow the rows it leaves. */
   readonly pending?: Pending;
-  /** What this device last showed of each conversation, by agent id (data/seen.ts, lina-app#514). */
   readonly seen?: ReadonlyMap<string, number>;
 }
 
-/**
- * A cards-list row as the core will serve it: `goalTitle` (lina#666) and a stopped row's short `ask` (lina#690) are
- * optional until every core sends them.
- */
-export type CardSummary = WorkCardSummary & { readonly goalTitle?: string | null; readonly ask?: string | null; readonly waitUntil?: number | null };
-
 export interface Pending {
-  /** Inbox rows hidden while their answer waits for its toast. */
   readonly hidden: ReadonlySet<string>;
 }
 
@@ -45,169 +26,65 @@ export interface Agent {
   readonly id: string;
   readonly name: string;
   readonly letter: string;
-  /** The people list says the agent has a picture (`avatar: true`, lina#738); its mark draws it over the letter. */
   readonly avatar: boolean;
   readonly index: number;
   readonly href: string;
-  /** When its conversation last had a message, epoch seconds; null before the first. */
   readonly lastMessageAt: number | null;
 }
 
-/**
- * One 작업: a work card or a worker run started outside any card. Its lines are the core's checked lines
- * (`plain`, lina#151) only: a line not written yet, or one that failed its check, is null and shows nothing; the
- * raw title or live state is never drawn in its place.
- */
-export interface CardRow {
-  readonly key: string;
-  readonly kind: "card" | "run";
-  readonly work: CardKind;
-  readonly id: string;
-  readonly href: string;
-  /**
-   * The name in colour. The title order (lina-app#122): its goal's title (the card's own `goalTitle` first, lina-app#134); else a work card's checked title, or its own
-   * title until that exists when it may be drawn (cardTitle), a run's checked title, then its own name; else its
-   * to-do's title; else its card's title. A lone stopped run whose only name is in Latin reads 이름 없는 실행. Null when
-   * none may be drawn: the card is still a row (lina-app#225), named by its kind of work, a finished one in 완료's line
-   * of the cards nothing names.
-   */
-  readonly title: string | null;
-  /** What the card is called everywhere: that title, else its kind word. */
-  readonly name: string;
-  readonly agent: string | null;
-  readonly state: WorkState;
-  readonly reason: string | null;
-  /** Running: when it started (the time counts up from here). */
-  readonly startedAt: number | null;
-  /** Waiting or stopped: when it entered that state or last beat. */
-  readonly stateAt: number | null;
-  /** Done: when it ended. How long it took is not known: the contract gives no task's start (lina-app#295). */
-  readonly endedAt: number | null;
-  readonly now: string | null;
-  /** A work card's to-dos done and in all; null when it has none (a worker run has none). */
-  readonly progress: { readonly done: number; readonly total: number } | null;
-  /**
-   * A stopped row's few words after 중단됨: why and who it waits on, from what the core serves. `known` is false when
-   * the core does not say who (lina#629): the line is then grey. `owner` is true when the owner has to act: those rows
-   * come first in the stopped group. `retry` is true when running it again can clear the stop (not when it waits on
-   * an answer or a review, lina-app#134): only then does the row offer 다시 시도. Null for any other state.
-   */
-  readonly stop?: { readonly words: string; readonly known: boolean; readonly owner: boolean; readonly retry: boolean; readonly reason?: StopReasonText | null } | null;
-  /**
-   * A stopped card's ask from the core (lina#690) as its own line under the title. Null on every list row since
-   * lina-app#156: the ask is said after the stop's words (`stop.words`), or names the row when nothing else does.
-   */
-  readonly ask?: string | null;
-  /** The card's own name with its references cut (its title as workCardRow reads it), when that may be drawn: what tells rows of one goal apart. */
-  readonly ownName?: string | null;
-  /**
-   * The row's second line in its group (lina-app#148, #152): the card's own name whenever it differs from the row's
-   * title (its goal's); null when it has none that may be drawn. Never a time.
-   */
-  readonly sub?: string | null;
-  /**
-   * When the row last moved, as a clock time in its time slot instead of how long ago: set only when another row of its
-   * group still reads the same lines (lina-app#152), so the second line is never a bare time.
-   */
-  readonly when?: string | null;
-  /** The card lives on a board the core only reads (lina#481): no write control is drawn for it. */
-  readonly readOnly?: boolean;
-  /** A finished group's line standing for this many cards whose lines read the same (lina-app#168); absent for one. */
-  readonly repeat?: number;
-  /** The title the core names the card's goal by (its `goalTitle`, else its work goal's): what links it to a record goal of that title (goalFold). */
-  readonly goalTitle?: string | null;
-  /** The cards such a line stands for, newest first, the line's own card first (lina-app#171); absent for one. */
-  readonly fold?: readonly CardRow[];
-  /**
-   * A stopped work card whose comments hold the owner's 다시 시도 since its last beat (lina-app#208): the request still
-   * stands, on any page. Null while its detail, which holds the comments, is not read; absent on every other row.
-   */
-  readonly asked?: boolean | null;
-}
-
-/**
- * A stop reason longer than its row says (lina-app#171): the words before it (`결정 필요`) and all of it, for the detail,
- * where the row cuts it at a word. `folded` when the one gate does not pass it: the detail draws one folded line that
- * opens to it as written (lina-app#241). Absent when the row says the whole reason.
- */
 export interface StopReasonText {
   readonly lead: string;
   readonly text: string;
   readonly folded: boolean;
 }
 
-/** Where an answer to a decision goes: the record's item (comments with answer) or a work card's question. */
+export interface CardRow {
+  readonly key: string;
+  readonly kind: "card";
+  readonly work: CardKind;
+  readonly id: string;
+  readonly href: string;
+  readonly title: string | null;
+  readonly name: string;
+  readonly agent: string | null;
+  readonly state: WorkState;
+  readonly reason: string | null;
+  readonly startedAt: number | null;
+  readonly stateAt: number | null;
+  readonly endedAt: number | null;
+  readonly now: string | null;
+  readonly ownName?: string | null;
+  readonly sub?: string | null;
+  readonly when?: string | null;
+  readonly goalTitle?: string | null;
+  readonly stop?: { readonly words: string; readonly known: boolean; readonly owner: boolean; readonly retry: boolean; readonly reason?: StopReasonText | null } | null;
+}
+
 export type DecisionTarget = { readonly kind: "item"; readonly id: string } | { readonly kind: "card"; readonly id: string };
 
-/** An open question of a card the owner answers: its item (`href`) and when it was asked (`at`). */
-export interface InboxRow {
-  readonly type: "decide";
-  readonly key: string;
-  readonly href: string;
-  readonly agent: string | null;
-  readonly context: string;
-  readonly text: string;
-  readonly ask: boolean;
-  readonly at: number;
-  readonly target: DecisionTarget;
-}
-
-export interface Section<T> {
-  readonly id: string;
-  readonly title: string;
-  readonly rows: readonly T[];
-  /** Rows that are not stopped (grey number). */
-  readonly count: number;
-  /** Stopped rows, shown as their own red number and never summed into `count`. */
-  readonly stopped: number;
-}
-
-/**
- * A goal's state as its page's head reads it: the fold of its cards (goalFold). `why` is the one line it says when its
- * record disagrees with itself (lina-app#237): closed with its own to-do count open, or planned while every card linked to
- * it is finished; null otherwise.
- */
 export interface GoalRow {
   readonly id: string;
   readonly state: WorkState;
   readonly reason: string | null;
   readonly stateSince: number | null;
-  readonly why: string | null;
 }
 
 export interface Model {
   readonly agents: readonly Agent[];
   readonly names: ReadonlyMap<string, string>;
-  /** The person's open to-dos: how many, and since when the oldest of each agent's has waited. */
-  readonly todos: { readonly open: number; readonly waitingSince: ReadonlyMap<string, number> };
-  /** The to-do list (lina-app#295): the person's to-dos by when, the agents' open goals and the finished rows. */
+  readonly todos: { readonly open: number; readonly waitingSince: ReadonlyMap<string, number>; readonly rows: readonly TodoItem[] };
   readonly todoList: TodoList;
-  /** The agents with a goal running now (lina-app#514). */
+  readonly agentGoals: AgentGoals;
   readonly running: ReadonlySet<string>;
-  /** The agents whose conversation has a message newer than the last this device showed (lina-app#514). */
   readonly unseen: ReadonlySet<string>;
-  /** The agent that keeps each row of the record, by the row's id. */
   readonly keepers: ReadonlyMap<string, string>;
-  /** The questions of cards that wait on the owner's answer, oldest first. */
-  readonly inbox: { readonly rows: readonly InboxRow[] };
   readonly goals: readonly GoalRow[];
   readonly cards: ReadonlyMap<string, CardRow>;
-  /** Ids in `cards` that no list shows: ended work (a replaced run, a stopped card of a finished goal) kept for links. */
   readonly unlisted: ReadonlySet<string>;
-  readonly items: ReadonlyMap<string, ItemSummary>;
+  readonly items: ReadonlyMap<string, Item>;
   readonly errors: readonly string[];
   readonly today: string;
-  /** The moment the model was built: a row's second line names its day and time from here. */
   readonly now: number;
-}
-
-function isStopped(row: unknown): boolean {
-  return typeof row === "object" && row !== null && (row as { state?: unknown }).state === "stopped" && "kind" in row;
-}
-
-function section<T>(id: string, title: string, rows: readonly T[]): Section<T> {
-  const stopped = rows.filter(isStopped).length;
-  return { id, title, rows, count: rows.length - stopped, stopped };
 }
 
 export function localDay(epochSeconds: number): string {
@@ -221,29 +98,16 @@ function maxOf(values: (number | null | undefined)[]): number | null {
   return present.length ? Math.max(...present) : null;
 }
 
-/** A title as the core stored it (lina-app#338, #394): its spaces read as one, null only when it has none. */
 export function storedTitle(title: string | null | undefined): string | null {
   return title?.replace(/\s+/g, " ").trim() || null;
 }
 
-/** The title a work card draws: its checked title, else its own, each as stored (storedTitle). */
 export function cardTitle(checked: string | null, own: string | null): string | null {
   return storedTitle(checked) ?? storedTitle(own);
 }
 
-/**
- * An agent's ask with its ids, references and hashes cut (withoutRefs), when what is left passes the one rule every
- * drawn sentence passes (sentenceMayShow, lina-app#156, #222), a Latin word kept (lina-app#338).
- */
-function cleanTitle(title: string): string | null {
-  const cut = withoutRefs(title);
-  return cut && sentenceMayShow(cut, true) ? cut : null;
-}
-
-/** A bracket and the space before it: removed from a title only when what it holds is refs alone (holdsRefsOnly). */
 const BRACKET = /\s*[([]([^()[\]]*)[)\]]/g;
 
-/** A text exactly as written, less only a bracket that holds nothing but refs, ids or hashes and the space before it. */
 export function asWritten(text: string): string {
   return text
     .replace(BRACKET, (bracket, inner: string) => (holdsRefsOnly(inner) ? "" : bracket))
@@ -251,47 +115,19 @@ export function asWritten(text: string): string {
     .trim();
 }
 
-/**
- * A sentence exactly as written (lina-app#231, asWritten), null when anything else would have to be cut for it to pass
- * the one rule (sentenceMayShow): a ref or a hash outside a ref-only bracket, or the debris a cut would leave. A Latin
- * word stays: it is the line the core stored (lina-app#338). A goal's and a card's 끝 조건 read so.
- */
 export function wholeTitle(title: string | null | undefined): string | null {
   const whole = title ? asWritten(title) : "";
   return whole && withoutRefs(whole) === whole && sentenceMayShow(whole, true) ? whole : null;
 }
 
-/** A work card's own name on its row and its detail head alike: its checked title, else its own (cardTitle). */
-export function ownTitle(card: { readonly title: string; readonly plain: { readonly title: string | null } }): string | null {
-  return cardTitle(card.plain.title, card.title);
-}
-
-/**
- * A goal's or to-do's name as its 결정 필요 row and its detail head read it, in every state (lina-app#157, #170): its
- * goal's title, then its own, each as stored (storedTitle), as on its 내 할 일 row. Empty when neither may be drawn.
- */
-export function itemContext(items: ReadonlyMap<string, ItemSummary>, item: Pick<ItemSummary, "title" | "parent">): string {
-  const parent = item.parent ? items.get(item.parent) : undefined;
+export function itemContext(items: ReadonlyMap<string, Item>, item: Pick<Item, "id" | "kind" | "title" | "goal_id" | "line">): string {
+  const parent = item.goal_id ? items.get(item.goal_id) : undefined;
+  if (item.kind === "todo") return todoTitle(item as TodoItem, parent?.kind === "goal" ? (storedTitle(parent.title) ?? parent.title) : undefined);
   return [parent?.kind === "goal" ? parent.title : null, item.title].map(storedTitle).filter(Boolean).join(CRUMB);
 }
 
-/** A stopped card's ask as a row says it: its refs cut (cleanTitle), and no word the screens never use (lina-app#156). */
-function askLine(text: string | null | undefined): string | null {
-  const cut = text ? cleanTitle(text) : null;
-  return cut && !BANNED_WORDS.some((word) => cut.includes(word)) ? cut : null;
-}
-
-/** The ask without a trailing repeat of the status word said before it (`확인 필요 · … 확인 필요`); null when nothing is left. */
-function withoutRepeat(ask: string, words: string): string | null {
-  const last = words.split(SEP).at(-1)?.trim();
-  const left = last && ask.replace(/[.。!]+$/, "").endsWith(last) ? ask.replace(/[.。!]+$/, "").slice(0, -last.length).replace(/[\s·,:;-]+$/, "") : ask;
-  return left || null;
-}
-
-/** How many letters of a stop reason a row says after its words, so its state line stays two lines at 390 (lina-app#171). */
 export const ROW_REASON_MAX = 30;
 
-/** A text cut at a word end to at most `max` letters with `…`, its line breaks read as spaces; whole when it fits. */
 export function cutAtWord(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   const letters = [...flat];
@@ -301,17 +137,8 @@ export function cutAtWord(text: string, max: number): string {
   return `${(space > 0 ? head.slice(0, space) : head).replace(/[\s.,:;·]+$/, "")}…`;
 }
 
-/** A text the core cut itself: it ends in a fold marker. */
-const CUT_END = /(?:…|\.\.\.)\s*$/;
-
-/** A text that is one identifier and nothing else (`initial_status`): a word of the core's, no reason a bot wrote. */
 const IDENTIFIER = /^[\w.-]+$/;
 
-/**
- * The whole reason the core keeps for a stop (the inbox's `blockReason`, lina-app#171), the typed field a bot wrote for
- * the owner, never cut (lina-app#241): its unit (unitOf) when the one gate passes it (unitMayShow), else all of it as
- * written and `folded`, one line that opens to it. Null when there is none or it is one of the core's identifiers.
- */
 export function stopReasonText(text: string | null | undefined): { readonly text: string; readonly folded: boolean } | null {
   const whole = text?.trim();
   if (!whole || IDENTIFIER.test(whole)) return null;
@@ -319,18 +146,9 @@ export function stopReasonText(text: string | null | undefined): { readonly text
   return unitMayShow(unit) ? { text: unit, folded: false } : { text: whole, folded: true };
 }
 
-/** The time a row last moved: its end, its start or its state's. */
 const movedAt = (row: CardRow) => row.endedAt ?? row.startedAt ?? row.stateAt;
 
-/**
- * One list's rows, each told apart from the others (lina-app#148, #152): line 1 is the goal's title (or the card's own
- * when it has no goal), line 2 the card's own name whenever it differs from line 1. Rows that still read the same say
- * when they last moved as a clock time in their time slot (`when`); line 2 is never a bare time, and the kind of work
- * is never a row's words (lina-app#122). A line 1 several rows share (a goal's title over its cards) tells none of them
- * apart (lina-app#242): such a row with a name of its own leads with it, the goal's title its line 2.
- */
 export function apart(rows: readonly CardRow[], now: number): CardRow[] {
-  // Line 1 by the title order (the goal's title first), read from `title`, which apart never changes.
   const first = (row: CardRow) => row.title ?? row.name;
   const shared = new Map<string, number>();
   for (const row of rows) shared.set(first(row), (shared.get(first(row)) ?? 0) + 1);
@@ -347,59 +165,51 @@ export function apart(rows: readonly CardRow[], now: number): CardRow[] {
   });
 }
 
-/**
- * The one line of finished cards nothing names (lina-app#225), named for how many it holds, never by a kind word
- * (lina-app#231); it opens the newest of them and, for several, stands for them all (`repeat`, `fold`).
- */
-function untitledLine(rows: readonly CardRow[]): CardRow {
-  const [first, ...rest] = rows;
-  const line = { ...first, when: null };
-  return { ...line, name: W.untitledCount(rows.length), sub: null, ...(rest.length ? { repeat: rows.length, fold: [line, ...rest] } : {}) };
+function stopWords(reason: string | null, { asked = false }: { asked?: boolean }): NonNullable<CardRow["stop"]> {
+  const why = reason && Object.hasOwn(STOP_WORD.why, reason) ? STOP_WORD.why[reason] : null;
+  if (asked || reason === "decision" || reason === "feedback") {
+    return why ? { words: why, known: true, owner: true, retry: false } : { words: (reason && STOP_WAIT[reason]) || W.needsCheck, known: true, owner: true, retry: false };
+  }
+  if (reason === "review") return { words: W.waitReview, known: true, owner: false, retry: false };
+  const word = why ?? reasonWord(reason);
+  return { words: word ?? "", known: false, owner: false, retry: false };
 }
 
-function workCardRow(card: WorkCardSummary, detail: WorkCardDetail | undefined, receivedAt: number): CardRow {
-  const runs = detail?.runs ?? [];
-  // The list row's own times first (lina#577); a core without them leaves them out, and the detail's runs stand in.
-  const lastBeat = card.lastHeartbeatAt ?? maxOf(runs.map((run) => run.lastHeartbeatAt));
-  const ended = card.endedAt ?? maxOf(runs.map((run) => run.endedAt));
-  const base = receivedAt - card.elapsedSeconds;
-  // A card with no checked title is named by its own title when that may be drawn; its kind is read from that same
-  // text, so a card showing its own title is not guessed as code when it is a documents card.
-  // Every card reads its titles as stored (ownTitle, lina-app#394).
-  const title = ownTitle(card);
-  const work = cardKind(title ?? "");
+function taskCardRow(task: TaskItem, goalTitle: string | null): CardRow {
+  const { state, reason } = readingOf(task);
+  const ownName = storedTitle(task.title);
+  const title = storedTitle(goalTitle) ?? ownName;
+  const work = cardKind(ownName ?? "");
+  const nowLine = task.line && nowMayShow(task.line, true) ? task.line.trim() : null;
+  const stopResultText = state === "stopped" ? stopResult(task) : null;
+  const baseStop = state === "stopped" ? stopWords(task.state === "stuck" ? "failed" : task.state === "dropped" ? "dropped" : reason, { asked: task.on_person }) : null;
+  let stop = baseStop;
+  if (baseStop && stopResultText) {
+    const whole = stopReasonText(stopResultText);
+    const short = cutAtWord(stopResultText, ROW_REASON_MAX);
+    stop = !baseStop.words
+      ? { ...baseStop, words: short, reason: { lead: "", text: whole?.text ?? stopResultText, folded: whole?.folded ?? false } }
+      : { ...baseStop, words: [baseStop.words, short].filter(Boolean).join(SEP), ...(whole && whole.text !== short ? { reason: { lead: baseStop.words, ...whole } } : {}) };
+  }
   return {
-    key: `card:${card.id}`,
+    key: `card:${task.id}`,
     kind: "card",
     work,
-    id: card.id,
-    href: href({ name: "item", id: card.id }),
+    id: task.id,
+    href: href({ name: "item", id: task.id }),
     title,
-    ownName: title,
+    ownName,
     name: title ?? KIND_TITLE[work],
-    agent: card.agent,
-    state: card.state,
-    reason: card.reason,
-    startedAt: card.state === "in_progress" ? base : null,
-    stateAt: card.state === "stopped" ? (lastBeat ?? base) : card.state === "done" ? null : base,
-    // With neither the row's end nor a read detail, a finished card's end is unknown, not "just now" (lina-app#100).
-    endedAt: card.state === "done" ? (ended ?? (detail ? receivedAt : null)) : null,
-    now: card.plain.now,
-    progress: card.todoProgress.total > 0 ? { done: card.todoProgress.done, total: card.todoProgress.total } : null,
-    readOnly: card.readOnly === true,
+    agent: task.doer ?? task.agent,
+    state,
+    reason: task.state === "stuck" ? "failed" : task.state === "dropped" ? "dropped" : reason,
+    startedAt: state === "in_progress" ? task.since : null,
+    stateAt: state === "done" ? null : task.since,
+    endedAt: state === "done" ? task.since : null,
+    now: state === "done" ? null : nowLine,
+    goalTitle,
+    stop,
   };
-}
-
-const newestFirst = (pick: (row: CardRow) => number | null) => (a: CardRow, b: CardRow) => (pick(b) ?? 0) - (pick(a) ?? 0);
-/** The id prefix of a card the hub serves from its Hermes board (`hermes:<id>`). */
-const HUB_CARD = "hermes:";
-
-/**
- * Whether a card's comment is the owner's 다시 시도 (lina-app#208): the request's one trace in the core's record, read
- * by its row and by its detail, which never counts it as a decision (lina-app#211).
- */
-export function isRetryRequest(comment: Pick<WorkCardDetail["comments"][number], "author" | "body">, ownerId: string | undefined): boolean {
-  return (comment.author === "owner" || comment.author === ownerId) && comment.body === W.retryText;
 }
 
 export function firstChat(model: { readonly agents: readonly { readonly id: string }[] }, id?: string): string | null {
@@ -407,257 +217,86 @@ export function firstChat(model: { readonly agents: readonly { readonly id: stri
   return model.agents[0]?.id ?? null;
 }
 
-/** The agent whose chat holds a row (an item or a card); null when the record or the agent list does not say. */
 export function chatHolding(model: Pick<Model, "agents" | "keepers">, id: string): string | null {
   const keeper = model.keepers.get(id);
   return model.agents.some((agent) => agent.id === keeper) ? (keeper ?? null) : null;
 }
 
-/**
- * The agents as the sidebar lists them (lina-app#468): the newest message first; the agents with none follow, who waits
- * on the person first, the oldest wait first, the rest in core order.
- */
 export function sidebarAgents(model: Pick<Model, "agents" | "todos">): readonly Agent[] {
   const since = (agent: Agent) => model.todos.waitingSince.get(agent.id) ?? Number.MAX_SAFE_INTEGER;
   const latest = (agent: Agent) => agent.lastMessageAt ?? Number.NEGATIVE_INFINITY;
   return [...model.agents].sort((a, b) => latest(b) - latest(a) || since(a) - since(b));
 }
 
-/**
- * The agents with a dot in the chat list (lina-app#514): the last message is newer than the one this device last showed.
- * An agent never shown here, with a message, has the dot; one with no message has none.
- */
 export function unseenAgents(agents: readonly Pick<Agent, "id" | "lastMessageAt">[], seen: ReadonlyMap<string, number>): ReadonlySet<string> {
   return new Set(agents.filter((agent) => agent.lastMessageAt !== null && agent.lastMessageAt > (seen.get(agent.id) ?? Number.NEGATIVE_INFINITY)).map((agent) => agent.id));
 }
 
-export function buildModel(input: ModelInput, now: number): Model {
-  const { items, goals: goalList, cards, inbox: workInbox } = input.record ?? {};
-  const today = localDay(now);
+type GoalFacts = { readonly id: string; readonly title?: string; readonly state: WorkState; readonly reason: string | null; readonly stateSince: number | null };
 
-  const agents: Agent[] = (items?.agents ?? []).map((person, index) => ({
+function foldState(goal: GoalFacts, cards: readonly CardRow[]): GoalFacts {
+  if (goal.state === "done") return goal;
+  const stopped = cards.filter((card) => card.state === "stopped");
+  if (stopped.length) return { ...goal, state: "stopped", reason: null, stateSince: maxOf(stopped.map((card) => card.stateAt)) };
+  const running = cards.filter((card) => card.state === "in_progress");
+  if (running.length) {
+    const started = running.map((card) => card.startedAt).filter((at): at is number => at !== null);
+    const own = goal.state === "in_progress" && goal.stateSince !== null;
+    return { ...goal, state: "in_progress", reason: null, stateSince: own ? goal.stateSince : started.length ? Math.min(...started) : goal.stateSince };
+  }
+  return goal;
+}
+
+export function buildModel(input: ModelInput, now: number): Model {
+  const today = localDay(now);
+  const rawAgents = input.agents ?? [];
+  const agents: Agent[] = rawAgents.map((person, index) => ({
     id: person.id,
     name: person.name,
     letter: Array.from(person.name)[0]?.toUpperCase() ?? "",
-    avatar: person.avatar === true,
+    avatar: "avatar" in person ? (person as { avatar?: unknown }).avatar === true : false,
     index,
     href: href({ name: "talk", id: person.id }),
-    lastMessageAt: input.record?.lastMessageAt.get(person.id) ?? null,
+    lastMessageAt: person.last_message_at ?? null,
   }));
   const names = new Map<string, string>(agents.map((agent) => [agent.id, agent.name]));
+  const lists = buildRecordLists(input.items ?? [], rawAgents);
   const waitingSince = new Map<string, number>();
-  for (const todo of input.record?.todos ?? []) waitingSince.set(todo.agent, Math.min(todo.since, waitingSince.get(todo.agent) ?? todo.since));
-  if (items?.owner) names.set(items.owner.id, items.owner.name);
-  const itemMap = new Map<string, ItemSummary>((items?.items ?? []).map((item) => [item.id, item]));
+  for (const todo of lists.todos) waitingSince.set(todo.agent, Math.min(todo.since, waitingSince.get(todo.agent) ?? todo.since));
 
-  const receivedAt = input.cardsAt ?? now;
+  const itemMap = new Map<string, Item>(lists.items.map((item) => [item.id, item]));
+  const tasks = lists.items.filter((item): item is TaskItem => item.kind === "task");
+  const droppedRan = lists.every.filter((item): item is TaskItem => item.kind === "task" && item.state === "dropped" && item.task.runs.length > 0);
+  const unlisted = new Set<string>(droppedRan.map((task) => task.id));
+  const cards = new Map<string, CardRow>();
+  for (const task of [...tasks, ...droppedRan]) {
+    const goal = task.goal_id ? itemMap.get(task.goal_id) : undefined;
+    const row = taskCardRow(task, goal?.title ?? null);
+    cards.set(row.id, row);
+    if (task.state !== "dropped" && goal?.state === "done" && row.state === "stopped") unlisted.add(task.id);
+  }
 
-  // What a row's work is for: the work goal a card sits in, the record goal a run's to-do sits under (or the to-do is).
-  const cardGoal = new Map<string, WorkGoal>();
-  for (const goal of goalList?.goals ?? []) for (const card of goal.workCards) cardGoal.set(card.id, goal);
-  // What the core says about a stop (lina#629); absent and null both mean it does not say. `waitUntil` (epoch seconds)
-  // is when a time wait ends, read only when the core sends it (lina-app#160).
-  // `asked`: the work inbox holds a question of the card's (G138), so the owner's answer is what it waits for.
-  type StopFacts = { readonly id: string; readonly waitingOn?: string | null; readonly retry?: string | null; readonly waitUntil?: number | null; readonly asked?: boolean };
-  const contextRow = (row: CardRow, goal: string | null, fallback: string | null, isRun: boolean, facts: StopFacts): CardRow => {
-    // The goal names the row first (lina-app#122); the kind of work is the icon only, never the title. With no title
-    // at all the row is not drawn (lina-app#124); its own page still says 제목 없음.
-    const title = goal ?? row.title ?? fallback;
-    return { ...row, title, name: title ?? W.untitled, stop: row.state === "stopped" ? stopWords(row.reason, isRun, facts) : null };
-  };
-  const stopWords = (reason: string | null, isRun: boolean, { id, waitingOn, retry, waitUntil, asked = false }: StopFacts): NonNullable<CardRow["stop"]> => {
-    // Why it waits, never on whom: no person's name in the state line (lina-app#156). The reason decides the word first,
-    // whoever has to act (lina-app#160): a gate, a budget or a run the core gave up on is not a bare 확인 필요.
-    const scheduled = retry === "scheduled";
-    const timed = reason === "hold" && scheduled ? (typeof waitUntil === "number" ? STOP_WORD.timeWaitUntil(clockAt(waitUntil, now)) : STOP_WORD.timeWait) : null;
-    const why = timed ?? (reason && Object.hasOwn(STOP_WORD.why, reason) ? STOP_WORD.why[reason] : null);
-    // A stop that waits on an answer, a review or another to-do does not clear by running again, nor does one the core
-    // already runs again by itself: no 다시 시도.
-    const again = !scheduled && reason !== "blocked_by_item";
-    const answer = { words: (reason && STOP_WAIT[reason]) || W.needsCheck, known: true, owner: true, retry: false };
-    // The owner's answer is what it waits for when the core says so (`waitingOn`, a question of its in the work inbox), or
-    // for a decision or feedback stop when the core does not say who acts (no `waitingOn` at all). The hub sends no
-    // `waitingOn` on its own cards (`hermes:<id>`) at all, so there only its question says the owner is asked (G138).
-    const onOwner = waitingOn === "owner" || asked || (waitingOn === undefined && !id.startsWith(HUB_CARD) && (reason === "decision" || reason === "feedback"));
-    if (onOwner) return why ? { words: why, known: true, owner: true, retry: again } : answer;
-    // An agent that starts another run by itself is no reviewer: the retry words below say so.
-    if (waitingOn?.startsWith("agent:") && !scheduled) {
-      const agent = agents.find((each) => each.id === waitingOn.slice(6) || each.name === waitingOn.slice(6));
-      return { words: agent ? `${agent.name} ${W.waitReview}` : W.waitReview, known: true, owner: false, retry: false };
-    }
-    // A decision or feedback stop nobody asks the owner of (a device to come back, G138) waits on something else: 결정 필요
-    // and 승인 필요 are said only where the owner's answer is what it waits for.
-    if (reason === "decision" || reason === "feedback") return { words: STOP_WORD.why.blocked_by_item, known: true, owner: false, retry: false };
-    if (reason === "review") return { words: W.waitReview, known: true, owner: false, retry: false };
-    const word = why ?? reasonWord(reason);
-    // A wait that wakes by itself (a time, another to-do) already says it goes on; any other says it will be tried again.
-    if (scheduled) return { words: [word, reason === "hold" || reason === "blocked_by_item" ? null : W.retryScheduled].filter(Boolean).join(SEP), known: true, owner: false, retry: false };
-    // A failed run still listed has no later run of its to-do: nobody tried it again.
-    if (retry === "none" || (isRun && (reason === "failed" || reason === "rejected"))) return { words: [word, W.notRetried].filter(Boolean).join(SEP), known: true, owner: false, retry: again };
-    return { words: word ?? "", known: false, owner: false, retry: again };
-  };
-  // A stopped row's words with its reason (lina-app#171): cut at a word on the row, and in the detail the inbox's whole
-  // reason whenever it keeps one the row does not say whole (lina-app#241), folded when the one gate does not pass it; a
-  // stop with no reason at all says its words alone (G138).
-  const stopWithReason = (stop: NonNullable<CardRow["stop"]>, reason: string | null, whole: ReturnType<typeof stopReasonText>): NonNullable<CardRow["stop"]> => {
-    if (reason === null && whole === null) return stop;
-    const short = reason === null ? null : cutAtWord(reason.replace(CUT_END, ""), ROW_REASON_MAX);
-    // A stop with no reason word says its result: on the row after 중단됨, in the detail under it (lina-app#406).
-    if (!stop.words) {
-      const text = whole?.text ?? reason ?? "";
-      return { ...stop, words: short ?? cutAtWord(text, ROW_REASON_MAX), reason: { lead: "", text, folded: whole?.folded ?? false } };
-    }
-    const words = [stop.words, short].filter(Boolean).join(SEP);
-    const detail = whole && whole.text !== short ? whole : reason !== null && short !== reason ? { text: reason, folded: false } : null;
-    return detail ? { ...stop, words, reason: { lead: stop.words, ...detail } } : { ...stop, words };
-  };
-  // The owner's 다시 시도 on a card is a comment on it (the core keeps no other trace): one newer than the stop still stands.
-  const retryAsked = (detail: WorkCardDetail | undefined, stoppedAt: number | null): boolean | null =>
-    detail ? detail.comments.some((comment) => isRetryRequest(comment, items?.owner?.id) && (stoppedAt === null || comment.createdAt > stoppedAt)) : null;
-  // Only work cards are rows (lina-app#141): a worker run shows inside its card, goal or to-do, and a run with none of
-  // them is not listed at all. Stopped work whose goal is done needs nobody and is not listed, nor is a dropped task: only
-  // its goal's detail shows it (lina-app#440).
-  const isEnded = (card: { id: string; state: WorkState; reason: string | null }) => card.state === "stopped" && (card.reason === "dropped" || cardGoal.get(card.id)?.state === "done");
-  const everyCard: { row: CardRow; listed: boolean }[] = [
-    ...(cards?.cards ?? []).map((card) => {
-      // Its goal's title (the one the core puts on the row first), then its own names (workCardRow), each as stored.
-      const goal = storedTitle((card as CardSummary).goalTitle) ?? storedTitle(cardGoal.get(card.id)?.title);
-      const detail = input.cardDetails[card.id];
-      const blockReason = workInbox?.blocked.find((entry) => entry.cardId === card.id)?.blockReason;
-      const asked = (workInbox?.questions ?? []).some((question) => question.cardId === card.id);
-      const own = workCardRow(card, detail, receivedAt);
-      const doing = cardNow(card, asked);
-      const row = { ...contextRow({ ...own, now: doing?.text ?? null }, goal, null, false, { ...card, asked }), goalTitle: (card as CardSummary).goalTitle ?? cardGoal.get(card.id)?.title ?? null };
-      // Every card is a row (lina-app#225). One with no title is named by its ask (a stopped card's, lina-app#156), said
-      // after the stop's words unless it already names the row. With neither, it reads its kind of work, and a finished
-      // one is counted in the one line of the finished cards nothing names (untitledLine), never 제목 없음.
-      const ask = card.state === "stopped" ? askLine((card as CardSummary).ask) : null;
-      const title = row.title ?? ask;
-      // An ask that ends in the status word before it says that word once (lina-app#160).
-      const said = ask !== null && ask !== title ? withoutRepeat(ask, row.stop?.words ?? "") : null;
-      // The whole reason the inbox keeps (lina-app#171): the core cuts its ask at a length, so a cut ask reads from it.
-      const whole = card.state === "stopped" ? stopReasonText(blockReason) : null;
-      const drawn = whole && !whole.folded ? whole.text : null;
-      const reason = said !== null && CUT_END.test(said) ? (drawn ?? said) : (said ?? drawn);
-      // An ask that names the row is its reason already; the detail still shows the inbox's whole reason under it.
-      const stop = row.stop ? (ask !== null && ask === title ? (whole ? { ...row.stop, reason: { lead: row.stop.words, ...whole } } : row.stop) : stopWithReason(row.stop, reason, whole)) : row.stop;
-      return { row: { ...row, title, name: title ?? (card.state === "done" ? W.cards : KIND_TITLE[row.work]), stop, ask: null, ...(card.state === "stopped" ? { asked: retryAsked(input.cardDetails[card.id], row.stateAt) } : {}) }, listed: !isEnded(card) };
-    }),
-  ];
-  // The lookup keeps every card and run (a goal's page and a run page link to them); the lists leave out ended work
-  // and worker runs (lina-app#141), and drop no card for its title (lina-app#225).
-  const allCards: CardRow[] = everyCard.filter((each) => each.listed).map((each) => each.row);
-  // One state per id (lina-app#152): a worker run the hub serves under its card's own id never stands in for the card,
-  // so the row, its detail head and its goal all read the card's kanban status.
-  const cardMap = new Map<string, CardRow>();
-  for (const { row } of everyCard) if (!cardMap.has(row.id)) cardMap.set(row.id, row);
-  const unlisted = new Set(everyCard.filter((each) => !allCards.includes(each.row) && cardMap.get(each.row.id) === each.row).map((each) => each.row.id));
+  const goals: GoalRow[] = lists.goals.map((goal) => {
+    const { state, reason } = readingOf(goal, tasks);
+    const goalTasks = [...cards.values()].filter((card) => itemMap.get(card.id)?.goal_id === goal.id && !unlisted.has(card.id));
+    return foldState({ id: goal.id, state, reason, stateSince: goal.since }, goalTasks);
+  });
 
-  // Decisions (oldest first): the questions of cards that wait on the owner's answer.
-  const goalTitleOfCard = (cardId: string) => goalList?.goals.find((goal) => goal.workCards.some((card) => card.id === cardId))?.title;
-  // A card's question names its goal, then the card by its own name (checked title, else its own), each as stored, not
-  // by the goal-first row title; the same words twice show once.
-  const ownCardName = (cardId: string) => {
-    const card = cards?.cards.find((each) => each.id === cardId);
-    return (card ? cardTitle(card.plain.title, card.title) : null) ?? cardMap.get(cardId)?.name;
-  };
-  const questionContext = (cardId: string) =>
-    [goalTitleOfCard(cardId), ownCardName(cardId)]
-      .map(storedTitle)
-      .filter((part, index, all) => part && all.indexOf(part) === index)
-      .join(CRUMB);
-  const hidden = input.pending?.hidden ?? new Set<string>();
-  const decideRows: InboxRow[] = [
-    ...(workInbox?.questions ?? []).map((question): InboxRow => {
-      // A work-only install has no card page: the question opens as the wait it is, an item, and is answered there.
-      const target: DecisionTarget = WORK_ONLY ? { kind: "item", id: question.cardId } : { kind: "card", id: question.cardId };
-      return {
-        type: "decide",
-        key: WORK_ONLY ? `decide:${question.cardId}` : `question:${question.cardId}:${question.commentId}`,
-        href: href({ name: "item", id: question.cardId }),
-        agent: question.agent,
-        context: questionContext(question.cardId),
-        text: question.body,
-        ask: true,
-        at: question.askedAt,
-        target,
-      };
-    }),
-  ]
-    .filter((row) => !hidden.has(row.key))
-    .sort((a, b) => a.at - b.at);
-
-  const parts = { cards: cardMap, unlisted, items: itemMap };
-  const goals: GoalRow[] = (items?.items ?? [])
-    .filter((item) => item.kind === "goal")
-    .map((goal) => {
-      const todos = goalTodos(goal);
-      const fold = goalFold(parts, goal, []);
-      const why =
-        fold.state === "done" && todos.total > todos.done
-          ? W.todosLeft(todos.total - todos.done)
-          : fold.state === "planned" && fold.cards.length > 0 && fold.cards.every((card) => card.state === "done")
-            ? W.workDone(fold.cards.length)
-            : null;
-      return { id: goal.id, state: fold.state, reason: fold.reason, stateSince: fold.stateSince, why };
-    });
-
-  const errorSources = new Set<string>();
-  for (const error of items?.errors ?? []) errorSources.add(error.source);
-  for (const route of input.failed) errorSources.add(route);
+  const errorSources = new Set<string>(input.failed);
   const errors = [...errorSources].map((source) => SOURCE_WORD[source] ?? SOURCE_WORD.detail).filter((word, index, all) => all.indexOf(word) === index);
 
   return {
-    agents,
-    names,
-    inbox: { rows: decideRows },
-    todos: { open: input.record?.todos?.length ?? 0, waitingSince },
-    todoList: todoList(input.record, today, input.finalMore ?? false),
-    running: runningAgents(input.record?.agentGoals ?? []),
+    agents, names,
+    todos: { open: lists.todos.length, waitingSince, rows: lists.todos },
+    todoList: todoList(lists.todos, lists.goalTitles, lists.agentGoals, lists.finished, today, input.finalMore ?? false),
+    agentGoals: lists.agentGoals,
+    running: runningAgents(lists.agentGoals),
     unseen: unseenAgents(agents, input.seen ?? new Map()),
-    keepers: input.record?.keepers ?? new Map(),
-    goals,
-    cards: cardMap,
-    unlisted,
-    items: itemMap,
-    errors,
-    today,
-    now,
+    keepers: lists.keepers,
+    goals, cards, unlisted, items: itemMap, errors, today, now,
   };
 }
 
-/**
- * A goal's to-dos, done and all: the core's count of the to-dos its page lists, every agent's and the ones closed long
- * ago that the item list no longer serves. The one count its rows, the 대화 card's band and every goal list read
- * (lina-app#175).
- */
-export function goalTodos(goal: Pick<ItemSummary, "todos">): { readonly done: number; readonly total: number } {
-  return { done: goal.todos?.done ?? 0, total: goal.todos?.total ?? 0 };
-}
-
-/**
- * A card's state as a short sentence of what it waits for (G138), from the values the app already has and only as far as
- * the core says: the owner's answer (`waitingOn: owner`, or a question of the card's in the work inbox) reads its wait
- * word (결정 필요, 승인 필요); another to-do, an agent, a review, a gate or a set time reads what it waits for. Null
- * for any other: what the card does is never guessed.
- */
-function todoLine(card: Pick<CardSummary, "reason" | "waitingOn" | "retry">, asked: boolean): string | null {
-  const { reason, waitingOn, retry } = card;
-  if (waitingOn === "owner" || asked) return (reason && STOP_WAIT[reason]) || (asked ? STOP_WAIT.decision : W.needsCheck);
-  if (waitingOn?.startsWith("agent:")) return NOW_WORD.agent;
-  if (reason === "blocked_by_item") return NOW_WORD.item;
-  if (reason === "review") return NOW_WORD.review;
-  if (reason === "gate") return NOW_WORD.gate;
-  if (reason === "hold" && retry === "scheduled") return NOW_WORD.time;
-  return null;
-}
-
-/**
- * Whether a now line only says again, in other words, the reason the row's state line already reads (lina-app#273): the
- * wait sentences todoLine makes from a review, another to-do or the owner's answer (검증 중). A
- * row shows one of the two; the detail's 지금 keeps the sentence. A line of the core's own, or one that adds what the
- * reason does not say (a set time), is not a restatement.
- */
 export function restatesReason(reason: string | null, now: string | null | undefined): boolean {
   if (!reason || !now) return false;
   if (reason === "review") return now === NOW_WORD.review;
@@ -665,140 +304,56 @@ export function restatesReason(reason: string | null, now: string | null | undef
   return Object.hasOwn(STOP_WAIT, reason) && now === STOP_WAIT[reason];
 }
 
-/**
- * What a card does now, as one short line (G138): its row's second line, its detail's 지금 and its going round's line in
- * 기록 read it from here, so they never say two things. Only a card at work, waiting or stopped has one: the core's checked
- * now line when it passes the 40-letter gate (nowMayShow), a Latin word kept as stored (lina-app#338), else what its state
- * says it waits for (todoLine). A stopped card's wait is its head's already, so it reads only the core's line. No bot
- * comment, block reason or ask is read: with neither, null, and the screens say its state alone.
- */
-export function cardNow(card: Pick<WorkCardSummary, "state" | "plain"> & Pick<CardSummary, "reason" | "waitingOn" | "retry">, asked = false): { readonly text: string; readonly from: "plain" | "state" } | null {
-  if (card.state !== "in_progress" && card.state !== "waiting" && card.state !== "stopped") return null;
-  if (card.plain.now && nowMayShow(card.plain.now, true)) return { text: card.plain.now.trim(), from: "plain" };
-  if (card.state === "stopped") return null;
-  const wait = todoLine(card, asked);
-  return wait ? { text: wait, from: "state" } : null;
-}
-
-/** A goal's or to-do's state line (lina-app#179): its fold, or while a decision on it is open, that wait since it was asked. */
 export interface ItemLine {
   readonly state: WorkState;
   readonly reason: string | null;
   readonly since: number | null;
-  /** `since` is when the open decision was asked, not when the state moved. */
   readonly asked: boolean;
-  /** Open (not done) and due before today, in any state (lina-app#221, #225): it reads 지남 (itemWords). */
   readonly overdue: boolean;
 }
 
-/**
- * The one state line of a goal or to-do (lina-app#179), in 수신함's row, its head and its goal's 할 일 alike: its fold
- * (todoState, goalState), and while a decision on it is open, the time since the question was asked (the time its 수신함 row
- * reads, its record's question when no row lists it yet), with the decision's wait as its reason when the record gives
- * none (the item list serves the to-do a decision waits on with no reason). An open one due before today is overdue,
- * waiting or not (lina-app#225).
- */
-export function itemLine(model: Pick<Model, "inbox" | "today">, id: string, fold: { readonly state: WorkState; readonly reason: string | null; readonly stateSince: number | null }, decision?: ItemDetail["decision"], due: string | null = null): ItemLine {
-  const row = model.inbox.rows.find((each) => each.type === "decide" && each.target.kind === "item" && each.target.id === id);
-  const asked = row?.type === "decide" ? row.at : decision && !decision.answered ? decision.at : null;
-  const overdue = fold.state !== "done" && due !== null && due < model.today;
-  if (asked) return { state: fold.state, reason: fold.reason ?? "decision", since: asked, asked: true, overdue };
-  return { state: fold.state, reason: fold.reason, since: fold.stateSince, asked: false, overdue };
+export function itemLine(model: Pick<Model, "goals" | "items" | "cards" | "unlisted" | "today">, item: Item): ItemLine {
+  const tasks = [...model.items.values()].filter((each): each is TaskItem => each.kind === "task");
+  const goal = item.kind === "goal" ? (model.goals.find((each) => each.id === item.id) ?? goalState(model, item)) : null;
+  const { state, reason } = goal ?? todoState(model, item, tasks);
+  const stateSince = goal ? goal.stateSince : todoState(model, item, tasks).stateSince;
+  const openAsk = item.kind === "todo" && item.on_person && item.todo.answered_by === null;
+  const overdue = state !== "done" && item.due !== null && item.due < model.today;
+  if (openAsk) return { state, reason: reason ?? "decision", since: item.since, asked: true, overdue };
+  return { state, reason, since: stateSince, asked: false, overdue };
 }
 
-/**
- * The words of a goal's or to-do's state line: its state label, and 지남 after it when it is overdue; a planned one reads
- * 지남 alone, never 예정 (lina-app#221), any other keeps its word (`승인 필요 · 지남`, lina-app#225).
- */
 export function itemWords(line: ItemLine): string {
   if (!line.overdue) return stateLabel(line.state, line.reason);
   return line.state === "planned" ? W.dueOverdue : [stateLabel(line.state, line.reason), W.dueOverdue].join(SEP);
 }
 
-/**
- * A goal's work cards (kanban goal cards excluded) and the evidence that closed it. Its finished cards nothing names are
- * one line (untitledLine, lina-app#242), where the first of them stood: never rows named by the kind word.
- */
-export function goalCards(model: Model, detail: ItemDetail, goals: GoalList | undefined): { cards: Section<CardRow>; evidence: { key: string; text: string; at: number | null }[] } {
-  const goalCardIds = new Set((goals?.goals ?? []).map((goal) => goal.id));
-  // Its detail's cards, then the ones the work tab's fold links to it (lina-app#170): the same rows both tabs show.
-  const ids = [...new Set([...detail.workCards.filter((id) => !goalCardIds.has(id)), ...linkedCards(model, goalIds(model, detail.id), [], detail.title).map((card) => card.id)])];
-  const cards = apart(
-    ids.map((id) => model.cards.get(id)).filter((card): card is CardRow => card !== undefined),
-    model.now,
-  ).map((row) => (row.sub !== null && row.sub === row.title ? { ...row, sub: null } : row));
-  const unnamed = cards.filter((card) => card.state === "done" && card.title === null);
-  const grey = unnamed.length ? untitledLine([...unnamed].sort(newestFirst((card) => card.endedAt))) : null;
-  const rows = grey ? cards.flatMap((card) => (card === unnamed[0] ? [grey] : unnamed.includes(card) ? [] : [card])) : cards;
-  const linked = new Set(detail.workCards);
-  const evidence = (goals?.goals ?? [])
-    .flatMap((goal) => goal.evidence)
-    .filter((entry) => linked.has(entry.cardId) && entry.summary)
-    .map((entry) => ({ key: entry.cardId, text: entry.summary ?? "", at: entry.completedAt }));
-  return { cards: section("cards", W.cards, rows), evidence };
+export function goalCards(model: Model, goal: GoalItem): { rows: readonly CardRow[] } {
+  const rows = [...model.cards.values()].filter((card) => {
+    const task = model.items.get(card.id) ?? (model.unlisted.has(card.id) ? true : null);
+    if (!task) return false;
+
+    const item = model.items.get(card.id);
+    return item ? item.goal_id === goal.id : card.goalTitle === goal.title;
+  });
+  const ordered = apart(rows, model.now).map((row) => (row.sub !== null && row.sub === row.title ? { ...row, sub: null } : row));
+  return { rows: WORK_ONLY ? [] : ordered };
 }
 
-type GoalFacts = { readonly id: string; readonly title?: string; readonly state: WorkState; readonly reason: string | null; readonly stateSince: number | null };
-type FoldParts = Pick<Model, "cards" | "unlisted" | "items">;
-
-/** A goal's id and its to-dos' ids: the record ids its cards' runs may take on. */
-function goalIds(parts: Pick<Model, "items">, goalId: string): ReadonlySet<string> {
-  return new Set([goalId, ...[...parts.items.values()].filter((item) => item.parent === goalId).map((item) => item.id)]);
+export function todoState(model: Pick<Model, "cards" | "unlisted" | "items">, todo: Item, tasks?: readonly TaskItem[]): { state: WorkState; reason: string | null; stateSince: number | null } {
+  const allTasks = tasks ?? [...model.items.values()].filter((each): each is TaskItem => each.kind === "task");
+  const { state, reason } = readingOf(todo, allTasks);
+  return { state, reason, stateSince: todo.since };
 }
 
-/**
- * The listed work cards linked to record ids: `cardIds` (a detail's work cards), the cards whose runs take on one of
- * `ids`, and the cards the core names the goal titled `goalTitle` as theirs (`goalTitle`, the name the work tab puts
- * on their rows first; the hub links its cards no other way, lina-app#170).
- */
-function linkedCards(parts: FoldParts, ids: ReadonlySet<string>, cardIds: readonly string[], goalTitle: string | null | undefined): CardRow[] {
-  // Legacy cards can name just their goal's title. Only use it when another ledger goal cannot claim it.
-  const unambiguousTitle = goalTitle && ![...parts.items.values()].some((item) => item.kind === "goal" && item.title === goalTitle && !ids.has(item.id));
-  const byTitle = unambiguousTitle ? [...parts.cards.values()].filter((card) => card.goalTitle === goalTitle).map((card) => card.id) : [];
-  return [...new Set([...cardIds, ...byTitle])].map((id) => parts.cards.get(id)).filter((card): card is CardRow => card !== undefined && !parts.unlisted.has(card.id));
+export function goalState(model: Pick<Model, "cards" | "unlisted" | "items">, goal: Item): { state: WorkState; reason: string | null; stateSince: number | null } {
+  const tasks = [...model.items.values()].filter((each): each is TaskItem => each.kind === "task");
+  const { state, reason } = readingOf(goal, tasks);
+  const childCards = [...model.cards.values()].filter((card) => !model.unlisted.has(card.id) && model.items.get(card.id)?.goal_id === goal.id);
+  const fold = foldState({ id: goal.id, state, reason, stateSince: goal.since }, childCards);
+  return { state: fold.state, reason: fold.reason, stateSince: fold.stateSince };
 }
 
-/**
- * A goal's state as the work tab folds its cards (lina-app#148, #168, #170): the one derivation its page head (opened
- * from 작업 and from 대화) and its rows in the goal lists read. Its cards are the ones linkedCards finds for the goal and
- * its to-dos; the fold is foldState's.
- */
-function goalFold(parts: FoldParts, goal: GoalFacts, cardIds: readonly string[]): GoalFacts & { readonly running: readonly CardRow[]; readonly cards: readonly CardRow[] } {
-  const cards = linkedCards(parts, goalIds(parts, goal.id), cardIds, goal.title);
-  const fold = foldState(goal, cards);
-  // A running goal dates from its own start, not from a retried run of one of its cards (lina-app#489).
-  const own = fold.state === "in_progress" && goal.state === "in_progress" && goal.stateSince !== null;
-  return { ...fold, ...(own ? { stateSince: goal.stateSince } : {}), cards };
-}
-
-/**
- * A to-do's state as the work tab folds the cards its runs take it on in (lina-app#170), the rule its goal follows: the
- * goal page's and the conversation goal view's 할 일 lines and the to-do's own head read it.
- */
-export function todoState(parts: FoldParts, todo: GoalFacts): { state: WorkState; reason: string | null; stateSince: number | null } {
-  const { state, reason, stateSince } = foldState(todo, linkedCards(parts, new Set([todo.id]), [], null));
-  return { state, reason, stateSince };
-}
-
-/**
- * A goal's or to-do's state folded from its cards: done stays done; a stopped card makes it 중단됨 since its latest
- * stop; a running card 진행 중 since the first of them started; otherwise the record's own state.
- */
-function foldState(goal: GoalFacts, cards: readonly CardRow[]): GoalFacts & { readonly running: readonly CardRow[] } {
-  const stopped = cards.filter((card) => card.state === "stopped");
-  const running = cards.filter((card) => card.state === "in_progress");
-  const facts = { id: goal.id, state: goal.state, reason: goal.reason, stateSince: goal.stateSince };
-  if (goal.state === "done") return { ...facts, running };
-  if (stopped.length) return { ...facts, state: "stopped", reason: null, stateSince: maxOf(stopped.map((card) => card.stateAt)), running };
-  const started = running.map((card) => card.startedAt).filter((at): at is number => at !== null);
-  if (running.length) return { ...facts, state: "in_progress", reason: null, stateSince: started.length ? Math.min(...started) : goal.stateSince, running };
-  return { ...facts, running };
-}
-
-/** A goal page's head state (goalFold): its cards are the ones its detail links, a linked work goal standing for its cards. */
-export function goalState(model: Model, detail: Pick<ItemDetail, "id" | "title" | "state" | "reason" | "stateSince" | "workCards">, goals: GoalList | undefined): { state: WorkState; reason: string | null; stateSince: number | null } {
-  const workGoals = new Map((goals?.goals ?? []).map((goal) => [goal.id, goal]));
-  const ids = detail.workCards.flatMap((id) => workGoals.get(id)?.workCards.map((card) => card.id) ?? [id]);
-  const { state, reason, stateSince } = goalFold(model, detail, ids);
-  return { state, reason, stateSince };
+export function itemChoices(item: Item): readonly string[] {
+  return choices(item);
 }

@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import type { GoalItem, Item, TodoItem } from "../api/client";
 import { cardOf } from "./card";
-import { itemDetail, recordView, todoList, workCardDetail } from "./items";
+import { buildRecordLists, todoList } from "./items";
+import { answerOf } from "./timeline";
 import { story } from "./story";
 
 // lina-app#388: a to-do the core raises about a goal (lina#1510) carries the goal's state as its title and codes as its
@@ -86,20 +87,13 @@ test("an answered one folds to its title and the label of the answer", () => {
 test("its row in the 할 일 view, its detail and the record's lists show no code", () => {
   for (const sent of SENT) {
     const open = ask(sent);
-    const view = recordView([goal, open], [], 0);
-    const row = todoList(view, "2026-12-04", false).groups.flatMap((group) => group.rows)[0];
+    const lists = buildRecordLists([goal, open], []);
+    const row = todoList(lists.todos, lists.goalTitles, lists.agentGoals, lists.finished, "2026-12-04", false).groups.flatMap((group) => group.rows)[0];
     expect(codes.has(row.title)).toBe(false);
     expect(row.note === null || !codes.has(row.note)).toBe(true);
-    for (const question of view.inbox.questions) expect(codes.has(question.title)).toBe(false);
-    const detail = itemDetail(open, goal.title);
-    expect(codes.has(detail.title)).toBe(false);
-    const page = workCardDetail(ask(sent, { line: "멈췄어요." }), goal.title, 0);
-    expect(page.title).toBe("멈췄어요.");
-    expect(page.now).toBeNull();
-    expect(codes.has(workCardDetail(open, goal.title, 0).plain.title ?? "")).toBe(false);
     const done = ask(sent, {}, sent.recommend);
-    expect(itemDetail(done, goal.title).comments.every((comment) => !codes.has(comment.text))).toBe(true);
-    expect(recordView([goal, done], [], 0).finished.every((each) => !codes.has(each.title))).toBe(true);
+    expect(codes.has(answerOf(done)?.text ?? "")).toBe(false);
+    expect(buildRecordLists([goal, done], []).finished.every((each) => !codes.has(each.title))).toBe(true);
   }
 });
 

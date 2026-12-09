@@ -1,6 +1,5 @@
-import type { CardRow } from "../model";
-import { ago, dayLabel } from "../time";
-import { CardRowView, Disclosure, useApp } from "./parts";
+import { Disclosure, useApp } from "./parts";
+import { dayLabel } from "../time";
 import { W } from "../words";
 
 export function DueDate({ day, word = null, current = false }: { day: string; word?: string | null; current?: boolean }) {
@@ -15,10 +14,6 @@ export function DueDate({ day, word = null, current = false }: { day: string; wo
   );
 }
 
-/**
- * The one fold under a capped group: `외 n개`, the rows it holds; choosing it opens them in place. While they are read
- * (`loading`), the same line says 불러오는 중, so nothing above it moves.
- */
 export function MoreRow({ title, hidden, onOpen, loading = false, line: said }: { title: string; hidden: number; onOpen: (event: Event) => void; loading?: boolean; line?: string }) {
   const line = loading ? W.loading : (said ?? W.more(hidden));
   return (
@@ -31,17 +26,4 @@ export function MoreRow({ title, hidden, onOpen, loading = false, line: said }: 
       </button>
     </li>
   );
-}
-
-/**
- * A finished line: one that stands for cards whose titles read the same says how many (lina-app#168); the line of the
- * cards nothing names says it in its name already (lina-app#231), and wears no one agent's mark or card's time when its
- * cards are several agents' (lina-app#237): how many agents, and its newest card's time said as such.
- */
-export function FinishedLine({ line }: { line: CardRow }) {
-  const { now } = useApp();
-  if (line.title !== null) return <CardRowView card={line.repeat ? { ...line, name: `${line.name} ${W.repeated(line.repeat)}` } : line} />;
-  const agents = new Set((line.fold ?? [line]).map((card) => card.agent)).size;
-  const when = line.endedAt === null ? null : W.newest(ago(now - line.endedAt));
-  return <CardRowView card={agents > 1 ? { ...line, agent: null, sub: W.agentsCount(agents), when } : { ...line, when }} />;
 }

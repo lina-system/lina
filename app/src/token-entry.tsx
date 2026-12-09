@@ -3,7 +3,6 @@ import type { Store } from "./data/store";
 import { headerToken, writeToken } from "./data/token";
 import { W } from "./words";
 
-/** The screen a live core shows until this device keeps an app token (lina-app#298). */
 export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: string) => void }) {
   const [value, setValue] = useState("");
   const [unkept, setUnkept] = useState(false);

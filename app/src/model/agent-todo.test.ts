@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { AgentTalkHistory, Item, TodoItem } from "../api/client";
 import { keptLines, lapsedInPlace, threadOf } from "../screens/talk";
 import { cardOf } from "./card";
-import { recordView, todoList } from "./items";
+import { buildRecordLists, todoList } from "./items";
 
 // lina-app#429: who wrote a to-do decides its mark and its section. Only the person's own to-do has the checkbox and
 // stands under 나중 with no due day; one an agent opened is a question, with or without choices. A question whose wait
@@ -48,7 +48,8 @@ test("the checkbox follows the core's endable alone; a to-do it does not say is 
 });
 
 test("with no due day, an agent's to-do sits under 오늘 and only the person's own under 나중", () => {
-  const list = todoList(recordView([own, agents, lapsed, bare], [], 0), "2026-12-04", false);
+  const lists = buildRecordLists([own, agents, lapsed, bare], []);
+  const list = todoList(lists.todos, lists.goalTitles, lists.agentGoals, lists.finished, "2026-12-04", false);
   const groups = Object.fromEntries(list.groups.map((group) => [group.id, group.rows.map((row) => [row.id, row.kind])]));
   expect(groups).toEqual({
     today: [

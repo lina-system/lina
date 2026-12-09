@@ -8,12 +8,11 @@ import { nextPaint, Store } from "./data/store";
 import { storedCopy, type StoredCopy } from "./data/stored";
 
 interface BootProps {
-  /** A new source for each start: an HTTP source's ETags belong to the store that read with it. */
+
   readonly source: () => Source;
   readonly label: AppLabel | null;
 }
 
-/** One start of the app: its own source, and its store opened from the kept copy, which can throw as it builds the first screen's model. */
 function Started({ source, label, keep }: BootProps & { keep: (stored: StoredCopy | null) => void }) {
   const [opened] = useState(() => {
     const started = source();
@@ -24,11 +23,6 @@ function Started({ source, label, keep }: BootProps & { keep: (stored: StoredCop
   return <App store={opened.store} pushHost={opened.pushHost} label={label} />;
 }
 
-/**
- * An error while the app draws (lina-app#420): the kept copy goes and the app starts once more from the core, with a new
- * source that holds no ETags; a second error shows its one line in the sign-in frame. The token and the device's
- * settings stay.
- */
 export class Boot extends Component<BootProps, { starts: number; failed: string | null }> {
   state = { starts: 1, failed: null };
   private stored: StoredCopy | null = null;

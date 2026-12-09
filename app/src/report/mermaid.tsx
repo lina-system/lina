@@ -2,12 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { REPORT_WORD } from "../words";
 import { BrokenBlock } from "./broken";
 
-/**
- * A Mermaid diagram in a report (lina-app#83), in the app's colours light and dark. The library loads only when a
- * report holds a diagram. It runs at securityLevel `strict`: labels are text, no click handlers or scripts, and the
- * SVG it returns is sanitized by its DOMPurify pass; a diagram's own `%%{init}%%` cannot lift that level (Mermaid keeps
- * securityLevel among its secure keys). A wide diagram is zoomed with three buttons and dragged sideways in its box.
- */
 type Mermaid = (typeof import("mermaid"))["default"];
 
 let library: Promise<Mermaid> | null = null;
@@ -17,7 +11,6 @@ function mermaid(): Promise<Mermaid> {
   return library;
 }
 
-/** A token's colour as the browser resolves it (`rgb(…)`), which Mermaid's colour parser reads. */
 function token(name: string, fallback: string): string {
   if (typeof document === "undefined") return fallback;
   const probe = document.createElement("span");
@@ -32,7 +25,6 @@ function dark(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-/** Mermaid's base theme painted with the app's tokens (tokens.css). */
 export function themeVariables(): Record<string, string | boolean> {
   const label = token("--label", "#000");
   const bg = token("--bg", "#fff");
@@ -41,34 +33,15 @@ export function themeVariables(): Record<string, string | boolean> {
   const accent = token("--accent", "#007aff");
   const font = getComputedStyle(document.documentElement).getPropertyValue("--font").trim() || "sans-serif";
   return {
-    darkMode: dark(),
-    background: bg,
-    fontFamily: font,
-    fontSize: "14px",
-    primaryColor: fill,
-    primaryTextColor: label,
-    primaryBorderColor: accent,
-    secondaryColor: bg,
-    secondaryTextColor: label,
-    secondaryBorderColor: line,
-    tertiaryColor: bg,
-    tertiaryTextColor: label,
-    tertiaryBorderColor: line,
-    lineColor: line,
-    textColor: label,
-    mainBkg: fill,
-    nodeBorder: accent,
-    clusterBkg: bg,
-    clusterBorder: line,
-    edgeLabelBackground: bg,
-    noteBkgColor: fill,
-    noteTextColor: label,
-    noteBorderColor: line,
-    actorBkg: fill,
-    actorBorder: accent,
-    actorTextColor: label,
-    signalColor: label,
-    signalTextColor: label,
+    darkMode: dark(), background: bg, fontFamily: font, fontSize: "14px",
+    primaryColor: fill, primaryTextColor: label, primaryBorderColor: accent,
+    secondaryColor: bg, secondaryTextColor: label, secondaryBorderColor: line,
+    tertiaryColor: bg, tertiaryTextColor: label, tertiaryBorderColor: line,
+    lineColor: line, textColor: label, mainBkg: fill, nodeBorder: accent,
+    clusterBkg: bg, clusterBorder: line, edgeLabelBackground: bg,
+    noteBkgColor: fill, noteTextColor: label, noteBorderColor: line,
+    actorBkg: fill, actorBorder: accent, actorTextColor: label,
+    signalColor: label, signalTextColor: label,
   };
 }
 
@@ -76,7 +49,6 @@ let drawn = 0;
 
 type Drawing = { readonly svg: string; readonly width: number } | { readonly error: string } | null;
 
-/** The first line of what Mermaid said, short enough for one line under the source. */
 export function oneLine(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const line = text.split("\n").find((each) => each.trim()) ?? text;
@@ -104,7 +76,7 @@ export function MermaidBlock({ source }: { source: string }) {
         const width = Number(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+)/.exec(svg)?.[1] ?? 0);
         if (live) setDrawing({ svg, width });
       } catch (error) {
-        // A failed render can leave its error drawing in the page.
+
         document.getElementById(`d${id}`)?.remove();
         if (live) setDrawing({ error: oneLine(error) });
       }
@@ -122,19 +94,14 @@ export function MermaidBlock({ source }: { source: string }) {
 }
 
 const ZOOMS = [0.5, 0.75, 1, 1.5, 2, 3];
-/** The space around the diagram inside its box (`.report-diagram-svg` padding, both sides): the fit leaves room for it. */
+
 const DIAGRAM_PADDING = 24;
-/** Below this a diagram's words are too small to read: a wider one starts here and drags sideways instead. */
+
 const FIRST_ZOOM_MIN = 0.75;
 
-/**
- * The diagram at its own width, or the box's when that is narrower (never below FIRST_ZOOM_MIN), zoomed by steps; a
- * mouse drags it like a finger.
- */
 function Zoomable({ svg, width }: { svg: string; width: number }) {
   const box = useRef<HTMLDivElement>(null);
-  // The room the box has now (lina-app#274): it changes when the inspector is resized, and is none inside a closed fold
-  // until the fold opens.
+
   const [room, setRoom] = useState(0);
   useLayoutEffect(() => {
     const element = box.current;
@@ -147,13 +114,13 @@ function Zoomable({ svg, width }: { svg: string; width: number }) {
     return () => observer.disconnect();
   }, []);
   const fit = width > 0 && room > 0 ? Math.min(1, room / width) : 1;
-  // A zoom the owner chose stays; 맞춤 (`fit`) follows the box. The first zoom is set once the box has room.
+
   const [zoom, setZoom] = useState<number | "fit" | null>(null);
   useLayoutEffect(() => {
     if (room > 0) setZoom((current) => current ?? Math.max(fit, Math.min(1, FIRST_ZOOM_MIN)));
   }, [room > 0]);
   const scale = zoom === "fit" ? fit : (zoom ?? fit);
-  // The steps are the fixed ones and the fit, in order; minus stops at the smallest, plus at the largest.
+
   const steps = [...new Set([...ZOOMS, fit])].sort((a, b) => a - b);
   const lower = [...steps].reverse().find((each) => each < scale - 0.005);
   const higher = steps.find((each) => each > scale + 0.005);

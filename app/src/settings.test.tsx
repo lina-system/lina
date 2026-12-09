@@ -412,8 +412,8 @@ describe("the settings screen", () => {
   });
 
   test("the models not read: one grey line with the time of the last good list, every model 확인 못 함, the warnings say how old", async () => {
-    const synthetic = source("ocx-down");
-    const at = synthetic.scene.settings.ocxReadAt ?? 0;
+    const synthetic = source("models-down");
+    const at = synthetic.scene.settings.modelsReadAt ?? 0;
     const line = `모델 상태 읽기 실패 · ${clock(at)} 기준`;
     const { view } = await open("#/settings", { source: synthetic });
     await waitFor(() => expect(view.getByTestId("models-stale").textContent).toBe(line));
@@ -440,7 +440,7 @@ describe("the settings screen", () => {
     const read = synthetic.read.bind(synthetic);
     vi.spyOn(synthetic, "read").mockImplementation(async (name, id) => {
       const result = await read(name, id);
-      if (name === "settings" && result.kind === "data") return { ...result, data: { ...result.data, at: 1_800_000_000, errors: [{ source: "ocx", message: "down" }] } } as typeof result;
+      if (name === "settings" && result.kind === "data") return { ...result, data: { ...result.data, at: 1_800_000_000, errors: [{ source: "magpie", message: "down" }] } } as typeof result;
       return result;
     });
     const { view } = await open("#/settings/runner/codex/model", { source: synthetic });

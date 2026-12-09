@@ -2,14 +2,12 @@ import type { GoalItem, Item, TaskItem, TodoItem } from "../api/client";
 import { RUN_STATE_WORD, SECRET_WRITE, SEP, STATE_WORD, W } from "../words";
 import { answerLabel, goalAsk, todoTitle } from "./todos";
 
-/** One line of an item's history. `at` is null when the contract holds no time for it. */
 export interface StoryLine {
   readonly at: number | null;
   readonly kind: "run" | "asked" | "answered" | "closed";
   readonly text: string;
 }
 
-/** An opened item's detail: why it is, what it follows, what the person is to check, then what happened, oldest first. */
 export interface Story {
   readonly why: string | null;
   readonly decided: readonly { readonly text: string; readonly origin: Decision["origin"] }[];
@@ -27,13 +25,11 @@ function whyOf(item: Item): string | null {
 
 type Decision = GoalItem["goal"]["decisions"][number];
 
-/** A goal's decision as one line: its sentence, or a secret write's data by the app's labels (lina#1669). */
 export function decisionLine({ sentence, data }: Decision): string {
   if (!data) return sentence ?? "";
   return [SECRET_WRITE[data.action], data.title, data.fields?.join(", "), data.vault, data.restorable ? W.restorable : null].filter(Boolean).join(SEP);
 }
 
-/** The latest closed task, by its place in the plan, among those this task waits for. */
 function followed(item: Item, items: readonly Item[]): Story["follows"] {
   if (item.kind !== "task" || !item.task.after.length) return null;
   const earlier = items

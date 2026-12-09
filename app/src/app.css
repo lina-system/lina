@@ -1,13 +1,5 @@
-* {
-  box-sizing: border-box;
-}
-
-html,
-body {
-  margin: 0;
-  height: 100%;
-}
-
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
 body {
   background: var(--bg);
   color: var(--label);
@@ -19,28 +11,10 @@ body {
   word-break: keep-all;
   overflow-wrap: break-word;
 }
-
-#app {
-  height: 100%;
-}
-
-h1,
-h2,
-p,
-ul {
-  margin: 0;
-  padding: 0;
-}
-
-ul {
-  list-style: none;
-}
-
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
+#app { height: 100%; }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+a { color: inherit; text-decoration: none; }
 button {
   font: inherit;
   color: inherit;
@@ -49,11 +23,7 @@ button {
   padding: 0;
   cursor: pointer;
 }
-
-button:disabled {
-  cursor: default;
-}
-
+button:disabled { cursor: default; }
 .one-line {
   display: block;
   overflow: hidden;
@@ -61,30 +31,10 @@ button:disabled {
   text-overflow: ellipsis;
   min-width: 0;
 }
-
-.is-red {
-  color: var(--red);
-}
-
-.is-orange {
-  color: var(--orange);
-}
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  border-radius: var(--r-ctl);
-}
-
-/* Wide: NavigationSplitView. */
-
-.split {
-  display: grid;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  height: 100%;
-}
-
+.is-red { color: var(--red); }
+.is-orange { color: var(--orange); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-ctl); }
+.split { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; }
 .sidebar {
   background: var(--sidebar);
   backdrop-filter: saturate(180%) blur(20px);
@@ -93,17 +43,7 @@ button:disabled {
   overflow-y: auto;
   padding: calc(var(--toolbar) - 8px) 10px 16px;
 }
-
-/* The window never scrolls: the list and the detail frame each scroll in their own pane under a fixed toolbar, so a
-   detail opens where the owner is looking however far down the list they tapped (lina-app#142). */
-.content {
-  display: grid;
-  grid-template-rows: var(--toolbar) minmax(0, 1fr);
-  min-width: 0;
-  min-height: 0;
-}
-
-/* Title and tools; a work-only build keeps its third column. */
+.content { display: grid; grid-template-rows: var(--toolbar) minmax(0, 1fr); min-width: 0; min-height: 0; }
 .toolbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -114,23 +54,9 @@ button:disabled {
   background: var(--bar);
   min-width: 0;
 }
-
-.split[data-lina-mode="full"] .toolbar {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.toolbar-title {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-width: 0;
-}
-
-.toolbar-name {
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-
+.split[data-lina-mode="full"] .toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+.toolbar-title { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
+.toolbar-name { font-size: var(--text-body); font-weight: 600; }
 .toolbar-tools {
   display: flex;
   justify-content: flex-end;
@@ -138,11 +64,6 @@ button:disabled {
   gap: 4px;
   min-width: 0;
 }
-
-/*
- * lina-app#181: which install the app is open on, the operator's words beside the bell. It keeps its full text (up
- * to 20 characters) and never shrinks: on a phone the back control's title gives way first.
- */
 .install-label {
   flex: none;
   max-width: calc(20em + 16px);
@@ -155,12 +76,7 @@ button:disabled {
   line-height: 16px;
   white-space: nowrap;
 }
-
-.install-label.is-test {
-  background: color-mix(in srgb, var(--orange) 22%, transparent);
-  color: var(--label);
-}
-
+.install-label.is-test { background: color-mix(in srgb, var(--orange) 22%, transparent); color: var(--label); }
 .tool {
   position: relative;
   display: inline-grid;
@@ -171,15 +87,8 @@ button:disabled {
   color: var(--label-2);
   transition: background-color var(--motion);
 }
-
-.tool:hover:not(:disabled) {
-  background: var(--fill);
-}
-
-.tool:disabled {
-  color: var(--label-3);
-}
-
+.tool:hover:not(:disabled) { background: var(--fill); }
+.tool:disabled { color: var(--label-3); }
 .freshness {
   font-size: var(--text-small);
   color: var(--label-2);
@@ -187,41 +96,13 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-.panes {
-  display: grid;
-  grid-template-columns: minmax(300px, var(--list-width)) minmax(0, 1fr);
-  min-height: 0;
-}
-
-.pane {
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.list-pane {
-  border-right: var(--line) solid var(--separator);
-  padding: 8px 0 24px;
-}
-
-.panes.is-folded {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.panes.is-folded .list-pane {
-  border-right: 0;
-}
-
-.detail-pane {
-  padding: 0 0 32px;
-}
-
-/* A detail opened from 대화 takes the agent card's place, as wide as a detail beside a list. */
-.talk-panes:has(> .detail-pane) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, var(--list-width));
-}
-
-/* History rows (기록, comments): one line each, `time · one sentence` (lina-app#123). */
+.panes { display: grid; grid-template-columns: minmax(300px, var(--list-width)) minmax(0, 1fr); min-height: 0; }
+.pane { overflow-y: auto; min-height: 0; }
+.list-pane { border-right: var(--line) solid var(--separator); padding: 8px 0 24px; }
+.panes.is-folded { grid-template-columns: minmax(0, 1fr); }
+.panes.is-folded .list-pane { border-right: 0; }
+.detail-pane { padding: 0 0 32px; }
+.talk-panes:has(> .detail-pane) { grid-template-columns: minmax(0, 1fr) minmax(0, var(--list-width)); }
 .history-rows {
   display: grid;
   gap: 6px;
@@ -229,43 +110,12 @@ button:disabled {
   padding: 0;
   list-style: none;
 }
-
-.history-row {
-  color: var(--label);
-  font-size: var(--text-small);
-}
-
-/* Why 보내기 is off, one line under the field (lina-app#142). */
-.comment-form {
-  flex-wrap: wrap;
-}
-
-.send-why {
-  flex-basis: 100%;
-  color: var(--label-2);
-  font-size: var(--text-small);
-}
-
-.answer-place + .write-error,
-.answer-place .choices + .write-error {
-  margin-top: 6px;
-}
-
-/* Sidebar rows. */
-
-.nav-group {
-  display: grid;
-  gap: 1px;
-  margin-bottom: 14px;
-}
-
-.nav-head {
-  padding: 0 10px 4px;
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--label-2);
-}
-
+.history-row { color: var(--label); font-size: var(--text-small); }
+.comment-form { flex-wrap: wrap; }
+.send-why { flex-basis: 100%; color: var(--label-2); font-size: var(--text-small); }
+.answer-place + .write-error, .answer-place .choices + .write-error { margin-top: 6px; }
+.nav-group { display: grid; gap: 1px; margin-bottom: 14px; }
+.nav-head { padding: 0 10px 4px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
 .nav-row a {
   display: flex;
   align-items: center;
@@ -275,11 +125,7 @@ button:disabled {
   border-radius: var(--r-row);
   transition: background-color var(--motion);
 }
-
-.nav-row a:hover {
-  background: var(--fill);
-}
-
+.nav-row a:hover { background: var(--fill); }
 .nav-icon {
   display: inline-grid;
   place-items: center;
@@ -287,46 +133,13 @@ button:disabled {
   color: var(--accent);
   flex: none;
 }
-
-.nav-label {
-  flex: 1;
-}
-
-.count-pair {
-  display: inline-flex;
-  align-items: baseline;
-  margin-left: 4px;
-}
-
-.count-pair .count {
-  color: var(--label-2);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-
-.count-pair .count.is-stopped-count {
-  color: var(--red-text);
-  font-size: var(--text-small);
-  font-weight: 600;
-  margin-left: 6px;
-}
-
-.nav-row .count-pair .count:not(.is-stopped-count) {
-  font-size: var(--text-body);
-}
-
-/* An agent row's name, and a dot on the same baseline when that agent waits. */
-.talk-name-line {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.talk-name-line > .one-line {
-  flex: 0 1 auto;
-}
-
+.nav-label { flex: 1; }
+.count-pair { display: inline-flex; align-items: baseline; margin-left: 4px; }
+.count-pair .count { color: var(--label-2); font-weight: 400; font-variant-numeric: tabular-nums; }
+.count-pair .count.is-stopped-count { color: var(--red-text); font-size: var(--text-small); font-weight: 600; margin-left: 6px; }
+.nav-row .count-pair .count:not(.is-stopped-count) { font-size: var(--text-body); }
+.talk-name-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.talk-name-line > .one-line { flex: 0 1 auto; }
 .talk-wait {
   flex: none;
   width: 8px;
@@ -334,24 +147,9 @@ button:disabled {
   border-radius: var(--r-round);
   background: var(--accent);
 }
-
-.split .nav-row.is-current .talk-wait {
-  background: var(--on-accent);
-}
-
-/* An agent row's second line: the last message and, at the right end, a dot when the conversation has a message not yet shown here (lina-app#514). */
-.talk-preview-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.talk-preview-line > .talk-preview {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
+.split .nav-row.is-current .talk-wait { background: var(--on-accent); }
+.talk-preview-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.talk-preview-line > .talk-preview { flex: 1 1 auto; min-width: 0; }
 .talk-unseen {
   flex: none;
   margin-left: auto;
@@ -360,39 +158,13 @@ button:disabled {
   border-radius: var(--r-round);
   background: var(--accent);
 }
-
-.split .nav-row.is-current .talk-unseen {
-  background: var(--on-accent);
-}
-
-.split .nav-row.is-current a {
-  background: var(--accent-fill);
+.split .nav-row.is-current .talk-unseen { background: var(--on-accent); }
+.split .nav-row.is-current a { background: var(--accent-fill); color: var(--on-accent); }
+.split .nav-row.is-current .nav-icon, .split .nav-row.is-current .count-pair .count, .split .nav-row.is-current .is-red, .split .nav-row.is-current .is-orange {
   color: var(--on-accent);
 }
-
-.split .nav-row.is-current .nav-icon,
-.split .nav-row.is-current .count-pair .count,
-.split .nav-row.is-current .is-red,
-.split .nav-row.is-current .is-orange {
-  color: var(--on-accent);
-}
-
-/* The sidebar (lina-app#294): its rows scroll, and the footer under them stays. */
-.sidebar:has(> .app-sidebar),
-.stack .menu-sheet:has(> .app-sidebar) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.app-sidebar {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-/* The product's name at the sidebar's top (lina-app#466). */
+.sidebar:has(> .app-sidebar), .stack .menu-sheet:has(> .app-sidebar) { display: flex; flex-direction: column; overflow: hidden; }
+.app-sidebar { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .wordmark {
   flex: none;
   align-self: flex-start;
@@ -402,28 +174,10 @@ button:disabled {
   letter-spacing: 0.04em;
   color: var(--label);
 }
-
-.stack .wordmark {
-  padding: 4px calc(var(--inset) + 12px) 14px;
-}
-
-.sidebar-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.sidebar-foot {
-  flex: none;
-  padding-top: 8px;
-  border-top: var(--line) solid var(--separator);
-}
-
-.sidebar-foot > .nav-group {
-  margin-bottom: 0;
-}
-
+.stack .wordmark { padding: 4px calc(var(--inset) + 12px) 14px; }
+.sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.sidebar-foot { flex: none; padding-top: 8px; border-top: var(--line) solid var(--separator); }
+.sidebar-foot > .nav-group { margin-bottom: 0; }
 .person-face {
   display: flex;
   align-items: center;
@@ -431,13 +185,7 @@ button:disabled {
   min-height: var(--row-dense);
   padding: 0 10px;
 }
-
-.stack .person-face {
-  padding: 0 calc(var(--inset) + 12px);
-}
-
-/* Agent mark: a colour dot with the first letter. */
-
+.stack .person-face { padding: 0 calc(var(--inset) + 12px); }
 .mark {
   display: inline-grid;
   place-items: center;
@@ -451,22 +199,9 @@ button:disabled {
   font-weight: 600;
   line-height: 1;
 }
-
-.mark-none {
-  background: var(--fill);
-}
-
-.mark-person {
-  background: var(--fill);
-  color: var(--label);
-}
-
-/* The agent's picture over its letter circle (lina-app#191): the circle keeps its size, and shows when it fails. */
-.mark:has(> .mark-picture) {
-  position: relative;
-  overflow: hidden;
-}
-
+.mark-none { background: var(--fill); }
+.mark-person { background: var(--fill); color: var(--label); }
+.mark:has(> .mark-picture) { position: relative; overflow: hidden; }
 .mark-picture {
   position: absolute;
   inset: 0;
@@ -474,41 +209,11 @@ button:disabled {
   height: 100%;
   object-fit: cover;
 }
-
-/* The 대화 window's head in the bar: the agent's mark and name, the screen's one title (lina-app#191). */
-.talk-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.talk-head > h1 {
-  min-width: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-
-/* 36 px in the wide toolbar, near the phone bar's 38 px (lina-app#206). */
-.talk-head > .mark {
-  width: 36px;
-  height: 36px;
-  font-size: 15px;
-}
-
-.row > a[aria-current="page"] .mark,
-.nav-row.is-current .mark {
-  box-shadow: 0 0 0 1.5px var(--on-accent);
-}
-
-/* Lists. */
-
-.list-section + .list-section,
-.rows + .list-section,
-.list-section + .rows {
-  margin-top: 18px;
-}
-
+.talk-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.talk-head > h1 { min-width: 0; font-size: var(--text-body); font-weight: 600; }
+.talk-head > .mark { width: 36px; height: 36px; font-size: 15px; }
+.row > a[aria-current="page"] .mark, .nav-row.is-current .mark { box-shadow: 0 0 0 1.5px var(--on-accent); }
+.list-section + .list-section, .rows + .list-section, .list-section + .rows { margin-top: 18px; }
 .section-head {
   display: flex;
   justify-content: space-between;
@@ -517,10 +222,7 @@ button:disabled {
   font-weight: 600;
   color: var(--label-2);
 }
-
-
-.row > a,
-.row > .row-body {
+.row > a, .row > .row-body {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -528,32 +230,16 @@ button:disabled {
   padding: 6px var(--inset);
   transition: background-color var(--motion);
 }
-
-.row > a:hover {
-  background: var(--fill);
-}
-
-.rows {
-  overflow: hidden;
-}
-
-/* The divider sits on the row's top edge and starts where the row's text starts (after the icon, avatar or check
-   box), like iOS: it is placed against the row, and left where the text is (its static position). The phone menu's
-   rows take the same line from their label; the wide sidebar draws none. */
-.row,
-.stack .nav-row {
-  position: relative;
-}
-
-.row + .row .lines::before,
-.stack .nav-row + .nav-row .nav-label::before {
+.row > a:hover { background: var(--fill); }
+.rows { overflow: hidden; }
+.row, .stack .nav-row { position: relative; }
+.row + .row .lines::before, .stack .nav-row + .nav-row .nav-label::before {
   content: "";
   position: absolute;
   top: 0;
   width: 100vw;
   border-top: var(--line) solid var(--separator);
 }
-
 .row > a[aria-current="page"] {
   background: var(--accent);
   color: var(--on-accent);
@@ -561,20 +247,10 @@ button:disabled {
   margin: 0 6px;
   padding: 6px calc(var(--inset) - 6px);
 }
-
-.row:has(> a[aria-current="page"]) .lines::before,
-.row:has(> a[aria-current="page"]) + .row .lines::before {
-  display: none;
-}
-
-.row > a[aria-current="page"] .sub,
-.row > a[aria-current="page"] .trail,
-.row > a[aria-current="page"] .kind,
-.row > a[aria-current="page"] .time,
-.row > a[aria-current="page"] .state {
+.row:has(> a[aria-current="page"]) .lines::before, .row:has(> a[aria-current="page"]) + .row .lines::before { display: none; }
+.row > a[aria-current="page"] .sub, .row > a[aria-current="page"] .trail, .row > a[aria-current="page"] .kind, .row > a[aria-current="page"] .time, .row > a[aria-current="page"] .state {
   color: var(--on-accent);
 }
-
 .lines {
   display: flex;
   flex-direction: column;
@@ -582,18 +258,8 @@ button:disabled {
   flex: 1;
   min-width: 0;
 }
-
-.title {
-  font-size: var(--text-body);
-}
-
-.sub,
-.trail,
-.time {
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
+.title { font-size: var(--text-body); }
+.sub, .trail, .time { font-size: var(--text-small); color: var(--label-2); }
 .trail {
   display: flex;
   flex-direction: column;
@@ -602,92 +268,16 @@ button:disabled {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
-
-.kind {
-  display: inline-grid;
-  place-items: center;
-  color: var(--label-2);
-  flex: none;
-}
-
-/* A card with no checked title is named by its kind of work, in grey: what it is, never its raw title. */
-.title.is-kind,
-.detail-title.is-kind {
-  color: var(--label-2);
-}
-
-/* The home's decisions line and its card list are two groups, apart like any two sections. */
-.list > .rows + .rows {
-  margin-top: 20px;
-}
-
-/* 완료's agent filter: one choice per agent, the count beside its name. */
-.filter {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 12px 16px;
-}
-
-.filter .choice[aria-pressed="true"] {
-  background: var(--accent-fill);
-  color: #fff;
-}
-
-.filter .count {
-  color: inherit;
-  opacity: 0.7;
-}
-
-/* A running card's to-dos: a thin bar and the count, after the lines on a wide window and in the detail head. */
-.progress {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  color: var(--label-2);
-  font-size: var(--text-small);
-}
-
-.progress-bar {
-  width: 48px;
-  height: 4px;
-  border-radius: var(--r-row);
-  background: var(--fill);
-  overflow: hidden;
-}
-
-.progress-fill {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-
-/* Red marks the problem everywhere: a stopped card's state words in its detail head too; its time stays grey. */
-.detail-head .state[data-state="stopped"] {
-  color: var(--red);
-}
-
-/* A work card's worker runs, one block per follow-up round, newest first. */
-.round + .round,
-.round + .rows {
-  margin-top: 10px;
-}
-
-/* Red marks the problem, not the row: only the state words of a stopped card are red. */
-.is-stopped .state {
-  color: var(--red);
-}
-
-/* A stopped row whose core does not say who it waits on: one grey line, no hand named in red. */
-.is-stopped .state.is-plain {
-  color: inherit;
-}
-
-/*
- * A work row's title is never cut (lina-app#156): it wraps at a word and the row grows, so two titles that start alike
- * read apart in every group, at 390 too. So do the owner's to-dos (lina-app#141).
- */
+.kind { display: inline-grid; place-items: center; color: var(--label-2); flex: none; }
+.title.is-kind, .detail-title.is-kind { color: var(--label-2); }
+.list > .rows + .rows { margin-top: 20px; }
+.filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 16px; }
+.filter .choice[aria-pressed="true"] { background: var(--accent-fill); color: #fff; }
+.filter .count { color: inherit; opacity: 0.7; }
+.detail-head .state[data-state="stopped"] { color: var(--red); }
+.round + .round, .round + .rows { margin-top: 10px; }
+.is-stopped .state { color: var(--red); }
+.is-stopped .state.is-plain { color: inherit; }
 .card-row .lines > .title.one-line {
   display: block;
   overflow: visible;
@@ -696,16 +286,7 @@ button:disabled {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-
-/* A list row's state line stays one line beside its action, like its title. */
-.card-row .lines > .sub {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* A row's second line, its own card's name, is never cut either (lina-app#156). */
+.card-row .lines > .sub { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-row .lines > .row-sub.one-line {
   display: block;
   overflow: visible;
@@ -714,196 +295,39 @@ button:disabled {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-
-/* A stopped row's state line wraps at a word instead of cutting its reason beside 다시 시도 (lina-app#152). */
-.card-row.is-stopped .lines > .sub:not(.row-sub):not(.stop-ask) {
-  white-space: normal;
-  word-break: keep-all;
-  text-overflow: clip;
-}
-
-/* A worker run inside a card: told apart by size and weight, never by fading. */
-.is-dim > a,
-.is-dim > .row-body {
-  min-height: var(--row-dense);
-}
-
-/* A worker run inside a card reads dimmed: secondary label colour, regular weight. */
-.is-dim .title {
-  font-size: var(--text-small);
-  font-weight: 400;
-  color: var(--label-2);
-}
-
-.is-dim .mark {
-  width: 16px;
-  height: 16px;
-  font-size: 9px;
-}
-
-.due-date.is-overdue {
-  color: var(--red);
-}
-
-.due-date.is-today {
-  color: var(--orange);
-}
-
-.empty {
-  padding: 24px var(--inset);
-  color: var(--label-2);
-}
-
-/* The one fold under a capped home group (`외 n개`, lina-app#152). */
-.more-row .sub {
-  color: var(--label-2);
-}
-
-.quick-add-form {
-  margin: 0;
-  padding: 6px var(--inset) 10px;
-}
-
-/* The line takes a row of its own on a phone; the date, 저장 and 취소 go under it. */
-.quick-add-form > .note.is-inline:first-child {
-  flex: 1 1 260px;
-}
-
-.quick-add-form > .note.quick-add-due {
-  flex: none;
-  width: 150px;
-}
-
-.quick-add-form > .write-error {
-  flex-basis: 100%;
-  margin: 0;
-}
-
-
-.disclosure {
-  display: inline-grid;
-  place-items: center;
-  color: var(--label-3);
-  flex: none;
-}
-
-/* Detail. */
-
-.detail {
-  max-width: 720px;
-  padding: 20px var(--inset) 0;
-}
-
-.detail-head {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 18px;
-}
-
-/* The pressed row's line 2 under the head's title (lina-app#157): whole, wrapped, never cut. */
-.detail-head .head-line {
-  margin: 0;
-  color: var(--label);
-  overflow-wrap: anywhere;
-}
-
-.detail-title {
-  font-size: var(--text-title);
-  font-weight: 700;
-  line-height: 1.2;
-}
-
-.detail-title > a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.14em;
-}
-
-/* A goal's head title is changed in place (lina-app#412): its button reads as the heading, its field keeps the size. */
-.detail-title-edit {
-  letter-spacing: inherit;
-  text-align: left;
-  cursor: text;
-}
-
-.detail-title > .note.is-inline {
-  display: block;
-}
-
-.detail-title > .note.is-inline input {
-  height: var(--hit);
-  font-size: inherit;
-}
-
-.head-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.box {
-  margin-top: 18px;
-}
-
-.box-head {
-  margin-bottom: 6px;
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--label-2);
-}
-
-.box .rows {
-  margin: 0 calc(-1 * var(--inset));
-}
-
-.box-text {
-  font-size: var(--text-body);
-}
-
-.box-text + .box-text {
-  margin-top: 6px;
-}
-
-.box-list {
-  margin: 0;
-  padding-left: 1.3em;
-  list-style: disc;
-}
-
-.decision-row > .mark {
-  margin-right: 6px;
-  vertical-align: -4px;
-}
-
-.fold summary {
-  cursor: pointer;
-  list-style: none;
-}
-
-.fold summary::-webkit-details-marker {
-  display: none;
-}
-
-.fold summary::before {
-  content: "\203A";
-  display: inline-block;
-  width: 12px;
-  transition: transform var(--motion);
-}
-
-.fold[open] summary::before {
-  transform: rotate(90deg);
-}
-
-/* Writes: fields, text buttons and the one line a refused write leaves. */
-
-/* A hidden label is placed inside its own field's box (or the live dot's), never against the page, so it can
-   never make the page taller than the window. */
-.note {
-  position: relative;
-}
-
+.is-dim > a, .is-dim > .row-body { min-height: var(--row-dense); }
+.is-dim .title { font-size: var(--text-small); font-weight: 400; color: var(--label-2); }
+.is-dim .mark { width: 16px; height: 16px; font-size: 9px; }
+.due-date.is-overdue { color: var(--red); }
+.due-date.is-today { color: var(--orange); }
+.empty { padding: 24px var(--inset); color: var(--label-2); }
+.more-row .sub { color: var(--label-2); }
+.quick-add-form { margin: 0; padding: 6px var(--inset) 10px; }
+.quick-add-form > .note.is-inline:first-child { flex: 1 1 260px; }
+.quick-add-form > .note.quick-add-due { flex: none; width: 150px; }
+.quick-add-form > .write-error { flex-basis: 100%; margin: 0; }
+.disclosure { display: inline-grid; place-items: center; color: var(--label-3); flex: none; }
+.detail { max-width: 720px; padding: 20px var(--inset) 0; }
+.detail-head { display: grid; gap: 6px; margin-bottom: 18px; }
+.detail-head .head-line { margin: 0; color: var(--label); overflow-wrap: anywhere; }
+.detail-title { font-size: var(--text-title); font-weight: 700; line-height: 1.2; }
+.detail-title > a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.14em; }
+.detail-title-edit { letter-spacing: inherit; text-align: left; cursor: text; }
+.detail-title > .note.is-inline { display: block; }
+.detail-title > .note.is-inline input { height: var(--hit); font-size: inherit; }
+.head-check { display: flex; align-items: center; gap: 8px; }
+.box { margin-top: 18px; }
+.box-head { margin-bottom: 6px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
+.box .rows { margin: 0 calc(-1 * var(--inset)); }
+.box-text { font-size: var(--text-body); }
+.box-text + .box-text { margin-top: 6px; }
+.box-list { margin: 0; padding-left: 1.3em; list-style: disc; }
+.decision-row > .mark { margin-right: 6px; vertical-align: -4px; }
+.fold summary { cursor: pointer; list-style: none; }
+.fold summary::-webkit-details-marker { display: none; }
+.fold summary::before { content: "\203A"; display: inline-block; width: 12px; transition: transform var(--motion); }
+.fold[open] summary::before { transform: rotate(90deg); }
+.note { position: relative; }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -912,19 +336,8 @@ button:disabled {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-
-.comment-form {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-}
-
-.note.is-inline {
-  flex: 1;
-  min-width: 0;
-}
-
+.comment-form { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.note.is-inline { flex: 1; min-width: 0; }
 .note.is-inline input {
   width: 100%;
   height: 34px;
@@ -936,11 +349,7 @@ button:disabled {
   font: inherit;
   font-size: var(--text-body);
 }
-
-.note.is-inline input::placeholder {
-  color: var(--label-2);
-}
-
+.note.is-inline input::placeholder { color: var(--label-2); }
 .text-button {
   flex: none;
   padding: 4px 8px;
@@ -948,31 +357,10 @@ button:disabled {
   color: var(--accent);
   font-weight: 600;
 }
-
-.text-button:hover:not(:disabled) {
-  background: var(--fill);
-}
-
-.text-button:disabled {
-  color: var(--label-2);
-}
-
-/* On a phone every text button and answer is at least 44 pt tall, like a system control. */
-.stack .text-button,
-.stack .choice,
-.stack ~ .toast-slot .toast-undo {
-  min-height: 44px;
-}
-
-.stack .text-button,
-.stack ~ .toast-slot .toast-undo {
-  padding: 0 10px;
-}
-
-/* 대화 (lina-app#187): a chat app's thread. The owner's bubbles on the right in the accent, the agent's on the left
-   under its mark and name, a date between days; one sender's run of messages is one group with its time once at the
-   end, and the last bubble of a group has a tighter corner. */
-
+.text-button:hover:not(:disabled) { background: var(--fill); }
+.text-button:disabled { color: var(--label-2); }
+.stack .text-button, .stack .choice, .stack ~ .toast-slot .toast-undo { min-height: 44px; }
+.stack .text-button, .stack ~ .toast-slot .toast-undo { padding: 0 10px; }
 .talk {
   display: grid;
   gap: 12px;
@@ -980,7 +368,6 @@ button:disabled {
   padding: 0;
   list-style: none;
 }
-
 .talk-day {
   justify-self: center;
   padding: 2px 10px;
@@ -989,24 +376,9 @@ button:disabled {
   color: var(--label-2);
   font-size: var(--text-small);
 }
-
-.talk-group {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
-.talk-group.is-mine {
-  justify-content: flex-end;
-}
-
-.talk-group > .mark {
-  width: 32px;
-  height: 32px;
-  font-size: 14px;
-}
-
+.talk-group { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.talk-group.is-mine { justify-content: flex-end; }
+.talk-group > .mark { width: 32px; height: 32px; font-size: 14px; }
 .talk-lines {
   display: flex;
   flex-direction: column;
@@ -1014,32 +386,11 @@ button:disabled {
   min-width: 0;
   max-width: min(75%, 640px);
 }
-
-.is-mine > .talk-lines {
-  align-items: flex-end;
-}
-
-.is-agent > .talk-lines {
-  align-items: flex-start;
-}
-
-.talk-name {
-  margin: 0 0 2px 4px;
-  color: var(--label-2);
-  font-size: var(--text-small);
-}
-
-.talk-turn {
-  display: flex;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.talk-turn[data-state="stopped"] {
-  flex-direction: column;
-  align-items: flex-end;
-}
-
+.is-mine > .talk-lines { align-items: flex-end; }
+.is-agent > .talk-lines { align-items: flex-start; }
+.talk-name { margin: 0 0 2px 4px; color: var(--label-2); font-size: var(--text-small); }
+.talk-turn { display: flex; min-width: 0; max-width: 100%; }
+.talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-bubble {
   min-width: 0;
   max-width: 100%;
@@ -1051,41 +402,12 @@ button:disabled {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-
-.is-mine .talk-bubble {
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  white-space: pre-wrap;
-}
-
-/* A message the core has not answered yet: drawn fainter, with no word under it. */
-.talk-turn[data-state="sending"] > .talk-bubble {
-  opacity: 0.6;
-}
-
-.talk-time {
-  margin: 2px 4px 0;
-  color: var(--label-2);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Nothing a phone shows is under 13 px (iOS Footnote). */
-.stack .talk-time {
-  font-size: 13px;
-}
-
-/* While the agent writes, three dots in its bubble; they hold still when motion is reduced. */
-.talk-typing {
-  display: flex;
-  gap: 4px;
-  padding: 6px 2px;
-}
-
-.md + .talk-typing {
-  padding-bottom: 0;
-}
-
+.is-mine .talk-bubble { background: var(--accent-fill); color: var(--on-accent); white-space: pre-wrap; }
+.talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
+.talk-time { margin: 2px 4px 0; color: var(--label-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.stack .talk-time { font-size: 13px; }
+.talk-typing { display: flex; gap: 4px; padding: 6px 2px; }
+.md + .talk-typing { padding-bottom: 0; }
 .talk-typing > span {
   width: 7px;
   height: 7px;
@@ -1093,103 +415,30 @@ button:disabled {
   background: var(--label-2);
   animation: talk-typing 1.2s ease-in-out infinite;
 }
-
-.talk-typing > span:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.talk-typing > span:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
+.talk-typing > span:nth-child(2) { animation-delay: 0.15s; }
+.talk-typing > span:nth-child(3) { animation-delay: 0.3s; }
 @keyframes talk-typing {
-  0%,
-  60%,
-  100% {
-    opacity: 0.3;
-    transform: none;
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-3px);
-  }
+  0%, 60%, 100% { opacity: 0.3; transform: none; }
+  30% { opacity: 1; transform: translateY(-3px); }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .talk-typing > span {
-    animation: none;
-    opacity: 0.6;
-  }
+  .talk-typing > span { animation: none; opacity: 0.6; }
 }
-
-/* A live turn's bubble or card pops in as it arrives (lina-app#464); with reduced motion `--motion` is 0 ms. */
-.talk-turn.is-arrived,
-.talk-card.is-arrived {
-  animation: pop var(--motion);
-}
-
-/* The card a chat opens at from the to-do list (lina-app#295): an outline that fades. */
-.item-card.is-marked {
-  animation: card-mark 1.6s ease-out;
-}
-
+.talk-turn.is-arrived, .talk-card.is-arrived { animation: pop var(--motion); }
+.item-card.is-marked { animation: card-mark 1.6s ease-out; }
 @keyframes card-mark {
-  from {
-    outline: 2px solid var(--accent);
-  }
-  to {
-    outline: 2px solid transparent;
-  }
+  from { outline: 2px solid var(--accent); }
+  to { outline: 2px solid transparent; }
 }
-
-/* The reply's markdown (src/markdown.tsx). A code block and a table scroll sideways inside the bubble, never the page. */
-.md > * + * {
-  margin-top: 6px;
-}
-
-.md p,
-.md ul,
-.md ol,
-.md blockquote,
-.md pre {
-  margin: 0;
-}
-
-/* A blank line in a chat bubble is a gap between its paragraphs (lina-app#469). */
-.talk-bubble .md > p + p {
-  margin-top: 10px;
-}
-
-.md ul,
-.md ol {
-  padding-left: 1.3em;
-}
-
-/* The app's lists have no marks; a reply's lists keep theirs. */
-.md ul {
-  list-style: disc;
-}
-
-.md ol {
-  list-style: decimal;
-}
-
-.md li + li {
-  margin-top: 2px;
-}
-
-/* A task list item: its read-only check stands where the bullet would. */
-.md li.md-task {
-  list-style: none;
-  margin-left: -1.3em;
-}
-
-.md-check {
-  margin: 0 6px 0 0;
-  vertical-align: -2px;
-  accent-color: var(--accent);
-}
-
+.md > * + * { margin-top: 6px; }
+.md p, .md ul, .md ol, .md blockquote, .md pre { margin: 0; }
+.talk-bubble .md > p + p { margin-top: 10px; }
+.md ul, .md ol { padding-left: 1.3em; }
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li + li { margin-top: 2px; }
+.md li.md-task { list-style: none; margin-left: -1.3em; }
+.md-check { margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); }
 .md code {
   padding: 1px 4px;
   border-radius: var(--r-row);
@@ -1197,7 +446,6 @@ button:disabled {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.88em;
 }
-
 .md-code {
   overflow-x: auto;
   padding: 8px 10px;
@@ -1206,53 +454,14 @@ button:disabled {
   font-size: 13px;
   line-height: 1.45;
 }
-
-.md-code code {
-  padding: 0;
-  background: none;
-  font-size: inherit;
-  white-space: pre;
-}
-
-.md blockquote {
-  padding-left: 10px;
-  border-left: 3px solid var(--separator);
-  color: var(--label-2);
-}
-
-.md a {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.md hr {
-  border: 0;
-  border-top: var(--line) solid var(--separator);
-}
-
-.md-table {
-  max-width: 100%;
-  overflow-x: auto;
-}
-
-.md-table table {
-  border-collapse: collapse;
-  font-size: var(--text-small);
-}
-
-.md-table th,
-.md-table td {
-  padding: 4px 8px;
-  border: var(--line) solid var(--separator);
-  text-align: left;
-  word-break: keep-all;
-}
-
-/* The field: a rounded box that grows with its lines up to 5, then scrolls; 보내기 a round icon, dim while off. */
-.talk-form {
-  align-items: flex-end;
-}
-
+.md-code code { padding: 0; background: none; font-size: inherit; white-space: pre; }
+.md blockquote { padding-left: 10px; border-left: 3px solid var(--separator); color: var(--label-2); }
+.md a { color: var(--accent); text-decoration: underline; }
+.md hr { border: 0; border-top: var(--line) solid var(--separator); }
+.md-table { max-width: 100%; overflow-x: auto; }
+.md-table table { border-collapse: collapse; font-size: var(--text-small); }
+.md-table th, .md-table td { padding: 4px 8px; border: var(--line) solid var(--separator); text-align: left; word-break: keep-all; }
+.talk-form { align-items: flex-end; }
 .talk-form .note.is-inline textarea {
   display: block;
   width: 100%;
@@ -1269,11 +478,7 @@ button:disabled {
   resize: none;
   overflow-y: auto;
 }
-
-.talk-form .note.is-inline textarea::placeholder {
-  color: var(--label-2);
-}
-
+.talk-form .note.is-inline textarea::placeholder { color: var(--label-2); }
 .talk-send {
   display: grid;
   flex: none;
@@ -1284,18 +489,8 @@ button:disabled {
   background: var(--accent);
   color: var(--on-accent);
 }
-
-.talk-send svg {
-  width: 20px;
-  height: 20px;
-}
-
-.talk-send:disabled {
-  background: var(--fill);
-  color: var(--label-2);
-}
-
-/* 중단, the same round control as 보내기, in the field fill so 보내기 stays the accent. */
+.talk-send svg { width: 20px; height: 20px; }
+.talk-send:disabled { background: var(--fill); color: var(--label-2); }
 .talk-stop {
   display: grid;
   flex: none;
@@ -1306,13 +501,7 @@ button:disabled {
   background: var(--fill);
   color: var(--label);
 }
-
-.talk-stop svg {
-  width: 14px;
-  height: 14px;
-}
-
-/* 이 다음에, a toggle on the field's row while a reply streams and the field has text: grey off, the accent on a fill when on. */
+.talk-stop svg { width: 14px; height: 14px; }
 .talk-after {
   flex: none;
   align-self: center;
@@ -1325,13 +514,7 @@ button:disabled {
   font-size: var(--text-small);
   white-space: nowrap;
 }
-
-.talk-after[aria-pressed="true"] {
-  background: var(--fill);
-  color: var(--accent);
-}
-
-/* Whole-pixel lines: one line, its padding and its border stay within the 44 px a phone's field is. */
+.talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
 .stack .talk-form .note.is-inline textarea {
   min-height: 44px;
   max-height: calc(5 * 22px + 22px);
@@ -1339,14 +522,7 @@ button:disabled {
   border-radius: var(--r-ctl);
   line-height: 22px;
 }
-
-.stack .talk-send,
-.stack .talk-stop {
-  width: 44px;
-  height: 44px;
-}
-
-/* 맨 아래로: a round button over the bottom of the thread while the owner reads up, with the count of new messages. */
+.stack .talk-send, .stack .talk-stop { width: 44px; height: 44px; }
 .talk-jump-bar {
   position: sticky;
   bottom: 12px;
@@ -1356,7 +532,6 @@ button:disabled {
   height: 0;
   pointer-events: none;
 }
-
 .talk-jump {
   position: relative;
   display: grid;
@@ -1370,12 +545,7 @@ button:disabled {
   box-shadow: var(--shadow-float);
   pointer-events: auto;
 }
-
-.talk-jump svg {
-  width: 20px;
-  height: 20px;
-}
-
+.talk-jump svg { width: 20px; height: 20px; }
 .talk-jump-count {
   position: absolute;
   top: -6px;
@@ -1390,29 +560,9 @@ button:disabled {
   font-weight: 600;
   line-height: 18px;
 }
-
-.stack .talk-jump {
-  width: 44px;
-  height: 44px;
-  /* Just above the field, so its middle is the button and it is not on a card's title (lina-app#372). */
-  margin-top: -20px;
-  margin-right: 8px;
-}
-
-.write-error {
-  margin-top: 6px;
-  font-size: var(--text-small);
-  color: var(--red);
-}
-
-.row > .write-error {
-  flex-basis: 100%;
-  margin: 0;
-  padding: 0 var(--inset) 8px calc(var(--inset) + 30px);
-}
-
-/* A decision row: the whole row is a disclosure button; its panel opens under it. */
-
+.stack .talk-jump { width: 44px; height: 44px; margin-top: -20px; margin-right: 8px; }
+.write-error { margin-top: 6px; font-size: var(--text-small); color: var(--red); }
+.row > .write-error { flex-basis: 100%; margin: 0; padding: 0 var(--inset) 8px calc(var(--inset) + 30px); }
 .row > .row-button {
   display: flex;
   align-items: center;
@@ -1423,33 +573,13 @@ button:disabled {
   text-align: left;
   transition: background-color var(--motion);
 }
-
 @media (hover: hover) {
-  .row > .row-button:hover {
-    background: var(--fill);
-  }
+  .row > .row-button:hover { background: var(--fill); }
 }
-
-.decision-panel {
-  display: grid;
-  gap: 8px;
-  padding: 0 var(--inset) 12px calc(var(--inset) + 30px);
-}
-
-.decision-panel .crumb {
-  color: var(--accent);
-}
-
-.decision-panel .comment-form {
-  margin-top: 0;
-}
-
-.choices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
+.decision-panel { display: grid; gap: 8px; padding: 0 var(--inset) 12px calc(var(--inset) + 30px); }
+.decision-panel .crumb { color: var(--accent); }
+.decision-panel .comment-form { margin-top: 0; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .choice {
   display: inline-flex;
   align-items: center;
@@ -1461,31 +591,11 @@ button:disabled {
   color: var(--accent);
   font-weight: 600;
 }
-
-/* The recommended choice: first and filled, with no word (lina-app#430). */
-.choice.is-filled {
-  background: var(--accent-fill);
-  color: var(--on-accent);
-}
-
-.talk-question {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  max-width: 100%;
-}
-
+.choice.is-filled { background: var(--accent-fill); color: var(--on-accent); }
 @media (hover: hover) {
-  .choice:hover:not(:disabled):not([aria-pressed="true"]) {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-  }
-
-  .choice.is-filled:hover:not(:disabled) {
-    background: var(--accent-fill);
-  }
+  .choice:hover:not(:disabled):not([aria-pressed="true"]) { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); }
 }
-
 .tag {
   padding: 1px 6px;
   border-radius: var(--r-row);
@@ -1494,54 +604,18 @@ button:disabled {
   font-size: 11px;
   font-weight: 600;
 }
-
-/* A card row with a control after its link (다시 시도). */
-
-.row.has-action {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.row.has-action > a {
-  flex: 1;
-  min-width: 0;
-}
-
-/* Selected, such a row is painted whole, its control inside the selection up to the divider (lina-app#212); the
-   control keeps its place. */
-.row.has-action:has(> a[aria-current="page"]) {
-  background: var(--accent);
-  border-radius: var(--r-row);
-  margin: 0 6px;
-}
-
-.row.has-action > a[aria-current="page"] {
-  background: none;
-  margin: 0;
-}
-
-/* The focus ring on a selected row would be the accent on the accent. */
-.row:has(> a[aria-current="page"]) > :focus-visible {
-  outline-color: var(--on-accent);
-}
-
-/* Forced colours drop the fill: the selection is a ring in the system's highlight. */
+.row.has-action { display: flex; flex-wrap: wrap; align-items: center; }
+.row.has-action > a { flex: 1; min-width: 0; }
+.row.has-action:has(> a[aria-current="page"]) { background: var(--accent); border-radius: var(--r-row); margin: 0 6px; }
+.row.has-action > a[aria-current="page"] { background: none; margin: 0; }
+.row:has(> a[aria-current="page"]) > :focus-visible { outline-color: var(--on-accent); }
 @media (forced-colors: active) {
-  .row:not(.has-action) > a[aria-current="page"]:not(:focus-visible),
-  .row.has-action:has(> a[aria-current="page"]) {
+  .row:not(.has-action) > a[aria-current="page"]:not(:focus-visible), .row.has-action:has(> a[aria-current="page"]) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 }
-
-.text-button.is-plain:not(:disabled) {
-  color: var(--accent);
-  font-weight: 400;
-}
-
-/* The toast: one line at the bottom centre, above the phone's bottom bar. */
-
+.text-button.is-plain:not(:disabled) { color: var(--accent); font-weight: 400; }
 .toast-slot {
   position: fixed;
   left: 0;
@@ -1552,11 +626,7 @@ button:disabled {
   justify-content: center;
   pointer-events: none;
 }
-
-.stack ~ .toast-slot {
-  bottom: calc(var(--phone-end) + 12px);
-}
-
+.stack ~ .toast-slot { bottom: calc(var(--phone-end) + 12px); }
 .toast {
   display: flex;
   align-items: center;
@@ -1569,29 +639,10 @@ button:disabled {
   pointer-events: auto;
   animation: pop var(--motion);
 }
-
-.toast-undo {
-  color: #64d2ff;
-  font-weight: 600;
-}
-
-/* Bell. */
-
-.bell {
-  position: relative;
-}
-
-.bell > .tool {
-  width: auto;
-  min-width: 32px;
-}
-
-.bell > .tool > svg {
-  grid-area: 1 / 1;
-  justify-self: start;
-  margin-left: calc((32px - 18px) / 2);
-}
-
+.toast-undo { color: #64d2ff; font-weight: 600; }
+.bell { position: relative; }
+.bell > .tool { width: auto; min-width: 32px; }
+.bell > .tool > svg { grid-area: 1 / 1; justify-self: start; margin-left: calc((32px - 18px) / 2); }
 .popover {
   position: absolute;
   right: 0;
@@ -1607,7 +658,6 @@ button:disabled {
   box-shadow: var(--shadow-float);
   animation: pop var(--motion);
 }
-
 .bell-dot {
   grid-area: 1 / 1;
   justify-self: start;
@@ -1620,22 +670,9 @@ button:disabled {
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
 }
-
-.notice-row > .row-body {
-  min-height: var(--row-dense);
-}
-
-.notice-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--r-round);
-}
-
-.notice-dot.is-unread {
-  background: var(--accent);
-}
-
+.notice-row > .row-body { min-height: var(--row-dense); }
+.notice-dot { flex: none; width: 8px; height: 8px; border-radius: var(--r-round); }
+.notice-dot.is-unread { background: var(--accent); }
 .popover-bar {
   display: flex;
   align-items: center;
@@ -1643,26 +680,9 @@ button:disabled {
   padding: 2px calc(var(--inset) - 8px) 4px;
   border-bottom: var(--line) solid var(--separator);
 }
-
-.popover-title {
-  padding-left: 8px;
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--label-2);
-}
-
-.popover-tools {
-  display: flex;
-  gap: 2px;
-}
-
-/* 알림 받기: this device's push, under the notices. */
-.push-row {
-  margin-top: 6px;
-  padding: 2px var(--inset) 0;
-  border-top: var(--line) solid var(--separator);
-}
-
+.popover-title { padding-left: 8px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
+.popover-tools { display: flex; gap: 2px; }
+.push-row { margin-top: 6px; padding: 2px var(--inset) 0; border-top: var(--line) solid var(--separator); }
 .push-switch {
   display: flex;
   align-items: center;
@@ -1674,11 +694,7 @@ button:disabled {
   font: inherit;
   text-align: left;
 }
-
-.push-switch:disabled {
-  opacity: 0.5;
-}
-
+.push-switch:disabled { opacity: 0.5; }
 .switch {
   flex: none;
   position: relative;
@@ -1688,7 +704,6 @@ button:disabled {
   background: var(--label-3);
   transition: background-color var(--motion);
 }
-
 .switch::after {
   content: "";
   position: absolute;
@@ -1701,43 +716,14 @@ button:disabled {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
   transition: transform var(--motion);
 }
-
-.push-switch[aria-checked="true"] .switch {
-  background: var(--accent);
-}
-
-.push-switch[aria-checked="true"] .switch::after {
-  transform: translateX(16px);
-}
-
-.push-line {
-  padding-bottom: 6px;
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
-.stack .push-switch {
-  min-height: 44px;
-}
-
-
+.push-switch[aria-checked="true"] .switch { background: var(--accent); }
+.push-switch[aria-checked="true"] .switch::after { transform: translateX(16px); }
+.push-line { padding-bottom: 6px; font-size: var(--text-small); color: var(--label-2); }
+.stack .push-switch { min-height: 44px; }
 @keyframes pop {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
+  from { opacity: 0; transform: translateY(-4px); }
 }
-
-/* Narrow: NavigationStack. */
-
-/* The page itself never scrolls or rubber-bands on a phone; only the screen between the bars scrolls. */
-html:has(.stack),
-html:has(.stack) body {
-  overflow: hidden;
-  overscroll-behavior: none;
-}
-
-/* One head height on every phone screen, a chat app's, above the safe area (lina-app#202). */
+html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior: none; }
 .stack {
   --navbar: 58px;
   display: flex;
@@ -1747,7 +733,6 @@ html:has(.stack) body {
   background: var(--bg-2);
   font-size: var(--text-body);
 }
-
 .navbar {
   position: relative;
   flex: none;
@@ -1759,38 +744,12 @@ html:has(.stack) body {
   padding: var(--safe-top) calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left));
   background: var(--bg-2);
 }
-
-/* An agent's 대화 window: back is an icon, the head takes the room up to the chip and the bell, and a hairline marks
-   the bar's edge over the conversation scrolling under it (lina-app#191). */
-.navbar.is-talk {
-  gap: 4px;
-  border-bottom: var(--line) solid var(--separator);
-}
-
-.navbar.is-talk > .talk-head {
-  flex: 1;
-}
-
-/* The name one type step over the body (Title 3), the picture 38 px with 10 px above and below it (lina-app#202). */
-.navbar.is-talk .talk-head {
-  gap: 10px;
-}
-
-.navbar.is-talk .talk-head > h1 {
-  font-size: 20px;
-}
-
-.stack .navbar.is-talk .talk-head > .mark {
-  width: 38px;
-  height: 38px;
-  font-size: 16px;
-}
-
-/* A tab's first screen leads its bar with the menu's icon, tinted like back (lina-app#193). */
-.menu-button {
-  color: var(--accent);
-}
-
+.navbar.is-talk { gap: 4px; border-bottom: var(--line) solid var(--separator); }
+.navbar.is-talk > .talk-head { flex: 1; }
+.navbar.is-talk .talk-head { gap: 10px; }
+.navbar.is-talk .talk-head > h1 { font-size: 20px; }
+.stack .navbar.is-talk .talk-head > .mark { width: 38px; height: 38px; font-size: 16px; }
+.menu-button { color: var(--accent); }
 .back {
   display: flex;
   align-items: center;
@@ -1802,88 +761,36 @@ html:has(.stack) body {
   color: var(--accent);
   font-size: 17px;
 }
-
 .phone-main {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-bottom: calc(var(--phone-end) + 20px);
-  /* A row brought into view (a tap, a focus move, a find) stops above the bottom bar, never under it (lina-app#142). */
   scroll-padding-bottom: calc(var(--phone-end) + 8px);
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
   background: var(--bg-2);
   view-transition-name: phone-screen;
 }
-
-.large-title {
-  padding: 4px var(--inset) 10px;
-  font-size: var(--text-title);
-  font-weight: 700;
-}
-
-.stack .list,
-.stack .sidebar-list,
-.stack .detail {
-  background: var(--bg-2);
-}
-
-.stack .rows,
-.stack .nav-group {
+.large-title { padding: 4px var(--inset) 10px; font-size: var(--text-title); font-weight: 700; }
+.stack .list, .stack .sidebar-list, .stack .detail { background: var(--bg-2); }
+.stack .rows, .stack .nav-group {
   background: var(--bg);
   border-radius: var(--r-box);
   margin-left: var(--inset);
   margin-right: var(--inset);
   overflow: hidden;
 }
-
-.stack .rows .row > a,
-.stack .rows .row > .row-body {
-  padding-left: 12px;
-  padding-right: 12px;
-}
-
-.stack .section-head,
-.stack .nav-head {
-  padding: 0 calc(var(--inset) + 12px) 6px;
-}
-
-.stack .nav-group {
-  margin-bottom: 22px;
-}
-
-.stack .nav-row a {
-  height: var(--row);
-  padding: 0 12px;
-  border-radius: 0;
-}
-
-.stack .detail {
-  padding-top: 8px;
-}
-
-.stack .box .rows {
-  margin: 0;
-}
-
-/* lina-app#187: the bottom strip holds only the head's word. Its height is one value, --bottom-strip: 44 px while the
-   word says something is wrong, 0 while all is well, when the strip draws nothing. --phone-end is what covers the
-   bottom of a phone screen (the strip, the home indicator and the keyboard); every screen, field and button that must
-   stay clear of it reads that one value. */
-:root {
-  --bottom-strip: 44px;
-  --phone-end: calc(var(--bottom-strip) + var(--safe-bottom) + var(--keyboard-inset, 0px));
-}
-
-:root:has(.stack .bottombar .freshness[data-quiet]) {
-  --bottom-strip: 0px;
-}
-
-.stack .bottombar:has(.freshness[data-quiet]) {
-  display: none;
-}
-
+.stack .rows .row > a, .stack .rows .row > .row-body { padding-left: 12px; padding-right: 12px; }
+.stack .section-head, .stack .nav-head { padding: 0 calc(var(--inset) + 12px) 6px; }
+.stack .nav-group { margin-bottom: 22px; }
+.stack .nav-row a { height: var(--row); padding: 0 12px; border-radius: 0; }
+.stack .detail { padding-top: 8px; }
+.stack .box .rows { margin: 0; }
+:root { --bottom-strip: 44px; --phone-end: calc(var(--bottom-strip) + var(--safe-bottom) + var(--keyboard-inset, 0px)); }
+:root:has(.stack .bottombar .freshness[data-quiet]) { --bottom-strip: 0px; }
+.stack .bottombar:has(.freshness[data-quiet]) { display: none; }
 .bottombar {
   position: fixed;
   left: 0;
@@ -1901,155 +808,46 @@ html:has(.stack) body {
   border-top: var(--line) solid var(--separator);
   text-align: center;
 }
-
-.bottombar .tool {
-  color: var(--accent);
-}
-
-.bottombar .tool:disabled {
-  color: var(--label-3);
-}
-
-.split .nav-row.is-current .count-pair .count.is-stopped-count {
-  color: #ffffff;
-  background: var(--red-fill);
-  border-radius: var(--r-row);
-  padding: 0 5px;
-}
-
-/* Phone: every control has a 44 pt hit area, even where the glyph stays small. */
-
-.stack .tool {
-  width: var(--hit);
-  height: var(--hit);
-}
-
-/* The phone's 44 pt button: the same corner of its icon, a larger badge. */
-.stack .bell > .tool {
-  width: auto;
-  min-width: var(--hit);
-}
-
-.stack .bell > .tool > svg {
-  margin-left: calc((var(--hit) - 18px) / 2);
-}
-
-.stack .bell-dot {
-  margin-left: calc((var(--hit) - 18px) / 2 + 12px);
-}
-
-.stack .mark,
-.stack .is-dim .mark {
-  width: 20px;
-  height: 20px;
-  font-size: var(--text-small);
-}
-
-.stack .tag {
-  font-size: var(--text-small);
-}
-
-.stack .is-dim > a,
-.stack .is-dim > .row-body {
-  min-height: var(--row);
-}
-
-.stack .text-button,
-.stack .choice {
-  min-width: var(--hit);
-}
-
-.stack .note.is-inline input {
-  height: var(--hit);
-}
-
-.stack .crumb {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--hit);
-}
-
-.stack .detail-title > a {
-  display: inline-flex;
-  align-items: center;
-  min-width: var(--hit);
-  min-height: var(--hit);
-}
-
-.stack .fold > summary {
-  display: flex;
-  align-items: center;
-  min-height: var(--hit);
-  margin-bottom: 0;
-}
-
-.stack .head-check {
-  gap: 0;
-}
-
-/* Phone: no grey tap flash, no double-tap zoom delay, no text selection or callout on chrome and rows. */
-.stack,
-.stack ~ .toast-slot,
-.stack ~ .settings-sheet {
+.bottombar .tool { color: var(--accent); }
+.bottombar .tool:disabled { color: var(--label-3); }
+.split .nav-row.is-current .count-pair .count.is-stopped-count { color: #ffffff; background: var(--red-fill); border-radius: var(--r-row); padding: 0 5px; }
+.stack .tool { width: var(--hit); height: var(--hit); }
+.stack .bell > .tool { width: auto; min-width: var(--hit); }
+.stack .bell > .tool > svg { margin-left: calc((var(--hit) - 18px) / 2); }
+.stack .bell-dot { margin-left: calc((var(--hit) - 18px) / 2 + 12px); }
+.stack .mark, .stack .is-dim .mark { width: 20px; height: 20px; font-size: var(--text-small); }
+.stack .tag { font-size: var(--text-small); }
+.stack .is-dim > a, .stack .is-dim > .row-body { min-height: var(--row); }
+.stack .text-button, .stack .choice { min-width: var(--hit); }
+.stack .note.is-inline input { height: var(--hit); }
+.stack .crumb { display: inline-flex; align-items: center; min-height: var(--hit); }
+.stack .detail-title > a { display: inline-flex; align-items: center; min-width: var(--hit); min-height: var(--hit); }
+.stack .fold > summary { display: flex; align-items: center; min-height: var(--hit); margin-bottom: 0; }
+.stack .head-check { gap: 0; }
+.stack, .stack ~ .toast-slot, .stack ~ .settings-sheet {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
-
-/* touch-action is not inherited: set it on every control and on each scroller between it and the page. */
-.stack :is(a, button, summary, input, textarea, [role="checkbox"]),
-.stack ~ .settings-sheet button,
-.stack .phone-main,
-.stack .popover {
+.stack :is(a, button, summary, input, textarea, [role="checkbox"]), .stack ~ .settings-sheet button, .stack .phone-main, .stack .popover {
   touch-action: manipulation;
 }
-
-.stack input,
-.stack textarea,
-.stack .talk-bubble,
-.stack .box-text,
-.stack .detail-title {
+.stack input, .stack textarea, .stack .talk-bubble, .stack .box-text, .stack .detail-title {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
 }
-
-/* A tap must not leave a row grey on a touch screen; the pressed state shows at once and fades on release. */
 @media (hover: none) {
-  .stack .row > a:hover,
-  .stack .nav-row a:hover,
-  .stack .tool:hover:not(:disabled),
-  .stack .text-button:hover:not(:disabled) {
-    background: transparent;
-  }
+  .stack .row > a:hover, .stack .nav-row a:hover, .stack .tool:hover:not(:disabled), .stack .text-button:hover:not(:disabled) { background: transparent; }
 }
-
-.stack .row > a:active,
-.stack .row > .row-button:active,
-.stack .nav-row a:active,
-.stack .fold > summary:active {
-  background: var(--fill);
-  transition: none;
-}
-
-.stack .tool:active:not(:disabled),
-.stack .back:active,
-.stack .text-button:active:not(:disabled),
-.stack .choice:active:not(:disabled),
-.stack .crumb:active,
-.stack ~ .toast-slot .toast-undo:active {
+.stack .row > a:active, .stack .row > .row-button:active, .stack .nav-row a:active, .stack .fold > summary:active { background: var(--fill); transition: none; }
+.stack .tool:active:not(:disabled), .stack .back:active, .stack .text-button:active:not(:disabled), .stack .choice:active:not(:disabled), .stack .crumb:active, .stack ~ .toast-slot .toast-undo:active {
   opacity: 0.4;
   transition: none;
 }
-
-/* Phone: the bell's notices open as a bottom sheet over a dimmed screen. */
-
-.sheet-scrim {
-  display: none;
-}
-
+.sheet-scrim { display: none; }
 .stack .sheet-scrim {
   display: block;
   position: fixed;
@@ -2058,7 +856,6 @@ html:has(.stack) body {
   background: rgba(0, 0, 0, 0.3);
   animation: fade-in var(--motion);
 }
-
 .stack .popover {
   position: fixed;
   top: auto;
@@ -2075,11 +872,7 @@ html:has(.stack) body {
   overscroll-behavior: contain;
   animation: sheet-up var(--stack-motion);
 }
-
-.stack .menu-sheet {
-  background: var(--bg-2);
-}
-
+.stack .menu-sheet { background: var(--bg-2); }
 .stack .popover::before {
   content: "";
   position: absolute;
@@ -2091,20 +884,10 @@ html:has(.stack) body {
   border-radius: var(--r-row);
   background: var(--label-3);
 }
-
 @keyframes sheet-up {
-  from {
-    transform: translateY(100%);
-  }
+  from { transform: translateY(100%); }
 }
-
-/* The one detail frame on a phone (lina-app#142): a sheet rising from the bottom over the screen it was opened from,
-   which stays where it was under the scrim. Under the toast, so an answer's toast still shows. */
-/* The bar above stays usable: back closes the sheet, the bell's own sheet opens over it. */
-.stack:has(> .detail-sheet) > .navbar {
-  z-index: 20;
-}
-
+.stack:has(> .detail-sheet) > .navbar { z-index: 20; }
 .detail-scrim {
   position: fixed;
   inset: calc(var(--safe-top) + var(--navbar)) 0 0;
@@ -2112,7 +895,6 @@ html:has(.stack) body {
   background: rgba(0, 0, 0, 0.3);
   animation: fade-in var(--motion);
 }
-
 .detail-sheet {
   position: fixed;
   left: 0;
@@ -2122,18 +904,12 @@ html:has(.stack) body {
   z-index: 19;
   display: flex;
   flex-direction: column;
-  /* The sheet's scroll ends where the strip starts (lina-app#267): a line under its word is never drawn there, at
-     any scroll, not only once scrolled to the end. */
   padding-bottom: var(--phone-end);
   border-radius: var(--r-box) var(--r-box) 0 0;
   background: var(--bg-2);
   box-shadow: var(--shadow-float);
   animation: sheet-up var(--stack-motion);
 }
-
-/* Nothing of the screen behind shows between the bar and the sheet's grab handle (lina-app#157): the strip there is
-   opaque, the bar's colour under the scrim's dimming. It is the dark part the owner taps to close the sheet
-   (lina-app#184), so it takes no tap of its own and the scrim under it closes the sheet. */
 .detail-sheet::before {
   content: "";
   position: absolute;
@@ -2144,7 +920,6 @@ html:has(.stack) body {
   background: color-mix(in srgb, var(--bg-2) 70%, black);
   pointer-events: none;
 }
-
 .detail-sheet-bar {
   position: relative;
   flex: none;
@@ -2154,7 +929,6 @@ html:has(.stack) body {
   min-height: var(--hit);
   padding: 6px calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left));
 }
-
 .detail-sheet-grabber {
   position: absolute;
   top: 6px;
@@ -2165,7 +939,6 @@ html:has(.stack) body {
   border-radius: var(--r-row);
   background: var(--label-3);
 }
-
 .detail-sheet-body {
   flex: 1;
   min-height: 0;
@@ -2173,127 +946,46 @@ html:has(.stack) body {
   overscroll-behavior: contain;
   padding: 0 var(--safe-right) 24px var(--safe-left);
 }
-
-/* A word in the strip (연결 중 …) shows over the sheet's foot, below the sheet's scroll (lina-app#187, #267). */
-.stack:has(> .detail-sheet) .bottombar {
-  z-index: 20;
-}
-
+.stack:has(> .detail-sheet) .bottombar { z-index: 20; }
 @keyframes fade-in {
-  from {
-    opacity: 0;
-  }
+  from { opacity: 0; }
 }
-
-/* Phone push and pop (same-document View Transitions): a push slides the next screen in from the right over the
-   last one, which moves a little left; a pop slides the top screen out to the right. The nav bar cross-fades. */
-
-::view-transition-old(phone-screen),
-::view-transition-new(phone-screen) {
+::view-transition-old(phone-screen), ::view-transition-new(phone-screen) {
   animation-duration: 350ms;
   animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
   animation-fill-mode: both;
   mix-blend-mode: normal;
 }
-
-html[data-nav="push"]::view-transition-old(phone-screen) {
-  animation-name: stack-under;
-}
-
-html[data-nav="push"]::view-transition-new(phone-screen) {
-  animation-name: stack-in;
-}
-
-html[data-nav="pop"]::view-transition-old(phone-screen) {
-  z-index: 1;
-  animation-name: stack-out;
-}
-
-html[data-nav="pop"]::view-transition-new(phone-screen) {
-  animation-name: stack-back;
-}
-
+html[data-nav="push"]::view-transition-old(phone-screen) { animation-name: stack-under; }
+html[data-nav="push"]::view-transition-new(phone-screen) { animation-name: stack-in; }
+html[data-nav="pop"]::view-transition-old(phone-screen) { z-index: 1; animation-name: stack-out; }
+html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-back; }
 @keyframes stack-in {
-  from {
-    transform: translateX(100%);
-  }
+  from { transform: translateX(100%); }
 }
-
 @keyframes stack-out {
-  to {
-    transform: translateX(100%);
-  }
+  to { transform: translateX(100%); }
 }
-
 @keyframes stack-under {
-  to {
-    transform: translateX(-30%);
-  }
+  to { transform: translateX(-30%); }
 }
-
 @keyframes stack-back {
-  from {
-    transform: translateX(-30%);
-  }
+  from { transform: translateX(-30%); }
 }
-
-/* 설정: inset grouped rows on both widths, like the system's Settings. Each control saves as it changes. */
-
-.settings-group + .settings-group,
-.settings-warnings + .settings-group,
-.settings-note + .settings-group {
-  margin-top: 22px;
-}
-
-.settings .rows {
-  background: var(--bg);
-  border-radius: var(--r-box);
-  margin-left: var(--inset);
-  margin-right: var(--inset);
-}
-
-.split .settings .rows {
-  border: var(--line) solid var(--separator);
-}
-
-.settings .rows .row > a,
-.settings .rows .row > .row-body,
-.settings .rows .row > .row-button {
+.settings-group + .settings-group, .settings-warnings + .settings-group, .settings-note + .settings-group { margin-top: 22px; }
+.settings .rows { background: var(--bg); border-radius: var(--r-box); margin-left: var(--inset); margin-right: var(--inset); }
+.split .settings .rows { border: var(--line) solid var(--separator); }
+.settings .rows .row > a, .settings .rows .row > .row-body, .settings .rows .row > .row-button {
   min-height: var(--row);
   padding-left: 12px;
   padding-right: 12px;
 }
-
-.settings .row > .write-error {
-  padding: 0 12px 8px;
-}
-
-.settings > .write-error,
-.settings-group > .write-error {
-  padding: 0 calc(var(--inset) + 12px);
-}
-
-.settings-head {
-  align-items: center;
-  padding: 0 calc(var(--inset) + 12px) 6px;
-}
-
-.settings-subgroup + .settings-subgroup {
-  margin-top: 14px;
-}
-
-.settings-subhead {
-  padding: 0 calc(var(--inset) + 12px) 4px;
-  font-size: var(--text-small);
-  font-weight: 400;
-  color: var(--label-2);
-}
-
-.settings-edit {
-  margin: -12px 0 -12px auto;
-  font-size: var(--text-small);
-}
-
+.settings .row > .write-error { padding: 0 12px 8px; }
+.settings > .write-error, .settings-group > .write-error { padding: 0 calc(var(--inset) + 12px); }
+.settings-head { align-items: center; padding: 0 calc(var(--inset) + 12px) 6px; }
+.settings-subgroup + .settings-subgroup { margin-top: 14px; }
+.settings-subhead { padding: 0 calc(var(--inset) + 12px) 4px; font-size: var(--text-small); font-weight: 400; color: var(--label-2); }
+.settings-edit { margin: -12px 0 -12px auto; font-size: var(--text-small); }
 .settings-value {
   flex: none;
   max-width: 55%;
@@ -2302,104 +994,30 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   white-space: nowrap;
   color: var(--label-2);
 }
-
-.settings-value.is-red {
-  color: var(--red);
-}
-
-.settings-value.is-grey {
-  color: var(--label-2);
-}
-
-.settings-foot {
-  margin-top: 6px;
-  padding: 0 calc(var(--inset) + 12px);
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
-.settings-note {
-  margin: 0 calc(var(--inset) + 12px) 12px;
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
-.settings-warnings {
-  display: grid;
-  gap: 4px;
-  margin: 0 calc(var(--inset) + 12px) 16px;
-}
-
-.settings-warning {
-  font-size: var(--text-small);
-  color: var(--orange);
-}
-
-/* A row with a control after its text: a switch, a stepper, a rule's buttons; the error line wraps under it. */
-.settings .row.has-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.settings .row.has-control > a,
-.settings .row.has-control > .row-body {
-  flex: 1;
-  min-width: 0;
-}
-
+.settings-value.is-red { color: var(--red); }
+.settings-value.is-grey { color: var(--label-2); }
+.settings-foot { margin-top: 6px; padding: 0 calc(var(--inset) + 12px); font-size: var(--text-small); color: var(--label-2); }
+.settings-note { margin: 0 calc(var(--inset) + 12px) 12px; font-size: var(--text-small); color: var(--label-2); }
+.settings-warnings { display: grid; gap: 4px; margin: 0 calc(var(--inset) + 12px) 16px; }
+.settings-warning { font-size: var(--text-small); color: var(--orange); }
+.settings .row.has-control { display: flex; flex-wrap: wrap; align-items: center; }
+.settings .row.has-control > a, .settings .row.has-control > .row-body { flex: 1; min-width: 0; }
 .settings-switch {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: var(--hit, 38px);
   min-height: var(--hit, 38px);
-  /* The 38 px switch sits centred in its hit area: this puts its edge on the rows' 12 px padding. */
   margin-right: calc(12px - (var(--hit, 38px) - 38px) / 2);
 }
-
-/* A state that cannot change reads as text where the switch would be, its edge on the rows' 12 px padding. */
-.settings .row.has-control > .settings-value {
-  margin-right: 12px;
-}
-
-.settings-switch[aria-checked="true"] .switch {
-  background: var(--accent);
-}
-
-.settings-switch[aria-checked="true"] .switch::after {
-  transform: translateX(16px);
-}
-
-.settings .stepper button:disabled,
-.settings-choice:disabled,
-.settings-danger:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.settings .stepper:has(button:disabled + button:disabled) {
-  opacity: 0.5;
-}
-
-.settings-choice {
-  color: var(--label);
-}
-
-.settings-check {
-  display: inline-flex;
-  flex: none;
-  width: 20px;
-  color: var(--accent);
-}
-
-.stepper {
-  display: inline-flex;
-  margin-right: 8px;
-  border-radius: var(--r-ctl);
-  background: var(--fill);
-}
-
+.settings .row.has-control > .settings-value { margin-right: 12px; }
+.settings-switch[aria-checked="true"] .switch { background: var(--accent); }
+.settings-switch[aria-checked="true"] .switch::after { transform: translateX(16px); }
+.settings .stepper button:disabled, .settings-choice:disabled, .settings-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings .stepper:has(button:disabled + button:disabled) { opacity: 0.5; }
+.settings-choice { color: var(--label); }
+.settings-check { display: inline-flex; flex: none; width: 20px; color: var(--accent); }
+.stepper { display: inline-flex; margin-right: 8px; border-radius: var(--r-ctl); background: var(--fill); }
 .stepper button {
   min-width: var(--hit, 32px);
   min-height: 32px;
@@ -2407,11 +1025,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   font-weight: 600;
   color: var(--label);
 }
-
-.stepper button + button {
-  border-left: var(--line) solid var(--separator);
-}
-
+.stepper button + button { border-left: var(--line) solid var(--separator); }
 .settings-remove {
   display: inline-flex;
   align-items: center;
@@ -2421,7 +1035,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   min-height: var(--hit, 32px);
   margin-left: 2px;
 }
-
 .settings-remove > span {
   display: inline-flex;
   align-items: center;
@@ -2434,88 +1047,21 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   font-weight: 700;
   line-height: 1;
 }
-
-.settings .row.has-control > .settings-remove + .row-body {
-  padding-left: 0;
-}
-
-.settings-moves {
-  display: inline-flex;
-  margin-right: 4px;
-}
-
-.settings-move {
-  min-width: var(--hit, 32px);
-  min-height: var(--hit, 32px);
-  color: var(--accent);
-  font-size: var(--text-body);
-}
-
-.settings-move:disabled {
-  color: var(--label-3);
-}
-
-.settings-danger {
-  justify-content: center;
-  color: var(--red);
-  font-size: var(--text-body);
-}
-
-.settings-field {
-  padding: 4px 12px;
-}
-
-.settings-fieldset {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.settings .note.is-inline input:disabled {
-  opacity: 0.5;
-  background: var(--fill);
-  cursor: not-allowed;
-}
-
-.settings .choice:disabled,
-.settings .text-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.settings-sizes {
-  padding: 0 calc(var(--inset) + 12px);
-}
-
-.settings-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 16px;
-  padding: 0 calc(var(--inset) + 12px);
-}
-
-.settings-crumb {
-  display: inline-block;
-  margin-bottom: 8px;
-  color: var(--accent);
-}
-
-.split .settings.list {
-  min-height: 100%;
-}
-
-.settings-page.detail {
-  padding-left: 0;
-  padding-right: 0;
-}
-
-.settings-page .detail-head,
-.settings-page .settings-crumb {
-  padding: 0 var(--inset);
-}
-
-/* The one question before a rollback: a bottom sheet on a phone, a small dialog in the middle of a wide window. */
+.settings .row.has-control > .settings-remove + .row-body { padding-left: 0; }
+.settings-moves { display: inline-flex; margin-right: 4px; }
+.settings-move { min-width: var(--hit, 32px); min-height: var(--hit, 32px); color: var(--accent); font-size: var(--text-body); }
+.settings-move:disabled { color: var(--label-3); }
+.settings-danger { justify-content: center; color: var(--red); font-size: var(--text-body); }
+.settings-field { padding: 4px 12px; }
+.settings-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.settings .note.is-inline input:disabled { opacity: 0.5; background: var(--fill); cursor: not-allowed; }
+.settings .choice:disabled, .settings .text-button:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings-sizes { padding: 0 calc(var(--inset) + 12px); }
+.settings-actions { display: flex; justify-content: flex-end; margin-top: 16px; padding: 0 calc(var(--inset) + 12px); }
+.settings-crumb { display: inline-block; margin-bottom: 8px; color: var(--accent); }
+.split .settings.list { min-height: 100%; }
+.settings-page.detail { padding-left: 0; padding-right: 0; }
+.settings-page .detail-head, .settings-page .settings-crumb { padding: 0 var(--inset); }
 .settings-scrim {
   position: fixed;
   inset: 0;
@@ -2523,7 +1069,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   background: rgba(0, 0, 0, 0.3);
   animation: fade-in var(--motion);
 }
-
 .settings-sheet {
   position: fixed;
   z-index: 31;
@@ -2538,14 +1083,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   background: var(--bg);
   box-shadow: var(--shadow-float);
 }
-
-.settings-sheet-text {
-  padding: 0 4px 6px;
-  font-size: var(--text-small);
-  color: var(--label-2);
-  text-align: center;
-}
-
+.settings-sheet-text { padding: 0 4px 6px; font-size: var(--text-small); color: var(--label-2); text-align: center; }
 .settings-sheet-button {
   min-height: var(--hit, var(--row));
   border-radius: var(--r-ctl);
@@ -2554,11 +1092,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   font-size: var(--text-body);
   font-weight: 600;
 }
-
-.settings-sheet-button.is-red {
-  color: var(--red);
-}
-
+.settings-sheet-button.is-red { color: var(--red); }
 .stack ~ .settings-sheet {
   left: 0;
   right: 0;
@@ -2570,149 +1104,38 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   border-radius: var(--r-box) var(--r-box) 0 0;
   animation: sheet-up var(--stack-motion);
 }
-
-.stack .settings-switch:active,
-.stack .stepper button:active:not(:disabled),
-.stack .settings-remove:active,
-.stack .settings-move:active:not(:disabled),
-.stack ~ .settings-sheet .settings-sheet-button:active {
+.stack .settings-switch:active, .stack .stepper button:active:not(:disabled), .stack .settings-remove:active, .stack .settings-move:active:not(:disabled), .stack ~ .settings-sheet .settings-sheet-button:active {
   opacity: 0.4;
   transition: none;
 }
-
-.stack .settings-choice:active:not(:disabled),
-.stack .settings-danger:active:not(:disabled) {
-  background: var(--fill);
-  transition: none;
-}
-
-.stack .stepper button {
-  min-height: var(--hit, 32px);
-}
-
-/* 대화 on a wide window: the agent's window in the middle and its card on the right, side by side. */
-
-.talk-panes {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  min-height: 0;
-}
-
-.talk-pane {
-  display: flex;
-  flex-direction: column;
-  border-right: var(--line) solid var(--separator);
-  overflow: hidden;
-}
-
-.talk-pane > .empty {
-  margin: auto;
-}
-
-/* No agent chosen, no card: the middle takes the whole width rather than leave an empty column (lina-app#150). */
-.talk-panes:not(:has(> .card-pane, > .side-panel)) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.card-pane {
-  padding: 12px 0 24px;
-}
-
-/* An agent row's last message under its name, in the sidebar and on a phone's list (lina-app#143). */
-.nav-row a:has(> .nav-lines) {
-  height: auto;
-  /* One height for every agent row, with a last message or without. */
-  min-height: calc(var(--face-list) + 10px);
-  padding-top: 5px;
-  padding-bottom: 5px;
-}
-
-/* An agent row leads with a 40 px face; the to-do and footer rows keep the icon size. */
-.nav-row a:has(> .nav-lines) > .nav-icon {
-  width: var(--face-list);
-}
-
-.nav-row a:has(> .nav-lines) .mark {
-  width: var(--face-list);
-  height: var(--face-list);
-  font-size: 16px;
-}
-
-/* A zero basis: the preview's one line must not widen the row past the sidebar. */
-.nav-lines {
-  flex: 1 1 0;
-  width: 0;
-  gap: 1px;
-}
-
-.split .nav-row.is-current .talk-preview {
-  color: var(--on-accent);
-}
-
-.agent-talk {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-}
-
-.agent-talk-turns {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px var(--inset);
-}
-
-.agent-talk-form {
-  margin: 0;
-  padding: 10px var(--inset);
-  border-top: var(--line) solid var(--separator);
-}
-
-.agent-talk > .write-error {
-  margin: 0;
-  padding: 0 var(--inset) 8px;
-}
-
-/* On a phone the window fills the screen between the bars, its card folded on top and the field at the bottom. */
-
-.stack .agent-talk {
-  height: auto;
-  min-height: 100%;
-  background: var(--bg-2);
-}
-
-.stack .agent-talk-turns {
-  overflow: visible;
-  padding: 8px var(--inset);
-}
-
+.stack .settings-choice:active:not(:disabled), .stack .settings-danger:active:not(:disabled) { background: var(--fill); transition: none; }
+.stack .stepper button { min-height: var(--hit, 32px); }
+.talk-panes { display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
+.talk-pane { display: flex; flex-direction: column; border-right: var(--line) solid var(--separator); overflow: hidden; }
+.talk-pane > .empty { margin: auto; }
+.talk-panes:not(:has(> .card-pane, > .side-panel)) { grid-template-columns: minmax(0, 1fr); }
+.card-pane { padding: 12px 0 24px; }
+.nav-row a:has(> .nav-lines) { height: auto; min-height: calc(var(--face-list) + 10px); padding-top: 5px; padding-bottom: 5px; }
+.nav-row a:has(> .nav-lines) > .nav-icon { width: var(--face-list); }
+.nav-row a:has(> .nav-lines) .mark { width: var(--face-list); height: var(--face-list); font-size: 16px; }
+.nav-lines { flex: 1 1 0; width: 0; gap: 1px; }
+.split .nav-row.is-current .talk-preview { color: var(--on-accent); }
+.agent-talk { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 16px var(--inset); }
+.agent-talk-form { margin: 0; padding: 10px var(--inset); border-top: var(--line) solid var(--separator); }
+.agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
+.stack .agent-talk { height: auto; min-height: 100%; background: var(--bg-2); }
+.stack .agent-talk-turns { overflow: visible; padding: 8px var(--inset); }
 .stack .agent-talk-form {
   position: sticky;
   z-index: 2;
-  /* Over the screen's own bottom padding to the edge, the field 10 px above whatever covers the bottom. */
   bottom: calc(-20px - var(--phone-end));
   margin-bottom: calc(-20px - var(--phone-end));
   padding-bottom: calc(10px + var(--phone-end));
   background: var(--bar);
 }
-
-/* lina-app#153: opening or closing the detail beside the list never moves the list. The list narrows when the pane
-   opens, and rows above the view that wrap differently would make the browser's scroll anchoring move it. */
-.list-pane {
-  overflow-anchor: none;
-}
-
-/* lina-app#158: a refused send is one line inside the agent window's field bar, above the field. On a phone the bar is
-   sticky over the bottom of the screen; a line drawn after it sat under it. */
-.agent-talk-form > .write-error {
-  order: -1;
-  flex-basis: 100%;
-  margin: 0 0 6px;
-}
-
-/* lina-app#467: what the agent is doing, one line inside the field's bar above the field: the turn's step, else one open
-   goal's title, its status and how many more. It is part of the bar, so it never covers the thread. */
+.list-pane { overflow-anchor: none; }
+.agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0 0 6px; }
 .agent-talk-form > .doing-line {
   order: -1;
   display: flex;
@@ -2731,21 +1154,13 @@ html[data-nav="pop"]::view-transition-new(phone-screen) {
   text-align: left;
   white-space: nowrap;
 }
-
-button.doing-line {
-  cursor: pointer;
-}
-
-/* On a phone the goal line is a 44 px target, reaching up into the bar's top padding. */
+button.doing-line { cursor: pointer; }
 .stack .agent-talk-form > button.doing-line {
   align-items: center;
   min-height: var(--hit);
   margin: -10px 0 0;
-  /* The line is in the bar that the scroll padding keeps clear: focusing it by a tap must not scroll the chat to clear the
-     bar it stands in (lina-app#514, the chat never moves). */
   scroll-margin-bottom: calc(-1 * (var(--talk-bar) + 12px));
 }
-
 .doing-line > .doing-title {
   flex: 0 1 auto;
   min-width: 0;
@@ -2754,72 +1169,26 @@ button.doing-line {
   font-weight: 600;
   text-overflow: ellipsis;
 }
-
-.doing-line > .doing-status {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.doing-line > .doing-more {
-  flex: none;
-}
-
-/* The field bar's top above the bottom of the screen: the field, its padding, a refused send's line and what covers the
-   bottom. A row brought into view stops above it, and 맨 아래로 sits over it (lina-app#143, #187). */
+.doing-line > .doing-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.doing-line > .doing-more { flex: none; }
 .stack .phone-main:has(> .agent-talk) {
   --talk-bar: calc(var(--hit) + 20px + var(--talk-doing-line, 0px) + var(--talk-error-line, 0px) + var(--phone-end));
   scroll-padding-bottom: calc(var(--talk-bar) + 12px);
 }
-
-.stack .agent-talk .talk-jump-bar {
-  bottom: var(--talk-bar);
-}
-
-.stack .phone-main:has(> .agent-talk .agent-talk-form > .write-error) {
-  --talk-error-line: 32px;
-}
-
-.stack .phone-main:has(> .agent-talk .agent-talk-form > .doing-line) {
-  --talk-doing-line: 26px;
-}
-
-.stack .phone-main:has(> .agent-talk .agent-talk-form > button.doing-line) {
-  --talk-doing-line: calc(var(--hit) - 10px);
-}
-
-/* lina-app#162: on a phone the open card's goals scroll in their own region, sized to end above the field bar and the
-   strip with the card's toggle in view: the screen's content box (the strip, the safe area and the keyboard already out
-   of it), less the toggle above and the field bar's own height below. The window's head is in the bar (lina-app#191). */
-.stack .phone-main:has(> .agent-talk) {
-  container-type: size;
-}
-
-/* lina-app#161: the detail frame. Nothing in it is cut, at 390 or 1280: a line that would run past the frame wraps at a
-   word instead of ending in an ellipsis, the card's own name and a row's state line too. */
-[data-frame] .one-line,
-[data-frame] .card-row .lines > .sub {
+.stack .agent-talk .talk-jump-bar { bottom: var(--talk-bar); }
+.stack .phone-main:has(> .agent-talk .agent-talk-form > .write-error) { --talk-error-line: 32px; }
+.stack .phone-main:has(> .agent-talk .agent-talk-form > .doing-line) { --talk-doing-line: 26px; }
+.stack .phone-main:has(> .agent-talk .agent-talk-form > button.doing-line) { --talk-doing-line: calc(var(--hit) - 10px); }
+.stack .phone-main:has(> .agent-talk) { container-type: size; }
+[data-frame] .one-line, [data-frame] .card-row .lines > .sub {
   overflow: visible;
   white-space: normal;
   text-overflow: clip;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-
-/* 닫기 in the head of the desktop pane, at its top right. */
-.detail-head > .frame-close {
-  justify-self: end;
-  margin: -12px -8px -6px 0;
-}
-
-/* The due date under the state line, red once passed and orange today, as on its row. */
-.detail-head .item-due {
-  color: var(--label-2);
-}
-
-/* lina-app#241: a folded line is a button that opens what it holds, each text whole and as written, its lines kept; a
-   stop's reason shows three lines at most until 더 보기 opens it. */
+.detail-head > .frame-close { justify-self: end; margin: -12px -8px -6px 0; }
+.detail-head .item-due { color: var(--label-2); }
 .fold-toggle {
   min-height: var(--hit, 28px);
   padding: 0;
@@ -2831,28 +1200,10 @@ button.doing-line {
   text-align: left;
   cursor: pointer;
 }
-
-.fold-toggle::before {
-  content: "\203A";
-  display: inline-block;
-  width: 12px;
-  transition: transform var(--motion);
-}
-
-.fold-toggle[aria-expanded="true"]::before {
-  transform: rotate(90deg);
-}
-
-.fold-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--r-row);
-}
-
-.detail-head .stop-reason {
-  white-space: pre-line;
-}
-
+.fold-toggle::before { content: "\203A"; display: inline-block; width: 12px; transition: transform var(--motion); }
+.fold-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
+.fold-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-row); }
+.detail-head .stop-reason { white-space: pre-line; }
 .detail-head .stop-reason.is-clamped {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2860,11 +1211,6 @@ button.doing-line {
   line-clamp: 3;
   overflow: hidden;
 }
-
-/* lina-app#167: a title, a done condition, a decision's question and its context line, and a check's line wrap at a
-   word instead of ending in an ellipsis, so they read beside an open detail (a 380 px list), in the 320 px goal pane of
-   대화 and at 390. One line stays where one line is the design: tabs, chips, an agent row's last message and the folded
-   card's summary in 대화. */
 .wrap-line {
   display: block;
   min-width: 0;
@@ -2872,53 +1218,14 @@ button.doing-line {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-
-/* lina-app#167: on a phone the 대화 field bar is opaque, so a message scrolled under it never shows through it. */
-.stack .agent-talk-form {
-  background: var(--bg);
-}
-
-/* On the phone window's grey the agent's bubbles are the page colour, as in a phone's messages app (lina-app#187). */
-.stack .agent-talk .is-agent .talk-bubble {
-  background: var(--bg);
-}
-
-/* lina-app#96: the earlier item and the to-do to check, links in an item's detail. */
-.story-link {
-  color: var(--accent);
-}
-
-/* Reports (lina-app#50, #83, #114): the card in the chat and in a work card, and the viewer in the inspector, the
-   phone's sheet and the detail pane. The document alone: its head, then the body at a reading width. */
-
-/* A message with a report card stacks its bubbles and cards, each on its own line. */
-.talk-turn:has(> .report-card) {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-
-.talk-turn > .report-card {
-  width: 460px;
-  max-width: 100%;
-}
-
-.report-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* The card (lina-app#293): one item as a full-width row in the chat column, its mark, a large title and one status
-   line, a question's tiles under it, a done card's file under a line. A report card is the same row. */
-.talk-card {
-  min-width: 0;
-}
-
-.talk-card:empty {
-  display: none;
-}
-
+.stack .agent-talk-form { background: var(--bg); }
+.stack .agent-talk .is-agent .talk-bubble { background: var(--bg); }
+.story-link { color: var(--accent); }
+.talk-turn:has(> .report-card) { flex-direction: column; align-items: flex-start; gap: 2px; }
+.talk-turn > .report-card { width: 460px; max-width: 100%; }
+.report-cards { display: flex; flex-direction: column; gap: 6px; }
+.talk-card { min-width: 0; }
+.talk-card:empty { display: none; }
 .item-card {
   display: block;
   box-sizing: border-box;
@@ -2931,12 +1238,7 @@ button.doing-line {
   text-decoration: none;
   overflow: hidden;
 }
-
-a.item-card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
+a.item-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .item-card-row {
   position: relative;
   display: flex;
@@ -2944,20 +1246,10 @@ a.item-card:focus-visible {
   gap: 12px;
   padding: 13px 14px;
 }
-
 @media (hover: hover) {
-  .item-card-row:hover {
-    background: var(--fill);
-  }
+  .item-card-row:hover { background: var(--fill); }
 }
-
-.item-card-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
+.item-card-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .item-card-title {
   display: block;
   min-width: 0;
@@ -2973,61 +1265,15 @@ a.item-card:focus-visible {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-
-/* The title is the row's one tap: its hit area covers the row, and the checkbox stands above it. */
-button.item-card-title {
-  cursor: pointer;
-}
-
-button.item-card-title::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-}
-
-button.item-card-title:focus-visible {
-  outline: none;
-}
-
-button.item-card-title:focus-visible::after {
-  border-radius: var(--r-box);
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-/* An approval's command is read whole before it is decided, on its pending card and on its to-do's card (lina#278): it
-   wraps and is never cut. */
-.item-card.is-question.is-approval .item-card-title,
-.item-card-command {
-  display: block;
-  overflow: visible;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.item-card-command {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 14px;
-}
-
-.item-card.is-struck .item-card-title {
-  color: var(--label-2);
-  text-decoration: line-through;
-}
-
-/* A folded card keeps its title's width: an answer that does not fit beside it goes under it. */
-.item-card.is-folded .item-card-text {
-  flex-direction: row;
-  flex-wrap: wrap;
-  font-size: 15px;
-}
-
-.item-card.is-folded .item-card-title {
-  min-width: 3em;
-  font-size: 15px;
-  font-weight: 500;
-}
-
+button.item-card-title { cursor: pointer; }
+button.item-card-title::after { content: ""; position: absolute; inset: 0; }
+button.item-card-title:focus-visible { outline: none; }
+button.item-card-title:focus-visible::after { border-radius: var(--r-box); outline: 2px solid var(--accent); outline-offset: -2px; }
+.item-card.is-question.is-approval .item-card-title, .item-card-command { display: block; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.item-card-command { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+.item-card.is-struck .item-card-title { color: var(--label-2); text-decoration: line-through; }
+.item-card.is-folded .item-card-text { flex-direction: row; flex-wrap: wrap; font-size: 15px; }
+.item-card.is-folded .item-card-title { min-width: 3em; font-size: 15px; font-weight: 500; }
 .item-card-answer {
   flex: none;
   max-width: 100%;
@@ -3037,24 +1283,9 @@ button.item-card-title:focus-visible::after {
   white-space: pre;
   text-overflow: ellipsis;
 }
-
-/* The separator stands only between the title and the answer on one line: an answer on its own line starts with its words. */
-.item-card.is-folded .item-card-text:has(> .item-card-answer > .item-card-sep) {
-  column-gap: 1em;
-  overflow: hidden;
-}
-
-.item-card-answer:has(> .item-card-sep) {
-  max-width: calc(100% + 1em);
-  margin-left: -1em;
-}
-
-.item-card-sep {
-  display: inline-block;
-  width: 1em;
-  text-align: center;
-}
-
+.item-card.is-folded .item-card-text:has(> .item-card-answer > .item-card-sep) { column-gap: 1em; overflow: hidden; }
+.item-card-answer:has(> .item-card-sep) { max-width: calc(100% + 1em); margin-left: -1em; }
+.item-card-sep { display: inline-block; width: 1em; text-align: center; }
 .item-card-status {
   display: flex;
   align-items: center;
@@ -3064,14 +1295,7 @@ button.item-card-title:focus-visible::after {
   color: var(--label-2);
   font-size: 14px;
 }
-
-.item-card-status > .mark {
-  width: 18px;
-  height: 18px;
-  font-size: 10px;
-}
-
-/* The marks: the checkbox is the only control; the question's dashed circle and the others are not. */
+.item-card-status > .mark { width: 18px; height: 18px; font-size: 10px; }
 .item-card-mark {
   flex: none;
   box-sizing: border-box;
@@ -3082,61 +1306,19 @@ button.item-card-title:focus-visible::after {
   border-radius: var(--r-round);
   background: none;
 }
-
-.item-card-mark.is-checkbox {
-  position: relative;
-  z-index: 1;
-  cursor: pointer;
-}
-
-.item-card-mark.is-question {
-  border-style: dashed;
-}
-
-/* A task is a step, smaller than the circle the person ticks. */
-.item-card-mark.is-task {
-  width: 18px;
-  height: 18px;
-  border-width: 1.5px;
-}
-
-.item-card-mark.is-going {
-  border-color: var(--accent);
-}
-
-.item-card-mark.is-done,
-.item-card-mark.is-passed {
+.item-card-mark.is-checkbox { position: relative; z-index: 1; cursor: pointer; }
+.item-card-mark.is-question { border-style: dashed; }
+.item-card-mark.is-done {
   border-color: #34c759;
-  background: #34c759 center / 14px no-repeat
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E");
+  background: #34c759 center / 14px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E");
 }
-
 .item-card-mark.is-declined {
   border-color: #8e8e93;
-  background: #8e8e93 center / 12px no-repeat
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M3 3l6 6M9 3l-6 6'/%3E%3C/svg%3E");
+  background: #8e8e93 center / 12px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M3 3l6 6M9 3l-6 6'/%3E%3C/svg%3E");
 }
-
-.item-card-mark.is-task.is-passed {
-  background-size: 10px;
-}
-
-/* A to-do its agent ended on the person's earlier word or on evidence: the agent's face, the circle's size. */
-.item-card-mark.is-agent {
-  border: 0;
-}
-
-.item-card-mark.is-agent > .mark {
-  width: 100%;
-  height: 100%;
-  font-size: 12px;
-}
-
-.item-card:has(> .item-card-row > .item-card-mark.is-agent) .item-card-answer {
-  color: var(--label-2);
-  font-weight: 400;
-}
-
+.item-card-mark.is-agent { border: 0; }
+.item-card-mark.is-agent > .mark { width: 100%; height: 100%; font-size: 12px; }
+.item-card:has(> .item-card-row > .item-card-mark.is-agent) .item-card-answer { color: var(--label-2); font-weight: 400; }
 .item-card-mark.is-report {
   display: grid;
   place-items: center;
@@ -3145,37 +1327,12 @@ button.item-card-title:focus-visible::after {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
-
-.item-card-ring {
-  flex: none;
-  width: 28px;
-  height: 28px;
-}
-
-.item-card-ring circle {
-  fill: none;
-  stroke-width: 4;
-}
-
-.item-card-ring-track {
-  stroke: var(--fill);
-}
-
-.item-card-ring-fill {
-  stroke: var(--dot, var(--label-3));
-}
-
-/* A question's options: one tile per line, pictures two in a row; the recommended one first and filled. */
-.item-card-tiles {
-  display: grid;
-  gap: 10px;
-  padding: 0 14px 14px;
-}
-
-.item-card-tiles.is-pictures {
-  grid-template-columns: 1fr 1fr;
-}
-
+.item-card-ring { flex: none; width: 28px; height: 28px; }
+.item-card-ring circle { fill: none; stroke-width: 4; }
+.item-card-ring-track { stroke: var(--fill); }
+.item-card-ring-fill { stroke: var(--dot, var(--label-3)); }
+.item-card-tiles { display: grid; gap: 10px; padding: 0 14px 14px; }
+.item-card-tiles.is-pictures { grid-template-columns: 1fr 1fr; }
 .item-card-tile {
   display: block;
   min-width: 0;
@@ -3190,11 +1347,7 @@ button.item-card-title:focus-visible::after {
   text-align: left;
   cursor: pointer;
 }
-
-.item-card-tiles.is-pictures .item-card-tile {
-  padding: 8px;
-}
-
+.item-card-tiles.is-pictures .item-card-tile { padding: 8px; }
 .item-card-tile > img {
   display: block;
   width: 100%;
@@ -3203,19 +1356,8 @@ button.item-card-title:focus-visible::after {
   border-radius: var(--r-ctl);
   object-fit: cover;
 }
-
-.item-card-tile.is-recommended {
-  border-color: var(--accent-fill);
-  background: var(--accent-fill);
-  color: var(--on-accent);
-}
-
-.item-card-tile:disabled,
-.item-card-rest:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
+.item-card-tile.is-recommended { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+.item-card-tile:disabled, .item-card-rest:disabled { opacity: 0.6; cursor: default; }
 .item-card-rest {
   display: block;
   margin: 0 14px 14px;
@@ -3228,7 +1370,6 @@ button.item-card-title:focus-visible::after {
   font-weight: 600;
   cursor: pointer;
 }
-
 .item-card-file {
   display: block;
   width: 100%;
@@ -3246,12 +1387,7 @@ button.item-card-title:focus-visible::after {
   text-overflow: ellipsis;
   cursor: pointer;
 }
-
-.item-card > .write-error {
-  margin: 0 14px 12px;
-}
-
-/* The viewer. Three text sizes; the line spacing and heading steps follow the size. */
+.item-card > .write-error { margin: 0 14px 12px; }
 .report {
   --report-text: 16px;
   container-type: inline-size;
@@ -3260,33 +1396,12 @@ button.item-card-title:focus-visible::after {
   line-height: 1.7;
   color: var(--label);
 }
-
-.report[data-size="s"] {
-  --report-text: 14px;
-}
-
-.report[data-size="l"] {
-  --report-text: 19px;
-}
-
-[data-layout="phone"] .report {
-  --report-text: 17px;
-}
-
-[data-layout="phone"] .report[data-size="s"] {
-  --report-text: 15px;
-}
-
-[data-layout="phone"] .report[data-size="l"] {
-  --report-text: 20px;
-}
-
-.report > * {
-  max-width: 44rem;
-  margin-left: auto;
-  margin-right: auto;
-}
-
+.report[data-size="s"] { --report-text: 14px; }
+.report[data-size="l"] { --report-text: 19px; }
+[data-layout="phone"] .report { --report-text: 17px; }
+[data-layout="phone"] .report[data-size="s"] { --report-text: 15px; }
+[data-layout="phone"] .report[data-size="l"] { --report-text: 20px; }
+.report > * { max-width: 44rem; margin-left: auto; margin-right: auto; }
 .report-tools {
   position: sticky;
   top: 0;
@@ -3303,7 +1418,6 @@ button.item-card-title:focus-visible::after {
   font-size: var(--text-small);
   line-height: 1.2;
 }
-
 .report-sizes {
   display: flex;
   margin-right: auto;
@@ -3311,7 +1425,6 @@ button.item-card-title:focus-visible::after {
   border-radius: var(--r-ctl);
   background: var(--tab-track);
 }
-
 .report-size {
   min-width: 32px;
   min-height: 28px;
@@ -3319,30 +1432,11 @@ button.item-card-title:focus-visible::after {
   color: var(--label-2);
   font-weight: 600;
 }
-
-.report-size[data-size="s"] {
-  font-size: 11px;
-}
-
-.report-size[data-size="m"] {
-  font-size: 14px;
-}
-
-.report-size[data-size="l"] {
-  font-size: 17px;
-}
-
-.report-size[aria-checked="true"] {
-  background: var(--tab-current);
-  color: var(--label);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-}
-
-.report-head {
-  padding: 14px 0 12px;
-  border-bottom: var(--line) solid var(--separator);
-}
-
+.report-size[data-size="s"] { font-size: 11px; }
+.report-size[data-size="m"] { font-size: 14px; }
+.report-size[data-size="l"] { font-size: 17px; }
+.report-size[aria-checked="true"] { background: var(--tab-current); color: var(--label); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+.report-head { padding: 14px 0 12px; border-bottom: var(--line) solid var(--separator); }
 .report-title {
   margin: 0;
   font-size: 1.6em;
@@ -3351,7 +1445,6 @@ button.item-card-title:focus-visible::after {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-
 .report-meta {
   display: flex;
   flex-wrap: wrap;
@@ -3362,7 +1455,6 @@ button.item-card-title:focus-visible::after {
   line-height: 1.4;
   color: var(--label-2);
 }
-
 .report-updated {
   margin-left: 8px;
   padding: 1px 8px;
@@ -3372,14 +1464,7 @@ button.item-card-title:focus-visible::after {
   font-size: var(--text-small);
   font-weight: 600;
 }
-
-.report-goal {
-  display: inline-block;
-  margin-top: 4px;
-  font-size: var(--text-small);
-  color: var(--accent);
-}
-
+.report-goal { display: inline-block; margin-top: 4px; font-size: var(--text-small); color: var(--accent); }
 .report-older {
   display: flex;
   align-items: center;
@@ -3392,7 +1477,6 @@ button.item-card-title:focus-visible::after {
   font-size: var(--text-small);
   line-height: 1.4;
 }
-
 .report-versions {
   list-style: none;
   margin-top: 8px;
@@ -3401,7 +1485,6 @@ button.item-card-title:focus-visible::after {
   font-size: var(--text-small);
   line-height: 1.4;
 }
-
 .report-version {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
@@ -3413,64 +1496,18 @@ button.item-card-title:focus-visible::after {
   text-align: left;
   align-items: center;
 }
-
-.report-version:hover {
-  background: var(--fill);
-}
-
-.report-version[aria-current="true"] {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-
-.report-version-n {
-  font-weight: 600;
-}
-
-.report-version-at,
-.report-version-line {
-  color: var(--label-2);
-}
-
-/* The body: real heading steps, paragraph spacing at the reading size. */
-.report-body.md > * + * {
-  margin-top: 0.9em;
-}
-
-.report-body {
-  padding-top: 8px;
-}
-
-.report-body h2,
-.report-body h3,
-.report-body h4 {
-  margin: 1.6em 0 0;
-  line-height: 1.3;
-  font-weight: 700;
-  word-break: keep-all;
-}
-
-.report-body h2 {
-  font-size: 1.35em;
-}
-
-.report-body h3 {
-  font-size: 1.15em;
-}
-
-.report-body h4 {
-  font-size: 1em;
-  color: var(--label-2);
-}
-
-.report-body li + li {
-  margin-top: 0.25em;
-}
-
-.report-body .md-code {
-  font-size: 0.82em;
-}
-
-/* Tables: the header row stays while the rows scroll in their own box; numbers align right in even figures. */
+.report-version:hover { background: var(--fill); }
+.report-version[aria-current="true"] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.report-version-n { font-weight: 600; }
+.report-version-at, .report-version-line { color: var(--label-2); }
+.report-body.md > * + * { margin-top: 0.9em; }
+.report-body { padding-top: 8px; }
+.report-body h2, .report-body h3, .report-body h4 { margin: 1.6em 0 0; line-height: 1.3; font-weight: 700; word-break: keep-all; }
+.report-body h2 { font-size: 1.35em; }
+.report-body h3 { font-size: 1.15em; }
+.report-body h4 { font-size: 1em; color: var(--label-2); }
+.report-body li + li { margin-top: 0.25em; }
+.report-body .md-code { font-size: 0.82em; }
 .report-table {
   max-height: 70vh;
   overflow: auto;
@@ -3478,21 +1515,8 @@ button.item-card-title:focus-visible::after {
   border-radius: var(--r-box);
   overscroll-behavior: contain;
 }
-
-.report-table table {
-  width: 100%;
-  font-size: 0.86em;
-  line-height: 1.45;
-}
-
-.report-table th,
-.report-table td {
-  padding: 6px 10px;
-  border: 0;
-  border-bottom: var(--line) solid var(--separator);
-  white-space: nowrap;
-}
-
+.report-table table { width: 100%; font-size: 0.86em; line-height: 1.45; }
+.report-table th, .report-table td { padding: 6px 10px; border: 0; border-bottom: var(--line) solid var(--separator); white-space: nowrap; }
 .report-table th {
   position: sticky;
   top: 0;
@@ -3501,86 +1525,40 @@ button.item-card-title:focus-visible::after {
   color: var(--label-2);
   font-weight: 600;
 }
-
-.report-table .is-number {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-/* A narrow reader: each row folds into a card, every cell after its column's name. */
+.report-table .is-number { text-align: right; font-variant-numeric: tabular-nums; }
 @container (max-width: 520px) {
-  .report-table {
-    max-height: none;
-    overflow: visible;
-    border: 0;
-  }
-
-  .report-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .report-table table,
-  .report-table tbody,
-  .report-table tr,
-  .report-table td {
-    display: block;
-  }
-
-  .report-table tr {
-    margin-bottom: 8px;
-    padding: 6px 12px;
-    border-radius: var(--r-row);
-    background: var(--bg);
-    border: var(--line) solid var(--separator);
-  }
-
-  .report-table td {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 4px 0;
-    white-space: normal;
-    text-align: right;
-  }
-
-  .report-table td:last-child {
-    border-bottom: 0;
-  }
-
-  .report-table td::before {
-    content: attr(data-label);
-    flex: none;
-    max-width: 50%;
-    color: var(--label-2);
-    text-align: left;
-  }
-
-  .report-table td:first-child {
-    font-weight: 600;
-  }
-}
-
-/* Images: wide, the caption under each, several side by side; a tap opens it large. */
-.report-figure-one,
-.report-gallery {
-  margin-left: 0;
-  margin-right: 0;
-}
-
-.report-figure {
-  display: block;
-}
-
-.report-gallery {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  .report-table { max-height: none;
+  overflow: visible;
+  border: 0;
+  } .report-table thead { position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  } .report-table table, .report-table tbody, .report-table tr, .report-table td { display: block;
+  } .report-table tr { margin-bottom: 8px;
+  padding: 6px 12px;
+  border-radius: var(--r-row);
+  background: var(--bg);
+  border: var(--line) solid var(--separator);
+  } .report-table td { display: flex;
+  justify-content: space-between;
   gap: 12px;
+  padding: 4px 0;
+  white-space: normal;
+  text-align: right;
+  } .report-table td:last-child { border-bottom: 0;
+  } .report-table td::before { content: attr(data-label);
+  flex: none;
+  max-width: 50%;
+  color: var(--label-2);
+  text-align: left;
+  } .report-table td:first-child { font-weight: 600;
+  };
 }
-
+.report-figure-one, .report-gallery { margin-left: 0; margin-right: 0; }
+.report-figure { display: block; }
+.report-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
 .report-image {
   display: block;
   width: 100%;
@@ -3591,18 +1569,8 @@ button.item-card-title:focus-visible::after {
   background: var(--bg-2);
   cursor: zoom-in;
 }
-
-.report-image.is-loading {
-  aspect-ratio: 16 / 9;
-  cursor: default;
-}
-
-.report-image img {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
+.report-image.is-loading { aspect-ratio: 16 / 9; cursor: default; }
+.report-image img { display: block; width: 100%; height: auto; }
 .report-caption {
   display: block;
   margin-top: 6px;
@@ -3611,7 +1579,6 @@ button.item-card-title:focus-visible::after {
   color: var(--label-2);
   text-align: center;
 }
-
 .report-image-outside {
   display: inline-block;
   padding: 1px 8px;
@@ -3620,7 +1587,6 @@ button.item-card-title:focus-visible::after {
   font-size: var(--text-small);
   color: var(--label-2);
 }
-
 .report-lightbox {
   position: fixed;
   inset: 0;
@@ -3634,23 +1600,9 @@ button.item-card-title:focus-visible::after {
   background: rgba(0, 0, 0, 0.86);
   color: #fff;
 }
-
-.report-lightbox-bar,
-.report-lightbox-steps {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: min(100%, 1100px);
-}
-
-.report-lightbox .text-button {
-  color: #fff;
-}
-
-.report-lightbox .text-button:disabled {
-  color: rgba(255, 255, 255, 0.35);
-}
-
+.report-lightbox-bar, .report-lightbox-steps { display: flex; align-items: center; justify-content: space-between; width: min(100%, 1100px); }
+.report-lightbox .text-button { color: #fff; }
+.report-lightbox .text-button:disabled { color: rgba(255, 255, 255, 0.35); }
 .report-lightbox-image {
   max-width: min(100%, 1400px);
   max-height: calc(100% - 140px);
@@ -3658,31 +1610,15 @@ button.item-card-title:focus-visible::after {
   border-radius: var(--r-row);
   background: #fff;
 }
-
-.report-lightbox-caption {
-  margin: 0;
-  font-size: var(--text-small);
-  color: rgba(255, 255, 255, 0.8);
-}
-
-/* Blocks (lina-app#83): quiet but easy to find. */
+.report-lightbox-caption { margin: 0; font-size: var(--text-small); color: rgba(255, 255, 255, 0.8); }
 .report-callout {
   padding: 10px 14px;
   border-radius: var(--r-box);
   border-left: 3px solid var(--label-3);
   background: color-mix(in srgb, var(--label) 4%, transparent);
 }
-
-.report-callout[data-tone="decision"] {
-  border-left-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
-.report-callout[data-tone="warning"] {
-  border-left-color: var(--orange);
-  background: color-mix(in srgb, var(--orange) 10%, transparent);
-}
-
+.report-callout[data-tone="decision"] { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.report-callout[data-tone="warning"] { border-left-color: var(--orange); background: color-mix(in srgb, var(--orange) 10%, transparent); }
 .report-callout-head {
   display: flex;
   flex-wrap: wrap;
@@ -3690,34 +1626,12 @@ button.item-card-title:focus-visible::after {
   margin: 0;
   line-height: 1.4;
 }
-
-.report-callout-word {
-  font-size: var(--text-small);
-  font-weight: 700;
-  color: var(--label-2);
-}
-
-.report-callout[data-tone="decision"] .report-callout-word {
-  color: var(--accent);
-}
-
-.report-callout-title {
-  font-weight: 600;
-}
-
-.report-callout-body {
-  margin-top: 4px;
-}
-
-.report-callout-body > * + * {
-  margin-top: 0.6em;
-}
-
-.report-fold {
-  border-radius: var(--r-box);
-  border: var(--line) solid var(--separator);
-}
-
+.report-callout-word { font-size: var(--text-small); font-weight: 700; color: var(--label-2); }
+.report-callout[data-tone="decision"] .report-callout-word { color: var(--accent); }
+.report-callout-title { font-weight: 600; }
+.report-callout-body { margin-top: 4px; }
+.report-callout-body > * + * { margin-top: 0.6em; }
+.report-fold { border-radius: var(--r-box); border: var(--line) solid var(--separator); }
 .report-fold > summary {
   display: flex;
   flex-wrap: wrap;
@@ -3729,11 +1643,7 @@ button.item-card-title:focus-visible::after {
   font-weight: 600;
   list-style: none;
 }
-
-.report-fold > summary::-webkit-details-marker {
-  display: none;
-}
-
+.report-fold > summary::-webkit-details-marker { display: none; }
 .report-fold > summary::before {
   content: "";
   width: 7px;
@@ -3743,11 +1653,7 @@ button.item-card-title:focus-visible::after {
   transform: rotate(-45deg);
   transition: transform var(--motion);
 }
-
-.report-fold[open] > summary::before {
-  transform: rotate(45deg);
-}
-
+.report-fold[open] > summary::before { transform: rotate(45deg); }
 .report-fold-mark {
   padding: 1px 8px;
   border-radius: var(--r-row);
@@ -3755,134 +1661,35 @@ button.item-card-title:focus-visible::after {
   color: var(--accent);
   font-size: var(--text-small);
 }
-
 .report-fold-mark[data-tone="warning"] {
   background: color-mix(in srgb, var(--orange) 16%, transparent);
   color: color-mix(in srgb, var(--orange) 70%, var(--label));
 }
-
-.report-fold[open] .report-fold-mark {
-  display: none;
-}
-
-.report-fold-body {
-  padding: 0 14px 12px;
-}
-
-.report-fold-body > * + * {
-  margin-top: 0.9em;
-}
-
-.report-block.is-broken {
-  border-radius: var(--r-box);
-  border: 1px dashed color-mix(in srgb, var(--red) 60%, transparent);
-  padding: 8px 10px;
-}
-
-.report-block-error {
-  margin: 0 0 6px;
-  font-size: var(--text-small);
-  line-height: 1.4;
-  color: var(--red-text);
-}
-
-/* Charts: the series take the app's colours, the axes stay grey. */
-.chart {
-  margin: 0;
-}
-
-.chart-title {
-  margin-bottom: 6px;
-  font-size: var(--text-small);
-  font-weight: 600;
-  color: var(--label-2);
-}
-
-.chart-box {
-  width: 100%;
-  overflow: hidden;
-}
-
-.chart-box.is-donut {
-  display: flex;
-  justify-content: center;
-}
-
-.chart-svg {
-  display: block;
-  max-width: 100%;
-}
-
-.chart-grid {
-  stroke: var(--separator);
-  stroke-width: 1;
-}
-
-.chart-tick {
-  fill: var(--label-2);
-  font-size: 11px;
-}
-
-.chart-s0 {
-  --series: var(--accent);
-}
-
-.chart-s1 {
-  --series: var(--orange);
-}
-
-.chart-s2 {
-  --series: var(--agent-1);
-}
-
-.chart-s3 {
-  --series: var(--agent-2);
-}
-
-.chart-s4 {
-  --series: var(--agent-4);
-}
-
-.chart-s5 {
-  --series: var(--agent-0);
-}
-
-.chart-mark {
-  fill: var(--series);
-}
-
-.chart-line {
-  fill: none;
-  stroke: var(--series);
-  stroke-width: 2.5;
-  stroke-linejoin: round;
-}
-
-.chart-dot {
-  fill: var(--bg);
-  stroke: var(--series);
-  stroke-width: 2;
-}
-
-.chart-arc {
-  fill: none;
-  stroke: var(--series);
-  stroke-width: 26;
-}
-
-.chart-total {
-  fill: var(--label-2);
-  font-size: 12px;
-}
-
-.chart-total-value {
-  fill: var(--label);
-  font-size: 20px;
-  font-weight: 700;
-}
-
-.md .chart-legend,
-.chart-legend {
+.report-fold[open] .report-fold-mark { display: none; }
+.report-fold-body { padding: 0 14px 12px; }
+.report-fold-body > * + * { margin-top: 0.9em; }
+.report-block.is-broken { border-radius: var(--r-box); border: 1px dashed color-mix(in srgb, var(--red) 60%, transparent); padding: 8px 10px; }
+.report-block-error { margin: 0 0 6px; font-size: var(--text-small); line-height: 1.4; color: var(--red-text); }
+.chart { margin: 0; }
+.chart-title { margin-bottom: 6px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
+.chart-box { width: 100%; overflow: hidden; }
+.chart-box.is-donut { display: flex; justify-content: center; }
+.chart-svg { display: block; max-width: 100%; }
+.chart-grid { stroke: var(--separator); stroke-width: 1; }
+.chart-tick { fill: var(--label-2); font-size: 11px; }
+.chart-s0 { --series: var(--accent); }
+.chart-s1 { --series: var(--orange); }
+.chart-s2 { --series: var(--agent-1); }
+.chart-s3 { --series: var(--agent-2); }
+.chart-s4 { --series: var(--agent-4); }
+.chart-s5 { --series: var(--agent-0); }
+.chart-mark { fill: var(--series); }
+.chart-line { fill: none; stroke: var(--series); stroke-width: 2.5; stroke-linejoin: round; }
+.chart-dot { fill: var(--bg); stroke: var(--series); stroke-width: 2; }
+.chart-arc { fill: none; stroke: var(--series); stroke-width: 26; }
+.chart-total { fill: var(--label-2); font-size: 12px; }
+.chart-total-value { fill: var(--label); font-size: 20px; font-weight: 700; }
+.md .chart-legend, .chart-legend {
   list-style: none;
   padding: 0;
   display: flex;
@@ -3893,7 +1700,6 @@ button.item-card-title:focus-visible::after {
   line-height: 1.4;
   color: var(--label-2);
 }
-
 .chart-swatch {
   display: inline-block;
   width: 10px;
@@ -3903,23 +1709,9 @@ button.item-card-title:focus-visible::after {
   background: var(--series);
   vertical-align: -1px;
 }
-
-.chart-share {
-  font-variant-numeric: tabular-nums;
-}
-
-.chart-stat-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 28px;
-  margin: 0;
-}
-
-.chart-stat dt {
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
+.chart-share { font-variant-numeric: tabular-nums; }
+.chart-stat-row { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 0; }
+.chart-stat dt { font-size: var(--text-small); color: var(--label-2); }
 .chart-stat dd {
   margin: 0;
   font-size: 1.8em;
@@ -3927,12 +1719,7 @@ button.item-card-title:focus-visible::after {
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
-
-/* A diagram zooms by steps and drags sideways in its own box on a narrow screen. */
-.report-diagram {
-  margin: 0;
-}
-
+.report-diagram { margin: 0; }
 .report-diagram-tools {
   display: flex;
   align-items: center;
@@ -3940,14 +1727,7 @@ button.item-card-title:focus-visible::after {
   gap: 2px;
   font-size: var(--text-small);
 }
-
-.report-diagram-zoom {
-  min-width: 3.5em;
-  color: var(--label-2);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
+.report-diagram-zoom { min-width: 3.5em; color: var(--label-2); text-align: right; font-variant-numeric: tabular-nums; }
 .report-diagram-box {
   max-height: 70vh;
   overflow: auto;
@@ -3957,30 +1737,10 @@ button.item-card-title:focus-visible::after {
   touch-action: pan-x pan-y pinch-zoom;
   cursor: grab;
 }
-
-.report-diagram-svg {
-  padding: 12px;
-  box-sizing: content-box;
-}
-
-.report-diagram-svg svg {
-  display: block;
-  width: 100% !important;
-  max-width: none !important;
-  height: auto;
-}
-
-.report-diagram-wait {
-  margin: 0;
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
-/* An agent's sidebar on a wide window (lina-app#514): beside a conversation that keeps its own width and stays usable. */
-.talk-panes:has(> .side-panel) {
-  grid-template-columns: minmax(360px, 1fr) var(--inspector, 460px);
-}
-
+.report-diagram-svg { padding: 12px; box-sizing: content-box; }
+.report-diagram-svg svg { display: block; width: 100% !important; max-width: none !important; height: auto; }
+.report-diagram-wait { margin: 0; font-size: var(--text-small); color: var(--label-2); }
+.talk-panes:has(> .side-panel) { grid-template-columns: minmax(360px, 1fr) var(--inspector, 460px); }
 .side-panel {
   position: relative;
   display: flex;
@@ -3991,7 +1751,6 @@ button.item-card-title:focus-visible::after {
   background: var(--bg-2);
   border-left: var(--line) solid var(--separator);
 }
-
 .side-resize {
   position: sticky;
   float: left;
@@ -4005,34 +1764,11 @@ button.item-card-title:focus-visible::after {
   cursor: col-resize;
   touch-action: none;
 }
-
-.side-resize:hover,
-.side-resize:focus-visible {
-  outline: none;
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
-/* The phone's sheet for a report opens at about half the screen and drags up to the whole of it. */
-.detail-sheet.is-report {
-  top: 50%;
-  transition: top var(--stack-motion), transform var(--stack-motion);
-}
-
-.detail-sheet.is-report[data-height="full"] {
-  top: calc(var(--safe-top) + var(--navbar) + 12px);
-}
-
-.detail-sheet.is-report .detail-sheet-bar {
-  cursor: grab;
-  touch-action: none;
-}
-
-.detail-sheet.is-report .report {
-  padding-bottom: 24px;
-}
-
-
-/* The token ask, alone, until this device keeps one (lina-app#298). */
+.side-resize:hover, .side-resize:focus-visible { outline: none; background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.detail-sheet.is-report { top: 50%; transition: top var(--stack-motion), transform var(--stack-motion); }
+.detail-sheet.is-report[data-height="full"] { top: calc(var(--safe-top) + var(--navbar) + 12px); }
+.detail-sheet.is-report .detail-sheet-bar { cursor: grab; touch-action: none; }
+.detail-sheet.is-report .report { padding-bottom: 24px; }
 .token-entry {
   display: flex;
   flex-direction: column;
@@ -4043,19 +1779,8 @@ button.item-card-title:focus-visible::after {
   margin-inline: auto;
   padding: var(--inset);
 }
-
-.token-entry > .note.is-inline {
-  flex: none;
-}
-
-/* The to-do list (lina-app#295). A row's line: its card's mark (lina-app#293), a control of its own when it is the
-   checkbox, then the row's button. */
-.row > .todo-line {
-  display: flex;
-  align-items: center;
-  padding-left: var(--inset);
-}
-
+.token-entry > .note.is-inline { flex: none; }
+.row > .todo-line { display: flex; align-items: center; padding-left: var(--inset); }
 .todo-line > .row-button {
   display: flex;
   flex: 1;
@@ -4067,14 +1792,9 @@ button.item-card-title:focus-visible::after {
   text-align: left;
   transition: background-color var(--motion);
 }
-
 @media (hover: hover) {
-  .todo-line > .row-button:hover {
-    background: var(--fill);
-  }
+  .todo-line > .row-button:hover { background: var(--fill); }
 }
-
-/* At phone width a to-do title beside its goal chip wraps to two lines (lina-app#372). */
 .stack .todo-line:has(.todo-goal) .title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -4082,8 +1802,6 @@ button.item-card-title:focus-visible::after {
   line-clamp: 2;
   overflow: hidden;
 }
-
-/* A to-do's goal, a grey tag cut at its width. */
 .todo-goal {
   flex: 0 1 auto;
   max-width: 30%;
@@ -4094,14 +1812,7 @@ button.item-card-title:focus-visible::after {
   color: var(--label-2);
   font-weight: 400;
 }
-
-/* A goal's status on the right of its row. */
-.goal-status {
-  flex: 0 1 auto;
-  max-width: 45%;
-}
-
-/* An agent's heading opens its chat: the head's own words, after its face. */
+.goal-status { flex: 0 1 auto; max-width: 45%; }
 .todo-agent-head > button {
   display: inline-flex;
   align-items: center;
@@ -4110,16 +1821,7 @@ button.item-card-title:focus-visible::after {
   color: inherit;
   font: inherit;
 }
-
-/* The panel beside the list on a wide window, as wide as a detail beside a list: its head stays, its chat or detail
-   scrolls under it. */
-.todo-panel {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-}
-
+.todo-panel { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .todo-panel-head {
   display: flex;
   flex: none;
@@ -4128,24 +1830,9 @@ button.item-card-title:focus-visible::after {
   padding: 6px 8px 6px var(--inset);
   border-bottom: var(--line) solid var(--separator);
 }
-
-.todo-panel-head > .talk-head {
-  flex: 1;
-}
-
-.todo-panel-head h2 {
-  min-width: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-
-.todo-panel-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-/* The Desk's tree (lina-app#78): each level steps in by one icon and its gap. */
+.todo-panel-head > .talk-head { flex: 1; }
+.todo-panel-head h2 { min-width: 0; font-size: var(--text-body); font-weight: 600; }
+.todo-panel-body { flex: 1; min-height: 0; overflow-y: auto; }
 .desk-row {
   display: flex;
   align-items: center;
@@ -4156,39 +1843,13 @@ button.item-card-title:focus-visible::after {
   text-align: left;
   transition: background-color var(--motion);
 }
-
-.desk-row:hover {
-  background: var(--fill);
-}
-
-.desk-row .icon {
-  flex: none;
-  color: var(--label-2);
-}
-
-.desk-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.desk-row[aria-current="page"] {
-  background: var(--fill);
-}
-
-/* One Desk file shown in place (lina-app#79). */
-.desk-file .detail-title {
-  overflow-wrap: anywhere;
-}
-
-/* The head already stands clear of the body, so a markdown file's first block adds nothing above it. */
-.desk-file .report-body {
-  padding-top: 0;
-}
-
-.desk-file .report-body > :first-child {
-  margin-top: 0;
-}
-
+.desk-row:hover { background: var(--fill); }
+.desk-row .icon { flex: none; color: var(--label-2); }
+.desk-name { min-width: 0; overflow-wrap: anywhere; }
+.desk-row[aria-current="page"] { background: var(--fill); }
+.desk-file .detail-title { overflow-wrap: anywhere; }
+.desk-file .report-body { padding-top: 0; }
+.desk-file .report-body > :first-child { margin-top: 0; }
 .desk-text {
   margin: 0;
   padding: 8px 10px;
@@ -4199,83 +1860,15 @@ button.item-card-title:focus-visible::after {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-
-.desk-image {
-  display: block;
-  max-width: 100%;
-  height: auto;
-}
-
-.desk-pdf {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-}
-
-.desk-pdf canvas {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: var(--line) solid var(--separator);
-}
-
-.stack .desk-row {
-  padding-left: calc(12px + var(--depth) * 28px);
-  padding-right: 12px;
-}
-
-/* Audio, video and office files shown in place (lina-app#392). */
-.desk-audio {
-  display: grid;
-  gap: 8px;
-}
-
-.desk-wave {
-  width: 100%;
-  height: 64px;
-  color: var(--label-3);
-  cursor: pointer;
-}
-
-.desk-audio audio,
-.desk-video {
-  display: block;
-  width: 100%;
-}
-
-.desk-video {
-  max-height: 70vh;
-  background: #000;
-}
-
-/* A file's own styles may restyle its shadow host, even as fixed; containment keeps that inside this box. */
-.desk-office {
-  overflow-x: auto;
-  contain: content;
-}
-
-.desk-sheet table {
-  border-collapse: collapse;
-  font-size: var(--text-small);
-}
-
-.desk-sheet td {
-  padding: 4px 8px;
-  border: var(--line) solid var(--separator);
-  white-space: nowrap;
-}
-
-.desk-sheet > h3 {
-  margin: 16px 0 8px;
-  font-size: var(--text-small);
-  color: var(--label-2);
-}
-
-.desk-sheet > h3:first-child {
-  margin-top: 0;
-}
-
-/* The chat list's head (lina-app#514): the wordmark, the install's chip and the bell on one line, the search under it. */
+.desk-image { display: block; max-width: 100%; height: auto; }
+.desk-pdf { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.desk-pdf canvas { display: block; width: 100%; height: auto; border: var(--line) solid var(--separator); }
+.stack .desk-row { padding-left: calc(12px + var(--depth) * 28px); padding-right: 12px; }
+.desk-audio { display: grid; gap: 8px; }
+.desk-wave { width: 100%; height: 64px; color: var(--label-3); cursor: pointer; }
+.desk-audio audio, .desk-video { display: block; width: 100%; }
+.desk-video { max-height: 70vh; background: #000; }
+.desk-office { overflow-x: auto; contain: content; }
 .sidebar-head {
   flex: none;
   display: flex;
@@ -4283,24 +1876,9 @@ button.item-card-title:focus-visible::after {
   justify-content: space-between;
   gap: 8px;
 }
-
-.sidebar-head > .wordmark {
-  align-self: center;
-  flex: 1;
-}
-
-/* The bell's list opens over the content beside the sidebar, not clipped by it. */
-.sidebar:has(> .app-sidebar) {
-  position: relative;
-  z-index: 6;
-  overflow: visible;
-}
-
-.split .app-sidebar .popover {
-  left: 0;
-  right: auto;
-}
-
+.sidebar-head > .wordmark { align-self: center; flex: 1; }
+.sidebar:has(> .app-sidebar) { position: relative; z-index: 6; overflow: visible; }
+.split .app-sidebar .popover { left: 0; right: auto; }
 .search-field {
   flex: none;
   display: flex;
@@ -4316,15 +1894,7 @@ button.item-card-title:focus-visible::after {
   font: inherit;
   text-align: left;
 }
-
-.stack .search-field {
-  width: auto;
-  height: var(--hit);
-  margin: 0 var(--inset) 10px;
-  padding: 0 12px;
-}
-
-/* A mark on an agent's row while one of its goals runs. */
+.stack .search-field { width: auto; height: var(--hit); margin: 0 var(--inset) 10px; padding: 0 12px; }
 .talk-running {
   flex: none;
   align-self: center;
@@ -4335,40 +1905,16 @@ button.item-card-title:focus-visible::after {
   border-right-color: transparent;
   animation: talk-running-turn 1.1s linear infinite;
 }
-
-.split .nav-row.is-current .talk-running {
-  border-color: var(--on-accent);
-  border-right-color: transparent;
-}
-
+.split .nav-row.is-current .talk-running { border-color: var(--on-accent); border-right-color: transparent; }
 @keyframes talk-running-turn {
-  to {
-    transform: rotate(360deg);
-  }
+  to { transform: rotate(360deg); }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .talk-running {
-    animation: none;
-  }
+  .talk-running { animation: none; }
 }
-
-/* The chat list is the whole phone screen: its head and footer stay, its rows scroll between them. */
-.stack .phone-main:has(> .app-sidebar) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.stack .phone-main > .app-sidebar {
-  padding-top: calc(var(--safe-top) + 4px);
-}
-
-.stack .app-sidebar .sidebar-head {
-  padding-right: var(--inset);
-}
-
-/* The search: a palette over the app. It is drawn on the page, outside the sidebar's own layers. */
+.stack .phone-main:has(> .app-sidebar) { display: flex; flex-direction: column; overflow: hidden; }
+.stack .phone-main > .app-sidebar { padding-top: calc(var(--safe-top) + 4px); }
+.stack .app-sidebar .sidebar-head { padding-right: var(--inset); }
 .search-back {
   position: fixed;
   inset: 0;
@@ -4379,7 +1925,6 @@ button.item-card-title:focus-visible::after {
   padding-top: 96px;
   background: rgba(0, 0, 0, 0.32);
 }
-
 .search-palette {
   display: flex;
   flex-direction: column;
@@ -4392,7 +1937,6 @@ button.item-card-title:focus-visible::after {
   box-shadow: var(--shadow-float);
   font-size: var(--text-body);
 }
-
 .search-bar {
   flex: none;
   display: flex;
@@ -4401,20 +1945,8 @@ button.item-card-title:focus-visible::after {
   padding: 6px 8px 6px 12px;
   border-bottom: var(--line) solid var(--separator);
 }
-
-.search-bar > .note {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-
-.search-list {
-  margin: 0;
-  padding: 6px;
-  list-style: none;
-  overflow-y: auto;
-}
-
+.search-bar > .note { flex: 1; min-width: 0; margin: 0; }
+.search-list { margin: 0; padding: 6px; list-style: none; overflow-y: auto; }
 .search-row {
   display: flex;
   align-items: center;
@@ -4426,29 +1958,10 @@ button.item-card-title:focus-visible::after {
   font: inherit;
   text-align: left;
 }
-
-.search-row:hover,
-.search-row:focus-visible {
-  background: var(--fill);
-}
-
-.search-row > .one-line {
-  flex: 1;
-  min-width: 0;
-}
-
-.search-row > .sub {
-  flex: none;
-  max-width: 40%;
-}
-
-.search-dot {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 20px;
-}
-
+.search-row:hover, .search-row:focus-visible { background: var(--fill); }
+.search-row > .one-line { flex: 1; min-width: 0; }
+.search-row > .sub { flex: none; max-width: 40%; }
+.search-dot { display: inline-grid; place-items: center; flex: none; width: 20px; }
 .search-dot::after {
   content: "";
   width: 6px;
@@ -4456,26 +1969,11 @@ button.item-card-title:focus-visible::after {
   border-radius: var(--r-round);
   background: var(--label-3);
 }
-
 @media (max-width: 899px) {
-  .search-back {
-    padding-top: 0;
-  }
-
-  /* The palette is the whole screen: its field starts under the status bar. */
-  .search-bar {
-    padding-top: calc(6px + var(--safe-top));
-  }
-
-  .search-palette {
-    width: 100%;
-    max-height: none;
-    height: 100%;
-    border-radius: 0;
-  }
+  .search-back { padding-top: 0; }
+  .search-bar { padding-top: calc(6px + var(--safe-top)); }
+  .search-palette { width: 100%; max-height: none; height: 100%; border-radius: 0; }
 }
-
-/* The chat's head (lina-app#514): the mark and the name are one button, and the panel button is the bar's last tool. */
 .talk-head-open {
   border: 0;
   padding: 0;
@@ -4485,20 +1983,9 @@ button.item-card-title:focus-visible::after {
   text-align: left;
   cursor: pointer;
 }
-
-.navbar.is-talk > .talk-head-open {
-  flex: 1;
-}
-
-.panel-button[aria-pressed="true"] {
-  color: var(--accent);
-}
-
-.chat-back {
-  color: var(--accent);
-}
-
-/* The sidebar's head and body (lina-app#514), the same in the aside and the sheet. */
+.navbar.is-talk > .talk-head-open { flex: 1; }
+.panel-button[aria-pressed="true"] { color: var(--accent); }
+.chat-back { color: var(--accent); }
 .side-head {
   position: sticky;
   top: 0;
@@ -4512,7 +1999,6 @@ button.item-card-title:focus-visible::after {
   border-bottom: var(--line) solid var(--separator);
   background: var(--bg-2);
 }
-
 .side-title {
   flex: 1;
   min-width: 0;
@@ -4520,51 +2006,13 @@ button.item-card-title:focus-visible::after {
   font-size: var(--text-body);
   font-weight: 600;
 }
-
-.side-back {
-  color: var(--accent);
-}
-
-.side-body {
-  flex: 1;
-  min-height: 0;
-  padding-bottom: 24px;
-}
-
-.side-sheet .side-body {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.side-agent {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 20px var(--inset);
-}
-
-.side-agent > .mark {
-  width: 56px;
-  height: 56px;
-  font-size: 22px;
-}
-
-.side-agent > h2 {
-  margin: 0;
-  min-width: 0;
-  font-size: 20px;
-  font-weight: 650;
-}
-
-.side-turn {
-  margin: 0;
-  padding: 12px var(--inset) 4px;
-  color: var(--label-2);
-  font-size: var(--text-small);
-}
-
-/* The phone's sheet over the lower part of the chat: first at half, dragged up to the whole screen. The chat stays drawn
-   above it and keeps what it shows. */
+.side-back { color: var(--accent); }
+.side-body { flex: 1; min-height: 0; padding-bottom: 24px; }
+.side-sheet .side-body { overflow-y: auto; overscroll-behavior: contain; }
+.side-agent { display: flex; align-items: center; gap: 12px; padding: 20px var(--inset); }
+.side-agent > .mark { width: 56px; height: 56px; font-size: 22px; }
+.side-agent > h2 { margin: 0; min-width: 0; font-size: 20px; font-weight: 650; }
+.side-turn { margin: 0; padding: 12px var(--inset) 4px; color: var(--label-2); font-size: var(--text-small); }
 .side-sheet {
   position: fixed;
   left: 0;
@@ -4580,15 +2028,8 @@ button.item-card-title:focus-visible::after {
   box-shadow: var(--shadow-float);
   transition: height var(--stack-motion), transform var(--stack-motion);
 }
-
-.side-sheet[data-height="full"] {
-  height: calc(100dvh - var(--safe-top) - 12px);
-}
-
-.split > .side-sheet {
-  left: var(--sidebar-width);
-}
-
+.side-sheet[data-height="full"] { height: calc(100dvh - var(--safe-top) - 12px); }
+.split > .side-sheet { left: var(--sidebar-width); }
 .side-grab {
   flex: none;
   display: flex;
@@ -4597,14 +2038,5 @@ button.item-card-title:focus-visible::after {
   cursor: grab;
   touch-action: none;
 }
-
-.side-grab > span {
-  width: 36px;
-  height: 5px;
-  border-radius: var(--r-row);
-  background: var(--label-3);
-}
-
-.stack[data-side="half"] > .phone-main {
-  margin-bottom: 50dvh;
-}
+.side-grab > span { width: 36px; height: 5px; border-radius: var(--r-row); background: var(--label-3); }
+.stack[data-side="half"] > .phone-main { margin-bottom: 50dvh; }

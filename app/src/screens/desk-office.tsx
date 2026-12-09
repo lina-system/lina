@@ -11,13 +11,8 @@ async function bytesOf(content: Content): Promise<ArrayBuffer> {
   return response.arrayBuffer();
 }
 
-/**
- * A document's own page look. It lives in the page's shadow root: the document's styles go there too, so a style or
- * font name written to break out of its rule reaches no element of the app.
- */
 const PAGE = "section.docx { padding: 16px !important; margin-bottom: 12px; background: #fff; box-shadow: none; border: var(--line) solid var(--separator); }";
 
-/** A link the file wrote keeps only a web or mail address, opened apart from the app; `javascript:` and in-app addresses are dropped. */
 function keepSafeLinks(root: ParentNode) {
   for (const link of root.querySelectorAll("a[href]")) {
     if (/^(https?|mailto):/i.test(link.getAttribute("href")!.trim())) Object.assign(link, { target: "_blank", rel: "noopener noreferrer" });
@@ -25,7 +20,6 @@ function keepSafeLinks(root: ParentNode) {
   }
 }
 
-/** Draws an office file into the holder; what it returns undoes the drawing. Each library is loaded when its kind is first opened. */
 const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) => Promise<(() => void) | void>>> = {
   async document(bytes, holder) {
     const { renderAsync } = await import("docx-preview");
@@ -34,14 +28,14 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
     const look = root.appendChild(document.createElement("style"));
     look.textContent = PAGE;
     const page = root.appendChild(document.createElement("div"));
-    // An altChunk is HTML docx-preview would run in a same-origin frame; an embedded font is a stylesheet rule named by the file.
+
     await renderAsync(bytes, page, page, { inWrapper: false, ignoreWidth: true, ignoreHeight: true, renderAltChunks: false, ignoreFonts: true });
     keepSafeLinks(root);
   },
   async sheet(bytes, holder) {
     const { read, utils } = await import("xlsx");
     const book = read(bytes, { type: "array" });
-    // Each cell is drawn as its shown text, never as the HTML a file's rich text or links would make.
+
     for (const name of book.SheetNames) {
       const title = document.createElement("h3");
       title.textContent = name;
@@ -62,7 +56,6 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
   },
 };
 
-/** A document, spreadsheet or slide deck (lina-app#392), shown read-only in the page. */
 export function OfficePreview({ kind, content }: { kind: Office; content: Content }) {
   const holder = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<"loading" | "drawn" | "failed">("loading");

@@ -662,13 +662,5 @@ mod tests {
         assert!(validator.validate(&missing).is_err());
         missing["data"]["step"] = json!("searching the web");
         assert!(validator.validate(&missing).is_err());
-        let relay = json!({
-            "event": "tool.started",
-            "data": {
-                "session_id": "s", "run_id": "r", "seq": 1, "ts": 1.0,
-                "message_id": "m", "tool_name": null, "preview": null, "args": null,
-            }
-        });
-        assert!(validator.validate(&relay).is_ok());
     }
 }

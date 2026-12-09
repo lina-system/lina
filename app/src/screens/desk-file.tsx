@@ -10,10 +10,6 @@ import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { Header } from "./details";
 
-/**
- * One file shown in place, a Desk file (lina-app#79, #392) or a run's (lina-app#479): its name, size and kind, then its
- * preview when its kind has one. `read` is asked once for each `path`; the caller keys the screen by its address.
- */
 export function DeskFileScreen({ path, read }: { path: string; read: (source: Source) => Promise<DeskFile> }) {
   const { store } = useApp();
   const [file, setFile] = useState<DeskFile | null>(null);
@@ -52,7 +48,6 @@ function Contents({ preview, name, content }: { preview: Preview; name: string; 
   return views[preview]();
 }
 
-/** A document's images are not read from the Desk: each stands as its alt text. */
 const RULES: DocRules = {
   fence: blockFence((lines) => docBlocks(lines, RULES)),
   image: (image, key) => <span key={key}>{image.alt}</span>,

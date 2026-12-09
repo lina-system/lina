@@ -9,12 +9,6 @@ import { W } from "../words";
 
 const NOTICE_END_PX = 48;
 
-/**
- * The bell: the notices, newest first, and this device's push switch. A dot shows while one is unread. Opening the
- * list marks read every notice through the newest one it shows, in one call, and the rows unread then keep their dot
- * until it closes. A notice that arrives while it is open stays new until the next opening. The end of the list reads
- * the next older page.
- */
 export function Bell() {
   const { store, now } = useApp();
   const [open, setOpen] = useState(false);
@@ -88,11 +82,7 @@ export function Bell() {
         <div class="popover" role="dialog" aria-label={W.bell} data-testid="notices" onScroll={onScroll}>
           <div class="popover-bar">
             <h2 class="popover-title">{W.bell}</h2>
-            <div class="popover-tools">
-              <button type="button" class="text-button is-plain" onClick={shut} data-testid="close-notices">
-                {W.close}
-              </button>
-            </div>
+            <div class="popover-tools"><button type="button" class="text-button is-plain" onClick={shut} data-testid="close-notices">{W.close}</button></div>
           </div>
           {shown.length ? (
             <ul class="rows" aria-label={W.bell}>
@@ -100,10 +90,7 @@ export function Bell() {
                 <li key={notice.id} class="row notice-row" data-testid="notice">
                   <div class="row-body">
                     <span class={unreadAtOpen.has(notice.id) || !notice.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" />
-                    <span class="lines">
-                      <span class="title" data-testid="notice-line">{noticeLine(notice)}</span>
-                      <span class="time">{clockAt(notice.at, now)}</span>
-                    </span>
+                    <span class="lines"><span class="title" data-testid="notice-line">{noticeLine(notice)}</span><span class="time">{clockAt(notice.at, now)}</span></span>
                   </div>
                 </li>
               ))}
