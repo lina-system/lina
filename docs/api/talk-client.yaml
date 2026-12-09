@@ -492,6 +492,7 @@ components:
                   - chmod_execute
                   - sudo_privilege
                   - package_uninstall
+                  - mail_send
                   - secret_delete
                   - secret_share
               data:

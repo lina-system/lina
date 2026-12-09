@@ -2,6 +2,7 @@
 //! with a steer, and a model that refuses them gets a line of text in their place.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
@@ -98,6 +99,48 @@ async fn the_cores_lines_hold_the_image_so_the_engines_files_are_not_needed() {
     let data = url().split_once(',').unwrap().1.to_owned();
     assert!(lines.iter().any(|line| line.contains(&data)));
     assert!(!lines.iter().any(|line| line.contains("blob:sha256:")));
+}
+
+/// The files under `dir`, at any depth.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                files_under(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_engines_folder_holds_no_file_for_the_image_of_a_turn_that_has_ended() {
+    let database = support::database("engine_images_no_files");
+    alpha(&database);
+    let magpie = Magpie::start(vec![answer("A red dot."), answer("Still a red dot.")]);
+    let core = Core::start(&database, &magpie);
+
+    show(&core, "What is this?").await;
+    post(&core, "alpha", "And now?").await;
+
+    // The engine of the turn removes its files as it exits, a moment after the turn's stream ends.
+    let blobs = core.home.join("engine/blobs");
+    let mut left = files_under(&blobs);
+    for _ in 0..100 {
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        left = files_under(&blobs);
+    }
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(images(&requests(&magpie)[1]), [url()]);
 }
 
 #[tokio::test]

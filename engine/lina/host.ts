@@ -137,6 +137,7 @@ export class Engine {
 		// The core judged the path a call names. The engine would otherwise also try that path with its shell
 		// escapes removed and in the spellings macOS gives a file name, and open whichever exists.
 		setReadPathVariantsEnabled(false);
+		const index = open.models.findIndex(spec => spec.id === open.model);
 		const settings = Settings.isolated({
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
@@ -178,6 +179,10 @@ export class Engine {
 			"todo.reminders": false,
 			// A new todo list would have a model name the session again, in two requests, though `autoTitle` is off.
 			"title.refreshOnReplan": false,
+			// The `task` agent's own level is `auto`: before a subagent's first request a model would be asked which
+			// level to run it at, in up to three requests per model it tries. A level on its model runs it at the
+			// session's level, and on the session's model.
+			"task.agentModelOverrides": { task: `lina-${index}/${open.model}:${THINKING[open.effort]}` },
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
 		});
@@ -212,7 +217,6 @@ export class Engine {
 				],
 			});
 		});
-		const index = open.models.findIndex(spec => spec.id === open.model);
 		const model = index < 0 ? undefined : modelRegistry.find(`lina-${index}`, open.model);
 		if (!model) throw new FrameError("failed", `open.model "${open.model}" is not in open.models`);
 
