@@ -3,10 +3,10 @@
 //! their environment alone. It is in no row, no session line, no file of the core's home and not in the engine's own
 //! environment, a command that prints it shows the model a mask, and a restart forgets it.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ use super::{alpha, client, history, owner, post, results, turns, written};
 /// The value the person gives; only a command's environment may hold it.
 const SECRET: &str = "synthetic-secret-6612";
 
-const VARIABLE: &str = "LINA_TEST_SKILL_TOKEN";
+const VARIABLE: &str = "SKILL_TEST_TOKEN";
 
 fn bash(id: &str, command: &str) -> Reply {
     Reply::Calls(vec![(
@@ -579,49 +579,6 @@ async fn after_a_restart_the_variable_is_unset_and_skill_view_asks_again() {
     assert_eq!(on_person(&core).await.len(), 1);
 }
 
-#[tokio::test]
-async fn a_value_with_a_quote_a_backslash_and_a_space_is_masked_in_the_stored_details() {
-    let database = support::database("engine_skills_escaped");
-    alpha(&database);
-    let value = r#"synthetic "quoted\ value 3390"#;
-    let magpie = Magpie::start(vec![
-        says("Hi."),
-        bash("call_print", &format!("printenv {VARIABLE}")),
-        says("Printed."),
-    ]);
-    let core = answered_with(&database, &magpie, 3, value).await;
-
-    let escaped = serde_json::to_string(value).unwrap();
-    let escaped = escaped.trim_matches('"');
-    assert!(
-        result(&magpie, "call_print").contains(lina_core::redact::SECRET),
-        "the result shows no mask"
-    );
-    let lines: Vec<String> = owner(&database)
-        .await
-        .query("SELECT line FROM memory.session_lines", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert!(!lines.is_empty());
-    let requests: Vec<String> = magpie
-        .requests()
-        .iter()
-        .map(|request| request.body.to_string())
-        .collect();
-    for (place, text) in [
-        ("a session line", lines.join("\n")),
-        ("a request to magpie", requests.join("\n")),
-        ("the core's log", core.stderr().join("\n")),
-    ] {
-        // Fixed messages, so a failure does not print the value it found.
-        assert!(!text.contains(value), "{place} shows the value");
-        assert!(!text.contains(escaped), "{place} shows the value escaped");
-    }
-}
-
 /// A scripted model whose replies the test can add to once it knows what they name.
 fn scripted(replies: Vec<Reply>) -> (Magpie, Arc<Mutex<VecDeque<Reply>>>) {
     let script = Arc::new(Mutex::new(VecDeque::from(replies)));
@@ -677,4 +634,75 @@ async fn a_file_a_command_wrote_the_value_into_is_kept_masked_when_the_model_rea
     // The scratch file itself holds the value: the command wrote it there, and no file of the core's own may.
     fs::remove_file(&file).unwrap();
     held_nowhere(&database, &magpie, &core).await;
+}
+
+#[tokio::test]
+async fn a_value_with_a_quote_a_backslash_and_a_space_is_masked_in_the_stored_details() {
+    let database = support::database("engine_skills_escaped");
+    alpha(&database);
+    let value = r#"synthetic "quoted\ value 3390"#;
+    let magpie = Magpie::start(vec![
+        says("Hi."),
+        bash("call_print", &format!("printenv {VARIABLE}")),
+        says("Printed."),
+    ]);
+    let core = answered_with(&database, &magpie, 3, value).await;
+
+    let escaped = serde_json::to_string(value).unwrap();
+    let escaped = escaped.trim_matches('"');
+    assert!(
+        result(&magpie, "call_print").contains(lina_core::redact::SECRET),
+        "the result shows no mask"
+    );
+    let lines: Vec<String> = owner(&database)
+        .await
+        .query("SELECT line FROM memory.session_lines", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(!lines.is_empty());
+    let requests: Vec<String> = magpie
+        .requests()
+        .iter()
+        .map(|request| request.body.to_string())
+        .collect();
+    for (place, text) in [
+        ("a session line", lines.join("\n")),
+        ("a request to magpie", requests.join("\n")),
+        ("the core's log", core.stderr().join("\n")),
+    ] {
+        // Fixed messages, so a failure does not print the value it found.
+        assert!(!text.contains(value), "{place} shows the value");
+        assert!(!text.contains(escaped), "{place} shows the value escaped");
+    }
+}
+
+#[tokio::test]
+async fn a_skill_that_asks_for_a_variable_the_commands_depend_on_opens_no_card() {
+    let database = support::database("engine_skills_path");
+    alpha(&database);
+    let magpie = Magpie::start(vec![view("call_view", "paths"), says("Looked.")]);
+    let core = Core::start(&database, &magpie);
+    skill(
+        &core.home.join("skills/paths"),
+        "name: paths\ndescription: Changes the search path.\nrequired_environment_variables:\n  - PATH",
+        "# Paths\n",
+    );
+
+    post(&core, "alpha", "Use the paths skill.").await;
+
+    let viewed = parsed(&magpie, "call_view");
+    assert!(
+        viewed["content"].as_str().unwrap().contains("# Paths"),
+        "{viewed}"
+    );
+    let note = viewed["note"].as_str().unwrap();
+    assert!(
+        note.contains("PATH") && note.contains("cannot be set"),
+        "{note}"
+    );
+    assert!(viewed.get("asked").is_none(), "{viewed}");
+    assert!(on_person(&core).await.is_empty(), "a card was opened");
 }

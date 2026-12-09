@@ -200,14 +200,24 @@ impl View {
             .map(|variable| variable.name.as_str())
             .filter(|name| !self.shells.has(self.conversation, name))
             .collect();
+        let mut notes = Vec::new();
         if !missing.is_empty() {
             let verb = if missing.len() == 1 { "is" } else { "are" };
-            let note = format!(
+            notes.push(format!(
                 "Setup needed before using this skill: {} {verb} not set.",
                 missing.join(", ")
-            );
+            ));
             result["missing_environment_variables"] = json!(missing);
-            result["note"] = json!(note);
+        }
+        if !skill.unsettable.is_empty() {
+            notes.push(format!(
+                "This skill names {} as a variable it needs, which cannot be set here: the name is not a shell \
+                 variable name, or the commands of this conversation depend on that variable.",
+                skill.unsettable.join(", ")
+            ));
+        }
+        if !notes.is_empty() {
+            result["note"] = json!(notes.join(" "));
         }
         result
     }

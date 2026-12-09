@@ -126,14 +126,14 @@ async fn the_model_lists_skills_then_views_one() {
     );
 }
 
-/// Starts a core whose library holds `deploy`, a skill that needs LINA_TEST_SKILL_TOKEN, which is unset; posts a
+/// Starts a core whose library holds `deploy`, a skill that needs SKILL_TEST_TOKEN, which is unset; posts a
 /// message, waits for the question the model's view of `deploy` (call `call_view`) asks, and answers it with `answer`.
 /// The core, the question, and the whole stream.
 async fn answered(database: &Database, magpie: &Magpie, answer: &str) -> (Core, Value, String) {
     let core = Core::start(database, magpie);
     skill(
         &core.home.join("skills/deploy"),
-        "name: deploy\ndescription: Deploys the site.\nrequired_environment_variables:\n  - name: LINA_TEST_SKILL_TOKEN\n    prompt: The deploy token",
+        "name: deploy\ndescription: Deploys the site.\nrequired_environment_variables:\n  - name: SKILL_TEST_TOKEN\n    prompt: The deploy token",
         "# Deploy\n\nRun the deploy script.\n",
     );
     let mut stream = send(&core, "alpha", "Deploy the site.").await;
@@ -172,7 +172,7 @@ async fn skill_view_asks_for_a_missing_variable_and_its_value_is_shown_nowhere()
         calls(&[(
             "call_len",
             "terminal",
-            json!({"command": r#"printf %s "${#LINA_TEST_SKILL_TOKEN}""#}),
+            json!({"command": r#"printf %s "${#SKILL_TEST_TOKEN}""#}),
         )]),
         answers("Deployed."),
     ]);
@@ -180,7 +180,7 @@ async fn skill_view_asks_for_a_missing_variable_and_its_value_is_shown_nowhere()
     let (core, question, body) = answered(&database, &magpie, SECRET).await;
 
     let asked = question["question"].as_str().unwrap();
-    assert!(asked.contains("LINA_TEST_SKILL_TOKEN"), "{asked}");
+    assert!(asked.contains("SKILL_TEST_TOKEN"), "{asked}");
     assert_eq!(question["choices"], json!(["Skip"]));
     let viewed = result(&magpie, "call_view");
     assert!(
@@ -248,14 +248,14 @@ async fn a_skipped_prompt_still_returns_the_skill_with_a_note() {
     );
     assert_eq!(
         viewed["missing_environment_variables"],
-        json!(["LINA_TEST_SKILL_TOKEN"])
+        json!(["SKILL_TEST_TOKEN"])
     );
     let note = viewed["note"].as_str().unwrap();
     assert!(
         note.starts_with("Setup needed before using this skill: "),
         "{note}"
     );
-    assert!(note.contains("LINA_TEST_SKILL_TOKEN"), "{note}");
+    assert!(note.contains("SKILL_TEST_TOKEN"), "{note}");
 }
 
 #[tokio::test]

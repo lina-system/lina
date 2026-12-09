@@ -47,7 +47,7 @@ fn skill(folder: &Path) {
     fs::create_dir_all(folder).unwrap();
     fs::write(
         folder.join("SKILL.md"),
-        "---\nname: deploy\ndescription: Deploys the site.\nrequired_environment_variables:\n  - name: LINA_TEST_SKILL_TOKEN\n    prompt: The deploy token\n---\n# Deploy\n\nRun the deploy script.\n",
+        "---\nname: deploy\ndescription: Deploys the site.\nrequired_environment_variables:\n  - name: SKILL_TEST_TOKEN\n    prompt: The deploy token\n---\n# Deploy\n\nRun the deploy script.\n",
     )
     .unwrap();
 }
@@ -59,7 +59,7 @@ fn deploys() -> Magpie {
         calls(
             "call_len",
             "terminal",
-            json!({"command": r#"printf %s "${#LINA_TEST_SKILL_TOKEN}""#}),
+            json!({"command": r#"printf %s "${#SKILL_TEST_TOKEN}""#}),
         ),
         Reply::Stream(vec!["Deployed.".into()], None),
     ])
@@ -99,7 +99,7 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
         todos[0]["title"]
             .as_str()
             .unwrap()
-            .contains("LINA_TEST_SKILL_TOKEN"),
+            .contains("SKILL_TEST_TOKEN"),
         "{listed}"
     );
 

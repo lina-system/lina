@@ -38,6 +38,8 @@ pub struct Skill {
     pub name: String,
     /// The variables the skill needs set, in the order its frontmatter gives them.
     pub required: Vec<Required>,
+    /// The names it gives that no answer may set ([`settable`]), in its order.
+    pub unsettable: Vec<String>,
     /// The roles that may start the skill; None is every role, and an empty list none, a skill only the person starts.
     pub roles: Option<Vec<String>>,
     /// The whole SKILL.md; empty when it is not readable text.
@@ -216,21 +218,46 @@ fn read(dir: PathBuf) -> Skill {
             front.required_environment_variables,
         )
     });
-    let required = variables
+    let (required, unsettable): (Vec<Required>, Vec<Required>) = variables
         .into_iter()
         .map(|variable| match variable {
             Variable::Name(name) => Required { name, prompt: None },
             Variable::Named { name, prompt } => Required { name, prompt },
         })
-        .collect();
+        .partition(|variable| settable(&variable.name));
     Skill {
         description,
         dir,
         name,
         required,
+        unsettable: unsettable
+            .into_iter()
+            .map(|variable| variable.name)
+            .collect(),
         roles,
         text,
     }
+}
+
+/// The variables a command depends on that the core lets the engine inherit (docs/core/engine.md, "The engine's
+/// environment"), and others a shell reads as it starts or as it splits words.
+const KEPT: &[&str] = &[
+    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "SHELL", "PWD",
+];
+
+/// The prefixes of the variables of the dynamic loader and of LINA and the engine themselves.
+const KEPT_PREFIXES: &[&str] = &["LD_", "LINA_", "PI_"];
+
+/// Whether an answer may set a skill's variable `name`: a shell name, and none a command, the shell or the engine
+/// depends on. A value set for such a name would change how every later command of the conversation runs.
+pub fn settable(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|rest| rest.is_ascii_alphanumeric() || rest == '_')
+        && !KEPT.contains(&name)
+        && !KEPT_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// The YAML between a first line `---` and the next line that is `---`; None when there is none or it does not parse.
@@ -318,4 +345,38 @@ fn line(skill: &Skill) -> String {
     }
     let cut: String = description.chars().take(NOTE_DESCRIPTION - 3).collect();
     format!("- {}: {}...", skill.name, cut.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settable;
+
+    #[test]
+    fn a_shell_name_no_command_depends_on_is_settable_and_nothing_else_is() {
+        for name in ["DEPLOY_TOKEN", "_token", "a1"] {
+            assert!(settable(name), "{name}");
+        }
+        for name in [
+            "",
+            "1TOKEN",
+            "DEPLOY-TOKEN",
+            "A B",
+            "PATH",
+            "HOME",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "BASH_ENV",
+            "ENV",
+            "IFS",
+            "SHELL",
+            "PWD",
+            "LD_PRELOAD",
+            "LINA_HOME",
+            "PI_NATIVES_DIR",
+        ] {
+            assert!(!settable(name), "{name}");
+        }
+    }
 }
