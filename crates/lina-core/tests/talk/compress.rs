@@ -45,13 +45,22 @@ fn answer(text: &str, prompt_tokens: u64) -> Reply {
     )
 }
 
-/// The first turn's answer: PHRASE, then enough that the turn alone is larger than the tail. It ends without white
-/// space: the engine sends an answer back as the model wrote it, and its row holds it trimmed.
+/// The first turn's answer: PHRASE, then enough that the turn alone is larger than the tail. It ends with a space.
 fn old_answer() -> String {
     format!(
         "{PHRASE}을 기억해 둘게요. {}",
-        "첫 턴의 긴 기록입니다, ok. ".repeat(250).trim_end()
+        "첫 턴의 긴 기록입니다, ok. ".repeat(250)
     )
+}
+
+/// The first turn as the engine sends it back: the answer as the model wrote it, with its trailing space, where the
+/// row, and so the answer of the stream, holds it trimmed.
+fn as_written(first: &[Value; 2]) -> Vec<Value> {
+    assert_eq!(first[1]["content"], old_answer().trim_end());
+    vec![
+        first[0].clone(),
+        json!({"role": "assistant", "content": old_answer()}),
+    ]
 }
 
 /// Posts a message the turn completes, and returns the two messages it adds to the next request.
@@ -256,7 +265,12 @@ async fn a_turn_that_crosses_the_trigger_between_tool_rounds_compresses_and_goes
     assert!(!before.body.to_string().contains(BLOCK), "{}", before.body);
     assert_eq!(
         rows(messages(before)),
-        [&first[..], &second[..], std::slice::from_ref(&asked)].concat()
+        [
+            &as_written(&first)[..],
+            &second[..],
+            std::slice::from_ref(&asked)
+        ]
+        .concat()
     );
     assert!(block(after).contains(BLOCK), "{}", after.body);
     let [_, kept @ .., call, result] = messages(after) else {
@@ -302,7 +316,12 @@ async fn a_too_long_refusal_compresses_and_sends_the_request_once_more() {
     );
     assert_eq!(
         rows(messages(refused)),
-        [&first[..], &second[..], std::slice::from_ref(&asked)].concat()
+        [
+            &as_written(&first)[..],
+            &second[..],
+            std::slice::from_ref(&asked)
+        ]
+        .concat()
     );
     assert!(block(again).contains(SUMMARY), "{}", again.body);
     assert_eq!(

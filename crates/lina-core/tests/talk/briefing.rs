@@ -378,9 +378,11 @@ async fn the_briefing_changes_only_at_a_compression() {
     assert!(stored[0].contains("Rowan keeps bees."));
     assert!(!stored[14].contains(ADDED));
     assert!(stored[15].contains(ADDED));
-    let block = text_of(&requests[15].body["messages"][1]);
-    assert!(block.contains(COMPRESSED), "{block}");
-    assert!(block.contains(SUMMARY), "{block}");
+    for (index, request) in requests.iter().enumerate().skip(15) {
+        let block = text_of(&request.body["messages"][1]);
+        assert!(block.contains(COMPRESSED), "request {}: {block}", index + 1);
+        assert!(block.contains(SUMMARY), "request {}: {block}", index + 1);
+    }
     // The calendar opens the message the person sent, the last one of a turn's request, so the day changes there.
     let calendars: Vec<String> = requests
         .iter()

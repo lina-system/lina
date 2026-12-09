@@ -22,6 +22,8 @@ const PERSONA: &str = "Alpha answers warmly.";
 /// Prompt tokens far under 3/4 of the window, and over it.
 const SMALL: i64 = 100;
 const LARGE: i64 = 3_500;
+/// How the first message of a shortened session opens: the engine's frame around the summary, then the block.
+const BLOCK_OPENING: &str = "Prior model work/tool state available.\nMUST build on prior work; NEVER duplicate prior work.\n\n<summary>\n## Earlier in this conversation\n\n";
 
 /// alpha with a window of 4,000 tokens: a compression is due at 3,000 prompt tokens and keeps a tail of 3,000
 /// characters.
@@ -140,10 +142,7 @@ async fn only_a_compression_changes_what_the_next_request_starts_with() {
     // Request 6 and, since nothing changes after it, every later one, the restarted core's too.
     assert_eq!(sent[5][0]["content"], first);
     let block = text_of(&sent[5][1]);
-    assert!(
-        block.contains("\n## Earlier in this conversation"),
-        "{block:?}"
-    );
+    assert!(block.starts_with(BLOCK_OPENING), "{block:?}");
     assert!(block.contains("[sum:"), "{block:?}");
     assert!(block.contains(SUMMARY), "{block:?}");
 
@@ -208,10 +207,7 @@ async fn an_old_prompt_is_kept_until_the_next_compression() {
     );
     assert_eq!(systems[4], stored, "{:?}", opening(systems[4]));
     let block = text_of(&requests[4].body["messages"][1]);
-    assert!(
-        block.contains("\n## Earlier in this conversation"),
-        "{block:?}"
-    );
+    assert!(block.starts_with(BLOCK_OPENING), "{block:?}");
 }
 
 /// A core killed while the summary call is out leaves the row as it was, and the next one compresses it whole.

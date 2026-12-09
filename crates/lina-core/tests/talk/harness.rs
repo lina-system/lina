@@ -253,15 +253,20 @@ pub fn stored_prompt(system: &str) -> &str {
         .1
 }
 
-/// A message of a request as its row holds it: the role and the text. A turn on the engine opens its first message
-/// with its notes, and the lines a compaction writes carry the row alone, so the notes are taken off to compare the two.
+/// A message of a request as its row holds it: every field of the message, and a user message's text without the notes
+/// a turn on the engine opens its first message with. The lines a compaction writes carry the row alone, so the notes
+/// are all that is taken off to compare the two. The engine sends a user message as text parts, the row holds a string.
 pub fn as_stored(message: &Value) -> Value {
-    let text = text_of(message);
-    let text = match text.find("\n\n[LINA app] ") {
-        Some(at) if message["role"] == "user" && text.starts_with("Today is ") => &text[at + 2..],
-        _ => &text,
-    };
-    json!({"role": message["role"], "content": text})
+    let mut stored = message.clone();
+    if message["role"] == "user" {
+        let text = text_of(message);
+        let text = match text.find("\n\n[LINA app] ") {
+            Some(at) if text.starts_with("Today is ") => &text[at + 2..],
+            _ => &text,
+        };
+        stored["content"] = json!(text);
+    }
+    stored
 }
 
 /// The state of each turn in the store.
