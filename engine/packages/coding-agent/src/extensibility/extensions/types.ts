@@ -1157,6 +1157,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	/** Structured-output strict grammar opt-in/out. `false` is meaningful: OpenAI-family
 	 *  serializers preserve an explicit `strict: false` on the wire (#4336/#4340). */
 	strict?: boolean;
+	/** If true, an argument the schema does not allow fails the call's validation, by name, instead of being taken out. */
+	refuseUnknownArgs?: boolean;
 	/** MCP server name for discovery/search metadata when this tool fronts an MCP server. */
 	mcpServerName?: string;
 	/** Original MCP tool name for discovery/search metadata. */

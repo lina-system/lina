@@ -7,7 +7,7 @@
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
 //! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
 //! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
-//! until each `tool_call` and `ask` among them has its answer, and settles completed. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
+//! until each `tool_call` and `ask` among them has its answer, and settles completed, with the says it read meanwhile; a frame `{"type":"wait","file":<path>}` among them is not written: the stand-in waits there until the file exists. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
 //! file is removed and read as `await:<frames>`; the same path with `.every` after it is read so at every `say` and stays.
@@ -15,6 +15,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
+use std::path::Path;
 use std::process::{Command, Stdio, exit};
 use std::thread::sleep;
 use std::time::Duration;
@@ -227,8 +228,16 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                     .map(|frame| frame["id"].clone())
                     .collect();
                 for frame in &frames {
-                    send(&frame.to_string());
+                    if frame["type"] == "wait" {
+                        while !Path::new(frame["file"].as_str().unwrap()).exists() {
+                            sleep(Duration::from_millis(20));
+                        }
+                    } else {
+                        send(&frame.to_string());
+                    }
                 }
+                // A say read while a call waits is a steer of this turn, which settles it too.
+                let mut says = 1;
                 while !waiting.is_empty() {
                     let Some(frame) = next_frame(lines) else {
                         return;
@@ -236,8 +245,9 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                     if frame["type"] == "tool_result" || frame["type"] == "verdict" {
                         waiting.retain(|id| *id != frame["id"]);
                     }
+                    says += u32::from(frame["type"] == "say");
                 }
-                send(r#"{"type":"settled","says":1,"outcome":"completed"}"#);
+                send(&json!({"type": "settled", "says": says, "outcome": "completed"}).to_string());
             }
             sent if sent.starts_with("send") => {
                 let (mode, frames) = sent.split_once(':').unwrap();
@@ -269,7 +279,9 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
 
 fn normal(text: &str, lines: &mut impl Iterator<Item = String>) {
     send(&json!({"type": "line", "line": text}).to_string());
-    send(r#"{"type":"tool_call","id":"c1","tool":"search","arguments":{"query":"build status"}}"#);
+    send(
+        r#"{"type":"tool_call","id":"c1","call":"call_1","tool":"search","arguments":{"query":"build status"}}"#,
+    );
     let result = loop {
         match next_frame(lines) {
             Some(frame) if frame["type"] == "tool_result" && frame["id"] == "c1" => {

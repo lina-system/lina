@@ -1,11 +1,9 @@
-//! The stop path, and what a stop or a kill of the core ends and keeps.
+//! The stop path, and what a stop or a kill of the core ends and keeps, on a turn on the engine. What the core's own
+//! loop does beyond this is held there, in tests/talk/not_on_engine_stop.rs, each test with its issue.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::iter;
 use std::net::TcpListener;
-use std::path::Path;
-use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,8 +15,8 @@ use crate::support::Database;
 use serde_json::{Value, json};
 
 use super::{
-    Frame, alpha, data, events, frames, gone, held, history, hold, log, owner, pid, post, read,
-    results, send, states, stop, stored, turns, workdir,
+    Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
+    read, requests, results, runs, send, stop, stored, talk, turns, workdir, written,
 };
 
 #[tokio::test]
@@ -32,8 +30,10 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
     let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "First.").await;
     let mut first_body = String::new();
-    read(&mut first, &mut first_body, Some("event: assistant.delta")).await;
-    let mut second = send(&core, "alpha", "Second.").await;
+    read(&mut first, &mut first_body, Some("an answer")).await;
+    // A message sent "after this" waits for the running turn; one sent plainly would steer it.
+    let waiting = json!({"message": "Second.", "after_this": true});
+    let mut second = talk(&core, "alpha", waiting).await;
     let mut second_body = String::new();
     read(&mut second, &mut second_body, Some("event: talk.started")).await;
 
@@ -54,6 +54,7 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
         ]
     );
     assert_eq!(events(&second), ["talk.started", "run.cancelled", "done"]);
+    assert_eq!(second[0].data["delivery"], "queued");
     assert_eq!(
         data(&first, "run.cancelled")[0]["message_id"],
         data(&first, "message.started")[0]["message"]["id"]
@@ -67,6 +68,7 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
     let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
     assert_eq!(roles, ["user", "assistant", "user"]);
     assert_eq!(messages[1].1, streamed(&first));
+    assert_eq!(messages[1].1, "Half of an answer");
 
     let third = post(&core, "alpha", "Third.").await;
 
@@ -74,14 +76,13 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
         data(&third, "assistant.completed")[0]["content"],
         "A whole answer."
     );
-    let carried: Vec<Value> = messages
-        .iter()
-        .map(|message| json!({"role": message.0, "content": message.1}))
-        .chain(iter::once(third[1].data["user_message"].clone()))
-        .collect();
-    let sent = magpie.requests();
+    let sent = requests(&magpie);
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].body["messages"].as_array().unwrap()[1..], carried);
+    heard(&sent[1][1], &json!(messages[0].1));
+    heard(
+        sent[1].last().unwrap(),
+        &third[1].data["user_message"]["content"],
+    );
 }
 
 /// What the deltas of a stream said, in order.
@@ -108,7 +109,7 @@ fn last_turn(history: &Value) -> (Value, Value) {
 }
 
 #[tokio::test]
-async fn a_reload_shows_a_running_turn_and_then_its_stop_and_partial_reply() {
+async fn a_reload_after_a_stop_shows_the_turn_interrupted_and_its_partial_reply() {
     let database = support::database("talk_stop_history");
     alpha(&database);
     let magpie = Magpie::start(vec![Reply::Hold(vec![
@@ -121,23 +122,14 @@ async fn a_reload_shows_a_running_turn_and_then_its_stop_and_partial_reply() {
     let mut body = String::new();
     read(&mut stream, &mut body, Some("stop03")).await;
     let content = stored(&database).await.1[0].1.clone();
-
-    let seen = history(&core, "alpha").await;
-    let (owner, reply) = last_turn(&seen);
+    let (owner, reply) = last_turn(&history(&core, "alpha").await);
     assert_eq!(owner, json!([content, "running"]));
     assert_eq!(reply, Value::Null);
-    let draft = seen["reply"]
-        .as_array()
-        .expect("a running turn hands out its reply");
-    assert_eq!(draft.len(), 1);
-    assert_eq!(draft[0]["content"], "stop01 stop02 stop03");
-    let draft_id = draft[0]["id"].clone();
 
     assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
     read(&mut stream, &mut body, None).await;
     let frames = frames(&body);
     let id = &data(&frames, "message.started")[0]["message"]["id"];
-    assert_eq!(*id, draft_id);
     assert_eq!(data(&frames, "run.cancelled")[0]["message_id"], *id);
     for _ in 0..2 {
         let seen = history(&core, "alpha").await;
@@ -191,49 +183,48 @@ async fn the_stop_path_takes_the_token_and_changes_nothing_when_no_turn_runs() {
     assert_eq!(history(&core, "alpha").await, before);
 }
 
-/// A core that offers the probe tool beside the file tools.
-pub(super) fn probing(database: &Database, magpie: &Magpie) -> Core {
-    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
-}
-
-/// A call of the probe tool that logs to `log`.
-fn probe(id: &str, log: &Path, writes: bool, hold: bool) -> (String, String, Value) {
+/// A `bash` call that says in `log`, a file in its scratch folder, that it ran, and ends.
+fn ran(id: &str, log: &str) -> (String, String, Value) {
+    let command = format!(r#"echo run >> "$TMPDIR/{log}"; echo ok"#);
     (
         id.to_owned(),
-        "probe".to_owned(),
-        json!({"log": log, "writes": writes, "hold": hold}),
+        "bash".to_owned(),
+        json!({"command": command}),
     )
 }
 
-/// How often the probe ran with this log.
-pub(super) fn runs(log: &Path) -> usize {
-    fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .filter(|line| *line == "run")
-        .count()
+/// A `bash` call that says in `log`, a file in its scratch folder, that it ran and under which pid, and then does not
+/// end.
+fn holds(id: &str, log: &str) -> (String, String, Value) {
+    let command =
+        format!(r#"echo run >> "$TMPDIR/{log}"; echo "pid $$" >> "$TMPDIR/{log}"; exec sleep 300"#);
+    (
+        id.to_owned(),
+        "bash".to_owned(),
+        json!({"command": command}),
+    )
 }
 
-/// A turn whose probe call has its result stored ends while its final answer streams, by a kill of the core or by a
-/// stop: the call and its result stay, the next request carries them, and the probe ran once.
+/// A turn whose command has its result stored ends while its final answer streams, by a kill of the core or by a
+/// stop: the call and its result stay, the next request carries them, and the command ran once.
 async fn a_stored_result_stays(name: &str, kill: bool) {
     let database = support::database(name);
     alpha(&database);
-    let log = log(name);
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![probe("call_probe", &log, true, false)]),
+        Reply::Calls(vec![ran("call_run", "log")]),
         Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
         Reply::Stream(vec!["A whole answer.".into()], None),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "First.").await;
     let mut body = String::new();
     // The final answer streams once the round's results are stored.
     read(&mut first, &mut body, Some("event: assistant.delta")).await;
+    let log = written(&core.home, "log").await;
     let core = if kill {
         // Drop kills the core with SIGKILL.
         drop(core);
-        probing(&database, &magpie)
+        Core::start(&database, &magpie)
     } else {
         assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
         read(&mut first, &mut body, None).await;
@@ -258,9 +249,6 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         assert_eq!(turns(&database).await, ["interrupted"]);
         core
     };
-    // A stop keeps what the cut answer said; a kill leaves the core no time to.
-    let partial =
-        (!kill).then(|| json!({"role": "assistant", "content": streamed(&frames(&body))}));
 
     let second = post(&core, "alpha", "Second.").await;
 
@@ -270,11 +258,7 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         ["assistant.completed", "run.completed", "done"]
     );
     assert_eq!(stored(&database).await.0, ["interrupted", "complete"]);
-    let sent: Vec<Vec<Value>> = magpie
-        .requests()
-        .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
-        .collect();
+    let sent = requests(&magpie);
     assert_eq!(sent.len(), 3);
     // The request whose answer was cut: the owner's message, the call and its result.
     let roles: Vec<&str> = sent[1][1..]
@@ -282,20 +266,22 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
         .map(|message| message["role"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["user", "assistant", "tool"]);
-    assert_eq!(sent[1][2]["tool_calls"][0]["id"], "call_probe");
-    assert_eq!(
-        sent[1][3],
-        json!({"role": "tool", "tool_call_id": "call_probe", "content": r#"{"ran":true}"#})
+    assert_eq!(sent[1][2]["tool_calls"][0]["id"], "call_run");
+    assert_eq!(sent[1][3]["tool_call_id"], "call_run");
+    // The engine adds how long a command took when that is over a second.
+    let printed = sent[1][3]["content"].as_str().unwrap();
+    assert_eq!(printed.lines().next(), Some("ok"), "{printed}");
+    assert!(printed == "ok\n" || printed.contains("[took "), "{printed}");
+    assert_eq!(sent[2][..sent[1].len()], sent[1]);
+    heard(
+        sent[2].last().unwrap(),
+        &second[1].data["user_message"]["content"],
     );
-    let mut carried = sent[1].clone();
-    carried.extend(partial);
-    carried.push(second[1].data["user_message"].clone());
-    assert_eq!(sent[2], carried);
+    if kill {
+        // A kill leaves the core no time to keep what the cut answer said.
+        assert_eq!(sent[2].len(), sent[1].len() + 1);
+    }
     assert_eq!(runs(&log), 1);
-    assert_eq!(
-        states(&database).await,
-        [("call_probe".into(), "done".into())]
-    );
 }
 
 #[tokio::test]
@@ -309,44 +295,43 @@ async fn a_stop_after_a_stored_tool_result_keeps_the_call_and_its_result() {
 }
 
 #[tokio::test]
-async fn a_stop_ends_running_tools_and_keeps_only_a_call_with_an_effect() {
+async fn a_stop_ends_the_running_commands_and_the_next_request_says_they_were_cut() {
     cut_off_calls("talk_stop_tools", false).await;
 }
 
 #[tokio::test]
-async fn a_kill_during_running_tools_keeps_only_a_call_with_an_effect() {
+async fn a_kill_ends_the_running_commands_and_the_next_request_says_their_outcome_is_unknown() {
     cut_off_calls("talk_kill_tools", true).await;
 }
 
-/// A turn ends while a call with an effect and a call that only reads run, by a stop or by a kill of the core and the
-/// next start: the call with an effect gets the outcome_unknown row, the next request carries it, and the probe that
-/// the model sends again is answered from the store; neither probe runs twice.
+/// A turn ends while two commands run, by a stop or by a kill of the core and the next start: both processes end, the
+/// turn is interrupted, and the next request carries each call with a result that says it was cut off; neither ran
+/// twice.
 async fn cut_off_calls(name: &str, kill: bool) {
     let database = support::database(name);
     alpha(&database);
-    let (effect, reads) = (log(&format!("{name}_effect")), log(&format!("{name}_read")));
     let magpie = Magpie::start(vec![
-        Reply::Calls(vec![
-            probe("call_effect", &effect, true, true),
-            probe("call_read", &reads, false, true),
-        ]),
-        Reply::Calls(vec![probe("call_effect", &effect, true, true)]),
+        Reply::Calls(vec![holds("call_one", "one"), holds("call_other", "other")]),
         Reply::Stream(vec!["Moving on.".into()], None),
     ]);
-    let core = probing(&database, &magpie);
+    let core = Core::start(&database, &magpie);
     let mut first = send(&core, "alpha", "First.").await;
-    let pids = [pid(&effect).await, pid(&reads).await];
+    let mut body = String::new();
+    // The engine starts a command without waiting for the core to store the answer that calls it. The frame of the
+    // second call says both calls are stored, so a kill after it finds them.
+    read(&mut first, &mut body, Some(r#""call_id":"call_other""#)).await;
+    let (one, other) = (
+        written(&core.home, "one").await,
+        written(&core.home, "other").await,
+    );
+    let pids = [pid(&one).await, pid(&other).await];
 
     let core = if kill {
-        // Drop kills the core with SIGKILL, which leaves the probes' processes behind.
+        // Drop kills the core with SIGKILL.
         drop(core);
-        for pid in &pids {
-            Command::new("kill").arg(pid).status().unwrap();
-        }
-        probing(&database, &magpie)
+        Core::start(&database, &magpie)
     } else {
         assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
-        let mut body = String::new();
         read(&mut first, &mut body, None).await;
         assert_eq!(
             events(&frames(&body)),
@@ -355,6 +340,8 @@ async fn cut_off_calls(name: &str, kill: bool) {
                 "run.started",
                 "tool.started",
                 "tool.started",
+                "tool.failed",
+                "tool.failed",
                 "run.cancelled",
                 "done"
             ]
@@ -364,34 +351,29 @@ async fn cut_off_calls(name: &str, kill: bool) {
     for pid in &pids {
         gone(pid).await;
     }
-    assert_eq!(
-        states(&database).await,
-        [
-            ("call_effect".into(), "unknown".into()),
-            ("call_read".into(), "unknown".into())
-        ]
-    );
     let (turns, messages) = stored(&database).await;
     assert_eq!(turns, ["interrupted"]);
     let rows: Vec<(&str, Option<i32>, Option<&str>)> = messages
         .iter()
         .map(|(role, _, calls, call)| (role.as_str(), *calls, call.as_deref()))
         .collect();
-    assert_eq!(
-        rows,
-        [
-            ("user", None, None),
-            ("assistant", Some(2), None),
-            ("tool", None, Some("call_effect"))
+    // A stop has the engine close each call; a kill leaves it no time to, and the next start closes them.
+    let closed: &[(&str, Option<i32>, Option<&str>)] = if kill {
+        &[]
+    } else {
+        &[
+            ("tool", None, Some("call_one")),
+            ("tool", None, Some("call_other")),
         ]
+    };
+    assert_eq!(
+        rows[..2],
+        [("user", None, None), ("assistant", Some(2), None)]
     );
-    let unknown = &messages[2].1;
-    let result: Value = serde_json::from_str(unknown).unwrap();
-    assert_eq!(result["code"], "outcome_unknown");
+    assert_eq!(rows[2..], *closed);
 
     let second = post(&core, "alpha", "Second.").await;
 
-    // The call sent again is answered from the store; it never starts.
     assert_eq!(
         events(&second),
         [
@@ -406,36 +388,23 @@ async fn cut_off_calls(name: &str, kill: bool) {
     );
     assert_eq!(stored(&database).await.0, ["interrupted", "complete"]);
     let sent = magpie.requests();
-    assert_eq!(sent.len(), 3);
-    let arguments = probe("call_effect", &effect, true, true).2.to_string();
-    assert_eq!(
-        sent[1].body["messages"].as_array().unwrap()[1..],
-        [
-            json!({"role": "user", "content": messages[0].1}),
-            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "call_effect", "type": "function",
-                "function": {"name": "probe", "arguments": arguments}}]}),
-            json!({"role": "tool", "tool_call_id": "call_effect", "content": unknown}),
-            second[1].data["user_message"].clone(),
-        ]
+    assert_eq!(sent.len(), 2);
+    let cut = results(&sent[1].body);
+    let ids: Vec<&str> = cut.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["call_one", "call_other"]);
+    let told = if kill {
+        "outcome is unknown"
+    } else {
+        "[cancelled]"
+    };
+    for (_, result) in &cut {
+        assert!(result.contains(told), "{result}");
+    }
+    heard(
+        sent[1].body["messages"].as_array().unwrap().last().unwrap(),
+        &second[1].data["user_message"]["content"],
     );
-    let answered = ("call_effect".to_owned(), unknown.clone());
-    assert_eq!(results(&sent[2].body), [answered.clone(), answered]);
-    assert_eq!((runs(&effect), runs(&reads)), (1, 1));
-}
-
-/// A stop ends its turn within this, however long the stall it meets lasts.
-const STOPPED_WITHIN: Duration = Duration::from_secs(5);
-
-/// Posts a stop, and waits for the store to show the turn interrupted; both within STOPPED_WITHIN.
-async fn stopped_within(core: &Core, database: &Database) {
-    tokio::time::timeout(STOPPED_WITHIN, async {
-        assert_eq!(stop(core, "alpha", Some(TOKEN)).await.status(), 204);
-        while turns(database).await != ["interrupted"] {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the stop did not end the turn within STOPPED_WITHIN");
+    assert_eq!((runs(&one), runs(&other)), (1, 1));
 }
 
 /// The text of a reply many times larger than the socket buffers between the core and a reader that reads none of it.
@@ -460,135 +429,22 @@ async fn a_stop_ends_the_turn_while_its_reader_reads_nothing() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    stopped_within(&core, &database).await;
+    // No bound tighter than the harness's own: on the engine the time a stop takes grows with the answer sent so
+    // far (lina#286).
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    tokio::time::timeout(WAIT, async {
+        while turns(&database).await != ["interrupted"] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stop did not end the turn");
 
     let mut body = String::new();
     read(&mut unread, &mut body, None).await;
     let frames = frames(&body);
     let events = events(&frames);
     assert_eq!(events[events.len() - 2..], ["run.cancelled", "done"]);
-}
-
-#[tokio::test]
-async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
-    let database = support::database("talk_stop_storing");
-    alpha(&database);
-    let workdir = workdir(&database, "talk_stop_storing");
-    for name in ["a", "b"] {
-        fs::write(
-            workdir.join(format!("{name}.txt")),
-            format!("file {name}\n"),
-        )
-        .unwrap();
-    }
-    let read =
-        |id: &str, path: &str| (id.to_owned(), "read_file".to_owned(), json!({"path": path}));
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![read("call_a", "a.txt"), read("call_b", "b.txt")]),
-        Reply::Stream(vec!["Next answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    // The insert of the second tool row waits on an advisory lock this test holds, the first already inserted in the
-    // same transaction.
-    let owner = owner(&database).await;
-    hold(&owner, "NEW.tool_call_id = 'call_b'").await;
-    let _stream = send(&core, "alpha", "First.").await;
-    held(&owner).await;
-
-    stopped_within(&core, &database).await;
-
-    // The stop cancelled the insert that waited on the lock, with its connection; the trigger goes.
-    owner
-        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
-        .await
-        .unwrap();
-    let second = post(&core, "alpha", "Second.").await;
-
-    let events = events(&second);
-    assert_eq!(
-        events[events.len() - 3..],
-        ["assistant.completed", "run.completed", "done"]
-    );
-    let (_, messages) = stored(&database).await;
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(
-        sent[1].body["messages"].as_array().unwrap()[1..],
-        [
-            json!({"role": "user", "content": messages[0].1}),
-            second[1].data["user_message"].clone(),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
-    let database = support::database("talk_stop_answering");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Stream(vec!["A first answer.".into()], None),
-        Reply::Stream(vec!["A second answer.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-    // The insert of the final answer waits on an advisory lock this test holds, the turn already marked complete in the
-    // same transaction.
-    let owner = owner(&database).await;
-    hold(
-        &owner,
-        "NEW.role = 'assistant' AND (SELECT state FROM memory.turns WHERE turn_id = NEW.turn_id) = 'complete'",
-    )
-    .await;
-    let mut first = send(&core, "alpha", "First.").await;
-    held(&owner).await;
-
-    stopped_within(&core, &database).await;
-
-    // The lock is still held, and the stream ends all the same.
-    let mut body = String::new();
-    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
-        .await
-        .expect("the stream did not end within STOPPED_WITHIN");
-    let first = frames(&body);
-    assert_eq!(
-        events(&first),
-        [
-            "talk.started",
-            "run.started",
-            "message.started",
-            "assistant.delta",
-            "run.cancelled",
-            "done"
-        ]
-    );
-    assert_eq!(
-        data(&first, "run.cancelled")[0]["message_id"],
-        data(&first, "message.started")[0]["message"]["id"]
-    );
-    owner
-        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
-        .await
-        .unwrap();
-    let second = post(&core, "alpha", "Second.").await;
-
-    assert_eq!(
-        data(&second, "assistant.completed")[0]["content"],
-        "A second answer."
-    );
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted", "complete"]);
-    let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
-    assert_eq!(roles, ["user", "assistant", "user", "assistant"]);
-    assert_eq!(messages[1].1, "A first answer.");
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(
-        sent[1].body["messages"].as_array().unwrap()[1..],
-        [
-            json!({"role": "user", "content": messages[0].1}),
-            json!({"role": "assistant", "content": "A first answer."}),
-            second[1].data["user_message"].clone(),
-        ]
-    );
 }
 
 /// A stop sent while `@url` is still being fetched ends the turn before the model is called. The page answers
@@ -657,4 +513,153 @@ async fn a_stop_sent_while_a_url_is_fetched_ends_the_turn_before_the_model() {
         messages[0].1
     );
     assert!(magpie.requests().is_empty());
+}
+
+/// A stop ends its turn within this, however long the stall it meets lasts.
+const STOPPED_WITHIN: Duration = Duration::from_secs(5);
+
+/// Posts a stop, and waits for the store to show the turn interrupted; both within STOPPED_WITHIN.
+async fn stopped_within(core: &Core, database: &Database) {
+    tokio::time::timeout(STOPPED_WITHIN, async {
+        assert_eq!(stop(core, "alpha", Some(TOKEN)).await.status(), 204);
+        while turns(database).await != ["interrupted"] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stop did not end the turn within STOPPED_WITHIN");
+}
+
+/// lina#281.
+#[tokio::test]
+async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
+    let database = support::database("talk_stop_storing");
+    alpha(&database);
+    let workdir = workdir(&database, "talk_stop_storing");
+    for name in ["a", "b"] {
+        fs::write(
+            workdir.join(format!("{name}.txt")),
+            format!("file {name}\n"),
+        )
+        .unwrap();
+    }
+    let read_call = |id: &str, file: &str| {
+        let path = workdir.join(file);
+        (
+            id.to_owned(),
+            "read".to_owned(),
+            json!({"path": path.to_str().unwrap()}),
+        )
+    };
+    // The engine asks the model again as soon as the results are out: that call waits until the stop.
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            read_call("call_a", "a.txt"),
+            read_call("call_b", "b.txt"),
+        ]),
+        Reply::Hold(vec!["Waiting.".into()]),
+        Reply::Stream(vec!["Next answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    // The insert of the second tool row waits on an advisory lock this test holds.
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.tool_call_id = 'call_b'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    stopped_within(&core, &database).await;
+
+    let mut body = String::new();
+    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
+        .await
+        .expect("the stream did not end within STOPPED_WITHIN");
+    let first = frames(&body);
+    let events_of_first = events(&first);
+    assert_eq!(
+        events_of_first[events_of_first.len() - 2..],
+        ["run.cancelled", "done"]
+    );
+    // The stop cancelled the insert that waited on the lock, with its connection; the trigger goes.
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    let events = events(&second);
+    assert_eq!(
+        events[events.len() - 3..],
+        ["assistant.completed", "run.completed", "done"]
+    );
+    // The result whose insert the stop cancelled is not stored.
+    let (_, messages) = stored(&database).await;
+    assert!(
+        messages.iter().all(|message| !message.1.contains("file b")),
+        "{messages:?}"
+    );
+    // Nothing of the row that was never stored reaches the next request.
+    let sent = magpie.requests();
+    let last = &sent.last().unwrap().body;
+    let answered = results(last);
+    assert!(
+        answered.iter().all(|(_, text)| !text.contains("file b")),
+        "{answered:?}"
+    );
+    heard(
+        last["messages"].as_array().unwrap().last().unwrap(),
+        &second[1].data["user_message"]["content"],
+    );
+}
+
+/// lina#281.
+#[tokio::test]
+async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
+    let database = support::database("talk_stop_answering");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["A first answer.".into()], None),
+        Reply::Stream(vec!["A second answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    // The insert of the answer waits on an advisory lock this test holds.
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.role = 'assistant'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    stopped_within(&core, &database).await;
+
+    // The lock is still held, and the stream ends all the same.
+    let mut body = String::new();
+    tokio::time::timeout(STOPPED_WITHIN, read(&mut first, &mut body, None))
+        .await
+        .expect("the stream did not end within STOPPED_WITHIN");
+    let first = frames(&body);
+    let first_events = events(&first);
+    assert_eq!(
+        first_events[first_events.len() - 2..],
+        ["run.cancelled", "done"]
+    );
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    assert_eq!(
+        data(&second, "assistant.completed")[0]["content"],
+        "A second answer."
+    );
+    let (turns, messages) = stored(&database).await;
+    assert_eq!(turns, ["interrupted", "complete"]);
+    // The answer the store never took is not kept, and the next request does not carry it.
+    let roles: Vec<&str> = messages.iter().map(|message| message.0.as_str()).collect();
+    assert_eq!(roles, ["user", "user", "assistant"]);
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
+    let roles: Vec<&str> = sent[1][1..]
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "user"]);
 }

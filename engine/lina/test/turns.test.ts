@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { AgentSession, AgentSessionEvent } from "../../packages/coding-agent/src/session/agent-session";
-import type { EngineFrame, SayFrame, ToolResultFrame, VerdictFrame } from "../frames";
+import type { EngineFrame, MaskedFrame, SayFrame, ToolResultFrame, VerdictFrame } from "../frames";
 import { Engine } from "../host";
 import { Replies } from "../host-tools";
 
@@ -23,6 +23,8 @@ class ScriptedSession {
 	readonly hasAdmittedSubmission = false;
 	readonly queuedMessageCount = 0;
 	readonly #listeners: Listener[] = [];
+	/** The engine installs its hold gate here; these runs make no model request. */
+	readonly agent = { addBeforeModelCall: () => () => {} };
 
 	subscribe(listener: Listener): () => void {
 		this.#listeners.push(listener);
@@ -79,6 +81,7 @@ function setup() {
 		session as unknown as AgentSession,
 		new Replies<ToolResultFrame>("c"),
 		new Replies<VerdictFrame>("a"),
+		new Replies<MaskedFrame>("m"),
 		frame => frames.push(frame),
 	);
 	const settled = () => frames.filter(frame => frame.type === "settled");

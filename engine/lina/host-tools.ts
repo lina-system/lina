@@ -3,6 +3,7 @@
  * frame carries an id; the answer frame with the same id ends the wait.
  */
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
+import { prompt } from "@oh-my-pi/pi-utils";
 import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
@@ -11,14 +12,18 @@ import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-regis
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
+import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import {
 	type AskFrame,
 	type EngineFrame,
 	type HostToolSpec,
+	type MaskedFrame,
 	sendFrame,
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import scratchOnly from "./scratch-only.md" with { type: "text" };
+import searchLeftOut from "./search-left-out.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
 export class Replies<T> {
@@ -66,12 +71,21 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The core runs a host tool itself and decides whether it may run; the engine does not ask again.
 		approval: "read",
 		strict: false,
+		// The core refuses what its schema does not allow. The engine would otherwise take such an argument out and
+		// run the call without it, and the model would not be told.
+		refuseUnknownArgs: true,
 		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
 		// which the core's prompt replaces.
 		loadMode: "essential",
-		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
+		async execute(toolCallId, params, _onUpdate, _ctx, signal) {
 			const result = await results.request(
-				id => ({ type: "tool_call", id, tool: spec.name, arguments: params as unknown as Record<string, unknown> }),
+				id => ({
+					type: "tool_call",
+					id,
+					call: toolCallId,
+					tool: spec.name,
+					arguments: params as unknown as Record<string, unknown>,
+				}),
 				signal,
 			);
 			return { content: [{ type: "text", text: result.text }], isError: result.is_error };
@@ -114,15 +128,101 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			// A throw here is a block: the runner turns a failed handler into one.
 			if (!tool) throw new Error(`no tool ${event.toolName} in the session of ${ctx.agent.id}`);
 			const input = event.input as unknown as Record<string, unknown>;
+			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask",
 				id,
+				call: event.toolCallId,
 				tool: event.toolName,
 				arguments: input,
 				...touched(tool, input),
+				...(typeof server === "string" ? { server } : {}),
 			}));
 			if (answer.verdict === "allow") return undefined;
 			return { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
+		});
+	};
+}
+
+/**
+ * The core judged the folder a search walks, and the search then read every file below it. Before the search shows
+ * anything, each file it found a match in goes to the core as the one target of an `ask` of the same call, as a read
+ * of that file would, and the matches of a file the core blocks stay out of the result. The files are asked about
+ * together first, since nearly every search finds none the core blocks, and a blocked group is halved until the
+ * blocked files are known.
+ */
+export function createSearchGate(verdicts: Replies<VerdictFrame>): SearchGate {
+	const blocked = async (request: SearchGateRequest, files: readonly string[]): Promise<string[]> => {
+		const answer = await verdicts.request(id => ({
+			type: "ask",
+			id,
+			call: request.call,
+			tool: request.tool,
+			arguments: request.input as Record<string, unknown>,
+			tier: "read",
+			targets: [...files],
+		}));
+		if (answer.verdict === "allow") return [];
+		if (files.length === 1) return [...files];
+		const half = files.length >> 1;
+		const halves = await Promise.all([blocked(request, files.slice(0, half)), blocked(request, files.slice(half))]);
+		return halves.flat();
+	};
+	return async request => {
+		const refused = new Set(await blocked(request, [...request.files.keys()]));
+		if (refused.size === 0) return { refused };
+		let matches = 0;
+		for (const file of refused) matches += request.files.get(file) ?? 0;
+		return { refused, note: prompt.render(searchLeftOut, { matches, files: refused.size }).trim() };
+	};
+}
+
+/**
+ * How long a result waits for the core's `masked`. Shorter than the engine's own limit for a result handler (30 s),
+ * after which the engine would hand the model the result as the tool wrote it.
+ */
+const MASK_WAIT_MS = 20_000;
+
+const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
+
+/**
+ * Every result of the engine's own tools reaches the model as the core redacted it, a subagent's too. A host
+ * tool's result is the core's own text. A result the core did not redact is replaced whole.
+ */
+export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>): ExtensionFactory {
+	return pi => {
+		pi.on("tool_result", async event => {
+			if (hostToolNames.has(event.toolName)) return undefined;
+			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
+			if (texts.length === 0) return undefined;
+			try {
+				const answer = await masks.request(id => ({ type: "mask", id, texts }), AbortSignal.timeout(MASK_WAIT_MS));
+				if (answer.texts.length !== texts.length) throw new Error("masked does not answer every text");
+				let next = 0;
+				return {
+					content: event.content.map(part => (part.type === "text" ? { ...part, text: answer.texts[next++]! } : part)),
+				};
+			} catch {
+				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
+			}
+		});
+	};
+}
+
+/** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */
+const SCRATCH_ONLY = scratchOnly.trim();
+
+/**
+ * Where the core holds a command's writes to its scratch folder (`LINA_WRITE_ROOT`), a refused write shows as the
+ * operating system's "Permission denied", which names no reason. The result of such a command says the reason too.
+ */
+export function createScratchNoteExtension(): ExtensionFactory {
+	return pi => {
+		if (!process.env.LINA_WRITE_ROOT) return;
+		pi.on("tool_result", event => {
+			if (event.toolName !== "bash") return undefined;
+			const refused = event.content.some(part => part.type === "text" && part.text.includes("Permission denied"));
+			return refused ? { content: [...event.content, { type: "text", text: SCRATCH_ONLY }] } : undefined;
 		});
 	};
 }

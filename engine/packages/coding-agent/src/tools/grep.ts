@@ -66,6 +66,7 @@ import { type LineRange, parseLineRanges, selectorLineRanges } from "./line-rang
 import { isReadableUrlPath, splitPathAndSel } from "./details/read";
 import { toPathList } from "../utils/render-utils";
 import { isRawSelector } from "./read-selector";
+import { gateSearchFiles } from "./search-gate";
 import { formatCodeFrameLine } from "../utils/render-utils";
 import { ToolError } from "./tool-errors";
 import { toolResult } from "./tool-result";
@@ -644,7 +645,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 	}
 
 	async execute(
-		_toolCallId: string,
+		toolCallId: string,
 		params: SearchParams,
 		signal?: AbortSignal,
 		_onUpdate?: AgentToolUpdateCallback<GrepToolDetails>,
@@ -936,6 +937,41 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 					}
 					throw err;
 				}
+				// The tree was approved as a folder. Which of its files may be shown is the gate's say, file by
+				// file, before anything of a match is read again or rendered. A file this call made itself (a
+				// fetched page, an archive member) is no file of the tree.
+				const ownFiles = new Set(
+					[...materializedExternalPaths.values(), ...archiveDisplayMap.keys()].map(file => path.resolve(file)),
+				);
+				const gatedFile = (resultPath: string): string | undefined => {
+					// A search of one file names its matches by the file's name alone.
+					const absolute = isMultiScope ? resolveSearchResultPath(searchPath, resultPath) : searchPath;
+					if (!path.isAbsolute(absolute)) return undefined;
+					const file = path.resolve(absolute);
+					return ownFiles.has(file) ? undefined : file;
+				};
+				const gate = (files: ReadonlyMap<string, number>) =>
+					gateSearchFiles({ tool: this.name, call: toolCallId, input: params, files });
+				const found = new Map<string, number>();
+				for (const resultPath of [...result.matches.map(match => match.path), ...binaryMatches]) {
+					const file = gatedFile(resultPath);
+					if (file !== undefined) found.set(file, (found.get(file) ?? 0) + 1);
+				}
+				const gated = await gate(found);
+				const shown = (resultPath: string): boolean => {
+					const file = gatedFile(resultPath);
+					return file === undefined || !gated.refused.has(file);
+				};
+				if (gated.refused.size > 0) {
+					const matches = result.matches.filter(match => shown(match.path));
+					result = {
+						...result,
+						matches,
+						totalMatches: Math.max(0, result.totalMatches - (result.matches.length - matches.length)),
+						filesWithMatches: new Set(matches.map(match => match.path)).size,
+					};
+					binaryMatches = binaryMatches.filter(shown);
+				}
 				// read and edit work on a notebook's cell projection, not its JSON: search
 				// that projection too, so line numbers, ranges and anchors agree with them.
 				// A notebook that cannot be projected keeps its JSON matches, unanchored.
@@ -1186,7 +1222,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				const missingPathsNote =
 					missingPathsForNote.length > 0 ? `Skipped missing paths: ${missingPathsForNote.join(", ")}` : undefined;
 				const warningNote =
-					[missingPathsNote, archiveNote, oversizedNote, oversizedScanNote, binaryMatchNote]
+					[gated.note, missingPathsNote, archiveNote, oversizedNote, oversizedScanNote, binaryMatchNote]
 						.filter((s): s is string => Boolean(s))
 						.join("\n") || undefined;
 				if (selectedMatches.length === 0) {
@@ -1239,7 +1275,10 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							return undefined;
 						});
 						const example = ignored?.matches[0]?.path;
-						if (example !== undefined) {
+						const exampleFile = example === undefined ? undefined : gatedFile(example);
+						const named =
+							exampleFile === undefined || !(await gate(new Map([[exampleFile, 1]]))).refused.has(exampleFile);
+						if (example !== undefined && named) {
 							ignoredNote = `Gitignored files match (e.g. ${formatPath(example)}); pass \`gitignore: false\` to search them.`;
 						}
 					}

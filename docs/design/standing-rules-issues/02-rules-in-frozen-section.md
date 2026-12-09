@@ -1,7 +1,7 @@
 # feat(prompt): put the owner's standing rules in a frozen core section ahead of the self note, and changes in the turn note
 
 Milestone: M3 Memory with boundaries
-Labels: enhancement, size/M, claude
+Labels: enhancement, size/M
 
 ## Summary
 

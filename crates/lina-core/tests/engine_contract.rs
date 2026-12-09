@@ -22,18 +22,21 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::before;
-use lina_core::wire::frame::{Effort, Model, Open, Outcome, Tool, When};
+use lina_core::wire::frame::{Effort, McpServer, Model, Open, Outcome, Tool, Transport, When};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
-use lina_core::wire::session::Event;
+use lina_core::wire::session::{End, Event};
 use lina_mock_magpie::{Magpie, Reply};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
 use support::Database;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
+
+/// What the sessions of these tests belong to.
+const SESSION: &str = "conversation-1";
 
 /// Odd bytes on purpose: a tab, trailing spaces, non-ASCII and no final newline must reach the model unchanged.
 const PROMPT: &str = "Be brief.  \n\tIndented ünï ✓ line   \nNo final newline";
@@ -75,9 +78,12 @@ fn open(magpie: &Magpie) -> Open {
             context_window: 32_000,
             max_output: 4096,
             reasoning: false,
+            images: false,
         }],
         model: "scripted".to_owned(),
         effort: Effort::None,
+        session: SESSION.to_owned(),
+        mcp_servers: Vec::new(),
     }
 }
 
@@ -337,6 +343,71 @@ fn replayed(events: &[Event]) -> Vec<String> {
         }
     }
     lines
+}
+
+/// No process, or one that was killed and only waits to be reaped.
+fn gone(pid: i32) -> bool {
+    let killed = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    });
+    killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+}
+
+#[tokio::test]
+async fn an_engine_the_core_kills_takes_its_mcp_server_and_what_that_started() {
+    bounded(async {
+        let magpie = Magpie::start(vec![Reply::Stream(
+            vec!["Hello.".to_owned()],
+            Some(usage()),
+        )]);
+        let launch = launch("mcp-killed");
+        let record = launch.dir.join("pids");
+        // It ignores the end of its input and has a background child that ignores SIGTERM.
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../engine/lina/test/mcp-fixture.ts"
+        );
+        let mut open = open(&magpie);
+        open.mcp_servers = vec![McpServer {
+            name: "stubborn".to_owned(),
+            transport: Transport::Stdio {
+                command: "bun".to_owned(),
+                args: vec![
+                    fixture.to_owned(),
+                    "stubborn".to_owned(),
+                    record.to_str().unwrap().to_owned(),
+                ],
+                env: Default::default(),
+            },
+            timeout_ms: None,
+        }];
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
+        handle.say("Hello.", When::Now, None);
+        until_settled(&mut reports).await;
+        let pids: Vec<i32> = fs::read_to_string(&record)
+            .unwrap()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        assert!(!pids.iter().any(|&pid| gone(pid)));
+
+        // An end with an error: the core kills the engine's group at once.
+        handle.ender().end(End::Store);
+        while !matches!(reports.recv().await, Some(Report::End(_))) {}
+        let by = Instant::now() + Duration::from_secs(5);
+        while !pids.iter().all(|&pid| gone(pid)) && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let left: Vec<i32> = pids.into_iter().filter(|&pid| !gone(pid)).collect();
+        for &pid in &left {
+            let _ = kill_process(Pid::from_raw(pid).unwrap(), Signal::KILL);
+        }
+        assert_eq!(left, Vec::<i32>::new(), "left running");
+    })
+    .await;
 }
 
 /// The first turn of a conversation, cut off: the model asks for the host tool and the engine is killed while the call
@@ -1117,6 +1188,12 @@ async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
                 .any(|result| result.contains("format filesystem (mkfs)")),
             "the subagent's result carries the core's reason: {subagent:?}"
         );
+        // A subagent's requests name the turn's conversation to the gateway, as the session's own do (lina#276).
+        let conversation = &stream[0].1["session_id"];
+        for request in &magpie.requests() {
+            assert_eq!(request.headers["session-id"], *conversation);
+            assert_eq!(request.headers.get("x-session-id"), None);
+        }
     })
     .await;
 }
@@ -1129,9 +1206,6 @@ const SUMMARY: &str = "The person asked the agent to remember a snack, and it ag
 const BLOCK: &str = "## Earlier in this conversation";
 /// How the system prompt of the core's own summary request starts.
 const SUMMARISING: &str = "You summarise one part of a conversation";
-const TOO_LONG: &str =
-    r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#;
-
 fn answered(text: &str, prompt_tokens: u64) -> Reply {
     Reply::Stream(
         vec![text.to_owned()],
@@ -1260,30 +1334,6 @@ async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
 }
 
 #[tokio::test]
-async fn a_turn_refused_as_too_long_makes_the_next_turn_open_compacted() {
-    bounded(async {
-        let database = support::database("contract_compact_refused");
-        let magpie = Magpie::start(vec![
-            answered(&oldest_answer(), 500),
-            answered("Second answer.", 500),
-            Reply::Status(400, TOO_LONG.to_owned()),
-            Reply::Stream(vec![SUMMARY.to_owned()], None),
-            answered("Fourth answer.", 500),
-        ]);
-        let (core, owner) = two_turns(&database, &magpie).await;
-
-        say(&core, "A third request.").await;
-        say(&core, "A fourth request.").await;
-
-        let turns = ended_turns(&owner, 4).await;
-        let states: Vec<&str> = turns.iter().map(|(_, state)| state.as_str()).collect();
-        assert_eq!(states, ["complete", "complete", "failed", "complete"]);
-        compacted(chats(&magpie).last().unwrap(), "A fourth request.");
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_woken_goals_turn_plans_through_the_real_engine() {
     bounded(async {
         let database = support::database("contract_goal_plan");
@@ -1362,6 +1412,87 @@ async fn a_woken_goals_turn_plans_through_the_real_engine() {
             );
         }
         assert!(!first.contains("\"name\":\"skills_list\""), "{first}");
+    })
+    .await;
+}
+
+/// A need the plan does not take is an argument its schema does not allow. The engine would take it out of the call
+/// and plan the task without it (lina#304): the call is refused by the argument's name, and nothing is planned.
+#[tokio::test]
+async fn a_plan_with_a_need_it_does_not_take_is_refused_by_name_on_the_real_engine() {
+    bounded(async {
+        let database = support::database("contract_goal_needs");
+        let magpie = Magpie::answering(|request| {
+            let goals = request.body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan"));
+            if goals && tool_results(request).is_empty() {
+                Reply::Calls(vec![(
+                    "call-needs".to_owned(),
+                    "plan".to_owned(),
+                    json!({"add": [{
+                        "title": "Render the clip",
+                        "purpose": "A clip to show",
+                        "done_when": "RESULT.md names clip.md",
+                        "kind": "other",
+                        "brief": "Render one.",
+                        "tool": "claude",
+                        "needs": {"cpus": 8}
+                    }]}),
+                )])
+            } else {
+                Reply::Stream(vec!["Nothing is planned.".to_owned()], Some(usage()))
+            }
+        });
+        database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        let owner = owner_of(&database).await;
+        let conversation: Uuid = owner
+            .query_one(
+                "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.')
+                 RETURNING conversation_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+        store
+            .shared(async |transaction| {
+                let agent = AgentId::new("alpha");
+                lina_core::work::goal_open(
+                    transaction,
+                    &agent,
+                    conversation,
+                    "Render a clip",
+                    "A clip to watch.",
+                    None,
+                    None,
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _core = server::Core::start_with_args(&database, &magpie, server::GOAL_DRIVER_ON);
+
+        let refused = loop {
+            let answered = magpie
+                .requests()
+                .iter()
+                .find_map(|request| tool_results(request).into_iter().next());
+            if let Some(answered) = answered {
+                break answered;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(refused.contains("cpus"), "{refused}");
+        let tasks: i64 = owner
+            .query_one("SELECT count(*) FROM work.tasks", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(tasks, 0);
     })
     .await;
 }

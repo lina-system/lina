@@ -63,6 +63,8 @@ pub struct Settings<'a> {
     pub workdir: Option<&'a str>,
     pub role: Option<&'a str>,
     pub color: Option<&'a str>,
+    /// Names in mcp.json, separated by commas; empty for none.
+    pub mcp_servers: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
@@ -83,6 +85,7 @@ impl<'a> Settings<'a> {
                 "--workdir" => &mut settings.workdir,
                 "--role" => &mut settings.role,
                 "--color" => &mut settings.color,
+                "--mcp-servers" => &mut settings.mcp_servers,
                 _ => return None,
             };
             *column = Some(value);
@@ -106,6 +109,7 @@ impl<'a> Settings<'a> {
             workdir,
             role,
             color,
+            mcp_servers,
         } = self;
         [
             model,
@@ -117,6 +121,7 @@ impl<'a> Settings<'a> {
             workdir,
             role,
             color,
+            mcp_servers,
         ]
         .iter()
         .all(|column| column.is_none())
@@ -238,6 +243,13 @@ pub async fn set(
             )
             .await?;
     }
+    let servers: Option<Vec<&str>> = settings.mcp_servers.map(|names| {
+        names
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect()
+    });
     let changed = transaction
         .execute(
             "UPDATE memory.agents SET model = coalesce($2, model),
@@ -248,8 +260,9 @@ pub async fn set(
                  timezone = coalesce($7, timezone),
                  workdir = coalesce($8, workdir),
                  role = coalesce($9, role),
-                 color = coalesce($10, color)
-             WHERE agent_id = $1 AND ($11 OR deleted_at IS NULL)",
+                 color = coalesce($10, color),
+                 mcp_servers = coalesce($11, mcp_servers)
+             WHERE agent_id = $1 AND ($12 OR deleted_at IS NULL)",
             &[
                 &agent,
                 &settings.model,
@@ -261,6 +274,7 @@ pub async fn set(
                 &settings.workdir,
                 &settings.role,
                 &settings.color,
+                &servers,
                 &upsert,
             ],
         )

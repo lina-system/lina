@@ -1584,15 +1584,15 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     let question = json!({"question": DECISION_QUESTION, "choices": DECISION_CHOICES});
     let asking = json!([
         answer_line(json!([{"type": "toolCall", "id": "q1", "name": "clarify", "arguments": question}])),
-        {"type": "tool_call", "id": "q1", "tool": "clarify", "arguments": question},
+        {"type": "tool_call", "id": "q1", "call": "q1", "tool": "clarify", "arguments": question},
     ]);
     let barred = json!([
-        {"type": "ask", "id": "a1", "tool": "bash", "tier": "exec", "arguments": {"command": "ls"}},
+        {"type": "ask", "id": "a1", "call": "a1", "tool": "bash", "tier": "exec", "arguments": {"command": "ls"}},
         answer_line(json!([{"type": "text", "text": STORM}])),
     ]);
     // What the answered question's turn does: it opens a to-do, which only a turn after the answer can do.
     let follow = json!([
-        {"type": "tool_call", "id": "t1", "tool": "todo_open",
+        {"type": "tool_call", "id": "t1", "call": "t1", "tool": "todo_open",
          "arguments": {"what": "Ready the north jetty", "why": "The relief boat lands there."}},
     ]);
     let mut file: Value =

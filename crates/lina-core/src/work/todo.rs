@@ -2,6 +2,7 @@
 //! them), with a keeper agent that reminds them: open until someone ends it.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
 use std::time::SystemTime;
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -19,6 +20,8 @@ const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, w
             $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
+
+const APPROVAL: &str = "UPDATE work.todos SET approval = $2 WHERE todo_id = $1";
 
 /// `due`: the held to-dos to show at the instant $1 in the person's zone $2, oldest first. They are the open ones made by
 /// the latest set time of that day that has come, as many as the ceiling leaves after the ones shown at a set time that
@@ -113,7 +116,7 @@ const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING
 const CLOSE: &str =
     "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
-    RETURNING goal_id, what, judgement";
+    RETURNING goal_id, what, judgement, once_key, created_at";
 
 const REOPEN: &str =
     "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
@@ -332,6 +335,16 @@ impl EndedBy {
             EndedBy::Core => None,
         }
     }
+}
+
+/// Keeps what an approval's to-do asks the person's yes for, which the item's `todo.approval` shows.
+pub async fn todo_approval(
+    transaction: &Transaction<'_>,
+    todo: TodoId,
+    approval: &Value,
+) -> Result<(), StoreError> {
+    transaction.execute(APPROVAL, &[&todo.0, approval]).await?;
+    Ok(())
 }
 
 /// Opens a to-do kept by `keeper`; None when an open to-do already holds its `once_key`.
@@ -601,6 +614,13 @@ pub async fn todo_close(
         return Ok(false);
     };
     event(transaction, Kind::Todo, todo.0).await?;
+    // The person's words on a question's card are on the calls that asked it. A tick says nothing.
+    if matches!(ended_by, EndedBy::Person)
+        && let Some(words) = answer.filter(|words| !words.is_empty())
+        && let Some(once_key) = row.get::<_, Option<&str>>(3)
+    {
+        crate::ask::todo::answered(transaction, once_key, row.get(4), words).await?;
+    }
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         let goal = GoalId(goal);
         touch(transaction, goal).await?;

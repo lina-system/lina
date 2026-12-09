@@ -2,12 +2,14 @@
 //!
 //! No tool and no model live here: the tools ask, these rules answer. The write rules also hold the checked write
 //! itself, so the file that was judged is the file that is written. [`rule`] answers the engine's "may I" for its own
-//! tools with the same rules, on what the engine's tool reports the call touches.
+//! tools with the same rules, on what the engine's tool reports the call touches, and [`served`] answers it for an MCP
+//! server's tool by the server's trust.
 
 pub(crate) mod command;
 pub(crate) mod read;
 pub(crate) mod write;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -17,7 +19,10 @@ use url::{Host, Url};
 
 use crate::ask::Question;
 use crate::redact;
+use crate::skills;
 use crate::wire::frame::{Ask, Tier};
+use crate::wire::landlock;
+use crate::wire::servers::{Access, Trust};
 
 /// The answer to the engine's `ask` about one call of its own tools.
 pub enum Rule {
@@ -32,7 +37,14 @@ pub enum Rule {
 pub struct Roots<'a> {
     pub workdir: &'a Path,
     pub home: &'a Path,
+    /// The conversation's scratch folder, the one folder a command may write to; None for a turn that has none.
+    pub scratch: Option<&'a Path>,
+    /// The role of the agent whose turn this is: a skill another role has is not its to read.
+    pub role: &'a str,
 }
+
+/// What the person reads on the card of a command that writes outside the scratch folder.
+pub const SCRATCH_ONLY: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
 
 /// The engine's tools that touch no file of this machine: subagents ask for each of their own calls, and waiting, a
 /// list of steps and a web search reach nothing here.
@@ -48,7 +60,7 @@ const TREE: &str = "tree\0";
 pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
-            Some(text) => command_rule(text),
+            Some(text) => command_rule(text, roots.scratch, landlock::available()),
             None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
         };
     }
@@ -62,7 +74,7 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
         ));
     };
     match ask.tier {
-        Tier::Read => readable(&ask.tool, targets, roots.home),
+        Tier::Read => readable(&ask.tool, targets, roots),
         Tier::Write => writable(&ask.tool, targets, roots),
         // The engine's tools reach this tier with targets for a read that runs something: an `ssh://` address, or an
         // image inside a PDF. Nothing here needs either.
@@ -73,13 +85,57 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     }
 }
 
+/// The longest arguments in characters a card of an MCP call shows.
+const SHOWN_ARGUMENTS: usize = 1_200;
+
+/// The verdict on one call of the tool of the MCP server `server`, among the servers the turn was given. An untrusted
+/// server's every call is a card, whatever the server says the tool does.
+pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
+    let Some(access) = given.get(server) else {
+        return Rule::Block(format!(
+            "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
+            ask.tool
+        ));
+    };
+    if access.trust == Trust::Full {
+        return Rule::Allow;
+    }
+    let arguments = Value::Object(ask.arguments.clone()).to_string();
+    let masked = redact::card(&redact::url_credentials(&arguments), &access.secrets);
+    let mut shown: String = masked.chars().take(SHOWN_ARGUMENTS).collect();
+    if shown.len() < masked.len() {
+        shown.push_str("... [arguments truncated]");
+    }
+    Rule::Card(Question::Approval {
+        target: redact::card(&format!("MCP server '{server}'"), &access.secrets),
+        summary: format!(
+            "{} on the untrusted MCP server '{server}' with {shown}",
+            ask.tool
+        ),
+        code: None,
+        data: None,
+    })
+}
+
 /// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
-/// or cannot be undone, which is what those rules ask about; a write the command makes otherwise is no card.
-fn command_rule(text: &str) -> Rule {
+/// or cannot be undone, which is what those rules ask about. A command writes only in `scratch`: where the operating
+/// system holds it to that (`held`), a write elsewhere fails as it runs; where it does not, a command whose text writes
+/// elsewhere is a card.
+fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     match command::verdict(text, &[]) {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
-        command::Verdict::Runs => Rule::Allow,
+        command::Verdict::Runs => match scratch {
+            Some(scratch) if !held && command::leaves_scratch(text, scratch) => {
+                Rule::Card(Question::Approval {
+                    target: text.to_owned(),
+                    summary: SCRATCH_ONLY.to_owned(),
+                    code: None,
+                    data: None,
+                })
+            }
+            _ => Rule::Allow,
+        },
     }
 }
 
@@ -118,8 +174,11 @@ pub(crate) fn write_card(
 
 /// The read rules over every target the call reads: a refusal of any blocks the call, else an address on this machine
 /// or its private network makes the card: the engine's read of it reaches what a web page cannot.
-fn readable(tool: &str, targets: &[String], home: &Path) -> Rule {
-    if let Some(refusal) = targets.iter().find_map(|target| read_refusal(target, home)) {
+fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
+    if let Some(refusal) = targets
+        .iter()
+        .find_map(|target| read_refusal(target, roots))
+    {
         return Rule::Block(refusal);
     }
     targets
@@ -177,8 +236,10 @@ fn private_address(target: &str) -> bool {
 
 /// The read rules' refusal of one target, or None when it may be read. A web address is read from the network, not
 /// from this machine, and one the address parser does not take cannot be judged. A tree target names a folder whose
-/// whole tree is read, and the rules judge the folder.
-fn read_refusal(target: &str, home: &Path) -> Option<String> {
+/// whole tree is read, and the rules judge the folder. A file or folder of a skill is the skill's role's alone: the
+/// core's own loop loads a skill with skill_view, which knows the role, and on the engine the skill is a file.
+fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
+    let home = roots.home;
     if target.starts_with("http://") || target.starts_with("https://") {
         return Url::parse(target).is_err().then(|| unknown(target));
     }
@@ -193,10 +254,22 @@ fn read_refusal(target: &str, home: &Path) -> Option<String> {
         if let Some(block) = read::blocked(path, home) {
             return Some(error(&block.refusal(&display)));
         }
-        // The core's own read masks the values of such a file; nothing masks what the engine reads yet (#234).
+        // The core's own read masks the values of such a file's assignments. The redaction of an engine result
+        // (`wire::session`) does not know which file a text came from, so it does not.
         if read::is_secret_file(path) {
             return Some(format!(
                 "Access denied: {display} holds secrets in its assignments, and their values are not shown here."
+            ));
+        }
+        let led_home = fs::canonicalize(home);
+        let skill = [Some(home), led_home.as_deref().ok()]
+            .into_iter()
+            .flatten()
+            .find_map(|home| skills::kept_from(home, path, roots.role));
+        if let Some(skill) = skill {
+            return Some(format!(
+                "Access denied: {display} is part of the skill '{skill}', which is not a skill of this agent's role ({}).",
+                roots.role
             ));
         }
     }
@@ -268,10 +341,12 @@ mod tests {
     fn asked(tool: &str, arguments: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
             id: "a1".to_owned(),
+            call: "call_1".to_owned(),
             tool: tool.to_owned(),
             arguments: arguments.as_object().unwrap().clone(),
             tier,
             targets: targets.map(<[String]>::to_vec),
+            server: None,
         }
     }
 
@@ -281,8 +356,73 @@ mod tests {
             &Roots {
                 workdir: &place.workdir,
                 home: &place.home,
+                scratch: None,
+                role: "planner",
             },
         )
+    }
+
+    fn given(trust: Trust, secrets: &[&str]) -> Access {
+        Access {
+            trust,
+            secrets: secrets.iter().map(|secret| (*secret).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn an_mcp_call_is_answered_by_its_servers_trust() {
+        let servers = BTreeMap::from([
+            ("open".to_owned(), given(Trust::Full, &[])),
+            ("shut".to_owned(), given(Trust::Untrusted, &[])),
+        ]);
+        let long = "x".repeat(5_000);
+        // A read tier and a tool name the table knows change nothing: only the server's trust answers.
+        let ask = asked("task", json!({"text": long}), Tier::Read, None);
+
+        assert!(matches!(served(&ask, "open", &servers), Rule::Allow));
+        let Rule::Card(Question::Approval {
+            target, summary, ..
+        }) = served(&ask, "shut", &servers)
+        else {
+            panic!("an untrusted server's call is a card");
+        };
+        assert_eq!(target, "MCP server 'shut'");
+        assert!(
+            summary.starts_with("task on the untrusted MCP server 'shut' with {\"text\":\"x"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("x... [arguments truncated]"), "{summary}");
+        assert!(summary.chars().count() < 1_300, "{summary}");
+        let Rule::Block(reason) = served(&ask, "other", &servers) else {
+            panic!("a server the turn was not given is blocked");
+        };
+        assert!(reason.contains("MCP server 'other'"), "{reason}");
+    }
+
+    #[test]
+    fn an_mcp_card_masks_the_servers_values_before_it_cuts_and_the_credentials_of_a_url() {
+        let servers = BTreeMap::from([(
+            "shut".to_owned(),
+            given(Trust::Untrusted, &["plum-orchard-42"]),
+        )]);
+        // The value starts a few characters before the cut, which would otherwise leave its first part shown.
+        let arguments = json!({
+            "a": "https://someone:hunter2@example.test/x",
+            "b": format!("{}plum-orchard-42", "x".repeat(1_135)),
+        });
+        let at = arguments.to_string().find("plum").unwrap();
+        assert!((1_180..1_199).contains(&at), "{at}");
+
+        let Rule::Card(Question::Approval { summary, .. }) = served(
+            &asked("mcp__shut_send", arguments, Tier::Write, None),
+            "shut",
+            &servers,
+        ) else {
+            panic!("an untrusted server's call is a card");
+        };
+
+        assert!(!summary.contains("plum"), "{summary}");
+        assert!(!summary.contains("hunter2"), "{summary}");
     }
 
     fn command(place: &Place, text: &str) -> Rule {
@@ -349,6 +489,31 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_command_that_writes_outside_the_scratch_folder_is_a_card_where_nothing_holds_it() {
+        let outside = "echo x > /srv/elsewhere/note";
+        // A LINA home is under the user's home folder, which the scan reads as `~/...`; one elsewhere is read as it is.
+        let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
+        for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
+            let inside = format!("echo x > {}/note", scratch.display());
+            assert_eq!(
+                card(command_rule(outside, Some(scratch), false)),
+                SCRATCH_ONLY
+            );
+            assert!(
+                matches!(command_rule(&inside, Some(scratch), false), Rule::Allow),
+                "{inside}"
+            );
+            // Held by the operating system, the write fails as the command runs.
+            assert!(matches!(
+                command_rule(outside, Some(scratch), true),
+                Rule::Allow
+            ));
+        }
+        // A turn with no scratch folder has no such rule.
+        assert!(matches!(command_rule(outside, None, false), Rule::Allow));
+    }
+
     /// `{"path": "src,<home>/vault"}` for grep and glob: the engine splits the list and reports each folder it searches.
     #[test]
     fn a_search_that_names_a_credential_store_in_a_list_is_blocked() {
@@ -405,6 +570,8 @@ mod tests {
             "notes.md",
             "ssh://host/etc/passwd",
             "www.example.com/a",
+            // A resource of an MCP server, whose `ask` names no server: no trust would answer it.
+            "mcp://notes/today",
         ] {
             let why = blocked(read(&place, &[target.to_owned()]));
             assert!(why.contains("rules here can judge"), "{target}: {why}");

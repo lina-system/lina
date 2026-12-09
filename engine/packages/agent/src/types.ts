@@ -293,6 +293,16 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	interruptMode?: "immediate" | "wait";
 
 	/**
+	 * A call of the batch that waits for an earlier call (`ctx.toolCall.earlierSettled`)
+	 * does not run once queued steering has interrupted the batch: it gets a skipped
+	 * result, so the model reads the steer before the work it asked for before it.
+	 * Any steering source counts, in either {@link interruptMode}; interruptible calls
+	 * keep their own skip. Default off: non-interruptible work is otherwise never
+	 * skipped (#10439).
+	 */
+	steerSkipsWaitingCalls?: boolean;
+
+	/**
 	 * Optional session identifier forwarded to LLM providers.
 	 * Used by providers that support session-based caching (e.g., OpenAI Codex).
 	 */
@@ -763,8 +773,9 @@ export interface ToolCallContext {
 	 * Settles once every earlier call of this batch that `matches` has finished; `undefined` when none does, so a
 	 * tool with nothing to wait for stays synchronous. The calls of one message start together, so a tool whose
 	 * result depends on an earlier call's effect waits here, e.g. a read for the shell commands before it
-	 * (`effectWaitsFor` in `@oh-my-pi/pi-ai` is the shared rule). Never rejects; race it against the call's abort
-	 * signal.
+	 * (`effectWaitsFor` in `@oh-my-pi/pi-ai` is the shared rule). Never rejects, except under
+	 * `steerSkipsWaitingCalls` once a steer interrupted the batch, which skips the call; race it against the call's
+	 * abort signal.
 	 */
 	earlierSettled?(matches: (call: EarlierToolCall) => boolean): Promise<void> | undefined;
 	/**
@@ -1169,6 +1180,8 @@ export interface AgentTool<
 	speculation?: ToolSpeculationPolicy;
 	/** If true, schema validation errors are non-fatal: raw args are passed to execute() instead of returning an error to the LLM, and unknown root keys a closed schema would drop stay on the args. Malformed argument JSON still returns the parse error. */
 	lenientArgValidation?: boolean;
+	/** If true, an argument the schema does not allow is never taken out of the call, at any depth: the call fails validation and the error the LLM reads names the argument. */
+	refuseUnknownArgs?: boolean;
 	/**
 	 * Whether the agent loop may abort this tool mid-execution — or skip it
 	 * before it starts — to deliver a queued steering message. A function

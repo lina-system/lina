@@ -2,96 +2,74 @@
 //! behaviour to the engine; it moves to tests/engine_talk.rs when that issue lands, and until then it holds the
 //! behaviour here, on the loop that still serves a core started without `--engine`.
 
+use std::sync::mpsc;
+
 use serde_json::json;
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 
-use super::{alpha, events, failed, owner, post};
+use super::{alpha, data, frames, read, send};
 
-/// The frames of a turn that failed after its reply began to stream.
-const MID_REPLY: [&str; 6] = [
-    "talk.started",
-    "run.started",
-    "message.started",
-    "assistant.delta",
-    "error",
-    "done",
-];
+#[path = "not_on_engine/point.rs"]
+mod point;
+#[path = "not_on_engine/references.rs"]
+mod references;
+#[path = "not_on_engine/roles.rs"]
+mod roles;
+#[path = "not_on_engine/secrets.rs"]
+mod secrets;
+#[path = "not_on_engine/skills.rs"]
+mod skills;
 
-/// lina#275.
-#[tokio::test]
-async fn a_reply_that_breaks_off_is_told_as_ended_early() {
-    let database = support::database("talk_failure_ended_early");
-    alpha(&database);
-    let magpie = Magpie::start(vec![Reply::Broken(vec!["Half an ans".into()])]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Hi.").await;
-
-    assert_eq!(events(&frames), MID_REPLY);
-    let turn = failed(
-        &database,
-        &core,
-        &frames,
-        &json!({"cause": "ended_early"}),
-        &["model stream ended"],
-    )
-    .await;
-    assert_eq!(turn.text, "model stream ended before completion");
-    assert!(turn.history.get("resets_at").is_none(), "{}", turn.history);
+/// Sends a message while the first turn runs and reads its stream to its `talk.started`.
+async fn steer(core: &Core, message: &str) -> (reqwest::Response, String) {
+    let mut stream = send(core, "alpha", message).await;
+    let mut body = String::new();
+    read(&mut stream, &mut body, Some("event: talk.started")).await;
+    (stream, body)
 }
 
-/// lina#275.
+/// lina#257.
 #[tokio::test]
-async fn a_reply_the_store_does_not_take_is_told_as_store() {
-    let database = support::database("talk_failure_store");
+async fn a_steer_during_a_report_drops_its_card() {
+    let database = support::database("talk_steer_report");
     alpha(&database);
-    owner(&database)
-        .await
-        .batch_execute(
-            "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN RAISE EXCEPTION 'no replies today'; END $$;
-            CREATE TRIGGER refuse BEFORE INSERT ON memory.messages FOR EACH ROW
-                WHEN (NEW.role = 'assistant') EXECUTE FUNCTION memory.refuse();",
-        )
-        .await
-        .unwrap();
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["An answer.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Hi.").await;
-
-    assert_eq!(events(&frames), MID_REPLY);
-    let turn = failed(
-        &database,
-        &core,
-        &frames,
-        &json!({"cause": "store"}),
-        &["no replies today"],
-    )
-    .await;
-    assert!(turn.text.contains("the store failed"), "{}", turn.text);
-    assert!(turn.history.get("resets_at").is_none(), "{}", turn.history);
-}
-
-/// Every model request of a turn names its conversation to the gateway, a call sent again among them (lina#276).
-#[tokio::test]
-async fn each_request_of_a_turn_carries_the_conversation_as_its_session_id() {
-    let database = support::database("talk_session_header");
-    alpha(&database);
+    let (gate, held) = mpsc::channel();
+    let plan = json!({"title":"Plan","summary":"Short.","body":"Hi.","line":"Read it."});
     let magpie = Magpie::start(vec![
-        Reply::Busy(0),
-        Reply::Stream(vec!["Here.".into()], None),
+        Reply::GatedCalls(vec![("call_report".into(), "report".into(), plan)], held),
+        Reply::Stream(vec!["Changed course.".into()], None),
     ]);
     let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Hello.").await;
-
-    let requests = magpie.requests();
-    assert_eq!(requests.len(), 2);
-    for request in &requests {
-        assert_eq!(request.headers["session-id"], frames[0].data["session_id"]);
+    let mut first = send(&core, "alpha", "Plan the calendar move.").await;
+    let mut first_body = String::new();
+    read(&mut first, &mut first_body, Some("event: run.started")).await;
+    // `run.started` is before the model call. A steer that arrives then is taken as the prompt, and the scripted
+    // report call still runs. The request being recorded means the call is in flight, so the steer waits until after it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while magpie.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the model was not called"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+
+    let (mut second, mut second_body) = steer(&core, "Stop, do something else.").await;
+    gate.send(()).unwrap();
+
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+    let first = frames(&first_body);
+    assert!(!data(&first, "report.card").is_empty());
+    let failed = data(&first, "tool.failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["call_id"], "call_report");
+    assert!(
+        data(&first, "message.started")
+            .iter()
+            .all(|started| started["message"].get("ref").is_none())
+    );
 }

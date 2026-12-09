@@ -4,13 +4,21 @@
 //! notes, takes each message that steers the turn as another `say`, and ends when the session is idle. The core keeps
 //! the prompt and an app conversation's lines, runs the host tools, answers every "may I" (crate::host) and writes a
 //! usage row for each model call; the turn row goes through the states the old loop gives it (crate::talk). The answer
-//! streams in bubbles named as their rows are. A long app conversation is compacted by the core before the engine
-//! starts (crate::talk::compact).
+//! streams in bubbles named as their rows are. A long app conversation is compacted by the core (crate::talk::compact),
+//! before the engine starts or while the turn runs: the core then ends the engine and starts another on the shortened
+//! lines, which goes on with the same turn. What the engine's `read` tool read is kept as the turn's sources
+//! (crate::sources).
 //!
-//! Not yet on this path: images, hooks and MCP tools.
+//! The images sent with a message go with its `say`. A model that refuses them is asked again in the same turn without
+//! them and remembered (crate::model::Magpie).
+//!
+//! Not yet on this path: hooks.
 
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::future;
+use std::mem;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
 
@@ -21,27 +29,34 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{Kind, Turn, send};
+use super::{Kind, Turn, compact, send};
 use crate::events;
 use crate::failure::{Cause, Failure};
 use crate::frames::{Frame, Step, ToolCall};
 use crate::goal;
 use crate::host::Host;
-use crate::model::{self, Call, Purpose};
+use crate::model::{self, Call, Part, Purpose};
+use crate::policy;
 use crate::prompt;
+use crate::redact;
 use crate::skills;
+use crate::sources::{self, Held, Original};
 use crate::split::{Piece, Splitter};
 use crate::steer;
-use crate::store::{StoreError, Transaction};
-use crate::tools::{Needs, Tools, terminal};
+use crate::store::{STORE_FAILED, StoreError, Transaction};
+use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
-use crate::wire::frame::{self, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When};
+use crate::wire::frame::{
+    self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
+};
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
-use crate::wire::session::Event;
+use crate::wire::servers::{self, Access, Granted};
+use crate::wire::session::{End, Event};
 
 /// The engine program `serve --engine` names, and its home: one folder for the install, `<LINA home>/engine`.
 pub struct Engine {
@@ -55,14 +70,14 @@ const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM work.person),
-        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner')
+        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 
 /// The messages the turn was admitted with, in order, read before it stores a note: the person's message or a
 /// routine's, and for a goal's turn the digest, then the person's words when they opened it.
-const OPENING: &str = "SELECT message_id, content FROM memory.messages
+const OPENING: &str = "SELECT message_id, content, native->'parts' FROM memory.messages
     WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 
 /// The notes of the turn, in the order they were stored: those after its opening messages (`$2`, the last of them),
@@ -77,18 +92,53 @@ const GOAL_WORK: &str = "This call did not run: a goal session never does the wo
 /// What a call of the engine's own tools reads in a voice check's turn, which offers none.
 const NO_OWN_TOOLS: &str = "This tool is not available here.";
 
+/// The tool row of a call of the turn: the last one, should a call id come twice.
+const READ_ROW: &str = "SELECT message_id FROM memory.messages
+    WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
+
 /// The turn's messages with text, in the order they were stored.
 const SAID: &str = "SELECT uid, content FROM memory.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
-
-/// A request refused as too long makes the next turn compact (crate::talk::compact).
-const STALE: &str = "UPDATE memory.conversations SET stale = true WHERE conversation_id = $1";
 
 /// Where a running turn is: a stop sent to the engine waits for its `settled`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Course {
     Running,
     Stopping,
+}
+
+/// What a running turn is doing about its length. Only an app conversation's turn leaves `Idle`.
+enum Length<'a> {
+    Idle,
+    /// The last prompt reached the trigger. Only a tool round has a next request to shorten: an answer that ends the
+    /// turn leaves the cover to the start of the next one.
+    Long,
+    /// A round follows the long prompt and the cover runs. The round's answers are kept until it ends, so the
+    /// engine reads `hold` before the round can end and no request goes out on the long context meanwhile.
+    Covering {
+        cover: Cover<'a>,
+        kept: Vec<Answer>,
+    },
+    /// `hold` is out.
+    Holding,
+    /// The request was refused as too long with `outcome`: no turn runs while the cover does.
+    Refused {
+        cover: Cover<'a>,
+        outcome: Outcome,
+    },
+}
+
+/// A cover that runs, resolving to whether a place would then change the conversation's row.
+type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
+
+impl Length<'_> {
+    /// Resolves when the cover that runs ends; never when none does.
+    async fn covered(&mut self) -> Result<bool, StoreError> {
+        match self {
+            Self::Covering { cover, .. } | Self::Refused { cover, .. } => cover.await,
+            Self::Idle | Self::Long | Self::Holding => future::pending().await,
+        }
+    }
 }
 
 /// How the turn ended.
@@ -108,6 +158,8 @@ pub(crate) struct Retries {
     spoke: Option<String>,
     /// The last model call had written text when it ended.
     heard: bool,
+    /// The session was told to send no more images.
+    stripped: bool,
 }
 
 impl Retries {
@@ -122,6 +174,19 @@ impl Retries {
         if !usage.failed {
             self.tried = 0;
         }
+    }
+
+    /// Whether to run a turn that settled with `outcome` again at once with no image, as the core's own client does
+    /// (crate::model::Magpie): the gateway refused for good a request that carried images. Once in a session.
+    fn without_images(&mut self, outcome: &Outcome) -> bool {
+        let refused = !self.stripped
+            && !self.heard
+            && matches!(outcome, Outcome::Failed(failed) if failed.model_call
+                && failed.images
+                && matches!(failed.status, Some(400..=407 | 409..=499))
+                && !too_long(failed));
+        self.stripped |= refused;
+        refused
     }
 
     /// A run the person's next words start has all its attempts.
@@ -173,8 +238,8 @@ enum Answer {
 /// What the turn reads when it starts.
 struct Setup {
     kind: Kind,
-    /// The opening `say`: the turn's opening messages, joined by a blank line.
-    said: String,
+    /// The opening `say`: the turn's opening messages, their texts joined by a blank line, and their images.
+    said: Words,
     model: String,
     effort: String,
     workdir: Option<PathBuf>,
@@ -187,6 +252,11 @@ struct Setup {
     talk: bool,
     /// What the opening `say` puts before its messages: the calendar, the setup and the turn's note rows.
     notes: String,
+    /// The names of the MCP servers the agent may use.
+    mcp: Vec<String>,
+    /// The servers of `mcp` that `mcp.json` defines, read once at the start of the turn: an engine started again for
+    /// the turn is given the same ones.
+    servers: Vec<McpServer>,
 }
 
 /// What the app's stream has of the turn: the bubbles of the answer the engine writes now, and every bubble started.
@@ -387,8 +457,10 @@ pub async fn run(
         Some(Ok(Started {
             setup,
             tools,
+            servers,
             handle,
-            mut reports,
+            reports,
+            base,
         })) => {
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
@@ -397,20 +469,36 @@ pub async fn run(
                 store: &services.store,
                 agent: &turn.agent,
                 conversation: turn.conversation,
+                turn: turn.id,
                 tools,
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
+                servers,
+                scratch: (setup.kind == Kind::App).then(|| {
+                    let folder = secrets::scratch(&services.home, turn.conversation);
+                    fs::canonicalize(&folder).unwrap_or(folder)
+                }),
+                role: setup.role.clone(),
             };
             let mut conversing = Conversing {
                 services,
+                engine,
                 turn: &turn,
-                kind: setup.kind,
-                timezone: &setup.timezone,
-                handle: &handle,
+                setup,
+                handle,
+                reports,
+                base,
                 stream: &mut stream,
+                steered: Vec::new(),
                 usage: &mut usage,
+                reads: HashMap::new(),
             };
-            let ended = conversing.converse(&host, &mut reports, stop).await;
+            let ended = conversing.converse(&host, stop).await;
+            let Conversing {
+                handle,
+                mut reports,
+                ..
+            } = conversing;
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
             }
@@ -419,6 +507,7 @@ pub async fn run(
             // them, without it.
             drop(handle);
             while reports.recv().await.is_some() {}
+            host.close().await;
             ended
         }
     };
@@ -459,13 +548,15 @@ pub async fn run(
 struct Started {
     setup: Setup,
     tools: Tools,
+    servers: BTreeMap<String, Access>,
     handle: Handle,
     reports: UnboundedReceiver<Report>,
+    /// How many lines an app conversation held when the engine started: the turn's own come after them.
+    base: usize,
 }
 
-/// Marks the turn running, keeps its stored prompt, stores its notes, and starts the engine with that prompt, the host
-/// tools and the turn's model: on an app conversation's lines, compacted first when they are long, or on none for a
-/// goal's turn, which stands alone.
+/// Marks the turn running, keeps its stored prompt, stores its notes, compacts a long app conversation and starts the
+/// engine.
 async fn start(
     services: &Services,
     engine: &Engine,
@@ -479,12 +570,25 @@ async fn start(
         })
         .await
         .map_err(Failure::store)?;
-    if setup.kind == Kind::App
-        && let Some(prompt) = super::compact::compact(services, turn)
+    let session = Conversation {
+        agent: turn.agent.clone(),
+        id: turn.conversation,
+    };
+    let mut base = 0;
+    if setup.kind == Kind::App {
+        if let Some(prompt) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
-    {
-        setup.prompt = prompt;
+        {
+            setup.prompt = prompt;
+        }
+        base = services
+            .store
+            .scoped(&turn.agent, async |transaction| {
+                lines::count(transaction, &session).await
+            })
+            .await
+            .map_err(Failure::store)?;
     }
     let tools = Tools::host(&Needs {
         agent: &turn.agent,
@@ -496,6 +600,32 @@ async fn start(
         turn,
         workdir: setup.workdir.clone(),
     });
+    // A goal's turn does no work itself, so it is given no server.
+    let granted = match setup.kind {
+        Kind::App => servers::read(&services.home, &setup.mcp),
+        Kind::Goal => Granted::default(),
+    };
+    setup.servers = granted.servers;
+    let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
+    Ok(Started {
+        setup,
+        tools,
+        servers: granted.access,
+        handle,
+        reports,
+        base,
+    })
+}
+
+/// Starts an engine for the turn with the stored prompt, the host tools and the turn's model: on an app conversation's
+/// lines, or on none for a goal's turn, which stands alone.
+async fn launch(
+    services: &Services,
+    engine: &Engine,
+    turn: &Turn,
+    setup: &Setup,
+    tools: &Tools,
+) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
     let effort: Effort = setup
         .effort
         .parse()
@@ -513,13 +643,19 @@ async fn start(
         )],
         model: setup.model.clone(),
         effort,
+        session: turn.conversation.to_string(),
+        mcp_servers: setup.servers.clone(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),
-        folder(engine, &setup),
+        folder(engine, setup),
         engine.home.clone(),
     );
     launch.args = vec!["lina".into()];
+    if setup.kind == Kind::App {
+        launch.tmp = Some(scratch(services, turn)?);
+        launch.held = true;
+    }
     let session = Conversation {
         agent: turn.agent.clone(),
         id: turn.conversation,
@@ -533,16 +669,27 @@ async fn start(
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
     };
-    let (handle, reports) = started.map_err(|error| Failure {
+    started.map_err(|error| Failure {
         cause: Cause::Unreachable,
         text: error.to_string(),
-    })?;
-    Ok(Started {
-        setup,
-        tools,
-        handle,
-        reports,
     })
+}
+
+/// The conversation's scratch folder, made when it is not there: the `TMPDIR` of the turn's engine, so a command writes
+/// where the secrets tool's `file` source reads (crate::tools::secrets). Absolute, as a command reads `TMPDIR` from its
+/// own folder, not the core's.
+fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
+    let folder = secrets::scratch(&services.home, turn.conversation);
+    fs::create_dir_all(&folder)
+        .and_then(|()| fs::canonicalize(&folder))
+        .map_err(|error| {
+            // The folder's path stays in the core's log.
+            eprintln!("lina-core: making {}: {error}", folder.display());
+            Failure {
+                cause: Cause::Store,
+                text: STORE_FAILED.to_owned(),
+            }
+        })
 }
 
 /// Starts the turn and stores its notes: the skills the session was not told of and the goals that changed, as the old
@@ -560,7 +707,19 @@ async fn setup(
         Kind::Goal => goal::keep_rules(transaction, turn).await?,
     }
     let opening = transaction.query(OPENING, &[&turn.id]).await?;
-    let said: Vec<String> = opening.iter().map(|row| row.get(1)).collect();
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    for row in &opening {
+        let parts: Option<Json<Vec<Part>>> = row.get(2);
+        let before = images.len();
+        images.extend(parts.into_iter().flat_map(|Json(parts)| parts).filter_map(
+            |part| match part {
+                Part::ImageUrl { image_url } => Some(image_url.url),
+                Part::Text { .. } => None,
+            },
+        ));
+        texts.push(model::text(row.get(1), images.len() - before).to_owned());
+    }
     let opened: i64 = opening.last().map_or(0, |row| row.get(0));
     let row = transaction
         .query_one(SETUP, &[&turn.id, &turn.message])
@@ -593,9 +752,16 @@ async fn setup(
             .iter()
             .map(|row| row.get::<_, String>(0)),
     );
+    if kind == Kind::App {
+        // A goal's turn starts with no history, so it holds no call of a stopped one.
+        notes.extend(crate::ask::todo::withdrawn(transaction, turn.id).await?);
+    }
     Ok(Setup {
         kind,
-        said: said.join("\n\n"),
+        said: Words {
+            text: texts.join("\n\n"),
+            images,
+        },
         model,
         effort,
         workdir: row.get::<_, Option<String>>(2).map(PathBuf::from),
@@ -605,41 +771,85 @@ async fn setup(
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         notes: notes.join("\n\n"),
+        mcp: row.get(10),
+        servers: Vec::new(),
     })
 }
 
-/// The folder the engine runs in: the agent's working folder, else the engine's home.
+/// The folder the engine runs in: the agent's working folder, else the engine's home. A working folder that is gone
+/// counts as none: no process starts in a folder that is not there, and the turn would end before the model is asked.
 fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
-    setup.workdir.clone().unwrap_or_else(|| engine.home.clone())
+    setup
+        .workdir
+        .clone()
+        .filter(|workdir| workdir.is_dir())
+        .unwrap_or_else(|| engine.home.clone())
 }
 
-/// What the turn keeps while the engine runs it.
-struct Conversing<'a, 's> {
+/// The note a goal's turn stored when one of its answers was ready, to say before that answer.
+type Heard = Result<Option<String>, StoreError>;
+
+/// Reads, beside an answer of the turn, what the person said about its goal elsewhere since the goal's session last
+/// read it. The old loop stored that note before every model request; on the engine a request follows a round's
+/// answers, so each answer reads it. On a task of the answer, not the turn's: an answer that waits may hold a
+/// connection of the store.
+struct Hearing<'a> {
     services: &'a Services,
     turn: &'a Turn,
-    kind: Kind,
-    timezone: &'a str,
-    handle: &'a Handle,
+    /// The agent's time zone in a goal's turn; None in any other, which hears nothing here.
+    timezone: Option<String>,
+}
+
+impl Hearing<'_> {
+    /// Stores the words as the turn's note row and marks them told by it. Returns the row's content.
+    async fn hear(&self) -> Heard {
+        let Some(timezone) = &self.timezone else {
+            return Ok(None);
+        };
+        self.services
+            .store
+            .scoped(&self.turn.agent, async |transaction| {
+                goal::hear(transaction, self.turn, timezone).await
+            })
+            .await
+    }
+}
+
+/// What the turn keeps while an engine runs it.
+struct Conversing<'a, 's> {
+    services: &'a Services,
+    engine: &'a Engine,
+    turn: &'a Turn,
+    setup: Setup,
+    /// The engine that runs the turn now, and what it reports.
+    handle: Handle,
+    reports: UnboundedReceiver<Report>,
+    /// Where the turn's own lines start among the stored ones.
+    base: usize,
     stream: &'a mut Stream<'s>,
     /// The usage object of the last model call.
     usage: &'a mut Option<Value>,
+    /// What each call read, by call id, until the line that stores the call's tool row.
+    reads: HashMap<String, Vec<frame::Read>>,
+    /// The steers said to an engine of the turn, as stored.
+    steered: Vec<Words>,
 }
 
-impl Conversing<'_, '_> {
+impl<'a> Conversing<'a, '_> {
     /// Answers the engine until the session is idle or ends. The answers run beside each other and beside the
     /// reading, so a slow tool holds neither the engine's other requests nor a stop. A steer joins the turn as a `say`
     /// while it runs; a `settled` that a steer crossed is passed over, since that steer's run is part of the turn.
+    /// A turn grown too long for the window goes on in a new engine on shortened lines ([`Length`]).
     async fn converse(
         &mut self,
         host: &Host<'_>,
-        reports: &mut UnboundedReceiver<Report>,
         mut stop: impl Future<Output = ()> + Unpin,
     ) -> Ended {
         let mut course = Course::Running;
         // The says sent that no `settled` has counted yet: the opening one so far.
         let mut pending: u32 = 1;
         let mut pushes = self.services.steers.pushes();
-        let mut answers: FuturesUnordered<BoxFuture<'_, Answer>> = FuturesUnordered::new();
+        let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
         match self.steers().await {
             Ok(said) => pending += said,
             Err(failure) => return Ended::Failed(failure),
@@ -647,12 +857,17 @@ impl Conversing<'_, '_> {
         let mut retries = Retries::default();
         // When to send the `retry` of a failed turn; no turn runs until then.
         let mut again: Option<Instant> = None;
+        let mut length = Length::Idle;
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
-                    // Between attempts the engine has no turn to settle.
-                    if again.is_some() {
+                    // Between attempts, and after a refusal, the engine has no turn to settle.
+                    if again.is_some() || matches!(length, Length::Refused { .. }) {
                         return Ended::Stopped;
+                    }
+                    // What ran is on record before the stop ends the round.
+                    if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) {
+                        kept.into_iter().for_each(|answer| self.answer(answer));
                     }
                     self.handle.stop();
                     course = Course::Stopping;
@@ -661,8 +876,14 @@ impl Conversing<'_, '_> {
                     Ok(said) => {
                         pending += said;
                         // The steer runs the model itself.
-                        if said > 0 && again.take().is_some() {
-                            retries.reset();
+                        if said > 0 {
+                            let refused = matches!(length, Length::Refused { .. });
+                            if refused {
+                                length = Length::Idle;
+                            }
+                            if again.take().is_some() || refused {
+                                retries.reset();
+                            }
                         }
                     }
                     Err(failure) => return Ended::Failed(failure),
@@ -672,23 +893,73 @@ impl Conversing<'_, '_> {
                     self.handle.retry();
                     pending += 1;
                 }
-                Some(answer) = answers.next() => match answer {
-                    Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
-                    Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
-                },
-                report = reports.recv() => match report {
-                    Some(Report::Event(Event::ToolCall(call))) => answers.push(Box::pin(async move {
-                        let (text, is_error) = host.tool_call(&call).await;
-                        Answer::Result { id: call.id, text, is_error }
-                    })),
+                covered = length.covered() => {
+                    let due = match covered {
+                        Ok(due) => due,
+                        Err(error) => return Ended::Failed(Failure::store(error)),
+                    };
+                    match mem::replace(&mut length, Length::Idle) {
+                        Length::Covering { kept, .. } => {
+                            // Between attempts no turn runs for a hold to reach.
+                            if due && again.is_none() {
+                                self.handle.hold();
+                                length = Length::Holding;
+                            }
+                            kept.into_iter().for_each(|answer| self.answer(answer));
+                        }
+                        Length::Refused { outcome, .. } => {
+                            match self.shorten_or_stop(&mut stop).await {
+                                None => return Ended::Stopped,
+                                Some(Ok(true)) => {}
+                                Some(Ok(false)) => return settled(course, outcome, retries.heard),
+                                Some(Err(failure)) => return Ended::Failed(failure),
+                            }
+                            pending = match self.resume(&host.tools, retries.stripped).await {
+                                Ok(said) => said,
+                                Err(failure) => return Ended::Failed(failure),
+                            };
+                        }
+                        Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
+                    }
+                }
+                Some((answer, heard)) = answers.next() => {
+                    match heard {
+                        // A model request follows a round's answers: the engine holds what is said before the last
+                        // one for that request. A turn that is stopping says nothing more, and ends interrupted, so
+                        // the words its note holds are read again by the goal's next turn.
+                        Ok(Some(note)) if course == Course::Running => {
+                            let note = Words::from(note);
+                            self.handle.say(note.clone(), When::Now, None);
+                            self.steered.push(note);
+                            pending += 1;
+                        }
+                        Ok(_) => {}
+                        Err(error) => return Ended::Failed(Failure::store(error)),
+                    }
+                    match &mut length {
+                        Length::Covering { kept, .. } => kept.push(answer),
+                        _ => self.answer(answer),
+                    }
+                }
+                report = self.reports.recv() => match report {
+                    Some(Report::Event(Event::ToolCall(call))) => {
+                        self.covers(&mut length);
+                        let hearing = self.hearing();
+                        answers.push(Box::pin(async move {
+                            let (text, is_error) = host.tool_call(&call).await;
+                            (Answer::Result { id: call.id, text, is_error }, hearing.hear().await)
+                        }));
+                    }
                     Some(Report::Event(Event::Ask(ask))) => {
+                        self.covers(&mut length);
                         let refused = self.refused(ask.tier);
+                        let hearing = self.hearing();
                         answers.push(Box::pin(async move {
                             let verdict = match refused {
                                 Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                 None => host.ask(&ask).await,
                             };
-                            Answer::Verdict { id: ask.id, verdict }
+                            (Answer::Verdict { id: ask.id, verdict }, hearing.hear().await)
                         }));
                     }
                     Some(Report::Event(Event::Piece { answer, text })) => {
@@ -696,34 +967,75 @@ impl Conversing<'_, '_> {
                         self.stream.piece(answer, &text);
                     }
                     // The lines are stored before they are reported.
-                    Some(Report::Event(Event::Line(line))) => self.stream.line(&line, &host.tools),
+                    Some(Report::Event(Event::Line(line))) => {
+                        self.stream.line(&line, &host.tools);
+                        self.keep_reads(&line).await;
+                    }
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
                         self.usage(&usage).await;
+                        if course == Course::Running && matches!(length, Length::Idle) && self.long(&usage) {
+                            length = Length::Long;
+                        }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);
-                        if course == Course::Running && pending == 0
+                        // The engine drops a hold its turn did not reach, and a turn that ended has no next request.
+                        if matches!(length, Length::Holding | Length::Long) {
+                            length = Length::Idle;
+                        }
+                        // The model answered without the images. A stopped call has not shown that.
+                        if retries.stripped && matches!(outcome, Outcome::Completed) {
+                            self.services.model.refuse(&self.setup.model);
+                        }
+                        if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
+                            // At once: a steer cancels a retry that waits, and this one is not sent again.
+                            self.handle.retry_without_images();
+                            pending += 1;
+                        } else if course == Course::Running && pending == 0
                             && let Some(wait) = retries.wait(&outcome)
                         {
                             again = Some(Instant::now() + wait);
                         } else if course == Course::Stopping || pending == 0 {
-                            if let Outcome::Failed(failed) = &outcome
-                                && too_long(failed)
+                            if course == Course::Running && self.setup.kind == Kind::App
+                                && matches!(&outcome, Outcome::Failed(failed) if too_long(failed))
                             {
-                                self.stale().await;
+                                length = Length::Refused { cover: self.cover(), outcome };
+                            } else {
+                                return settled(course, outcome, retries.heard);
                             }
-                            return settled(course, outcome);
                         }
                     }
-                    Some(Report::Event(Event::Rewrite { .. } | Event::Read(_))) => {}
+                    // A tool result's line can come in a rewrite instead.
+                    Some(Report::Event(Event::Rewrite { lines, .. })) => {
+                        for line in &lines {
+                            self.keep_reads(line).await;
+                        }
+                    }
+                    Some(Report::Event(Event::Read(read))) => {
+                        self.reads.entry(read.call.clone()).or_default().push(read);
+                    }
+                    // The engine waits for its session to end, whatever the core has made of the hold since.
+                    Some(Report::Event(Event::Held)) => {
+                        if course == Course::Stopping {
+                            return Ended::Stopped;
+                        }
+                        length = Length::Idle;
+                        // The turn goes on whether or not the place changed the row.
+                        match self.shorten_or_stop(&mut stop).await {
+                            None => return Ended::Stopped,
+                            Some(Err(failure)) => return Ended::Failed(failure),
+                            Some(Ok(_)) => {}
+                        }
+                        pending = match self.resume(&host.tools, retries.stripped).await {
+                            Ok(said) => said,
+                            Err(failure) => return Ended::Failed(failure),
+                        };
+                    }
                     Some(Report::End(end)) => {
                         return match course {
                             Course::Stopping => Ended::Stopped,
-                            Course::Running => Ended::Failed(Failure {
-                                cause: Cause::EndedEarly,
-                                text: format!("the engine session ended: {}", end.name()),
-                            }),
+                            Course::Running => Ended::Failed(ended_early(&end)),
                         };
                     }
                     // The pump always reports its end before it drops the channel.
@@ -736,11 +1048,110 @@ impl Conversing<'_, '_> {
         }
     }
 
+    fn answer(&self, answer: Answer) {
+        match answer {
+            Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
+            Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
+        }
+    }
+
+    /// Whether the call's prompt reached 3/4 of the window in a turn that can be compacted.
+    fn long(&self, usage: &Usage) -> bool {
+        let window = u64::try_from(self.setup.window).unwrap_or(0);
+        self.setup.kind == Kind::App && !usage.failed && prompt_tokens(usage) * 4 >= window * 3
+    }
+
+    /// Starts the cover when a tool round follows a long prompt.
+    fn covers(&self, length: &mut Length<'a>) {
+        if matches!(length, Length::Long) {
+            *length = Length::Covering {
+                cover: self.cover(),
+                kept: Vec::new(),
+            };
+        }
+    }
+
+    fn cover(&self) -> Cover<'a> {
+        let (services, turn) = (self.services, self.turn);
+        let window = i64::from(self.setup.window);
+        Box::pin(async move {
+            compact::cover(services, turn, window).await?;
+            compact::due(services, turn).await
+        })
+    }
+
+    /// [`Self::shorten`], unless a stop comes first: None. Dropping it cancels the place's writes with their connection
+    /// (crate::store), so the session stays as the old engine stored it, and the stop cuts the old engine's lines that
+    /// still wait for the store (crate::wire::kept).
+    async fn shorten_or_stop(
+        &mut self,
+        stop: &mut (impl Future<Output = ()> + Unpin),
+    ) -> Option<Result<bool, Failure>> {
+        let shortened = tokio::select! {
+            biased;
+            () = stop => None,
+            shortened = self.shorten() => Some(shortened),
+        };
+        if shortened.is_none() {
+            self.handle.stop();
+        }
+        shortened
+    }
+
+    /// Ends the engine's session and then shortens the one it stored: in this order, so no line of the old engine lands
+    /// after the new ones. True when the row changed.
+    async fn shorten(&mut self) -> Result<bool, Failure> {
+        // Not by dropping the handle, which keeps the engine's standard error for a turn that fails here.
+        self.handle.ender().end(End::Reopened);
+        while let Some(report) = self.reports.recv().await {
+            if let Report::End(end @ (End::Size | End::Store)) = report {
+                return Err(ended_early(&end));
+            }
+        }
+        let placed = compact::place_running(self.services, self.turn, self.base)
+            .await
+            .map_err(Failure::store)?;
+        let Some(placed) = placed else {
+            return Ok(false);
+        };
+        self.setup.prompt = placed.prompt;
+        self.base = placed.base;
+        Ok(true)
+    }
+
+    /// Starts a new engine on the stored lines and has it go on with the turn they end in. A steer the engine before it
+    /// had not taken in has no line, so the person's words would be lost with that engine: it is said again. Returns
+    /// how many frames the new engine has to settle.
+    async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
+        let mut heard = compact::heard(self.services, self.turn, self.base)
+            .await
+            .map_err(Failure::store)?;
+        (self.handle, self.reports) =
+            launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
+        // The engine before this one was told to send no images, and no call has yet shown the model takes none.
+        if stripped {
+            self.handle.retry_without_images();
+        } else {
+            self.handle.retry();
+        }
+        let mut said = 1;
+        for steer in &self.steered {
+            match heard.iter().position(|text| *text == steer.text) {
+                Some(at) => drop(heard.swap_remove(at)),
+                None => {
+                    self.handle.say(steer.clone(), When::Now, None);
+                    said += 1;
+                }
+            }
+        }
+        Ok(said)
+    }
+
     /// Why a call of the engine's own tools does not reach the rule table, when the turn's kind does not offer it, as
     /// the old loop's tables do not (crate::tools::Tools::offered): a voice check offers none, and a goal's turn only
     /// those that read.
     fn refused(&self, tier: Tier) -> Option<&'static str> {
-        match (self.kind, self.services.app_tools) {
+        match (self.setup.kind, self.services.app_tools) {
             (Kind::App, AppTools::All) => None,
             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
             (Kind::Goal, _) => (tier != Tier::Read).then_some(GOAL_WORK),
@@ -748,28 +1159,58 @@ impl Conversing<'_, '_> {
     }
 
     /// Stores the steers that wait as user rows of the turn and says each to the engine. Returns how many it said.
-    async fn steers(&self) -> Result<u32, Failure> {
-        let stored = steer::take(self.services, self.turn, self.timezone).await?;
-        for content in &stored {
-            self.handle.say(content.clone(), When::Now, None);
+    async fn steers(&mut self) -> Result<u32, Failure> {
+        let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
+        for words in &stored {
+            self.handle.say(words.clone(), When::Now, None);
         }
-        Ok(u32::try_from(stored.len()).unwrap_or(u32::MAX))
+        let said = u32::try_from(stored.len()).unwrap_or(u32::MAX);
+        self.steered.extend(stored);
+        Ok(said)
     }
 
-    /// Marks the conversation stale. A mark that cannot be written is reported: the turn has failed already.
-    async fn stale(&self) {
-        let marked = self
-            .services
-            .store
-            .scoped(&self.turn.agent, async |transaction| {
-                transaction
-                    .execute(STALE, &[&self.turn.conversation])
-                    .await?;
-                Ok(())
-            })
-            .await;
-        if let Err(error) = marked {
-            crate::store::report(&error);
+    /// What an answer of this turn reads of the goal's words once it is ready.
+    fn hearing(&self) -> Hearing<'a> {
+        Hearing {
+            services: self.services,
+            turn: self.turn,
+            timezone: (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone()),
+        }
+    }
+
+    /// Keeps what the call of a tool result's stored `line` read as the turn's sources, linked to that row. A read
+    /// whose line never comes goes with the turn. A row that cannot be written is reported and never fails the turn.
+    async fn keep_reads(&mut self, line: &str) {
+        if self.reads.is_empty() {
+            return;
+        }
+        for row in lines::derive(line, None) {
+            let Derived::Tool { call_id, .. } = row else {
+                continue;
+            };
+            let Some(reads) = self.reads.remove(&call_id) else {
+                continue;
+            };
+            let turn = self.turn;
+            for read in reads {
+                // Masking a large file's text is not work for the thread that serves the turn's stream.
+                let original = tokio::task::spawn_blocking(move || original(read))
+                    .await
+                    .expect("masking a text does not panic");
+                let written = self
+                    .services
+                    .store
+                    .scoped(&turn.agent, async |transaction| {
+                        let row = transaction
+                            .query_one(READ_ROW, &[&turn.id, &call_id])
+                            .await?;
+                        sources::keep(transaction, turn, row.get(0), &original).await
+                    })
+                    .await;
+                if let Err(error) = written {
+                    eprintln!("lina-core: a read's source is not written: {error}");
+                }
+            }
         }
     }
 
@@ -785,7 +1226,7 @@ impl Conversing<'_, '_> {
             failed: usage.failed,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
-        let purpose = match self.kind {
+        let purpose = match self.setup.kind {
             Kind::App => Purpose::Turn { agent, turn },
             Kind::Goal => Purpose::GoalTurn { agent, turn },
         };
@@ -803,9 +1244,35 @@ impl Conversing<'_, '_> {
     }
 }
 
+/// A `read` as the original kept of it: the path or address and the text masked as the core's own file read masks them,
+/// so no secret reaches the store as it is.
+fn original(read: frame::Read) -> Original {
+    let (origin, secret) = match read.kind {
+        sources::Kind::WebPage => (redact::url_credentials(&read.source), false),
+        _ => (
+            read.source.clone(),
+            policy::read::is_secret_file(Path::new(&read.source)),
+        ),
+    };
+    let held = match read.body {
+        Body::Text { text } => Held::text(redact::file_content(&redact::key_blocks(&text), secret)),
+        Body::Digest { sha256, bytes } => Held::Reference { sha256, bytes },
+    };
+    Original {
+        kind: read.kind,
+        origin: redact::file_content(&origin, false),
+        held,
+    }
+}
+
+/// The whole prompt of a call, what the provider cached of it included.
+fn prompt_tokens(usage: &Usage) -> u64 {
+    usage.input + usage.cache_read + usage.cache_write
+}
+
 /// A `usage` frame in the gateway's shape, which the usage routes and `turns.usage ->> 'prompt_tokens'` read.
 pub(crate) fn gateway(usage: &Usage) -> Value {
-    let prompt = usage.input + usage.cache_read + usage.cache_write;
+    let prompt = prompt_tokens(usage);
     let mut object = json!({
         "prompt_tokens": prompt,
         "completion_tokens": usage.output,
@@ -827,14 +1294,32 @@ fn too_long(failed: &frame::Failed) -> bool {
             || model::TOO_LONG.iter().any(|words| message.contains(words)))
 }
 
+/// Why a session that ended under a running turn fails it. The store's own words went to the core's log when the
+/// line was refused.
+fn ended_early(end: &End) -> Failure {
+    match end {
+        End::Store => Failure {
+            cause: Cause::Store,
+            text: STORE_FAILED.to_owned(),
+        },
+        _ => Failure {
+            cause: Cause::EndedEarly,
+            text: format!("the engine session ended: {}", end.name()),
+        },
+    }
+}
+
 /// A stop the core sent ends the turn as interrupted whatever the engine settled it as: the person asked for the stop.
-fn settled(course: Course, outcome: Outcome) -> Ended {
+/// A model call that failed after its text went out (`heard`) broke off: the model was reached. A turn that could not
+/// go on ended no call, so what an earlier call said does not count.
+fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping, _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
         (Course::Running, Outcome::Failed(failed)) => Ended::Failed(Failure {
             cause: match failed.status {
                 Some(400..=499) => Cause::Refused,
+                _ if heard && failed.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             },
             text: failed.message,
@@ -932,6 +1417,9 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let interrupted = services
         .store
         .scoped(&turn.agent, async |transaction| {
+            // The cards the turn's calls opened end with it. Before the turn's row: a work change takes the events
+            // lock first.
+            crate::ask::todo::withdraw(transaction, turn.id).await?;
             if super::interrupted(transaction, turn).await? {
                 events::append(transaction, &turn.agent).await?;
             }

@@ -12,9 +12,11 @@ use uuid::Uuid;
 
 use crate::failure::Failure;
 use crate::frames::Frame;
+use crate::model;
 use crate::store::AgentId;
 use crate::talk::{Opener, Target, Turn, insert_message, opening, pointing, send};
 use crate::turn::Services;
+use crate::wire::frame::Words;
 
 /// A message that waits for a step of its conversation's turn.
 pub struct Steer {
@@ -85,12 +87,8 @@ impl Steers {
 /// Stores the steers that wait for the turn's conversation as user rows of the turn, in one transaction, each with the
 /// first line of an owner's message and its images. A steer leaves the inbox only once its row is committed, so a store
 /// error fails the turn and the steers still wait, for the next turn. Each taken steer's stream then ends with a lone
-/// `done`. Returns the stored content of each, in order.
-pub async fn take(
-    services: &Services,
-    turn: &Turn,
-    timezone: &str,
-) -> Result<Vec<String>, Failure> {
+/// `done`. Returns what each says, in order: the stored text and its images.
+pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
     // Only the conversation's own task takes or pops its steers, so the ones read here are still first after the commit.
     let taken: Vec<(String, String, Vec<String>, Option<Uuid>)> =
         match services.steers.waiting().get(&turn.conversation) {
@@ -112,19 +110,21 @@ pub async fn take(
         .scoped(&turn.agent, async |transaction| {
             let mut stored = Vec::new();
             for (message, words, images, item) in &taken {
-                stored.push(
-                    insert_message(
-                        transaction,
-                        turn,
-                        message,
-                        timezone,
-                        Opener::Owner,
-                        words,
-                        images,
-                        pointing(*item),
-                    )
-                    .await?,
-                );
+                let content = insert_message(
+                    transaction,
+                    turn,
+                    message,
+                    timezone,
+                    Opener::Owner,
+                    words,
+                    images,
+                    pointing(*item),
+                )
+                .await?;
+                stored.push(Words {
+                    text: model::text(&content, images.len()).to_owned(),
+                    images: images.clone(),
+                });
             }
             Ok(stored)
         })

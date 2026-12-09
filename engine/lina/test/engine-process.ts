@@ -45,6 +45,7 @@ export function modelSpec(recorder: Recorder, overrides: Record<string, unknown>
 		context_window: 32000,
 		max_output: 4096,
 		reasoning: false,
+		images: false,
 		...overrides,
 	};
 }
@@ -58,12 +59,16 @@ export function openFrame(recorder: Recorder, overrides: Record<string, unknown>
 		models: [modelSpec(recorder)],
 		model: "recorded-model",
 		effort: "none",
+		session: "conversation-1",
+		mcp_servers: [],
 		...overrides,
 	};
 }
 
 export class EngineProcess {
 	readonly seen: Frame[] = [];
+	/** What this stand-in for the core answers a `mask` with; unset, it answers none. By default the texts as they came. */
+	masks: ((texts: string[]) => string[]) | undefined = texts => texts;
 	readonly #child: Bun.Subprocess<"pipe", "pipe", "pipe">;
 	readonly #waiting: Array<() => void> = [];
 	#cursor = 0;
@@ -101,7 +106,11 @@ export class EngineProcess {
 
 	async #pump(stdout: ReadableStream<Uint8Array>): Promise<void> {
 		for await (const bytes of readLines(stdout)) {
-			this.seen.push(JSON.parse(new TextDecoder().decode(bytes)) as Frame);
+			const frame = JSON.parse(new TextDecoder().decode(bytes)) as Frame;
+			this.seen.push(frame);
+			if (frame.type === "mask" && this.masks) {
+				this.send({ type: "masked", id: frame.id, texts: this.masks(frame.texts as string[]) });
+			}
 			for (const wake of this.#waiting.splice(0)) wake();
 		}
 		for (const wake of this.#waiting.splice(0)) wake();

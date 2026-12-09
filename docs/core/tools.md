@@ -21,7 +21,7 @@ touches. A call still running at the limit, 60 seconds unless `lina-core serve -
 ended there; its result is an error that says it timed out, with what the call had so far. A question to the person is
 asked before the call starts, so its wait is not counted; it has its own limit, `--question-limit`
 ([questions.md](questions.md#when-nobody-answers)). A form an MCP server sends during its call is the exception
-([mcp.md](mcp.md#what-a-server-asks-during-a-call)). A call's `pre_tool_call` hooks run before its question and may
+([mcp.md](mcp.md#the-cores-own-client)). A call's `pre_tool_call` hooks run before its question and may
 block it or change its arguments, and each call that ran is heard by its `post_tool_call` hooks with its result; the
 limit counts neither ([hooks.md](hooks.md)). When a message from the person waits to steer the turn
 ([talk.md](talk.md#a-message-while-a-turn-runs)), the calls that have started finish under the limit, and each call
