@@ -1,15 +1,14 @@
 //! A session whose lines the core keeps. The engine holds nothing the core does not: every `line` and `rewrite` is
 //! stored, in order, before any later report reaches the caller, so a caller that sees `settled` finds the rows of
-//! its turn. An engine killed at any moment loses nothing it handed over. A line not stored a second after a stop is
-//! not kept, nor anything after it, so the stop ends the session whatever the store does; a line whose commit was
-//! already sent may still be kept. A session nothing reopens ([`start_fresh`]) keeps the message rows its lines say
-//! and not the lines.
+//! its turn. An engine killed at any moment loses nothing it handed over. A line the store holds for a second after a
+//! stop, counted from the stop or from when its write starts if later, is not kept, nor anything after it, so a store
+//! that stalls does not hold the stop up; a line whose commit was already sent may still be kept. A session nothing
+//! reopens ([`start_fresh`]) keeps the message rows its lines say and not the lines.
 
 use std::io;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
-use tokio::time::Instant;
 
 use super::frame::Open;
 use super::lines::{self, Conversation, Fit, Rows};
@@ -87,7 +86,6 @@ fn relay(
     let store = store.clone();
     let order = handle.ender();
     let mut stopped = handle.stopped();
-    let mut cut_at = None;
     tokio::spawn(async move {
         let mut failed = None;
         while let Some(heard) = inner.recv().await {
@@ -98,7 +96,7 @@ fn relay(
                     kept = keep(&store, &session, rows, keeps, &event) => kept,
                     // Dropping the write cancels it with its connection; what the session said after it goes too, so
                     // the kept lines stay a beginning of the session, as when the engine is killed.
-                    () = cut(&mut stopped, &mut cut_at) => {
+                    () = cut(&mut stopped) => {
                         eprintln!("lina-core: a line the store held past a stop is not kept");
                         failed = Some(End::Store);
                         order.end(End::Store);
@@ -131,14 +129,13 @@ fn relay(
 /// How long a line may wait for the store after the caller's stop.
 const STOPPED_KEEP: Duration = Duration::from_secs(1);
 
-/// Resolves [`STOPPED_KEEP`] after the caller's stop, the same moment for every line, so a stop ends the session
-/// whatever the store does.
-async fn cut(stopped: &mut watch::Receiver<bool>, at: &mut Option<Instant>) {
+/// Resolves [`STOPPED_KEEP`] after the caller's stop, or after the line's write starts if that is later: an engine
+/// may still hand over lines for a while after a stop, and each gets as long (lina#477).
+async fn cut(stopped: &mut watch::Receiver<bool>) {
     if stopped.wait_for(|stopped| *stopped).await.is_err() {
         std::future::pending::<()>().await;
     }
-    let at = *at.get_or_insert_with(|| Instant::now() + STOPPED_KEEP);
-    tokio::time::sleep_until(at).await;
+    tokio::time::sleep(STOPPED_KEEP).await;
 }
 
 async fn keep(
