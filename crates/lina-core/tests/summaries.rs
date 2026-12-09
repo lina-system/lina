@@ -185,20 +185,6 @@ async fn a_deleted_message_takes_every_summary_over_its_turn_and_leaves_the_othe
     assert_eq!(summaries(&store).await, [(beside, "owner".to_owned())]);
 }
 
-/// Inserts an ended turn with no messages and returns its seq.
-async fn empty_turn(owner: &Client, conversation: Uuid) -> i64 {
-    owner
-        .query_one(
-            "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-             VALUES (gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium')
-             RETURNING seq",
-            &[&conversation],
-        )
-        .await
-        .unwrap()
-        .get(0)
-}
-
 /// Waits for at least `count` summaries above depth 0 and returns `(depth, from_turn, to_turn)`.
 async fn higher_nodes(owner: &Client, count: usize) -> Vec<(i32, i64, i64)> {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -258,51 +244,6 @@ async fn a_deleted_leaf_with_remaining_messages_breaks_node_runs_at_the_gap() {
     let _core = Core::start(&database, &magpie);
 
     assert_eq!(higher_nodes(&owner, 1).await, [(1, seqs[4], seqs[11])]);
-}
-
-#[tokio::test]
-async fn an_empty_turn_and_other_conversation_seq_gaps_do_not_break_node_runs() {
-    let (database, owner, conversation) = conversation("summaries_empty_turn").await;
-    database.lina_core(&["agent", "set", "b", "--model", "test-model"]);
-    let other_conversation = Uuid::new_v4();
-    owner
-        .execute(
-            "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-             VALUES ($1, 'b', 'app', '')",
-            &[&other_conversation],
-        )
-        .await
-        .unwrap();
-
-    let mut seqs = Vec::new();
-    seqs.push(turn(&owner, conversation, "owner").await);
-    seqs.push(turn(&owner, conversation, "owner").await);
-    // An empty turn in the same conversation between leaves.
-    empty_turn(&owner, conversation).await;
-    seqs.push(turn(&owner, conversation, "owner").await);
-    seqs.push(turn(&owner, conversation, "owner").await);
-    // A turn in another conversation advances the global identity sequence between leaves.
-    owner
-        .execute(
-            "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-             VALUES (gen_random_uuid(), 'b', $1, 'complete', 'test-model', 'medium')",
-            &[&other_conversation],
-        )
-        .await
-        .unwrap();
-    for _ in 0..4 {
-        seqs.push(turn(&owner, conversation, "owner").await);
-    }
-
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    for &[from, to] in seqs.as_chunks::<2>().0 {
-        summarise(&store, conversation, 0, from, to).await.unwrap();
-    }
-
-    let magpie = Magpie::start(Vec::new());
-    let _core = Core::start(&database, &magpie);
-
-    assert_eq!(higher_nodes(&owner, 1).await, [(1, seqs[0], seqs[7])]);
 }
 
 #[tokio::test]

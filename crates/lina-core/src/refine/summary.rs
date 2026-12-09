@@ -71,16 +71,13 @@ const NODES: &str = "WITH marked AS (
         FROM marked
     )
     SELECT conversation_id, depth, from_turn, to_turn, text,
-        after_held OR (
-            prev_to IS NOT NULL AND EXISTS (
-                SELECT FROM memory.turns AS t
-                JOIN memory.messages AS m ON m.turn_id = t.turn_id
-                WHERE t.conversation_id = placed.conversation_id
-                    AND t.seq > placed.prev_to
-                    AND t.seq < placed.from_turn
-                    AND m.turn_id IS NOT NULL
-                    AND m.forgotten_at IS NULL
-            )
+        after_held OR EXISTS (
+            SELECT FROM memory.turns AS t
+            JOIN memory.messages AS m ON m.turn_id = t.turn_id
+            WHERE t.conversation_id = placed.conversation_id
+                AND t.seq > placed.prev_to
+                AND t.seq < placed.from_turn
+                AND m.forgotten_at IS NULL
         ) AS broken
     FROM placed WHERE NOT held
     ORDER BY conversation_id, depth, from_turn";
