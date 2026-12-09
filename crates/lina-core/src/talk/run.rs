@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::future;
+use std::iter;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -29,6 +30,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
+use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
@@ -49,6 +51,7 @@ use crate::steer;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
+use crate::wire::before;
 use crate::wire::frame::{
     self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
 };
@@ -79,6 +82,9 @@ const SETUP: &str =
 /// routine's, and for a goal's turn the digest, then the person's words when they opened it.
 const OPENING: &str = "SELECT message_id, content, native->'parts' FROM memory.messages
     WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
+
+/// The place of the turn in its conversation.
+const SEQ: &str = "SELECT seq FROM memory.turns WHERE turn_id = $1";
 
 /// The notes of the turn, in the order they were stored: those after its opening messages (`$2`, the last of them),
 /// since a goal's digest is marked as a note too.
@@ -451,6 +457,8 @@ pub async fn run(
     let mut usage = None;
     // The engine's last standard error, redacted, when the turn failed on it: for the core's log only.
     let mut stderr = String::new();
+    // What an app turn said to its engines, and where its own lines start.
+    let mut said: Option<(usize, Vec<Words>)> = None;
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -497,8 +505,19 @@ pub async fn run(
             let Conversing {
                 handle,
                 mut reports,
+                setup,
+                base,
+                steered,
                 ..
             } = conversing;
+            if setup.kind == Kind::App {
+                // The opening `say` as the engine makes its user message of it.
+                let opening = Words {
+                    text: format!("{}\n\n{}", setup.notes, setup.said.text),
+                    images: setup.said.images,
+                };
+                said = Some((base, iter::once(opening).chain(steered).collect()));
+            }
             if matches!(ended, Ended::Failed(_)) {
                 stderr = handle.stderr();
             }
@@ -521,6 +540,7 @@ pub async fn run(
     match ended {
         Ended::Completed => completed(services, &turn, &frames, &started, usage).await,
         Ended::Failed(failure) => {
+            carry(services, &turn, said, false).await;
             let stderr = if stderr.is_empty() {
                 String::new()
             } else {
@@ -537,6 +557,7 @@ pub async fn run(
             send(&frames, Frame::Done);
         }
         Ended::Stopped => {
+            carry(services, &turn, said, true).await;
             let last = interrupt(services, &turn).await;
             send(&frames, Frame::RunCancelled { message_id: last });
             send(&frames, Frame::Done);
@@ -693,6 +714,23 @@ fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
         })
 }
 
+/// A row of [`OPENING`] as the engine is said it: its text, and its images in order.
+fn words(row: &Row) -> Words {
+    let parts: Option<Json<Vec<Part>>> = row.get(2);
+    let images: Vec<String> = parts
+        .into_iter()
+        .flat_map(|Json(parts)| parts)
+        .filter_map(|part| match part {
+            Part::ImageUrl { image_url } => Some(image_url.url),
+            Part::Text { .. } => None,
+        })
+        .collect();
+    Words {
+        text: model::text(row.get(1), images.len()).to_owned(),
+        images,
+    }
+}
+
 /// Starts the turn and stores its notes: the skills the session was not told of and the goals that changed, as the old
 /// loop does, or in a goal's turn the library its tasks may name and what the person said about it elsewhere. Those
 /// rows are how a later turn of a conversation knows what was told.
@@ -708,19 +746,11 @@ async fn setup(
         Kind::Goal => goal::keep_rules(transaction, turn).await?,
     }
     let opening = transaction.query(OPENING, &[&turn.id]).await?;
-    let mut texts = Vec::new();
-    let mut images = Vec::new();
-    for row in &opening {
-        let parts: Option<Json<Vec<Part>>> = row.get(2);
-        let before = images.len();
-        images.extend(parts.into_iter().flat_map(|Json(parts)| parts).filter_map(
-            |part| match part {
-                Part::ImageUrl { image_url } => Some(image_url.url),
-                Part::Text { .. } => None,
-            },
-        ));
-        texts.push(model::text(row.get(1), images.len() - before).to_owned());
-    }
+    let (texts, images): (Vec<String>, Vec<Vec<String>>) = opening
+        .iter()
+        .map(words)
+        .map(|words| (words.text, words.images))
+        .unzip();
     let opened: i64 = opening.last().map_or(0, |row| row.get(0));
     let row = transaction
         .query_one(SETUP, &[&turn.id, &turn.message])
@@ -761,7 +791,7 @@ async fn setup(
         kind,
         said: Words {
             text: texts.join("\n\n"),
-            images,
+            images: images.concat(),
         },
         model,
         effort,
@@ -1428,6 +1458,141 @@ async fn completed(
         },
     );
     send(frames, Frame::Done);
+}
+
+/// Keeps in the session what the turn said and the engine took no line of, and after a stop the text of the answer it
+/// cut, so the next turn's request carries them as the history shows them (lina#282, lina#251). An engine drops a say
+/// it had not run when it stops or dies, and leaves an answer it aborted out of every later request. `said` is None
+/// when no engine started: the turn's opening messages are then carried as they are stored. Nothing for a goal's turn,
+/// whose session stands alone. Runs after the last engine of the turn is gone. A failure to keep them is reported:
+/// the turn has ended already.
+async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>)>, stopped: bool) {
+    let session = Conversation {
+        agent: turn.agent.clone(),
+        id: turn.conversation,
+    };
+    let kept = services
+        .store
+        .scoped(&turn.agent, async |transaction| {
+            if super::kind(transaction, turn).await? == Kind::Goal {
+                return Ok(());
+            }
+            let mut stored = lines::read(transaction, &session).await?;
+            // An engine opens a session with no line empty, so one the turn's engine kept no line of starts from its
+            // rows before the turn, as `data lines` writes them, and the turn's own messages follow.
+            let seeded = stored.is_empty();
+            if seeded {
+                let seq: i64 = transaction.query_one(SEQ, &[&turn.id]).await?.get(0);
+                stored = before::image(transaction, turn.conversation, Some(seq))
+                    .await?
+                    .lines;
+                lines::seed(transaction, &session, &stored).await?;
+            }
+            let (base, says) = match said {
+                Some((_, says)) if seeded => (stored.len(), says),
+                Some(said) => said,
+                None => (
+                    stored.len(),
+                    transaction
+                        .query(OPENING, &[&turn.id])
+                        .await?
+                        .iter()
+                        .map(words)
+                        .collect(),
+                ),
+            };
+            let own: Vec<Value> = stored
+                .get(base..)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect();
+            let mut heard: Vec<String> = own
+                .iter()
+                .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+                .map(|entry| compact::text(&entry["message"]["content"]))
+                .collect();
+            let at = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| {
+                    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+                });
+            let timestamp = chrono::DateTime::from_timestamp_millis(at)
+                .expect("now is within chrono's range")
+                .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string();
+            let mut messages: Vec<Value> = Vec::new();
+            for say in says {
+                match heard.iter().position(|text| *text == say.text) {
+                    Some(at) => drop(heard.swap_remove(at)),
+                    None => {
+                        let content: Vec<Value> =
+                            iter::once(json!({"type": "text", "text": say.text}))
+                                .chain(say.images.iter().map(|url| before::image_block(url)))
+                                .collect();
+                        messages.push(json!({"role": "user", "content": content, "timestamp": at}));
+                    }
+                }
+            }
+            // The copy keeps the answer's own time, which names its row (crate::wire::lines::derive).
+            if stopped
+                && let Some(cut) = own
+                    .iter()
+                    .rev()
+                    .find(|entry| {
+                        entry["type"] == "message"
+                            && entry["message"]["role"] == "assistant"
+                            && entry["message"]["stopReason"] == "aborted"
+                    })
+                    .and_then(|entry| mended(&entry["message"]))
+            {
+                messages.push(cut);
+            }
+            // The title slot and the header are no entry: a message after them alone has no parent.
+            let mut parent = stored
+                .iter()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| entry.get("parentId").is_some())
+                .map_or(Value::Null, |entry| entry["id"].clone());
+            let lines: Vec<String> = messages
+                .into_iter()
+                .map(|message| {
+                    let id = Uuid::new_v4().simple().to_string()[..8].to_owned();
+                    let line = json!({"type": "message", "id": id, "parentId": parent,
+                        "timestamp": timestamp, "message": message});
+                    parent = json!(id);
+                    line.to_string()
+                })
+                .collect();
+            lines::carry(transaction, &session, &lines).await
+        })
+        .await;
+    if let Err(error) = kept {
+        crate::store::report(&error);
+    }
+}
+
+/// An aborted answer as one that ended: its text alone, which the person read. None when it has no text.
+fn mended(message: &Value) -> Option<Value> {
+    let parts: Vec<&Value> = message["content"]
+        .as_array()?
+        .iter()
+        .filter(|part| {
+            part["type"] == "text" && part["text"].as_str().is_some_and(|text| !text.is_empty())
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut mended = message.clone();
+    mended["content"] = json!(parts);
+    mended["stopReason"] = json!("stop");
+    if let Some(fields) = mended.as_object_mut() {
+        fields.remove("errorMessage");
+        fields.remove("errorId");
+    }
+    Some(mended)
 }
 
 /// Ends the turn as interrupted and returns its last message the history shows, else its opening message.

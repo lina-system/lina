@@ -143,9 +143,12 @@ jobs:
     env:
       # A CI build starts from scratch and is thrown away: incremental caches are never read, and
       # full debug info in every test binary is most of what the build writes to disk.
-      # line-tables-only keeps file:line in a failing test's panic and backtrace.
+      # line-tables-only keeps file:line in a failing test's panic and backtrace. The linker
+      # compresses those line tables, which halves the size of every test binary it links; backtraces
+      # read them as before.
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
@@ -229,6 +232,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain

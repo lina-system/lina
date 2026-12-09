@@ -163,15 +163,19 @@ fn entry(id: &str, parent: Option<&str>, carried: Carried, emptied: &mut usize) 
 fn block(part: Part) -> Value {
     match part {
         Part::Text { text } => json!({"type": "text", "text": text}),
-        Part::ImageUrl { image_url } => match image_url
-            .url
-            .strip_prefix("data:")
-            .and_then(|url| url.split_once(";base64,"))
-        {
-            Some((mime, data)) => json!({"type": "image", "data": data, "mimeType": mime}),
-            // Not the data URL the contract asks for, which the engine cannot hold.
-            None => json!({"type": "text", "text": "[image]"}),
-        },
+        Part::ImageUrl { image_url } => image_block(&image_url.url),
+    }
+}
+
+/// An image's data URL as a block of the engine's user message.
+pub(crate) fn image_block(url: &str) -> Value {
+    match url
+        .strip_prefix("data:")
+        .and_then(|url| url.split_once(";base64,"))
+    {
+        Some((mime, data)) => json!({"type": "image", "data": data, "mimeType": mime}),
+        // Not the data URL the contract asks for, which the engine cannot hold.
+        None => json!({"type": "text", "text": "[image]"}),
     }
 }
 

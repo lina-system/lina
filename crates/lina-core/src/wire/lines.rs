@@ -352,6 +352,21 @@ pub async fn rewrite(
     Ok(Fit::Applied)
 }
 
+/// Keeps `lines` after the last one. Like [`seed`] it adds no message row: they say messages whose rows are already
+/// there, that the session lacks (crate::talk::run::carry).
+pub(crate) async fn carry(
+    transaction: &Transaction<'_>,
+    session: &Conversation,
+    lines: &[String],
+) -> Result<(), StoreError> {
+    for line in lines {
+        transaction
+            .execute(APPEND, &[&session.agent.as_str(), &session.id, line])
+            .await?;
+    }
+    Ok(())
+}
+
 /// Writes `lines` as the whole session when it has no line yet. Unlike [`append`] and [`rewrite`] it adds no message
 /// row: these are the lines of a conversation from before the engine, whose message rows are already there, and a
 /// row derived again would be a second copy under a new uid. False, with nothing written, when the session has a line.

@@ -194,13 +194,14 @@ async fn card(core: &Core) -> Value {
 }
 
 /// The model makes this call, which becomes a card and ends the turn, and the person types `text` with the card
-/// open: the card as it was, the core, and the requests the model got, the last of them the typed message's.
+/// open: the database the core runs on, the card as it was, the core, and the requests the model got, the last of them
+/// the typed message's.
 async fn typed(
     name: &str,
     call: (String, String, Value),
     after: Vec<Reply>,
     text: &str,
-) -> (Value, Core, Vec<Vec<Value>>) {
+) -> (support::Database, Value, Core, Vec<Vec<Value>>) {
     let database = support::database(name);
     alpha(&database);
     let mut replies = vec![
@@ -227,13 +228,13 @@ async fn typed(
         &sent[2][sent[1].len() + 1],
         &answer[1].data["user_message"]["content"],
     );
-    (card, core, sent)
+    (database, card, core, sent)
 }
 
 #[tokio::test]
 async fn a_message_typed_while_a_question_is_open_is_its_answer() {
     let question = json!({"question": "Anything to bring?"});
-    let (card, core, sent) = typed(
+    let (_database, card, core, sent) = typed(
         "talk_steer_clarify",
         ("call_ask".into(), "clarify".into(), question),
         vec![Reply::Stream(vec!["Understood.".into()], None)],
@@ -265,7 +266,7 @@ async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running()
             json!({"command": command}),
         )
     };
-    let (card, core, sent) = typed(
+    let (_database, card, core, sent) = typed(
         "talk_steer_approval",
         call(),
         // After the person's words the model tries the same command once more.

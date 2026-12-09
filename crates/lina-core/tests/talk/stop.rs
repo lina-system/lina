@@ -14,9 +14,10 @@ use crate::support;
 use crate::support::Database;
 use serde_json::{Value, json};
 
+use super::engine_images::{images, url};
 use super::{
     Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
-    read, requests, results, runs, send, stop, stored, talk, turns, workdir, written,
+    read, requests, results, runs, send, stop, stored, talk, text_of, turns, workdir, written,
 };
 
 #[tokio::test]
@@ -78,7 +79,16 @@ async fn a_stop_ends_the_running_turn_and_every_turn_that_waits() {
     );
     let sent = requests(&magpie);
     assert_eq!(sent.len(), 2);
+    // What the stop cut reaches the next turn as the history shows it: the answer the person read, and the message
+    // of the turn that waited (lina#282).
+    let roles: Vec<&str> = sent[1][1..]
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user", "user"]);
     heard(&sent[1][1], &json!(messages[0].1));
+    assert_eq!(text_of(&sent[1][2]), "Half of an answer");
+    assert_eq!(text_of(&sent[1][3]), messages[2].1);
     heard(
         sent[1].last().unwrap(),
         &third[1].data["user_message"]["content"],
@@ -280,6 +290,11 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
     if kill {
         // A kill leaves the core no time to keep what the cut answer said.
         assert_eq!(sent[2].len(), sent[1].len() + 1);
+    } else {
+        // The answer the stop cut, as the person read it (lina#282).
+        assert_eq!(sent[2].len(), sent[1].len() + 2);
+        assert_eq!(sent[2][sent[1].len()]["role"], "assistant");
+        assert_eq!(text_of(&sent[2][sent[1].len()]), "Half of an answer");
     }
     assert_eq!(runs(&log), 1);
 }
@@ -513,6 +528,113 @@ async fn a_stop_sent_while_a_url_is_fetched_ends_the_turn_before_the_model() {
         messages[0].1
     );
     assert!(magpie.requests().is_empty());
+}
+
+/// A message sent to steer a turn that the stop then cut, before the engine took it in, reaches the next turn as the
+/// history shows it (lina#282, lina#251).
+#[tokio::test]
+async fn a_steer_the_stop_cut_reaches_the_next_turn() {
+    let database = support::database("talk_stop_steer");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
+        Reply::Stream(vec!["A whole answer.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let mut first = send(&core, "alpha", "First.").await;
+    let mut first_body = String::new();
+    read(&mut first, &mut first_body, Some("an answer")).await;
+    let mut second = talk(
+        &core,
+        "alpha",
+        json!({"message": "Wait, one more thing.", "images": [url()]}),
+    )
+    .await;
+    let mut second_body = String::new();
+    read(&mut second, &mut second_body, Some("event: talk.started")).await;
+
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    read(&mut first, &mut first_body, None).await;
+    read(&mut second, &mut second_body, None).await;
+    let third = post(&core, "alpha", "Third.").await;
+
+    let (_, messages) = stored(&database).await;
+    // A message with an image is stored with a line in its place, which the request carries as the image itself.
+    let steering = messages
+        .iter()
+        .find(|message| message.0 == "user" && message.1.contains("Wait, one more thing."))
+        .expect("the steer is stored")
+        .1
+        .strip_suffix("\n[image]")
+        .expect("the steer is stored with its image");
+    let words = |message: &Value| -> String {
+        message["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect()
+    };
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[1]
+            .iter()
+            .any(|message| message["role"] == "user" && words(message) == steering),
+        "{:?}",
+        sent[1]
+    );
+    assert_eq!(images(&sent[1]), [url()], "the steer's image goes with it");
+    heard(
+        sent[1].last().unwrap(),
+        &third[1].data["user_message"]["content"],
+    );
+}
+
+/// A stop that ends a new conversation's first turn before its engine kept a line leaves the person's message in the
+/// next turn's request (lina#282).
+#[tokio::test]
+async fn a_stop_before_a_new_conversation_has_a_line_leaves_its_message_in_the_next_request() {
+    let database = support::database("talk_stop_unlined");
+    alpha(&database);
+    let magpie = Magpie::start(vec![Reply::Stream(vec!["A whole answer.".into()], None)]);
+    let core = Core::start(&database, &magpie);
+    // The turn's setup stores a note of this skill, and that insert waits on an advisory lock this test holds.
+    let skill = core.home.join("skills").join("notes");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: notes\ndescription: The notes skill.\n---\n# notes\n",
+    )
+    .unwrap();
+    let owner = owner(&database).await;
+    hold(&owner, "NEW.native ? 'skills'").await;
+    let mut first = send(&core, "alpha", "First.").await;
+    held(&owner).await;
+
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    let mut body = String::new();
+    read(&mut first, &mut body, None).await;
+    owner
+        .batch_execute("DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);")
+        .await
+        .unwrap();
+    let second = post(&core, "alpha", "Second.").await;
+
+    assert_eq!(
+        data(&second, "assistant.completed")[0]["content"],
+        "A whole answer."
+    );
+    let sent = requests(&magpie);
+    assert_eq!(sent.len(), 1);
+    let said: Vec<String> = sent[0][1..]
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .map(text_of)
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].ends_with("First."), "{said:?}");
+    assert!(said[1].ends_with("Second."), "{said:?}");
 }
 
 /// A stop ends its turn within this, however long the stall it meets lasts.
