@@ -564,14 +564,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.merge_group and not args.sha:
         parser.error("--merge-group needs --sha")
-    if args.all:
-        missed = sweep_dev_green(args.repo, args.dry_run, args.target_url)
-        run, _red = latest_dev_run(args.repo)
-        if run is not None and run.get("conclusion") == "success":
-            missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
-        return _ended(missed)
-    numbers = [queue_pull_request(args.merge_group)] if args.merge_group else [args.pr]
-    dev = latest_dev_run(args.repo)
+    # The reads every pull request of the run needs: a failure judges none, and gh's own words say why.
+    try:
+        if args.all:
+            missed = sweep_dev_green(args.repo, args.dry_run, args.target_url)
+            run, _red = latest_dev_run(args.repo)
+            if run is not None and run.get("conclusion") == "success":
+                missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
+            return _ended(missed)
+        numbers = [queue_pull_request(args.merge_group)] if args.merge_group else [args.pr]
+        dev = latest_dev_run(args.repo)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        _log_gh_failure(exc)
+        print("Could not read the open pull requests or dev's CI runs; judged none")
+        return 1
     missed: list[int] = []
     for number in numbers:
         posted: dict[str, Status] = {}

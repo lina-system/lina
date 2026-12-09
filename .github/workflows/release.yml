@@ -1,0 +1,320 @@
+name: Release
+
+# Builds a release from a `v<version>` tag (docs/versioning.md): the core archives for Linux x86_64 and arm64 (the core
+# binaries with the engine for that target), the engine alone for macOS arm64, the app bundle, each with the licence
+# and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a SHA256SUMS
+# file and a build provenance attestation per archive.
+# A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
+# `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
+# manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
+
+on:
+  push:
+    tags: ["v*"]
+  # A change to the release itself builds the archives on its pull request, so a tag never runs it first.
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release/**
+      - LICENSES/release-notices.txt
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # engine.yml's pin
+  BUN_VERSION: 1.4.5
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # The rule the core and the app report by; it also fails when app/package.json and Cargo.toml disagree.
+      - name: The version this commit builds
+        id: version
+        run: |
+          version="$(node --input-type=module -e 'import { readBuildVersion } from "./app/scripts/version.ts"; console.log(readBuildVersion())')"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not the version this commit builds, $version: set the version in Cargo.toml and app/package.json first"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+  public-text:
+    # The texts a release publishes carry no private details (app/scripts/check-personal-data.ts).
+    name: Public text
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Check README, changelog and release notes
+        env:
+          PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          files=(README.md CHANGELOG.md)
+          notes="docs/releases/${VERSION%%+*}.md"
+          if [[ -f "$notes" ]]; then files+=("$notes"); fi
+          node app/scripts/check-personal-data.ts --files "${files[@]}"
+
+  core:
+    name: Core (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          # crates/lina-core/build.rs reads the version from the tags.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Build the binaries
+        run: |
+          cargo build --release --locked \
+            --bin lina-core --bin lina-runner --bin lina-telegram --bin lina-store-reader
+      - name: The binaries report the version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          for bin in lina-core lina-runner lina-telegram; do
+            test "$(target/release/$bin --version)" = "$bin $VERSION"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-${{ matrix.target }}
+          path: |
+            target/release/lina-core
+            target/release/lina-runner
+            target/release/lina-telegram
+            target/release/lina-store-reader
+          retention-days: 7
+          if-no-files-found: error
+
+  crate-notices:
+    # The licences of the Rust crates in the core's binaries, from Cargo.lock (scripts/release/about.toml).
+    name: Crate notices
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.8.2 --locked
+      - name: Write CRATE-NOTICES.txt
+        run: |
+          cargo about generate --locked --fail \
+            --config scripts/release/about.toml \
+            --output-file CRATE-NOTICES.txt scripts/release/about.hbs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crate-notices
+          path: CRATE-NOTICES.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  engine:
+    name: Engine (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install packages
+        run: bun install --frozen-lockfile
+      # The add-on and the binary that embeds it, built here, never a cached add-on. Cargo profile `ci` (thin LTO), the
+      # engine's profile for builds it ships from CI: `release` (fat LTO, one codegen unit) was stopped after 18 minutes
+      # on the hosted arm64 runner (run 48264490044).
+      - name: Build lina-engine
+        env:
+          OMP_NATIVE_CARGO_PROFILE: ci
+        run: bun lina/build.ts
+      - name: Start lina-engine
+        run: packages/coding-agent/dist/lina-engine --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-${{ matrix.target }}
+          path: engine/packages/coding-agent/dist/lina-engine
+          retention-days: 7
+          if-no-files-found: error
+
+  app:
+    name: App
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          # app/scripts/version.ts reads the version from the tags.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Write NPM-NOTICES.txt
+        run: node ../scripts/release/npm_notices.mjs . > NPM-NOTICES.txt
+      - name: Build
+        run: npm run build
+      - name: The bundle carries the version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: grep -rqF -- "$VERSION" dist/assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: |
+            app/dist/
+            app/NPM-NOTICES.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  package:
+    name: Archives and checksums
+    needs: [version, public-text, core, crate-notices, engine, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: built
+      - name: Pack the archives
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir out
+          pack() { # pack NAME NOTICES: DIR stage/NAME, licence files for NOTICES, then out/NAME.tar.gz
+            scripts/release/add_notices.sh "$2" "stage/$1"
+            tar -C stage -czf "out/$1.tar.gz" --owner=0 --group=0 --numeric-owner "$1"
+          }
+          for target in linux-x86_64 linux-arm64; do
+            name="lina-core-$VERSION-$target"
+            mkdir -p "stage/$name/licenses"
+            cp built/core-$target/* built/engine-$target/lina-engine "stage/$name/"
+            cp built/crate-notices/CRATE-NOTICES.txt "stage/$name/licenses/"
+            # The store's first start (README, Install): roles, schemas and row-level security.
+            mkdir -p "stage/$name/store"
+            cp -R services/store/initdb "stage/$name/store/"
+            chmod 755 "stage/$name"/lina-*
+            pack "$name" lina-core
+          done
+          name="lina-engine-$VERSION-macos-arm64"
+          mkdir -p "stage/$name"
+          cp built/engine-macos-arm64/lina-engine "stage/$name/"
+          chmod 755 "stage/$name/lina-engine"
+          pack "$name" lina-engine
+          name="lina-app-$VERSION"
+          mkdir -p "stage/$name/app" "stage/$name/licenses"
+          cp -R built/app/dist/. "stage/$name/app/"
+          cp built/app/NPM-NOTICES.txt "stage/$name/licenses/"
+          pack "$name" app
+          (cd out && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+      - name: Attest the archives' provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Release page
+    if: github.ref_type == 'tag'
+    needs: [version, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: out
+      - name: Make the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          notes="docs/releases/$VERSION.md"
+          if [[ ! -f "$notes" ]]; then
+            notes=section.md
+            awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$notes"
+            test -s "$notes" || { echo "::error::CHANGELOG.md has no section ## [$VERSION]"; exit 1; }
+          fi
+          # alpha.N closes a milestone: a draft the owner publishes. alpha.N.K: published as it is built.
+          draft=()
+          if [[ "$VERSION" =~ ^0\.0\.1-alpha\.[0-9]+$ ]]; then draft=(--draft); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease "${draft[@]}" \
+            --title "LINA $VERSION" --notes-file "$notes" out/*.tar.gz out/SHA256SUMS

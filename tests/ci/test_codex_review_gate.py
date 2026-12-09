@@ -9,7 +9,8 @@ Regression for #1572: a failed dev push that is being re-run stays red, and a fi
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
 Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md needs the approval label.
-Regression for #451: a dev push sweep sets dev green alone, from the open-list read.
+Regression for #451: a failed read of the open pull requests or of dev's runs says gh's error and judges none,
+and a dev push sweep sets dev green alone, from the open-list read.
 Regression for #83: an unchanged status is not posted again, a failed post logs gh's stderr,
 and one failure does not stop the other pull requests or queue entries.
 """
@@ -879,3 +880,29 @@ def test_a_ci_run_that_judges_nothing_never_shares_a_group_with_a_sweep_or_a_pul
     assert sweep == ["merge-gates-all"] * 2
     assert pull == [signal] * 2 != [other] * 2
     assert len({*nothing, sweep[0], pull[0]}) == 4
+
+
+@pytest.mark.parametrize("failing,which", [
+    ("pulls?state=open", ["--all"]),
+    ("workflows/ci.yml/runs", ["--pr", "11"]),
+])
+def test_a_failed_shared_read_says_ghs_error_and_judges_none(monkeypatch, capsys, failing, which):
+    """The reads every pull request needs: their failure names its cause and posts nothing."""
+    posted: list[str] = []
+
+    def fake_run(cmd, **_kwargs):
+        text = " ".join(cmd)
+        if "POST" in text:
+            posted.append(text)
+        if failing in text:
+            raise subprocess.CalledProcessError(1, cmd, stderr="gh: API rate limit exceeded (HTTP 403)")
+        if "pulls?state=open" in text:
+            return _completed(json.dumps({"number": 11}) + "\n")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.main(["--repo", REPO, *which]) == 1
+    out = capsys.readouterr()
+    assert "API rate limit exceeded (HTTP 403)" in out.err
+    assert "judged none" in out.out
+    assert posted == []

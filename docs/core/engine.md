@@ -188,8 +188,8 @@ same way. A file too large to keep whole is kept by its digest and size alone, w
 show whole is saved by the engine to a file of the session as the command runs, before the core masks the result, so
 `bash` itself puts the mask in place of each value of `env` in what a command prints, before it is shown or saved.
 
-In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder and to
-`/dev/null`, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
+In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder, to
+`/dev/null` and to its terminal, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
 core makes the ruleset (`wire::landlock`) and the engine inherits it as a descriptor, named in `LINA_LANDLOCK_FD`, with
 the folder in `LINA_WRITE_ROOT`. The engine's shell runs inside the engine's process, so the engine runs it on threads
 of its own and puts the rules on those threads: the shell's own redirections and built-in commands, every program it
@@ -216,6 +216,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   fit gets the engine's validation error as its result and never leaves. An argument the schema does not allow
   (`additionalProperties: false`), at any depth, is such a call, and the error names the argument: the engine's
   repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
+  The same holds for an argument of the wrong container type: a list or an object where the schema wants text is
+  refused with an error that names the argument, and not turned into its JSON text for the core's tool to read. The
+  repairs that lose nothing stay: JSON text parsed where a container is expected, boolean spellings, a number written
+  where text is expected. Both hold outside a branch of a union (`anyOf`, `oneOf`), which no host tool's schema has:
+  the engine's repair of one branch is as it was.
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   A host tool call waits, before it sends `tool_call`, for the earlier calls of its reply that a read of the engine
@@ -227,7 +232,12 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   returns, the entry sends the texts of its result as `mask` and puts the texts of `masked` in their place, so the
   request carries the redacted text, and so does the result's text in the session's line. A result the core did not
   redact, because no fitting `masked` came within 20 seconds or the turn was stopped, is replaced by one sentence that
-  says so. A host tool's result is the core's own text and is not sent back. The redaction reads the text alone: it
+  says so. A host tool's result is the core's own text and is not sent back. A tool that cannot show its output whole
+  saves it as it runs to a file of the session, which the result names (`local://12.log`); before the result goes on,
+  the entry sends the whole text of each file it names as one more `mask` and writes the `masked` text back, so a
+  private key block in it is masked whatever line the result was cut at. Until the call returns the file holds what the
+  command printed. A file the core did not redact keeps one sentence that says so, one over 24 MiB too (a command's
+  output is saved up to 20 MiB), and a file that is not text is left as it is. The redaction reads the text alone: it
   does not know which file a text came from, so it masks no plain assignment of a shell rc or environment file that a
   command or a search prints, and a range of lines from the middle of a private key block, with neither of its marker
   lines, is not masked.
@@ -721,6 +731,25 @@ the tool's name. The row is `staged` before the tool runs, so a secret the tool 
 call did not run. A call the turn leaves with no result, stopped or failed, is `unknown`. No row of the engine says
 `writes`, so the recovery of a core that died adds no tool row: the reopened session closes the call with a line of its
 own. A call id the conversation has already keeps its first row.
+
+The row is the core's record of a tool it runs, and no more. The core's own turn loop stored every call before it ran it
+and four behaviours rested on that row. The engine path decides each:
+
+- **A call of the engine's own tools** (`read`, `grep`, `edit`, `bash`, the to-do list) runs inside the engine and
+  has no row unless it became a card. Its record is the session's lines, which the core stores.
+- **A call id the conversation already has** is not answered from a stored result. The engine takes it as a new call,
+  renames it (`<id>_dup1`) within the run and runs it: a provider or gateway may reuse an id for a call that must run
+  (a read after an edit, a command run twice on purpose), so a repeated id is the model asking again, or a second
+  call of one reply. A model that asks again without progress is for the tool round's guards to stop (lina#259), not
+  for the id. For a host tool the renamed call has a row of its own and runs. In a later turn the engine, which starts
+  with no memory of the earlier ids, runs it under the id the model sent: the core runs the tool and the id keeps its
+  first row, while the model reads the repeat under a renamed id once the conversation is replayed to it.
+- **A call a stop or a dead core left unfinished** is not run again. A host call's row goes `unknown`; an engine tool's
+  call has no row. On a stop the engine closes each call with a cancelled result; after a dead core the next start
+  closes it with a line that says its outcome is unknown.
+- **A command's process group** is held by no row. The engine stops its commands when it exits; an engine the core
+  kills while it lives, or a core that shuts down, has each process below it found in the process table and killed,
+  `nohup` too ([Frames the core sends](#frames-the-core-sends)).
 
 A card's question is kept on the row, with the content version its to-do is keyed by. The history shows it after the
 message that made the call ([questions.md](questions.md)), `unanswered` once the turn has ended. When the person

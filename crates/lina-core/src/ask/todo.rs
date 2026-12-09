@@ -246,12 +246,13 @@ impl Todo {
         }
     }
 
-    /// Opens the to-do on the person, kept by `keeper`, with its card in the conversation that asked; an open one with
-    /// the same key stays as it is, with the card it has.
+    /// Opens the to-do on the person, kept by `keeper`, with its card in the conversation that asked, in the place of
+    /// the turn `asked_in`; an open one with the same key stays as it is, with the card it has.
     pub async fn open(
         &self,
         transaction: &Transaction<'_>,
         keeper: &AgentId,
+        asked_in: Uuid,
     ) -> Result<(), StoreError> {
         let once_key = self.key.once_key();
         let new = NewTodo {
@@ -275,7 +276,7 @@ impl Todo {
             if let Some(approval) = &self.approval {
                 work::todo_approval(transaction, todo, approval).await?;
             }
-            point::card(transaction, *conversation, todo.0).await?;
+            point::card_asked_in(transaction, *conversation, todo.0, asked_in).await?;
         }
         Ok(())
     }

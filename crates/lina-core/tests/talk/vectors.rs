@@ -341,8 +341,28 @@ async fn stays(calls: &AtomicUsize, at: usize) {
     }
 }
 
+/// A gateway that lists only `other-model` but answers the embedding model's name (lina#385): embedding is on.
 #[tokio::test]
-async fn an_unlisted_default_does_not_embed_and_search_keeps_the_words() {
+async fn a_name_the_gateway_answers_but_does_not_list_embeds() {
+    let database = support::database("talk_vectors_unlisted_answers");
+    alpha(&database);
+    let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
+    magpie.models(["other-model"]);
+    magpie.embeddings(concept);
+    let core = Core::start(&database, &magpie);
+
+    assert_eq!(
+        lines_about(&core, "LINA_EMBEDDING_MODEL"),
+        Vec::<String>::new()
+    );
+    post(&core, "alpha", FACT).await;
+    embedded(&database, 2).await;
+}
+
+/// A gateway that does not list the name and refuses it: embedding is off with the gateway's own error, once, and the
+/// search keeps the words.
+#[tokio::test]
+async fn a_name_the_gateway_refuses_does_not_embed_and_search_keeps_the_words() {
     let database = support::database("talk_vectors_unlisted");
     alpha(&database);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -352,20 +372,27 @@ async fn an_unlisted_default_does_not_embed_and_search_keeps_the_words() {
         said("찾았어요."),
     ]);
     magpie.models(["other-model"]);
-    let seen = Arc::clone(&calls);
-    magpie.embeddings(move |_| {
-        seen.fetch_add(1, Ordering::SeqCst);
-        concept("other")
-    });
+    magpie.embeddings_each(counting(&calls));
     let core = Core::start(&database, &magpie);
 
-    let listed = lines_about(&core, "LINA_EMBEDDING_MODEL");
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(listed[0].contains("qwen3-embedding-8b"), "{}", listed[0]);
-    assert!(!listed[0].contains("hub/"), "{}", listed[0]);
+    let refused = lines_about(&core, "does not know the embedding model");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].contains("LINA_EMBEDDING_MODEL"),
+        "{}",
+        refused[0]
+    );
+    assert!(refused[0].contains("qwen3-embedding-8b"), "{}", refused[0]);
+    assert!(
+        refused[0].contains("magpie knows no model"),
+        "{}",
+        refused[0]
+    );
+    // The start-up call is the only one.
+    stays(&calls, 1).await;
 
     post(&core, "alpha", FACT).await;
-    stays(&calls, 0).await;
+    stays(&calls, 1).await;
 
     post(&core, "alpha", "이름이 뭐였지?").await;
     let found = found(&magpie, 2);
@@ -379,8 +406,58 @@ async fn an_unlisted_default_does_not_embed_and_search_keeps_the_words() {
         "{found}"
     );
     // The search asks for its query's vector. The refiner does not ask for the rows.
+    stays(&calls, 2).await;
+    assert_eq!(
+        lines_about(&core, "does not know the embedding model").len(),
+        1
+    );
+}
+
+/// A gateway that answers a vector narrower than the store's turns embedding off at start, with a message that says so.
+#[tokio::test]
+async fn a_name_that_answers_a_narrow_vector_does_not_embed() {
+    let database = support::database("talk_vectors_narrow");
+    alpha(&database);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
+    let seen = Arc::clone(&calls);
+    magpie.embeddings(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Some(vec![1.0; 8])
+    });
+    let core = Core::start(&database, &magpie);
+
+    let narrow = lines_about(&core, "narrower than");
+    assert_eq!(narrow.len(), 1, "{narrow:?}");
+    assert!(narrow[0].contains("LINA_EMBEDDING_MODEL"), "{}", narrow[0]);
+    post(&core, "alpha", FACT).await;
     stays(&calls, 1).await;
-    assert_eq!(lines_about(&core, "LINA_EMBEDDING_MODEL").len(), 1);
+}
+
+/// A gateway that fails at start for another reason than the name leaves the refiner to try.
+#[tokio::test]
+async fn a_failed_start_up_call_leaves_the_refiner_to_try() {
+    let database = support::database("talk_vectors_start_fails");
+    alpha(&database);
+    let magpie = Magpie::start(vec![said("네, 기억해 둘게요.")]);
+    let first = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&first);
+    magpie.embeddings(move |text| {
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            None
+        } else {
+            concept(text)
+        }
+    });
+    let core = Core::start(&database, &magpie);
+
+    assert_eq!(
+        lines_about(&core, "does not know the embedding model").len(),
+        0
+    );
+    assert_eq!(lines_about(&core, "was not checked at start").len(), 1);
+    post(&core, "alpha", FACT).await;
+    embedded(&database, 2).await;
 }
 
 #[tokio::test]

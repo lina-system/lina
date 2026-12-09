@@ -440,10 +440,10 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
       },
     },
     worker: {
-      default_runner: "omo",
+      default_runner: "claude",
       models: { fallback: "anthropic/model-b" },
       runners: {
-        omo: { type: "omo", on: true, model: "anthropic/model-a:high", access: "full" },
+        claude: { type: "claude", on: true, model: "anthropic/model-a:high", access: "full" },
         codex: { type: "command", argv: ["codex", "exec", "-"], on: true, model: "openai/model-c:low", fallback_model: "anthropic/model-b", access: "workspace-write" },
         dsh: { type: "command", argv: ["dsh", "-"], on: true, model: "openai/model-d", access: "read-only" },
       },
@@ -456,8 +456,8 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   r3.worker!.routing!.push({ name: "quick", when: { labels_any: ["급함"], size: ["S"] }, runner: "dsh" });
   r3.devices!.workers!.모래톱.cap = 2;
   if (variant === "many-warnings") {
-    // Four models warned about: omo's and the fallback off, codex's out of quota, dsh's off with no fallback to take.
-    r3.worker!.runners!.omo.model = "openai/model-d";
+    // Four models warned about: claude's and the fallback off, codex's out of quota, dsh's off with no fallback to take.
+    r3.worker!.runners!.claude.model = "openai/model-d";
     r3.worker!.models!.fallback = "openai/model-d";
   }
   const revisions = [{}, r1, r2, r3];

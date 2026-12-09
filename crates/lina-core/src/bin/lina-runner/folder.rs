@@ -397,6 +397,16 @@ impl Folder {
         self.root.join("brief.md")
     }
 
+    /// What a held run changes besides work/: a fetch it runs keeps the large file in the runner's store and may sweep
+    /// the task folders to make room (crate::fetch).
+    pub fn shared(&self) -> [PathBuf; 2] {
+        let tasks = self.root.parent().unwrap_or(&self.root);
+        [
+            tasks.to_path_buf(),
+            tasks.parent().unwrap_or(tasks).join("files"),
+        ]
+    }
+
     pub fn secrets(&self) -> PathBuf {
         self.root.join(SECRETS)
     }

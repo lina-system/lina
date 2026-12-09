@@ -4,7 +4,9 @@ Migration `0041_pointing_messages.sql` adds the unique index `messages_one_card`
 
 A message can point at one item of the work view or one report: `memory.messages.native` holds `ref` as `{kind:
 item|report, id}`. A pointing message has no `turn_id`, so no model request includes it, and the history shows it
-after the reply last stored when it was written. A card is an assistant row with empty content and a `ref` to an
+after the reply last stored when it was written; the card of a call that asked the person names the turn that asked
+in `native.asked_in` (`card_asked_in`) and is shown in that turn's place ([questions.md](questions.md#the-card)). A
+card is an assistant row with empty content and a `ref` to an
 item; `messages_one_card` allows one for each item in a conversation. A pointing message is written with
 `source = 'core'` and uid `core:<agent>:<hex>`: `lina store gc` collects only rows of source `agent`, and an agent
 rename moves only the `agent:`, `heart:` and `honcho:` uids, so neither touches it, and it has no state.db that would
