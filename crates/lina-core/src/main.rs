@@ -390,12 +390,16 @@ fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
 }
 
 /// A shut-down core ends every terminal command with its process group: they are its children, and a default
-/// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them.
+/// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them. The same holds for
+/// each engine and the commands it runs.
 async fn end_terminals() -> Result<(), Error> {
-    // The call blocks while the groups end, so it keeps a thread of its own.
-    tokio::task::spawn_blocking(lina_core::serve::end_terminals)
-        .await
-        .map_err(std::io::Error::other)?;
+    // The calls block while the groups end, so they keep a thread of their own.
+    tokio::task::spawn_blocking(|| {
+        lina_core::serve::end_engines();
+        lina_core::serve::end_terminals();
+    })
+    .await
+    .map_err(std::io::Error::other)?;
     Ok(())
 }
 

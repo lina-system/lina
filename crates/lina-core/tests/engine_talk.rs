@@ -77,6 +77,8 @@ mod roles;
 mod secrets;
 #[path = "talk/secrets_file.rs"]
 mod secrets_file;
+#[path = "talk/shutdown.rs"]
+mod shutdown;
 #[path = "talk/skills.rs"]
 mod skills;
 #[path = "talk/steer.rs"]

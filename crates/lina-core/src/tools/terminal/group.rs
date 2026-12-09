@@ -29,21 +29,42 @@ pub fn end(mut child: Child) {
     // Once the shell dies its children move to another parent, so they are found before the first signal.
     let descendants = descendants(shell, &processes());
     end_group(group);
-    let running = processes();
-    for (descendant, _, started) in &descendants {
-        let same = running
-            .iter()
-            .any(|(pid, _, now)| pid == descendant && now == started);
-        if let Some(pid) = Pid::from_raw(*descendant).filter(|_| same) {
-            let _ = kill_process(pid, Signal::KILL);
-        }
-    }
+    kill_same(&descendants);
     for _ in 0..REAP_STEPS {
         if !matches!(child.try_wait(), Ok(None)) {
             return;
         }
         thread::sleep(REAP_STEP);
     }
+}
+
+/// Kills each of `listed` that still runs: the same pid with the same start time.
+fn kill_same(listed: &[Process]) {
+    let running = processes();
+    for (process, _, started) in listed {
+        let same = running
+            .iter()
+            .any(|(pid, _, now)| pid == process && now == started);
+        if let Some(pid) = Pid::from_raw(*process).filter(|_| same) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
+}
+
+/// Kills each group of `groups` at once, with every process its leader started that left the group, as a command an
+/// engine's shell starts does: each is a session of its own. It blocks. The leaders are not reaped here, so the caller
+/// holds each as a child until after.
+pub fn kill_trees(groups: &[Pid]) {
+    let listed = processes();
+    // Once a leader dies its children move to another parent, so they are found before the first signal.
+    let descendants: Vec<Process> = groups
+        .iter()
+        .flat_map(|group| descendants(group.as_raw_nonzero().get(), &listed))
+        .collect();
+    for group in groups {
+        let _ = kill_process_group(*group, Signal::KILL);
+    }
+    kill_same(&descendants);
 }
 
 /// Ends the group `group`: SIGTERM, then SIGKILL when it has not emptied within GRACE. It blocks. Called for a shell
