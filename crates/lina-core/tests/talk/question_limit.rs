@@ -469,7 +469,7 @@ fn opens_a_todo() -> Magpie {
     ])
 }
 
-async fn asked_about(name: &str) -> (Magpie, Core, Value, usize) {
+async fn asked_about(name: &str) -> (support::Database, Magpie, Core, Value, usize) {
     let database = support::database(name);
     alpha(&database);
     let magpie = opens_a_todo();
@@ -477,12 +477,12 @@ async fn asked_about(name: &str) -> (Magpie, Core, Value, usize) {
     post(&core, "alpha", "Book the party.").await;
     let todo = opened(&core).await;
     let asked = magpie.requests().len();
-    (magpie, core, todo, asked)
+    (database, magpie, core, todo, asked)
 }
 
 #[tokio::test]
 async fn a_tick_on_a_todo_the_agent_opened_writes_no_row_and_asks_nothing() {
-    let (magpie, core, todo, asked) = asked_about("own_todo_tick").await;
+    let (_database, magpie, core, todo, asked) = asked_about("own_todo_tick").await;
     let before = history(&core, "alpha").await;
 
     let (status, _) = answer(&core, &todo["id"], json!({"text": ""})).await;
@@ -501,7 +501,7 @@ async fn a_tick_on_a_todo_the_agent_opened_writes_no_row_and_asks_nothing() {
 
 #[tokio::test]
 async fn words_on_a_todo_the_agent_opened_ask_the_model_once() {
-    let (magpie, core, todo, asked) = asked_about("own_todo_words").await;
+    let (_database, magpie, core, todo, asked) = asked_about("own_todo_words").await;
 
     let (status, _) = answer(&core, &todo["id"], json!({"text": "The garden"})).await;
 
