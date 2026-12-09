@@ -316,7 +316,7 @@ fn running(pid: u32) -> bool {
 }
 
 /// The engine runs a turn in a process of its own, which ends with the core that started it, and the command with it.
-/// No row holds the command's process group: the group is the engine's (docs/core/engine.md).
+/// No row holds the command's process group: the engine ends its commands (docs/core/engine.md).
 #[tokio::test]
 async fn a_crash_ends_the_command_and_the_child_it_left_running() {
     let name = "terminal_crash";
