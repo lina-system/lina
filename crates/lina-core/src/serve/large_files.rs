@@ -66,12 +66,21 @@ pub(super) fn large_files_off() -> Refusal {
 
 /// The detail goes to stderr, never into the answer.
 pub(super) fn large_files_error(error: &LargeFilesError) -> Refusal {
-    eprintln!("lina-core: the large-file store: {error}");
-    Refusal::new(
-        StatusCode::BAD_GATEWAY,
-        "large_files_error",
-        "the large-file store cannot be reached",
-    )
+    match error {
+        LargeFilesError::SizeMismatch => Refusal::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "size_mismatch",
+            "an object already exists at that sha256 with a different size",
+        ),
+        _ => {
+            eprintln!("lina-core: the large-file store: {error}");
+            Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "large_files_error",
+                "the large-file store cannot be reached",
+            )
+        }
+    }
 }
 
 fn small_file() -> Refusal {
@@ -211,6 +220,7 @@ async fn ask(
     if !held {
         return Err(stale_claim());
     }
+    let _pin = large_files.using(ask.sha256).await;
     let holds = large_files
         .holds(Bucket::Files, &ask.sha256, ask.size)
         .await
