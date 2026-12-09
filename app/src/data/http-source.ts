@@ -87,7 +87,6 @@ export class HttpSource implements Source {
    */
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket {
     let ended = false;
-    let opened = false;
     const end = (refused: boolean) => {
       if (ended) return;
       ended = true;
@@ -115,9 +114,6 @@ export class HttpSource implements Source {
         return;
       }
       socket = connected;
-      connected.onopen = () => {
-        opened = true;
-      };
       connected.onmessage = (event: MessageEvent) => {
         if (ended) return;
         let message: ChangeMessage;
@@ -130,9 +126,9 @@ export class HttpSource implements Source {
         }
         handlers.message(message);
       };
-      // An error is always followed by a close, which carries the code; a refused upgrade never opened.
+      // An error is always followed by a close, which carries the code; the token was already accepted with the ticket.
       connected.onerror = () => connected.close();
-      connected.onclose = (event: CloseEvent) => end(!opened || REFUSED_CODES.has(event.code));
+      connected.onclose = (event: CloseEvent) => end(REFUSED_CODES.has(event.code));
     };
     void connect();
     return {

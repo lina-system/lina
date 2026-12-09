@@ -3,9 +3,10 @@
 //! hands out signed addresses, so the bytes move between a work machine and the store and never through the core. Its
 //! own HEAD, list and delete are signed the same way, so one signer serves every call.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::str::{self, FromStr};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -16,6 +17,7 @@ use regex::Regex;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Deserializer};
 use sha2_0_11::Digest as _;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use url::Url;
 
 /// Over this a file is a pointer, on a core with a large-file store.
@@ -168,12 +170,21 @@ struct Key {
     region: String,
 }
 
+/// Holds the `gc_gate` read lock while an endpoint checks [`LargeFiles::holds`] and records the object, so daily GC
+/// cannot delete an object that is being reused or concurrently committed.
+#[derive(Debug)]
+pub struct UsingGuard {
+    _guard: OwnedRwLockReadGuard<()>,
+}
+
 /// The core's client of the store.
 pub struct LargeFiles {
     address: Address,
     app: Address,
     key: Key,
     client: Client,
+    gc_gate: Arc<RwLock<()>>,
+    pinned: Arc<Mutex<HashSet<Sha256>>>,
 }
 
 /// A signed GET of an object.
@@ -211,6 +222,8 @@ pub enum LargeFilesError {
     Status(StatusCode),
     #[error("the large-file store's answer does not parse: {0}")]
     Parse(&'static str),
+    #[error("an object already exists at that sha256 with a different size")]
+    SizeMismatch,
 }
 
 impl From<reqwest::Error> for LargeFilesError {
@@ -241,7 +254,50 @@ impl LargeFiles {
                 region: region.to_owned(),
             },
             client,
+            gc_gate: Arc::new(RwLock::new(())),
+            pinned: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Pins `sha256` while an endpoint runs [`Self::holds`] through recording its reference, and for the remainder of
+    /// any active GC pass. Acquires `gc_gate` first so an in-progress [`Self::begin_gc`] clears `pinned` before this
+    /// hash is recorded.
+    pub async fn using(&self, sha256: Sha256) -> UsingGuard {
+        let guard = Arc::clone(&self.gc_gate).read_owned().await;
+        self.pinned
+            .lock()
+            .expect("pinned hashes lock poisoned")
+            .insert(sha256);
+        UsingGuard { _guard: guard }
+    }
+
+    /// Starts a GC pass: waits for active [`Self::using`] guards to finish recording, then resets the pinned set.
+    pub(crate) async fn begin_gc(&self) {
+        let _gate = self.gc_gate.write().await;
+        self.pinned
+            .lock()
+            .expect("pinned hashes lock poisoned")
+            .clear();
+    }
+
+    /// Deletes `key` only when it is not pinned by an active or post-`begin_gc` [`Self::using`] call.
+    pub(crate) async fn delete_if_unpinned(
+        &self,
+        bucket: Bucket,
+        key: &str,
+    ) -> Result<bool, LargeFilesError> {
+        let _gate = self.gc_gate.write().await;
+        if let Ok(sha256) = key.parse::<Sha256>()
+            && self
+                .pinned
+                .lock()
+                .expect("pinned hashes lock poisoned")
+                .contains(&sha256)
+        {
+            return Ok(false);
+        }
+        self.delete(bucket, key).await?;
+        Ok(true)
     }
 
     /// The bucket's name, as the operator made it.
@@ -298,8 +354,9 @@ impl LargeFiles {
         }
     }
 
-    /// HEAD with `x-amz-checksum-mode: ENABLED`. True only when the answer's `x-amz-checksum-sha256` and
-    /// `Content-Length` are the ones named. A 404, or an object that differs, is false. Anything else is an error.
+    /// HEAD with `x-amz-checksum-mode: ENABLED`. True when the answer's `x-amz-checksum-sha256` and `Content-Length`
+    /// match, false on 404, and an error (including [`LargeFilesError::SizeMismatch`]) when an object already exists at
+    /// that key with a different size or checksum so a caller cannot overwrite it with a fresh PUT.
     pub async fn holds(
         &self,
         bucket: Bucket,
@@ -325,8 +382,17 @@ impl LargeFiles {
                 };
                 // `Response::content_length` is the body's, which a HEAD answer has none of.
                 let checksum = STANDARD.encode(sha256.0);
-                Ok(header("x-amz-checksum-sha256") == Some(checksum.as_str())
-                    && header("content-length") == Some(size.to_string().as_str()))
+                let checksum_matches = header("x-amz-checksum-sha256") == Some(checksum.as_str());
+                let size_matches = header("content-length") == Some(size.to_string().as_str());
+                if checksum_matches && size_matches {
+                    Ok(true)
+                } else if !size_matches {
+                    Err(LargeFilesError::SizeMismatch)
+                } else {
+                    Err(LargeFilesError::Parse(
+                        "an existing object has a missing or mismatched x-amz-checksum-sha256",
+                    ))
+                }
             }
             status => Err(LargeFilesError::Status(status)),
         }
@@ -621,5 +687,135 @@ mod tests {
         for text in off {
             assert_eq!(Pointer::parse(text.as_bytes()), None, "{text:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn holds_returns_size_mismatch_when_existing_object_has_different_length() {
+        use axum::Router;
+        use axum::extract::Path;
+        use axum::http::HeaderMap;
+        use axum::response::IntoResponse;
+        use axum::routing::head;
+        use tokio::net::TcpListener;
+
+        let sha: Sha256 = SHA.parse().unwrap();
+        let other: Sha256 = "0000000000000000000000000000000000000000000000000000000000000001"
+            .parse()
+            .unwrap();
+        let no_checksum_key = "0000000000000000000000000000000000000000000000000000000000000002";
+        let no_checksum: Sha256 = no_checksum_key.parse().unwrap();
+
+        let router = Router::new().route(
+            "/files/{key}",
+            head(move |Path(key): Path<String>| async move {
+                if key == SHA {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("content-length", "123".parse().unwrap());
+                    headers.insert("x-amz-checksum-sha256", CHECKSUM.parse().unwrap());
+                    (StatusCode::OK, headers).into_response()
+                } else if key == no_checksum_key {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("content-length", "123".parse().unwrap());
+                    (StatusCode::OK, headers).into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/files", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let large_files = LargeFiles::new(
+            Address::parse(&base).unwrap(),
+            None,
+            "us-east-1",
+            "id".to_owned(),
+            "secret".to_owned(),
+        );
+        assert!(large_files.holds(Bucket::Files, &sha, 123).await.unwrap());
+        assert!(!large_files.holds(Bucket::Files, &other, 123).await.unwrap());
+        assert!(matches!(
+            large_files.holds(Bucket::Files, &sha, 456).await,
+            Err(LargeFilesError::SizeMismatch)
+        ));
+        assert!(matches!(
+            large_files.holds(Bucket::Files, &no_checksum, 456).await,
+            Err(LargeFilesError::SizeMismatch)
+        ));
+    }
+
+    #[tokio::test]
+    async fn using_pins_hash_and_blocks_delete_if_unpinned_until_next_begin_gc() {
+        use axum::Router;
+        use axum::extract::{Path, State};
+        use axum::routing::delete;
+        use tokio::net::TcpListener;
+
+        let deleted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let router =
+            Router::new()
+                .route(
+                    "/files/{key}",
+                    delete(
+                        |State(deleted): State<Arc<Mutex<Vec<String>>>>,
+                         Path(key): Path<String>| async move {
+                            deleted.lock().unwrap().push(key);
+                            StatusCode::NO_CONTENT
+                        },
+                    ),
+                )
+                .with_state(Arc::clone(&deleted));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/files", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let large_files = Arc::new(LargeFiles::new(
+            Address::parse(&base).unwrap(),
+            None,
+            "us-east-1",
+            "id".to_owned(),
+            "secret".to_owned(),
+        ));
+        let sha_a: Sha256 = SHA.parse().unwrap();
+        let sha_b: Sha256 = "0000000000000000000000000000000000000000000000000000000000000001"
+            .parse()
+            .unwrap();
+
+        large_files.begin_gc().await;
+        // Drop guard before delete_if_unpinned runs to simulate a concurrent reuse that finished mid-pass.
+        let guard_a = large_files.using(sha_a).await;
+        drop(guard_a);
+        assert!(
+            !large_files
+                .delete_if_unpinned(Bucket::Files, &sha_a.to_string())
+                .await
+                .unwrap()
+        );
+        assert!(deleted.lock().unwrap().is_empty());
+
+        // Hold guard_b across a concurrent delete_if_unpinned call.
+        let guard_b = large_files.using(sha_b).await;
+        let lf = Arc::clone(&large_files);
+        let waiter = tokio::spawn(async move {
+            lf.delete_if_unpinned(Bucket::Files, &sha_b.to_string())
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        assert!(deleted.lock().unwrap().is_empty());
+        drop(guard_b);
+        assert!(!waiter.await.unwrap().unwrap());
+        assert!(deleted.lock().unwrap().is_empty());
+
+        // Next GC pass clears pins so unpinned objects delete normally.
+        large_files.begin_gc().await;
+        assert!(
+            large_files
+                .delete_if_unpinned(Bucket::Files, &sha_a.to_string())
+                .await
+                .unwrap()
+        );
+        assert_eq!(deleted.lock().unwrap().as_slice(), &[SHA.to_owned()]);
     }
 }

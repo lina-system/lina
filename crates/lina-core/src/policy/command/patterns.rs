@@ -608,7 +608,7 @@ pub(super) static DANGEROUS_RULES: LazyLock<Vec<Rule>> =
 /// holds a command's writes to its scratch folder, such a change outside it fails as it runs and one inside it is the
 /// conversation's own. `sudo_privilege` is here because that hold also sets no_new_privs, so sudo cannot raise it.
 /// Signals, services, databases, the network and file modes are not held, and their rows stay.
-const HELD: &[&str] = &[
+pub(super) const HELD: &[&str] = &[
     "delete_in_root",
     "recursive_delete",
     "find_delete",
@@ -640,6 +640,18 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         .filter(|row| !HELD.contains(&row.3))
         .collect();
     dangerous_rules(&rows)
+});
+
+/// A whole command that is one `ssh` call and nothing else: options that run nothing here and leave the machine as the
+/// host names it (no `-F`, `-p`, `-l` or `-J`, and `-o` only for settings that name no local command and no other port,
+/// user or hop), the host as written (a name,
+/// `user@name` or an address, never a variable), and the remote command in single quotes. `timeout` may run it, with
+/// options that are plain words, so no redirection or expansion of this machine hides in them.
+pub(super) static SSH_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:timeout(?:[ \t]+--?[A-Za-z][\w.=-]*)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-i[ \t]*[\w.@:%/~-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'[^']*'$",
+    )
+    .expect("the ssh pattern compiles")
 });
 
 /// A command that hands its work to a process the hold does not reach: another machine, a container or VM, a

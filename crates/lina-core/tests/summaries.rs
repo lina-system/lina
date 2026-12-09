@@ -1,9 +1,17 @@
 //! The summaries of older turns (lina#1409), at the store: summaries of one depth never overlap in a conversation,
 //! the store grades a summary by the messages under it, and a deleted message takes every summary over its turn.
 
-mod support;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store, StoreError};
+use lina_mock_magpie::{self as magpie, Embed, Magpie};
+#[allow(dead_code, reason = "only some helpers on Core are used here")]
+mod server;
+#[allow(dead_code, reason = "only some helpers on support are used here")]
+mod support;
+use server::Core;
 use support::Database;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -175,4 +183,97 @@ async fn a_deleted_message_takes_every_summary_over_its_turn_and_leaves_the_othe
         .unwrap();
 
     assert_eq!(summaries(&store).await, [(beside, "owner".to_owned())]);
+}
+
+/// Waits for at least `count` summaries above depth 0 and returns `(depth, from_turn, to_turn)`.
+async fn higher_nodes(owner: &Client, count: usize) -> Vec<(i32, i64, i64)> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let rows = owner
+            .query(
+                "SELECT depth, from_turn, to_turn FROM memory.summaries
+                 WHERE depth > 0 ORDER BY summary_id",
+                &[],
+            )
+            .await
+            .unwrap();
+        if rows.len() >= count {
+            return rows
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect();
+        }
+        assert!(Instant::now() < deadline, "no higher summary node was made");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_leaf_with_remaining_messages_breaks_node_runs_at_the_gap() {
+    let (database, owner, conversation) = conversation("summaries_gap").await;
+    let mut seqs = Vec::new();
+    for _ in 0..12 {
+        seqs.push(turn(&owner, conversation, "owner").await);
+    }
+    // Give the turn in the gap leaf a second message so deleting one drops the leaf while leaving content under CHUNK.
+    owner
+        .execute(
+            "INSERT INTO memory.messages
+                 (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker)
+             SELECT t.turn_id::text || '-2', 'agent', 'a', 'assistant', 'agent', 'reply', 'y', now(), t.turn_id, 'agent'
+             FROM memory.turns AS t WHERE t.conversation_id = $1 AND t.seq = $2",
+            &[&conversation, &seqs[2]],
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    for &[from, to] in seqs.as_chunks::<2>().0 {
+        summarise(&store, conversation, 0, from, to).await.unwrap();
+    }
+
+    owner
+        .execute(
+            "DELETE FROM memory.messages
+             WHERE uid = (SELECT turn_id::text || '-2' FROM memory.turns WHERE conversation_id = $1 AND seq = $2)",
+            &[&conversation, &seqs[2]],
+        )
+        .await
+        .unwrap();
+
+    let magpie = Magpie::start(Vec::new());
+    let _core = Core::start(&database, &magpie);
+
+    assert_eq!(higher_nodes(&owner, 1).await, [(1, seqs[4], seqs[11])]);
+}
+
+#[tokio::test]
+async fn a_nightly_batch_does_not_ask_a_stopped_embedding_model() {
+    let (database, owner, conversation) = conversation("summaries_nightly_embed").await;
+    let seq = turn(&owner, conversation, "owner").await;
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    summarise(&store, conversation, 0, seq, seq).await.unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let magpie = Magpie::start(Vec::new());
+    magpie.models(["other-model"]);
+    magpie.embeddings_each(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Embed::Unknown
+    });
+
+    let core = Core::start(&database, &magpie);
+    core.logged("does not know the embedding model").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    owner
+        .execute(
+            "UPDATE work.routines SET next_due = now() WHERE job = 'nightly'",
+            &[],
+        )
+        .await
+        .unwrap();
+    core.logged("lina-core: the nightly batch ended: ").await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

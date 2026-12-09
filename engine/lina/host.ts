@@ -29,8 +29,10 @@ import {
 	FrameError,
 	type Effort,
 	type MaskedFrame,
+	nonNegativeMs,
 	type OpenFrame,
 	type ReadFrame,
+	retryAfterMs,
 	type RetryFrame,
 	type SayFrame,
 	sendFrame,
@@ -496,7 +498,7 @@ export class Engine {
 			if (streaming.textParts++ > 0) this.#send({ type: "piece", answer, text: "\n" });
 			return;
 		}
-		streaming.firstTokenMs ??= Date.now() - timestamp;
+		streaming.firstTokenMs ??= nonNegativeMs(Date.now() - timestamp);
 		if (event.type === "text_delta") this.#send({ type: "piece", answer, text: event.delta });
 	}
 
@@ -516,7 +518,7 @@ export class Engine {
 			cache_write: usage.cacheWrite,
 			...(usage.cost.total > 0 ? { cost: usage.cost.total } : {}),
 			started_at: message.timestamp,
-			duration_ms: Date.now() - message.timestamp,
+			duration_ms: nonNegativeMs(Date.now() - message.timestamp),
 			...(firstTokenMs === undefined ? {} : { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
 		});
@@ -593,7 +595,7 @@ export class Engine {
 			const error: SettledError = { message };
 			if (answer.errorStatus !== undefined) error.status = answer.errorStatus;
 			const retryAfter = extractRetryHint(undefined, message);
-			if (retryAfter !== undefined) error.retry_after_ms = retryAfter;
+			if (retryAfter !== undefined) error.retry_after_ms = retryAfterMs(retryAfter);
 			if (this.#sentImages()) error.images = true;
 			this.#failure = error;
 			this.#send({ type: "settled", says, outcome: "failed", error });

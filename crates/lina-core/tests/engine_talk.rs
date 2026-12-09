@@ -113,6 +113,8 @@ mod shutdown;
 mod skill_roles;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/ssh_grant.rs"]
+mod ssh_grant;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
