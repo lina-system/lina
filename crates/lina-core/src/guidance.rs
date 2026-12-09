@@ -44,7 +44,8 @@ const ROWS: &[(Option<Task>, &str)] = &[
     (
         Some(Task::Other),
         "Name each file you made for the person in `artifacts`, a comma list of paths in this folder such as \
-         `out/report.md`. A file it names that is not there fails the run.",
+         `out/report.md`. A file it names that is not there fails the run. Never name RESULT.md: it is your report to the \
+         core, not a file for the person, and it is not kept.",
     ),
     (
         None,
