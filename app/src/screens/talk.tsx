@@ -253,19 +253,26 @@ function drawnAsCard(line: ThreadLine): line is ThreadLine & { readonly ref: Mes
 }
 
 /**
- * A question nobody answered is the to-do it became, one card (lina-app#429). The core writes the to-do's card after
- * the question, so each card of a to-do takes the earliest question before it with its words that no card took yet: the
+ * A question nobody answered is the to-do it became, one card (lina-app#429). An answered question stays its own closed
+ * line with the answer, and the to-do's card is not drawn beside it (lina#390). The core writes the to-do's card after
+ * the question, so each card of a to-do takes the earliest unanswered question before it with its words that no card took yet, else the earliest answered one (the core marks every call of a to-do answered, so a later unanswered one is the current question): the
  * card stands where that question was asked and draws nothing at its own place. A question no card took stays as it is.
+ * An answered question takes only the card of a to-do that is no longer the person's move: an independent to-do still
+ * waiting (an agent's todo_open with the same title, no question key) keeps its controls. The item carries no link to its
+ * question's call, so its state is the pairing.
  */
 export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
   const taken = new Map<number, string>();
+  const closed = new Set<number>();
   const moved = new Set<number>();
   lines.forEach((line, index) => {
     const item = drawnAsCard(line) && line.ref.kind === "item" ? itemOf(line.ref.id) : undefined;
     if (item?.kind !== "todo") return;
-    const asked = lines.findIndex((each, at) => at < index && !taken.has(at) && each.asked?.state === "unanswered" && each.asked.content === item.title);
+    const open = lines.flatMap((each, at) => (at < index && !taken.has(at) && !closed.has(at) && each.asked?.content === item.title ? [at] : []));
+    const asked = open.find((at) => lines[at].asked?.state !== "answered") ?? (item.on_person ? undefined : open[0]) ?? -1;
     if (asked < 0) return;
-    taken.set(asked, item.id);
+    if (lines[asked].asked?.state === "answered") closed.add(asked);
+    else taken.set(asked, item.id);
     moved.add(index);
   });
   return lines.flatMap((line, index): ThreadLine[] => {
