@@ -70,13 +70,34 @@ pub async fn card(
     conversation: Uuid,
     item: Uuid,
 ) -> Result<Option<String>, StoreError> {
+    card_of(transaction, conversation, item, None).await
+}
+
+/// [`card`] for a call of the turn `asked_in`. The message keeps the turn, so the history lists the card in that
+/// turn's place: on the engine the card is stored before the answer that carries the call, and would otherwise sort
+/// before the person's message (crate::talk::history).
+pub async fn card_asked_in(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    item: Uuid,
+    asked_in: Uuid,
+) -> Result<Option<String>, StoreError> {
+    card_of(transaction, conversation, item, Some(asked_in)).await
+}
+
+async fn card_of(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    item: Uuid,
+    asked_in: Option<Uuid>,
+) -> Result<Option<String>, StoreError> {
     transaction.execute(events::LOCK, &[]).await?;
     let agent = agent(transaction, conversation).await?;
     let pointer = Pointer {
         kind: PointerKind::Item,
         id: item.to_string(),
     };
-    insert(transaction, &agent, conversation, "", &pointer).await
+    insert(transaction, &agent, conversation, "", &pointer, asked_in).await
 }
 
 /// Writes a new report, its first version, the message in `conversation` that points at it, and their events.
@@ -113,9 +134,16 @@ pub async fn report_save(
         kind: PointerKind::Report,
         id: id.clone(),
     };
-    let message = insert(transaction, &agent, conversation, report.line, &pointer)
-        .await?
-        .expect("only a card meets messages_one_card");
+    let message = insert(
+        transaction,
+        &agent,
+        conversation,
+        report.line,
+        &pointer,
+        None,
+    )
+    .await?
+    .expect("only a card meets messages_one_card");
     Ok(Saved {
         report: id,
         message,
@@ -134,9 +162,14 @@ async fn insert(
     conversation: Uuid,
     content: &str,
     pointer: &Pointer,
+    asked_in: Option<Uuid>,
 ) -> Result<Option<String>, StoreError> {
     let uid = format!("core:{}:{}", agent.as_str(), Uuid::new_v4().simple());
-    let native = Json(json!({"ref": pointer}));
+    let mut native = json!({"ref": pointer});
+    if let Some(turn) = asked_in {
+        native["asked_in"] = json!(turn);
+    }
+    let native = Json(native);
     let inserted = transaction
         .execute(
             MESSAGE,
