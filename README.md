@@ -27,10 +27,12 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
    ```
 
 2. Unpack the core. It holds `lina-core`, `lina-runner`, `lina-telegram`, `lina-store-reader`, the agent engine
-   `lina-engine`, the database's first-start script (`store/initdb`) and the licence files (`licenses/`).
+   `lina-engine`, the library skills (`skills/`), the database's first-start script (`store/initdb`) and the licence
+   files (`licenses/`).
 
    ```sh
-   mkdir -p ~/lina && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina --strip-components=1
+   # An upgrade unpacks over the same folder: clear the old skills first, so a removed one does not stay.
+   rm -rf ~/lina/skills && mkdir -p ~/lina && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina --strip-components=1
    cd ~/lina && ./lina-core --version
    ```
 
@@ -59,6 +61,13 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
 
    ```sh
    mkdir -p ~/lina/forge ~/lina/home && for r in inbox brain; do git init -q --bare ~/lina/forge/$r.git; done
+   ```
+
+   Put the library skills where the core reads them, `$LINA_HOME/skills`. On an upgrade, replace that folder with
+   the new archive's `skills/`, so a skill the release removed is gone too.
+
+   ```sh
+   rm -rf ~/lina/home/skills && cp -R ~/lina/skills ~/lina/home/skills
    ```
 
 6. Start the core. `LINA_APP_TOKEN` is the token the app and your requests carry; keep it secret.
