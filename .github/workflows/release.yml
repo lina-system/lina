@@ -2,7 +2,8 @@ name: Release
 
 # Builds a release from a `v<version>` tag (docs/versioning.md): the core archives for Linux x86_64 and arm64 (the core
 # binaries with the engine for that target), the engine alone for macOS arm64, the app bundle, each with the licence
-# and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a SHA256SUMS file and a build provenance attestation per archive.
+# and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a SHA256SUMS
+# file and a build provenance attestation per archive.
 # A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
 # `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
 # manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
