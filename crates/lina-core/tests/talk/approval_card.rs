@@ -105,7 +105,7 @@ async fn the_history_lists_a_commands_card_after_the_message_that_led_to_it() {
         calls(
             "call_find",
             "bash",
-            json!({"command": "find . -maxdepth 1 -name no-such-file -delete"}),
+            json!({"command": "chmod 777 no-such-file"}),
         ),
         Reply::Stream(vec!["I asked.".into()], None),
     ]);
@@ -136,7 +136,7 @@ async fn the_history_lists_a_commands_card_after_the_message_that_led_to_it() {
             "assistant: Hello.",
             "user: Clean up the folder.",
             "card",
-            "approval: find -delete",
+            "approval: world/other-writable permissions",
             "assistant: I asked.",
         ],
         "{history}"
