@@ -26,8 +26,8 @@ const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM w
     WHERE state IN ('open', 'stopped')
     ORDER BY created_at, goal_id";
 
-/// The goal's current state and wake count, re-read inside the agent's locked transaction.
-const GOAL_STATE: &str = "SELECT state, wakes FROM work.goals WHERE goal_id = $1";
+/// The goal's current state, wake count and title, re-read inside the agent's locked transaction.
+const GOAL_STATE: &str = "SELECT state, wakes, title FROM work.goals WHERE goal_id = $1";
 
 /// A turn of the goal's conversation that has not ended.
 pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM memory.turns
@@ -373,7 +373,7 @@ async fn drive(transaction: &Transaction<'_>, goal: &Goal) -> Result<Driven, Sto
         id: goal.id,
         agent: goal.agent.clone(),
         conversation: goal.conversation,
-        title: goal.title.clone(),
+        title: goal_row.get(2),
         state,
     };
     let pending: bool = transaction
