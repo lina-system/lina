@@ -37,6 +37,7 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 
 ### Fixed
 
+- Runner file handling (security advisory GHSA-vwfc-32wf-7vcc).
 - Kept an opened chat scrolled to its newest message in the app without showing a jump-to-bottom button while the input bar or message list grows (#188).
 - Made `Control+K` open search as soon as the chat list appears on screen (#200).
 - Kept a selected size chip's background fill on hover so its white label stays readable (#184).
