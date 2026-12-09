@@ -38,9 +38,11 @@ on:
 permissions: {}
 
 concurrency:
-  # A signal run queues with its own pull request. A CI run still shares `all`, because it
-  # rejudges every open pull request.
-  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || 'all' }}
+  # A signal run queues with its own pull request, and so does a pull request's CI run: a
+  # newer run of the group replaces a pending one, which judges the same pull request. Only a
+  # dev push's CI run sweeps, in `all`. A CI run that judges nothing gets a group of its own,
+  # so it never replaces a pending sweep or a pull request's run (#451).
+  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || (github.event.workflow_run.name == 'CI' && (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'dev' && 'all' || github.event.workflow_run.pull_requests[0].number || format('none-{0}', github.run_id))) || 'all' }}
   cancel-in-progress: false
 
 jobs:

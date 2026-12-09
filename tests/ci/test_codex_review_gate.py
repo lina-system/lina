@@ -854,3 +854,28 @@ def test_only_a_dev_push_ci_run_sweeps_every_pull_request(tmp_path, event, branc
     run = {"name": "CI", "id": 9, "event": event, "head_branch": branch, "pull_requests": pulls}
     started = _gate_arguments(tmp_path, run)
     assert (started and started[2:-2]) == which
+
+
+def _group(workflow_run: dict[str, Any], run_id: int) -> str:
+    from ruamel.yaml import YAML
+
+    from tests.ci import _gha_expr
+
+    group = YAML(typ="safe").load(WORKFLOW.read_text())["concurrency"]["group"]
+    return _gha_expr.render(group, {"github": {"event": {"workflow_run": workflow_run}, "run_id": run_id}})
+
+
+def test_a_ci_run_that_judges_nothing_never_shares_a_group_with_a_sweep_or_a_pull_request():
+    """A pending run is replaced by a newer one of its group. A dev sweep and a pull request's run
+    must only be replaced by a run that does the same work (#451)."""
+    def ci(event: str, branch: str, pulls: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"name": "CI", "event": event, "head_branch": branch, "pull_requests": pulls}
+
+    sweep = [_group(ci("push", "dev", []), run) for run in (1, 2)]
+    pull = [_group(ci("pull_request", "fix/7-x", [{"number": 7}]), run) for run in (3, 4)]
+    signal = _group({"name": "Merge gate signal", "pull_requests": [{"number": 7}]}, 5)
+    other = _group(ci("pull_request", "fix/8-x", [{"number": 8}]), 6)
+    nothing = [_group(ci("merge_group", "gh-readonly-queue/dev/pr-7-abc", []), run) for run in (7, 8)]
+    assert sweep == ["merge-gates-all"] * 2
+    assert pull == [signal] * 2 != [other] * 2
+    assert len({*nothing, sweep[0], pull[0]}) == 4
