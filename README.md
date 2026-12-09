@@ -12,6 +12,82 @@ Why it exists: [MANIFESTO.md](MANIFESTO.md) ([Korean](MANIFESTO.ko.md)).
 
 > Alpha. Not ready for use yet. Expect rough edges and frequent changes.
 
+## Install
+
+These steps install a release on one Linux machine (x86_64 or arm64) from the archives on the
+[releases page](https://github.com/lina-system/lina/releases), with no checkout of this repository. You need Docker
+(for the database), `git`, and an OpenAI-compatible model gateway: its address and a key.
+
+1. Download `lina-core-<version>-linux-<arch>.tar.gz`, `lina-app-<version>.tar.gz` and `SHA256SUMS` from the release,
+   and check them:
+
+   ```sh
+   sha256sum -c --ignore-missing SHA256SUMS
+   gh attestation verify lina-core-<version>-linux-<arch>.tar.gz --repo lina-system/lina   # optional
+   ```
+
+2. Unpack the core. It holds `lina-core`, `lina-runner`, `lina-telegram`, `lina-store-reader`, the agent engine
+   `lina-engine`, the database's first-start script (`store/initdb`) and the licence files (`licenses/`).
+
+   ```sh
+   mkdir -p ~/lina && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina --strip-components=1
+   cd ~/lina && ./lina-core --version
+   ```
+
+3. Start the database: Postgres 15 with pgvector. The first-start script makes the roles, the schemas and the
+   row-level security; it runs once, on an empty volume. Pick three passwords.
+
+   ```sh
+   docker run -d --name lina-db --restart unless-stopped -p 127.0.0.1:54320:5432 \
+     -e POSTGRES_USER=lina -e POSTGRES_DB=lina -e POSTGRES_PASSWORD=<owner password> \
+     -e LINA_APP_PASSWORD=<app password> -e HONCHO_DB_PASSWORD=<third password> \
+     -v lina-db:/var/lib/postgresql/data -v ~/lina/store/initdb:/docker-entrypoint-initdb.d:ro \
+     pgvector/pgvector:0.8.7-pg15-bookworm
+   ```
+
+4. Create the tables, the first agent and yourself. The model is a name your gateway lists.
+
+   ```sh
+   export LINA_STORE_OWNER_DSN=postgres://lina:<owner password>@127.0.0.1:54320/lina
+   export LINA_STORE_DSN=postgres://lina_app:<app password>@127.0.0.1:54320/lina
+   ./lina-core migrate
+   ./lina-core agent set lina --model <model> --display-name LINA --timezone <your time zone>
+   ./lina-core person set --lina-agent lina --name <your name>
+   ```
+
+5. Make the file store: one Git repository per Desk folder. On one machine, two empty repositories will do.
+
+   ```sh
+   mkdir -p ~/lina/forge ~/lina/home && for r in inbox brain; do git init -q --bare ~/lina/forge/$r.git; done
+   ```
+
+6. Start the core. `LINA_APP_TOKEN` is the token the app and your requests carry; keep it secret.
+   `MAGPIE_BASE_URL` and `MAGPIE_API_KEY` are the gateway's address and key (the key is required even when the
+   gateway takes none). `LINA_EMBEDDING_MODEL` must be an embedding model name the gateway lists, or memory search
+   stays off and the core says so.
+
+   ```sh
+   export LINA_HOME=~/lina/home LINA_APP_TOKEN=$(openssl rand -hex 24)
+   export MAGPIE_BASE_URL=<gateway url>/v1 MAGPIE_API_KEY=<key> LINA_EMBEDDING_MODEL=<embedding model>
+   ./lina-core serve --listen 127.0.0.1:8642 --engine ~/lina/lina-engine --forge "file://$HOME/lina/forge/{repo}.git"
+   ```
+
+7. Talk to LINA. The answer streams back as server-sent events, and `GET` on the same address returns the
+   conversation:
+
+   ```sh
+   curl -N -H "X-Hermes-Session-Token: $LINA_APP_TOKEN" -H 'content-type: application/json' \
+     -d '{"message":"Hello"}' http://127.0.0.1:8642/api/lina/agents/lina/talk
+   ```
+
+8. The app: unpack `lina-app-<version>.tar.gz` and serve its `app/` folder under `/app/` on the same origin that
+   passes `/api/lina` to the core, with any web server. The app asks for `LINA_APP_TOKEN` once. Changes from the app
+   (settings, answers, to-dos) are taken only from your own devices: start the core with `--owner-login` and
+   `--owner-devices` on a Tailscale network ([docs/core/settings.md](docs/core/settings.md#who-writes)).
+
+The core's other flags and variables (large files, secrets, push, channels) are in
+[docs/core/README.md](docs/core/README.md).
+
 ## Repository
 
 This repository continues the earlier `lina-system/lina` repository with the history of the code that carries over: the Rust core (`crates/`), the store migrations (`services/store/`), the app (`app/`), LINA Helper (`helper/`), the base texts and skills (`library/`) and the docs (`docs/`). The earlier Python tree stays in the earlier repository. `dev` is the default branch; `main` holds releases. The layout moves to the one in issue #1 in later pull requests.
