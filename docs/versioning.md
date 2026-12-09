@@ -1,38 +1,54 @@
 # Versioning
 
-LINA restarts its version at `0.0.1`. Hermes upstream versions and tags are not carried over.
+LINA starts its version at `0.0.1`. Hermes upstream versions and tags are not carried over. The core and its
+binaries and the app carry one version. The engine (`engine/`) keeps the upstream version it was taken at
+([docs/core/engine.md](core/engine.md)); a release archive names it by the release version.
 
 ## Alpha versions
 
-During the alpha every release is `0.0.1-alpha.YYYYMMDD.N`:
+The base `0.0.1` stays for the whole alpha. The pre-release part counts milestones:
 
-- `0.0.1` stays fixed for the whole alpha.
-- `YYYYMMDD` is the release date.
-- `N` counts that day's releases, starting at 1.
+- `0.0.1-alpha.N`: milestone N is closed. `0.0.1-alpha.1` closes M0 and M1, `0.0.1-alpha.2` closes M2, and so on.
+- `0.0.1-alpha.N.K`: the K-th release after `0.0.1-alpha.N`, before milestone N+1 closes (K = 1, 2, 3, ...).
 
-The first release is `0.0.1-alpha.20261102.1`.
+Semantic Versioning orders them `0.0.1-alpha.1` < `0.0.1-alpha.1.1` < `0.0.1-alpha.1.2` < `0.0.1-alpha.2`, because
+numeric identifiers compare as numbers and a longer list of equal identifiers sorts later. Two forms are not used:
 
-PEP 440 does not accept the SemVer string, and `0.0.1a20261102.1` is not valid PEP 440 either (no release segment may follow the pre-release number), so the Python package writes `N` as a post-release of the day's pre-release: `0.0.1aYYYYMMDD.postN`. This keeps the order right: `0.0.1a20261102.post1` < `0.0.1a20261102.post2` < `0.0.1a20261103.post1` < `0.0.1`. The owner decides when the alpha ends and what version follows it.
+- A word after a hyphen (`0.0.1-alpha.1-hotfix.1`): `1-hotfix` compares as text and sorts above `alpha.2`.
+- Build metadata as the counter (`0.0.1-alpha.1+1`): Semantic Versioning ignores build metadata when it orders.
+
+The owner decides when the alpha ends and what version follows it.
+
+## Builds that are not releases
+
+A build from a release tag's own commit reports the release version. Any other build reports the last release tag
+with build metadata: `0.0.1-alpha.N.K+dev.<commits since the tag>.<commit>`, as `git describe` counts them, so it never
+claims a release number and never sorts above the next release. A checkout with no release tag reports
+`<version>+dev.<commit>`, and a build without Git `<version>+dev`. `-dev` as a pre-release word is not used: `2-dev`
+compares as text and sorts above `2`.
 
 ## Where the version lives
 
-| Place | Form | Example |
-| --- | --- | --- |
-| `hermes_cli/lina_version.py` `LINA_VERSION` | SemVer, shown to users | `0.0.1-alpha.20261102.1` |
-| `pyproject.toml` `[project] version` (and the `hermes-agent` entry in `uv.lock`) | PEP 440: `0.0.1aYYYYMMDD.postN` | `0.0.1a20261102.post1` |
-| Git tag | `v` + SemVer | `v0.0.1-alpha.20261102.1` |
-| `CHANGELOG.md` heading | SemVer | `## [0.0.1-alpha.20261102.1] - 2026-11-02` |
+| Place | What it holds |
+| --- | --- |
+| `Cargo.toml` `[workspace.package] version` | The release version; every crate takes it with `version.workspace = true` |
+| `app/package.json` `version` (and `app/package-lock.json`) | The same release version; the app build fails when the two differ |
+| Git tag | `v` + the release version, on the commit that release is built from |
+| `CHANGELOG.md` heading | `## [<version>] - <date>` |
 
-`tests/hermes_cli/test_lina_version.py` fails when `LINA_VERSION` and `pyproject.toml` disagree.
-The `package.json` files under `apps/` keep their upstream versions.
+What reports it, with the rule above for builds that are not releases:
 
-`hermes --version` prints `LINA <LINA_VERSION> (Hermes upstream <LINA_UPSTREAM_COMMIT>)` as its first line, followed by the upstream Hermes lines.
-`LINA_UPSTREAM_COMMIT` is the `upstream` commit that `dev` last took in; update it in the same pull request that merges upstream.
+- `lina-core --version`, `lina-runner --version` and `lina-telegram --version` (`crates/lina-core/build.rs`).
+- `GET /api/lina/status/checks`, field `core_version` (`docs/api/board-client.yaml`).
+- The app's settings screen, group 버전: the app's own version and the core's (`app/scripts/version.ts`).
 
 ## Making a release
 
-1. On `dev`, in one pull request: set `LINA_VERSION`, the PEP 440 version in `pyproject.toml` and `uv.lock`, and move the `## [Unreleased]` lines in `CHANGELOG.md` under `## [<version>] - <date>`.
-2. After that pull request is merged with both required checks green, fast-forward `main` to that `dev` commit.
-3. Tag the commit `v<version>` and push the tag. Tags are never moved or deleted.
+1. On `dev`, in one pull request: set the version in `Cargo.toml` (and `Cargo.lock`) and in `app/package.json` (and
+   `app/package-lock.json`), and move the `## [Unreleased]` lines of `CHANGELOG.md` under `## [<version>] - <date>`.
+2. After that pull request is merged with the required checks green, fast-forward `main` to that `dev` commit.
+3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag and makes the
+   release page. Tags are never moved or deleted.
 
-Every release needs the owner's approval.
+`0.0.1-alpha.N` gets a full release page with notes. `0.0.1-alpha.N.K` gets its tag, a changelog section and a short
+release page. Every release needs the owner's approval.
