@@ -21,6 +21,8 @@ mod clarify;
 mod compact;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
+#[path = "talk/engine_folder_gone.rs"]
+mod engine_folder_gone;
 #[path = "talk/engine_images.rs"]
 mod engine_images;
 #[path = "talk/engine_masks.rs"]
@@ -31,6 +33,8 @@ mod engine_mentions;
 mod engine_scratch;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_todo.rs"]
+mod engine_todo;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/external.rs"]
@@ -81,6 +85,8 @@ mod skills;
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/stop_cards.rs"]
+mod stop_cards;
 #[path = "talk/telegram.rs"]
 mod telegram;
 #[path = "talk/terminal.rs"]

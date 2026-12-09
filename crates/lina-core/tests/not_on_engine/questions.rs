@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
-use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 #[derive(Debug)]
@@ -163,125 +162,6 @@ async fn decide(api: &str, approval: &Value, decision: &str) -> (u16, Value) {
     let id = approval["request_id"].as_str().unwrap();
     let body = json!({"decision": decision, "content_version": approval["content_version"]});
     exchange(client().post(format!("{api}/approvals/{id}")).json(&body)).await
-}
-
-/// The event names, a run of deltas counted once.
-fn events(frames: &[Frame]) -> Vec<&str> {
-    let mut events: Vec<&str> = frames.iter().map(|frame| frame.event.as_str()).collect();
-    events.dedup_by(|next, previous| *next == "assistant.delta" && next == previous);
-    events
-}
-
-/// The pending approvals as the app lists them.
-async fn approvals(api: &str) -> Value {
-    let (status, listed) = exchange(client().get(format!("{api}/approvals"))).await;
-    assert_eq!(status, 200);
-    listed
-}
-
-/// A stored message: its role, how many calls it carries, and the call whose result it is.
-type Stored = (String, Option<i32>, Option<String>);
-
-/// The state of each turn in `seq` order, and each stored message in transcript order.
-async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            let turns = transaction
-                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            let messages = transaction
-                .query(
-                    "SELECT role, jsonb_array_length(tool_calls), tool_call_id
-                    FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id",
-                    &[],
-                )
-                .await?
-                .iter()
-                .map(|row| (row.get(0), row.get(1), row.get(2)))
-                .collect();
-            Ok((turns, messages))
-        })
-        .await
-        .unwrap()
-}
-
-/// lina#305: on the engine a stop leaves the approval card the turn opened, and an approve sent for it afterwards
-/// is taken.
-#[tokio::test]
-async fn a_stop_while_the_person_is_asked_withdraws_the_question() {
-    let database = support::database("questions_stop");
-    alpha(&database);
-    let log = log("not_on_engine_questions_stop");
-    let magpie = Magpie::start(vec![
-        asks(&log, json!({"approve": "Archive the inbox."})),
-        Reply::Stream(vec!["Left as it is.".into()], None),
-    ]);
-    let core = probing(&database, &magpie);
-    let api = api(&core);
-    let mut stream = send(&api, "Archive it.").await;
-    let mut body = String::new();
-    let asked = read(&mut stream, &mut body, Some("approval.request")).await;
-    let request = &asked[2].data;
-    assert_eq!(
-        approvals(&api).await["approvals"][0]["request_id"],
-        request["request_id"]
-    );
-
-    let stopped = client()
-        .post(format!("{api}/agents/alpha/talk/stop"))
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(stopped.status(), 204);
-    let frames = read(&mut stream, &mut body, None).await;
-    assert_eq!(events(&frames)[3..], ["run.cancelled", "done"]);
-    assert_eq!(
-        approvals(&api).await,
-        json!({"approvals": [], "biometric": false})
-    );
-    assert_eq!(decide(&api, request, "approve").await.0, 404);
-    assert_eq!(runs(&log), 0);
-    let (turns, messages) = stored(&database).await;
-    assert_eq!(turns, ["interrupted"]);
-    let rows: Vec<(&str, Option<i32>, Option<&str>)> = messages
-        .iter()
-        .map(|(role, calls, call)| (role.as_str(), *calls, call.as_deref()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            ("user", None, None),
-            ("assistant", Some(1), None),
-            ("tool", None, Some("call_probe"))
-        ]
-    );
-
-    read(
-        &mut send(&api, "Never mind.").await,
-        &mut String::new(),
-        None,
-    )
-    .await;
-
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let messages = sent[1].body["messages"].as_array().unwrap();
-    let asked = messages
-        .iter()
-        .position(|message| message["tool_calls"][0]["id"] == "call_probe")
-        .expect("the next request carries the stopped call");
-    let withdrawn = &messages[asked + 1];
-    assert_eq!(withdrawn["role"], "tool");
-    assert_eq!(withdrawn["tool_call_id"], "call_probe");
-    let result: Value = serde_json::from_str(withdrawn["content"].as_str().unwrap()).unwrap();
-    assert!(result["error"].as_str().unwrap().contains("withdrawn"));
-    assert_eq!(runs(&log), 0);
 }
 
 /// Alpha's history as the app reads it.
