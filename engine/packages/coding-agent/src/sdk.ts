@@ -477,7 +477,6 @@ import { cfgEditRecoverInlineEdits } from "./edit/settings";
 import { cfgGoalEnabled } from "./goals/settings";
 import {
 	cfgImagesNoAutoResize,
-	cfgImagesBlockImages,
 	cfgStartupQuiet,
 	cfgTuiReactions,
 	cfgTuiAutoGraph,
@@ -486,6 +485,7 @@ import {
 	cfgTuiRenderSvg,
 } from "./modes/settings";
 import { cfgLspEnabled, cfgLspLazy, cfgLspShared, cfgOperatorLspSources } from "./lsp/settings";
+import { cfgImagesBlockImages } from "./session/settings";
 import {
 	cfgMcpAllowedServers,
 	cfgMcpEnableProjectConfig,

@@ -18,7 +18,7 @@ import type { ToolSession } from "../tools";
 import { ToolError } from "../tools/tool-errors";
 import type { LoadedImageInput } from "./image-loading";
 
-import { cfgImagesBlockImages } from "../modes/settings";
+import { cfgImagesBlockImages } from "../session/settings";
 import { cfgImagesQuestionRouting, cfgImagesQuestionTimeoutMs } from "../tools/settings";
 
 /** Vision-capable model selected for an explicit image question. */

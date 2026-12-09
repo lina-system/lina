@@ -3,10 +3,10 @@
  * nothing a tool asks it to, and offers each listed server's tools to the model by name.
  */
 import type { TSchema } from "@oh-my-pi/pi-ai";
-import { spawnManagedChild } from "../packages/coding-agent/src/daemon/children";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import { disposeLocalMcpHost, setMcpSpawn } from "../packages/coding-agent/src/mcp/host/local";
 import { MCPManager } from "../packages/coding-agent/src/mcp/manager";
+import { spawnManagedChild } from "../packages/coding-agent/src/mcp/spawn-child";
 import type { MCPServerConfig, MCPServerConnection } from "../packages/coding-agent/src/mcp/types";
 import type { MCPToolDetails } from "../packages/coding-agent/src/tools/details/mcp";
 import type { McpServerSpec } from "./frames";

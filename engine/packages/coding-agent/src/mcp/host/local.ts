@@ -8,9 +8,9 @@
  * would be orphaned when the session exits.
  */
 import { isBunTestRuntime, logger, postmortem } from "@oh-my-pi/pi-utils";
-import { spawnManagedChild } from "../../daemon/children";
-import type { ChildSpawn, ManagedChild, ModuleClient, ModuleTunnel } from "../../daemon/module";
+import type { ModuleClient, ModuleTunnel } from "../../daemon/module";
 import { moduleStateDir } from "../../daemon/paths";
+import { type ChildSpawn, type ManagedChild, spawnManagedChild } from "../spawn-child";
 import {
 	MCP_MODULE_KIND,
 	type McpAttachment,

@@ -815,8 +815,7 @@ function ensureBundledModuleLoadersLoaded(): Promise<BundledModuleLoaders> {
 		return Promise.reject(new Error("omp:legacy-pi-shim: bundled modules are only available in bundled mode"));
 	}
 	if (!bundledModuleLoadersPromise) {
-		// This virtual module exists only in compiled/npm builds; source mode cannot import it statically.
-		bundledModuleLoadersPromise = import("omp-legacy-pi-modules").then(module => module.BUNDLED_PI_MODULE_LOADERS);
+		bundledModuleLoadersPromise = Promise.resolve({});
 	}
 	return bundledModuleLoadersPromise;
 }

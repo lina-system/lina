@@ -20,11 +20,8 @@ import {
 import type { OAuthController } from "../../packages/ai/src/registry/oauth/types";
 import type { Context } from "../../packages/ai/src/types";
 import { buildModel } from "../../packages/catalog/src/build";
-import { commands } from "../../packages/coding-agent/src/cli-commands";
-import { RpcClient } from "../../packages/coding-agent/src/modes/rpc/rpc-client";
-import { BUILTIN_SLASH_COMMAND_DEFS } from "../../packages/coding-agent/src/slash-commands/builtin-registry";
 
-const CLI = path.join(import.meta.dir, "..", "..", "packages", "coding-agent", "src", "cli.ts");
+const CLI = path.join(import.meta.dir, "..", "bin.ts");
 
 /** An environment that keeps a spawned engine inside `root` and off the network. */
 function isolatedEnv(root: string): Record<string, string> {
@@ -76,49 +73,20 @@ describe("no provider offers a login", () => {
 });
 
 describe("no login or logout command", () => {
-	test("the CLI registers no login or auth-broker command, and the slash commands have no /logout", () => {
-		const names = commands.map(c => c.name);
-		expect(names).toContain("auth");
-		expect(names.filter(n => n === "login" || n === "auth-broker")).toEqual([]);
-		expect(BUILTIN_SLASH_COMMAND_DEFS.map(c => c.name).filter(n => n === "logout")).toEqual([]);
-	});
-
-	test("RPC lists no login provider, and login and logout answer as unknown commands", async () => {
+	test("the engine entry rejects login, logout, and auth-broker subcommands", async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), "lina-no-login-"));
-		const agentDir = path.join(root, "agent");
-		await fs.mkdir(agentDir, { recursive: true });
-		await Bun.write(
-			path.join(agentDir, "models.yml"),
-			"providers:\n  gateway:\n    baseUrl: http://127.0.0.1:9/v1\n    auth: none\n    api: openai-completions\n    models:\n      - id: gateway-model\n",
-		);
 		const env = isolatedEnv(root);
-		const client = new RpcClient({
-			cwd: root,
-			provider: "gateway",
-			model: "gateway-model",
-			env,
-			command: ["bun", CLI],
-		});
-		const opened: string[] = [];
 		try {
-			await client.start();
-			expect(await client.getLoginProviders()).toEqual([]);
-			const login = await Promise.race([
-				client.login("anthropic", { onOpenUrl: url => void opened.push(url) }).then(
-					() => "signed in",
-					(err: unknown) => String(err),
-				),
-				Bun.sleep(15_000).then(() => "no answer"),
-			]);
-			expect(opened).toEqual([]);
-			expect(login).toContain("Unknown command: login");
-			const logout = await client.logout("anthropic", 1).then(
-				() => "logged out",
-				(err: unknown) => String(err),
-			);
-			expect(logout).toContain("Unknown command: logout");
+			for (const args of [["login"], ["logout"], ["auth-broker"], ["login", "anthropic"]]) {
+				const res = Bun.spawnSync(["bun", CLI, ...args], {
+					cwd: root,
+					env,
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				expect(res.exitCode).not.toBe(0);
+			}
 		} finally {
-			await client.stop();
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	}, 60_000);

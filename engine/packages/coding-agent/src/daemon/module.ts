@@ -10,7 +10,10 @@
  * Module code runs on the daemon's event loop: async I/O only. Blocking or
  * crash-prone work (ONNX, Python, user code) goes in a child process.
  */
+import type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState } from "../mcp/spawn-child";
 import type { ProcSpec, UnitPolicy, UnitScope, UnitSnapshot } from "./protocol";
+
+export type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState };
 
 /** The client a request came from. */
 export interface ModuleClient {
@@ -30,56 +33,6 @@ export interface ModuleTunnel {
 	/** Call once, synchronously inside `attach`; bytes received earlier are buffered. */
 	start(onData: (chunk: Uint8Array) => void, onClose: () => void): void;
 	close(): void;
-}
-
-/** Exit of a child process. */
-export interface ChildExit {
-	exitCode?: number;
-	signal?: number;
-}
-
-/**
- * A child whose stdio is raw fds owned by the daemon, so it survives an
- * in-place re-exec. Re-created from {@link ManagedChildState} in `restore`.
- */
-export interface ManagedChild {
-	readonly pid: number;
-	/** False once more than 1 MiB is unwritten. */
-	write(data: string | Uint8Array): boolean;
-	drained(): Promise<void>;
-	/** Close the child's stdin: end-of-input, the graceful stop signal of stdio protocols. Idempotent; later writes are dropped. */
-	closeInput(): void;
-	/** Call each at most once; output produced earlier is buffered. */
-	onStdout(sink: (chunk: Uint8Array) => void): void;
-	onStderr(sink: (chunk: Uint8Array) => void): void;
-	readonly exited: Promise<ChildExit>;
-	/** Signal the process group. */
-	kill(signal?: NodeJS.Signals): void;
-	/**
-	 * Stop reading stdout and stderr without closing them; resolves once every
-	 * chunk read so far reached its sink. Unread output stays in the pipes.
-	 */
-	pauseOutput(): Promise<void>;
-	/** Read again after {@link pauseOutput}; no-op when not paused. */
-	resumeOutput(): void;
-	/** Serializable handle (pid, start time, fds) for {@link ModuleContext.adoptChild}. */
-	state(): ManagedChildState;
-}
-
-export interface ManagedChildState {
-	pid: number;
-	startedAt: number;
-	stdin: number;
-	stdout: number;
-	stderr: number;
-}
-
-export interface ChildSpawn {
-	application: string;
-	args: string[];
-	/** Complete environment. Never inherit the daemon's: it belongs to whichever client started the daemon. */
-	env: Record<string, string>;
-	cwd: string;
 }
 
 /** Services the core provides to a module. */

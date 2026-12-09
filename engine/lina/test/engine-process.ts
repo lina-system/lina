@@ -9,7 +9,7 @@ import { onTestFinished } from "bun:test";
 import { readLines } from "@oh-my-pi/pi-utils/stream";
 import { outboundAtRecorder, type Recorder } from "./recorder";
 
-const CLI = path.join(import.meta.dir, "..", "..", "packages", "coding-agent", "src", "cli.ts");
+const CLI = path.join(import.meta.dir, "..", "bin.ts");
 
 export type Frame = { type: string } & Record<string, unknown>;
 

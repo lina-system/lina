@@ -271,6 +271,18 @@ export const cfgImagesDescribeForTextModels = register({
 	},
 });
 
+export const cfgImagesBlockImages = register({
+	id: "images.blockImages",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "appearance",
+		group: "Images",
+		label: "Block Images",
+		description: "Prevent images from being sent to LLM providers",
+	},
+});
+
 // ────────────────────────────────────────────────────────────────────────
 // Model
 // ────────────────────────────────────────────────────────────────────────

@@ -14,12 +14,12 @@ import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-execu
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
-import { cfgImagesBlockImages } from "../packages/coding-agent/src/modes/settings";
-import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/modes/rpc/rpc-session-settle";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
 import type { AgentSession, AgentSessionEvent } from "../packages/coding-agent/src/session/agent-session";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "../packages/coding-agent/src/session/exit-diagnostics";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
+import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
+import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
@@ -183,6 +183,8 @@ export class Engine {
 			// level to run it at, in up to three requests per model it tries. A level on its model runs it at the
 			// session's level, and on the session's model.
 			"task.agentModelOverrides": { task: `lina-${index}/${open.model}:${THINKING[open.effort]}` },
+			// LINA has no `worktree` subcommand on `lina-engine`.
+			"worktree.clone": false,
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
 		});
