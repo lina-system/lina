@@ -25,7 +25,7 @@ function components(folder: string): string[] {
   });
 }
 
-/** The screen text written in a component's source: text between tags, a text prop's literal, and any Korean literal. */
+/** The screen text written in a component's source: text between tags, a literal a text prop or a child in braces holds, and any Korean literal. */
 function written(file: string, source: string): string[] {
   const found: string[] = [];
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -40,15 +40,23 @@ function written(file: string, source: string): string[] {
     if (ts.isTemplateExpression(node)) return [node, ...node.templateSpans.flatMap((span) => reached(span.expression))];
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return reached(node.expression);
     if (ts.isConditionalExpression(node)) return [...reached(node.whenTrue), ...reached(node.whenFalse)];
-    if (ts.isBinaryExpression(node)) return [...reached(node.left), ...reached(node.right)];
+    if (ts.isBinaryExpression(node)) {
+      // A join or a fallback gives either side; `&&` gives its right side; a comparison gives no text.
+      const sign = node.operatorToken.kind;
+      if (sign === ts.SyntaxKind.AmpersandAmpersandToken) return reached(node.right);
+      if (sign === ts.SyntaxKind.PlusToken || sign === ts.SyntaxKind.BarBarToken || sign === ts.SyntaxKind.QuestionQuestionToken) return [...reached(node.left), ...reached(node.right)];
+      return [];
+    }
     return [];
   };
   const visit = (node: ts.Node): void => {
     if (ts.isJsxText(node)) {
       if (LETTER.test(node.text)) add(node, node.text);
-    } else if (ts.isJsxAttribute(node) && TEXT_PROPS.has(node.name.getText(tree)) && node.initializer) {
-      const value = ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer;
-      // A Korean literal is found below wherever it stands; here, the other text a text prop holds.
+    } else if ((ts.isJsxAttribute(node) && TEXT_PROPS.has(node.name.getText(tree)) && node.initializer) || (ts.isJsxExpression(node) && (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent)))) {
+      const held = ts.isJsxAttribute(node) ? node.initializer! : node;
+      const value = ts.isJsxExpression(held) ? held.expression : held;
+      // A Korean literal is found below wherever it stands; here, the other text a text prop or a child in braces holds.
+      // A literal that reaches the screen through a name is not followed.
       for (const each of value ? reached(value) : []) {
         const text = literal(each)!;
         if (LETTER.test(text) && !HANGUL.test(text)) add(each, text);
@@ -70,6 +78,7 @@ test("the parser finds text between tags, a text prop's literal and a Korean lit
     "export const B = () => <button aria-label=\"Close\" title={`닫기 ${kind.bar}`}>×</button>;",
     "export const C = () => <p class=\"note\" data-testid=\"saved\">{W.saved} · 3 − 1</p>;",
     "export const D = () => <button aria-label={open ? \"닫기\" : (\"Open\")} title={(\"열기\")} placeholder={W.find(\"id\") ?? `Find ${count}`} />;",
+    "export const E = () => <><p>{\"Save\"}{\" \"}{count}</p><p>{open ? \"Close\" : \"Open\"}</p>{kind === \"goal\" && <a>{W.goal}</a>}</>;",
   ].join("\n");
   expect(written("sample.tsx", source)).toEqual([
     "sample.tsx:1: 막대",
@@ -80,6 +89,9 @@ test("the parser finds text between tags, a text prop's literal and a Korean lit
     "sample.tsx:5: 닫기",
     "sample.tsx:5: 열기",
     "sample.tsx:5: Find",
+    "sample.tsx:6: Save",
+    "sample.tsx:6: Close",
+    "sample.tsx:6: Open",
   ]);
 });
 
