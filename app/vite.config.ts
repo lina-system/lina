@@ -4,9 +4,9 @@ import path from "node:path";
 import preact from "@preact/preset-vite";
 import { defineConfig, type Connect, type Plugin } from "vite";
 import { stampManifest } from "./scripts/stamp-manifest.ts";
-import { readCommit, readVersion } from "./scripts/version.ts";
+import { readBuildVersion, readCommit } from "./scripts/version.ts";
 
-const version = readVersion();
+const version = readBuildVersion();
 
 // The core serves the build under /app/ on its own origin (lina-system/lina#168).
 export const BASE = "/app/";

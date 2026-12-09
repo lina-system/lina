@@ -134,6 +134,24 @@ async fn a_home_without_a_status_folder_has_no_checks() {
 }
 
 #[tokio::test]
+async fn the_status_read_and_version_flag_report_one_version() {
+    let database = support::database("contract_status_version");
+    let core = core(&database, &home("status_version"), &[]);
+
+    let read = get(&core, "board", "GET /status/checks", "/status/checks").await;
+    let flag = Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .arg("--version")
+        .output()
+        .unwrap();
+
+    assert!(flag.status.success());
+    let printed = String::from_utf8(flag.stdout).unwrap();
+    let version = printed.trim().strip_prefix("lina-core ").unwrap();
+    assert!(version.starts_with(env!("CARGO_PKG_VERSION").split('-').next().unwrap()), "{printed}");
+    assert_eq!(read.json()["core_version"], version);
+}
+
+#[tokio::test]
 async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_and_runners() {
     let database = support::database("contract_devices");
     agents(&database);

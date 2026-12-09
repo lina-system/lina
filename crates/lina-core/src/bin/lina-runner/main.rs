@@ -44,7 +44,8 @@ use protocol::{CallError, Core, Failing, Given, Held, Report};
 use slots::Batch;
 use upkeep::{Every, Kept, Note};
 
-const USAGE: &str = "usage: lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
+const USAGE: &str = "usage: lina-runner --version
+       lina-runner join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
                         [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
        lina-runner run <folder> [--push-every <seconds>] [--wall <seconds>] [--update-every <seconds>]
                         [--retry-every <seconds>] [--disk <GiB>]
@@ -627,6 +628,10 @@ async fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().ok())
         .collect();
+    if args.as_deref() == Some(&["--version".to_owned()]) {
+        println!("lina-runner {}", lina_core::VERSION);
+        return ExitCode::SUCCESS;
+    }
     let result = match args.as_deref().and_then(parse) {
         Some(Command::Join {
             code,
