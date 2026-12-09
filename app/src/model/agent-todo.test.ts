@@ -85,6 +85,15 @@ test("an answered question is one closed card, the to-do's card is not drawn bes
   expect(parts).toEqual(["색 정해줘", "asked:빨강"]);
 });
 
+test("a question asked again after it was answered keeps its answerable card (lina#390)", () => {
+  const ask = (n: number, state: string) => ({ role: "clarify", content: lapsed.title, timestamp: 100 + n, id: `call_${n}`, question: { options: ["빨강", "초록"], recommend: null, state, answer: state === "answered" ? "빨강" : null, answered_by: null, answered_at: null } });
+  const card = (n: number) => ({ role: "assistant", content: "", timestamp: 100 + n, id: `m_c${n}`, ref: { kind: "item", id: lapsed.id } });
+  const messages = [ask(1, "answered"), card(2), ask(3, "answered"), ask(4, "unanswered"), card(5)];
+  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [lapsed].find((item) => item.id === id));
+  const parts = threadOf([...lines], 300).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? [`asked:${part.asked.state}`] : []));
+  expect(parts).toEqual(["asked:answered", "asked:answered", `card:${lapsed.id}`]);
+});
+
 test("two questions with the same words are each the card of their own to-do; one with no to-do of its own stays", () => {
   const question = { options: ["빨강", "초록"], recommend: null, state: "unanswered", answer: null, answered_by: null, answered_at: null };
   const second = { ...lapsed, id: "lapsed-2" };
