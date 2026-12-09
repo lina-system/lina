@@ -6,6 +6,8 @@
 //! server's tool by the server's trust.
 
 pub(crate) mod command;
+#[cfg(test)]
+mod must_stop;
 pub(crate) mod read;
 pub(crate) mod write;
 
@@ -119,10 +121,15 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
 
 /// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
 /// or cannot be undone, which is what those rules ask about. A command writes only in `scratch`: where the operating
-/// system holds it to that (`held`), a write elsewhere fails as it runs; where it does not, a command whose text writes
-/// elsewhere is a card.
+/// system holds it to that (`held`), a write elsewhere fails as it runs, so a danger that is only such a write is not
+/// asked about; where it does not, a command whose text writes elsewhere is a card.
 fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
-    match command::verdict(text, &[]) {
+    let verdict = if held && scratch.is_some() {
+        command::held_verdict(text, &[])
+    } else {
+        command::verdict(text, &[])
+    };
+    match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
         command::Verdict::Runs => match scratch {
