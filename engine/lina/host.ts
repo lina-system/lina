@@ -148,6 +148,9 @@ export class Engine {
 			// runs on in the background would report in a message of the engine's own.
 			"async.enabled": false,
 			"bash.autoBackground.enabled": false,
+			// A process a command left running is still killed when the session ends (`bash.reapBackground`),
+			// but the engine adds no message about it and asks the model nothing by itself.
+			"bash.remindBackground": false,
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself

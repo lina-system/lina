@@ -231,13 +231,16 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - Every request to a model is one the core's `say` caused. The engine's own requests and rewrites of the session are
   off: summarising a long session, pruning old tool results, rules that interrupt an answer and send again, the loop
   guard that cuts an answer which repeats itself and asks again, describing an image with a second model, notices added
-  to the person's words, the request that keeps a cache warm, and the reminder about open `todo` items: at the end of a
+  to the person's words, the request that keeps a cache warm, the reminder of processes a command left running
+  (`bash.remindBackground` is off), and the reminder about open `todo` items: at the end of a
   turn it would ask the model again with a message of its own, and in a long turn it would add one to the next request
   (`todo.reminders` is off, and the mid-run reminder reads it too). The engine's other push to write a list, a hidden
   message before the first request, is off by the engine's default (`todo.eager` is `default`). A new `todo` list
   would also have a model name the session again, in two requests of the engine's own, though the entry asks for no
   title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
   wrapped around those bytes.
+- A process a command left running with `&` is killed, with what it started, when the session ends
+  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn.
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
