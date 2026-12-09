@@ -4,12 +4,19 @@ name: Release
 # binaries with the engine for that target), the engine alone for macOS arm64, the app bundle, each with the licence
 # and notice files of LICENSES/release-notices.txt, a SHA256SUMS file and a build provenance attestation per archive.
 # A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
-# `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A manual run builds the same archives from its
-# branch as a workflow artifact, with the build's `+dev` version, and makes no release.
+# `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
+# manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
 
 on:
   push:
     tags: ["v*"]
+  # A change to the release itself builds the archives on its pull request, so a tag never runs it first.
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release/**
+      - LICENSES/release-notices.txt
   workflow_dispatch:
 
 permissions:
@@ -249,7 +256,7 @@ jobs:
           mkdir -p "stage/$name"
           cp built/engine-macos-arm64/lina-engine "stage/$name/"
           chmod 755 "stage/$name/lina-engine"
-          pack "$name" lina-core
+          pack "$name" lina-engine
           name="lina-app-$VERSION"
           mkdir -p "stage/$name/app"
           cp -R built/app/. "stage/$name/app/"
