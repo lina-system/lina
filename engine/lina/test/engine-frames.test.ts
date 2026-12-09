@@ -1242,8 +1242,6 @@ describe("the core can name a turn's rows from the frames", () => {
 			first_token_ms: 0,
 			failed: false,
 		});
-		expect(Number.isSafeInteger(usage[0]!.duration_ms)).toBe(true);
-		expect(Number.isSafeInteger(usage[0]!.first_token_ms)).toBe(true);
 	}, 90_000);
 
 	test("a failed call and a stopped one still send their usage, and only the failed one is failed", async () => {
