@@ -47,3 +47,19 @@ pub async fn take(
         .await?
         == 1)
 }
+
+const LASTS: &str = "SELECT count(*) FROM memory.call_grants WHERE conversation_id = $1 AND content_version = ANY($2)";
+
+/// Whether the person gave every grant of `keys` (crate::policy::lasting_keys) in this conversation. They are not used
+/// up: they last until the conversation ends.
+pub async fn lasts(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    keys: &[String],
+) -> Result<bool, StoreError> {
+    let found: i64 = transaction
+        .query_one(LASTS, &[&conversation, &keys])
+        .await?
+        .get(0);
+    Ok(usize::try_from(found).is_ok_and(|found| found == keys.len()))
+}

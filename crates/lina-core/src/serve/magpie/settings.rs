@@ -184,7 +184,7 @@ fn standing(model: &Listed, accounts: &[Account]) -> Standing {
         .collect();
     // The most left wins; of equal ones, the one that resets first.
     let best = heads.iter().copied().reduce(|best, head| {
-        if (head.0, -head.1.unwrap_or(0.0)) > (best.0, -best.1.unwrap_or(0.0)) {
+        if (head.0, -head.1.unwrap_or(f64::INFINITY)) > (best.0, -best.1.unwrap_or(f64::INFINITY)) {
             head
         } else {
             best
@@ -271,4 +271,42 @@ fn check(
         "fallback": fallback,
         "warning": warning,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::quota::{Account, Window};
+    use super::{Listed, standing};
+
+    fn account(percent: f64, reset: Option<f64>) -> Account {
+        Account {
+            provider: "openai".to_owned(),
+            id: "acct".to_owned(),
+            plan: "pro".to_owned(),
+            windows: vec![Window {
+                key: "weekly".to_owned(),
+                percent,
+                reset,
+                short: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn standing_orders_unknown_reset_behind_known_reset_on_tie() {
+        let model = Listed {
+            provider: "openai".to_owned(),
+            id: "gpt-5".to_owned(),
+        };
+        let reset_at = 1_700_000_000.0;
+        let unknown_first = [account(50.0, None), account(50.0, Some(reset_at))];
+        assert_eq!(standing(&model, &unknown_first).reset, Some(reset_at));
+
+        let known_first = [account(50.0, Some(reset_at)), account(50.0, None)];
+        assert_eq!(standing(&model, &known_first).reset, Some(reset_at));
+
+        let later = 1_700_000_500.0;
+        let earlier_wins = [account(50.0, Some(later)), account(50.0, Some(reset_at))];
+        assert_eq!(standing(&model, &earlier_wins).reset, Some(reset_at));
+    }
 }

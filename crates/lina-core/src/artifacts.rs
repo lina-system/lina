@@ -2,9 +2,12 @@
 //! written before the row that names them, and the same bytes always have the same path, so a write never changes bytes
 //! another row points at, and a rolled back or refused upload leaves only a file nothing names.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, PoisonError, Weak};
 
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -91,10 +94,69 @@ async fn stage(path: PathBuf, bytes: Vec<u8>) -> io::Result<()> {
     .map_err(io::Error::other)?
 }
 
-/// Keeps a file of a running run under `claim`: the bytes first, then its row under the claim. False when the claim does
-/// not hold the run; the bytes are then staged but no row names them. A file of pointer shape is not kept, nor one that
-/// would take the staging over [`STAGING_LIMIT`]; uploads at the same time may each pass that check. The name must be one
-/// [`valid`] accepts.
+/// Removes a newly staged blob and its run folder when empty.
+fn remove_staged(path: &Path) {
+    let _ = fs::remove_file(path);
+    if let Some(folder) = path.parent() {
+        let _ = fs::remove_dir(folder);
+    }
+}
+
+async fn unstage(path: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || remove_staged(&path)).await;
+}
+
+type BlobKey = (RunId, [u8; 32]);
+type BlobLocks = HashMap<BlobKey, Weak<tokio::sync::Mutex<()>>>;
+
+static BLOB_LOCKS: LazyLock<std::sync::Mutex<BlobLocks>> = LazyLock::new(std::sync::Mutex::default);
+
+/// Holds the per-blob async mutex alive for one `keep` call and prunes its dead `Weak` entry on drop.
+struct BlobSlot {
+    key: BlobKey,
+    mutex: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Drop for BlobSlot {
+    fn drop(&mut self) {
+        drop(self.mutex.take());
+        let mut locks = BLOB_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Entry::Occupied(entry) = locks.entry(self.key)
+            && entry.get().strong_count() == 0
+        {
+            entry.remove();
+        }
+    }
+}
+
+fn lock_blob(run: RunId, sha256: [u8; 32]) -> BlobSlot {
+    let key = (run, sha256);
+    let mut locks = BLOB_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mutex = match locks.entry(key) {
+        Entry::Occupied(mut entry) => match entry.get().upgrade() {
+            Some(existing) => existing,
+            None => {
+                let fresh = Arc::new(tokio::sync::Mutex::new(()));
+                entry.insert(Arc::downgrade(&fresh));
+                fresh
+            }
+        },
+        Entry::Vacant(entry) => {
+            let fresh = Arc::new(tokio::sync::Mutex::new(()));
+            entry.insert(Arc::downgrade(&fresh));
+            fresh
+        }
+    };
+    BlobSlot {
+        key,
+        mutex: Some(mutex),
+    }
+}
+
+/// Keeps a file of a running run under `claim`: verifies the claim first, stages the bytes, then writes its row under
+/// the claim. False when the claim does not hold the run; if the claim is lost while staging, a newly staged blob is
+/// removed only if no row in `work.artifacts` names it. A file of pointer shape is not kept, nor one that would take the
+/// staging over [`STAGING_LIMIT`]; uploads at the same time may each pass that check. The name must be one [`valid`] accepts.
 pub async fn keep(
     store: &Store,
     home: &Path,
@@ -106,31 +168,52 @@ pub async fn keep(
     if Pointer::parse(&bytes).is_some() {
         return Err(KeepError::Pointer);
     }
+    let holds = store
+        .shared(async |transaction| work::artifact_claim_holds(transaction, run, claim).await)
+        .await?;
+    if !holds {
+        return Ok(false);
+    }
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
+    // Coordinate staging, DB commit, and cleanup for the same `(run, sha256)` so concurrent identical uploads cannot
+    // delete a blob that another upload committed.
+    let slot = lock_blob(run, sha256);
+    let _blob_guard = slot
+        .mutex
+        .as_ref()
+        .expect("blob slot holds mutex until drop")
+        .lock()
+        .await;
     let folder = home.join("artifacts");
     let path = blob(home, run, &sha256);
     let held = path.clone();
     // Bytes already staged at their path, as on a retry whose answer was lost, take no more room.
-    let (staged, added) = tokio::task::spawn_blocking(move || {
-        let added = if held.exists() {
-            0
-        } else {
-            size.unsigned_abs()
-        };
-        Ok::<_, io::Error>((staged(&folder)?, added))
+    let (staged, existed) = tokio::task::spawn_blocking(move || {
+        let existed = held.exists();
+        Ok::<_, io::Error>((staged(&folder)?, existed))
     })
     .await
     .map_err(io::Error::other)??;
+    let added = if existed { 0 } else { size.unsigned_abs() };
     if staged + added > STAGING_LIMIT {
         return Err(KeepError::StagingFull);
     }
-    stage(path, bytes).await?;
-    Ok(store
+    stage(path.clone(), bytes).await?;
+    let result = store
         .shared(async |transaction| {
             work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await
         })
-        .await?)
+        .await;
+    if !matches!(result, Ok(true)) && !existed {
+        let used = store
+            .shared(async |transaction| work::artifact_blob_used(transaction, run, &sha256).await)
+            .await;
+        if matches!(used, Ok(false)) {
+            unstage(path).await;
+        }
+    }
+    Ok(result?)
 }
 
 /// Why the bytes of a file that is not large were not read.
@@ -199,6 +282,23 @@ pub async fn read_settled(
 mod tests {
     use super::*;
 
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(label: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("lina-artifacts-{label}-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_name_stays_inside_its_runs_folder() {
         assert!(valid("a.md"));
@@ -215,5 +315,78 @@ mod tests {
         ] {
             assert!(!valid(name), "{name:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn keep_checks_claim_before_staging_bytes() {
+        let home = TempHome::new("claim-before-stage");
+        let run = RunId(Uuid::new_v4());
+        let claim = Claim(Uuid::new_v4());
+        let bytes = b"unverified staging leak".to_vec();
+        let path = blob(&home.0, run, &sha256(&bytes));
+
+        let result = keep(
+            &Store::unconnected(),
+            &home.0,
+            run,
+            claim,
+            "notes.md",
+            bytes,
+        )
+        .await;
+        assert!(matches!(result, Err(KeepError::Store(_))), "{result:?}");
+        assert!(
+            !path.exists(),
+            "bytes were staged before the claim was checked"
+        );
+        assert!(!home.0.join("artifacts").exists());
+    }
+
+    #[tokio::test]
+    async fn remove_staged_drops_empty_run_folder_and_keeps_siblings() {
+        let home = TempHome::new("unstage");
+        let run = RunId(Uuid::new_v4());
+        let first = blob(&home.0, run, &sha256(b"first"));
+        let second = blob(&home.0, run, &sha256(b"second"));
+
+        stage(first.clone(), b"first".to_vec()).await.unwrap();
+        stage(second.clone(), b"second".to_vec()).await.unwrap();
+
+        remove_staged(&first);
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert!(second.parent().unwrap().exists());
+
+        remove_staged(&second);
+        assert!(!second.exists());
+        assert!(!second.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn blob_lock_slot_reuses_live_entry_and_prunes_when_last_holder_drops() {
+        let run = RunId(Uuid::new_v4());
+        let hash = sha256(b"lock-slot");
+        let first = lock_blob(run, hash);
+        let second = lock_blob(run, hash);
+        assert!(Arc::ptr_eq(
+            first.mutex.as_ref().unwrap(),
+            second.mutex.as_ref().unwrap()
+        ));
+
+        drop(first);
+        assert!(
+            BLOB_LOCKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&(run, hash))
+        );
+
+        drop(second);
+        assert!(
+            !BLOB_LOCKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&(run, hash))
+        );
     }
 }

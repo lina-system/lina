@@ -37,6 +37,9 @@ jobs:
     name: Version
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -58,6 +61,15 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
+      # 0.0.1-alpha.N means milestone MN is closed (docs/versioning.md): its tag waits for MN to have no open issue.
+      - name: The milestone this release closes has no open issue
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" \
+            | python3 scripts/release/milestone_closed.py "$VERSION"
 
   public-text:
     # The texts a release publishes carry no private details (app/scripts/check-personal-data.ts).

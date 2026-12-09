@@ -202,8 +202,8 @@ const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim =
 
 /// Only under the claim that holds the run; the run waits in the queue until `not_before`.
 const WAITS: &str =
-    "UPDATE work.runs r SET state = 'queued', claim = NULL, lease_until = NULL, not_before = $3,
-        cause = $4, state_at = now()
+    "UPDATE work.runs r SET state = 'queued', claim = NULL, lease_until = NULL, tool = t.tool,
+        machine_id = NULL, gpu = NULL, not_before = $3, cause = $4, state_at = now()
     FROM work.tasks t
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
     RETURNING t.goal_id";

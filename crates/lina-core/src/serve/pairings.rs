@@ -111,6 +111,9 @@ pub(super) async fn pair(
         .filter(char::is_ascii_alphanumeric)
         .map(|letter| letter.to_ascii_uppercase())
         .collect();
+    if code.len() != CODE_LENGTH || !code.bytes().all(|byte| ALPHABET.contains(&byte)) {
+        return Err(bad_code());
+    }
     let token = mint();
     let (id, name) = app
         .services
@@ -143,12 +146,19 @@ async fn remove(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Refusal> {
     let removed = match Uuid::parse_str(&id) {
-        Ok(id) => app
-            .services
-            .store
-            .shared(async |transaction| work::pairing_remove(transaction, PairingId(id)).await)
-            .await
-            .map_err(Refusal::store)?,
+        Ok(id) => {
+            let id = PairingId(id);
+            let removed = app
+                .services
+                .store
+                .shared(async |transaction| work::pairing_remove(transaction, id).await)
+                .await
+                .map_err(Refusal::store)?;
+            if removed {
+                app.tickets.revoke(id).await;
+            }
+            removed
+        }
         Err(_) => false,
     };
     Ok(Json(json!({"ok": true, "removed": removed})))

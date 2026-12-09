@@ -194,7 +194,7 @@ async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
 /// repository when the forge has it. No other name reaches the forge.
 async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
-    if repo == forge::INBOX || areas(app).await?.contains(&repo) {
+    if repo == forge::INBOX || (work::valid_area(&repo) && areas(app).await?.contains(&repo)) {
         return Ok(repo);
     }
     if repo == forge::BRAIN && brain_present(app).await? {
