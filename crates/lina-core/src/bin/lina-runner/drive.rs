@@ -22,6 +22,7 @@ use lina_core::run_result::RunResult;
 
 use crate::PAUSE;
 use crate::folder::{Checkout, Folder, SetUp, note};
+use crate::hold;
 use crate::large::{self, Large, LargeError};
 use crate::limit;
 use crate::notes;
@@ -365,7 +366,8 @@ async fn start(
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
         Brief::After(_) => Stdio::null(),
     };
-    let mut command = Command::new(binary);
+    let [tasks, files] = folder.shared();
+    let mut command = hold::command(&binary, tool, mode, &[&folder.work, &tasks, &files])?;
     command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
         .args(tool.notes.unwrap_or_default())

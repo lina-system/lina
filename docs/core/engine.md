@@ -176,8 +176,8 @@ same way. A file too large to keep whole is kept by its digest and size alone, w
 show whole is saved by the engine to a file of the session as the command runs, before the core masks the result, so
 `bash` itself puts the mask in place of each value of `env` in what a command prints, before it is shown or saved.
 
-In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder and to
-`/dev/null`, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
+In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder, to
+`/dev/null` and to its terminal, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
 core makes the ruleset (`wire::landlock`) and the engine inherits it as a descriptor, named in `LINA_LANDLOCK_FD`, with
 the folder in `LINA_WRITE_ROOT`. The engine's shell runs inside the engine's process, so the engine runs it on threads
 of its own and puts the rules on those threads: the shell's own redirections and built-in commands, every program it
