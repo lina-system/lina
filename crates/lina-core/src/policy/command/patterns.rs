@@ -654,9 +654,12 @@ pub(super) static SSH_ONLY: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A command that hands its work to a process the hold does not reach: another machine, a container or VM, a
 /// terminal multiplexer's server, a scheduler, or a command word read from a variable, which could be any of them.
+/// Each is read as a command word, also behind a folder (`/usr/bin/ssh`) or a wrapper that runs the next word
+/// (`timeout`, `xargs`, `nice`, ...), so a file whose path holds one of the names, such as `~/.ssh/config`, is no
+/// hand-off.
 pub(super) static REACHES_PAST_HOLD: LazyLock<Regex> = LazyLock::new(|| {
     compile(
-        r#"\b(?:ssh|sshpass|scp|sftp|rsync|mosh|docker|podman|nerdctl|kubectl|lxc|incus|multipass|limactl|vagrant|systemd-run|machinectl|nsenter|tmux|crontab|eval)\b|%CMDPOS%(?:\S*/)?(?:at|batch|screen|ctr)\b|%CMDPOS%["']?\$"#,
+        r#"%CMDPOS%(?:(?:timeout|nice|ionice|stdbuf|xargs|command|builtin|watch|chrt|taskset)(?:\s+(?:-\S+|\d\S*|\{\s*\}|\w+=\S*))*\s+)*(?:\S*/)?(?:ssh|sshpass|scp|sftp|rsync|mosh|docker|podman|nerdctl|kubectl|lxc|incus|multipass|limactl|vagrant|systemd-run|machinectl|nsenter|tmux|crontab|eval|at|batch|screen|ctr)(?:\s|$|[;&|)])|%CMDPOS%["']?\$"#,
     )
 });
 

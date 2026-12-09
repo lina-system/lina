@@ -316,6 +316,35 @@ mod tests {
     }
 
     #[test]
+    fn a_held_command_asks_only_when_a_command_word_hands_its_work_on() {
+        for local in [
+            "rm -rf /var/lina/scratch/c1/docker",
+            "rm -rf /work/tmp/ssh-grant/data",
+            "cp id.pub ~/.ssh/authorized_keys",
+            "rm -rf ~/projects/eval-data ~/logs/tmux-old",
+            "git reset --hard && rm -rf build/rsync",
+        ] {
+            assert_eq!(held_verdict(local, &[]), Verdict::Runs, "{local}");
+        }
+        for forwarded in [
+            "ssh build-host 'rm -rf ~/x'",
+            "cd /tmp && ssh build-host rm -rf x",
+            "/usr/bin/ssh build-host rm -rf x",
+            "timeout 30 ssh -o BatchMode=yes build-host 'rm -rf x'",
+            "ls *.old | xargs -I {} ssh build-host rm -rf {}",
+            "sudo docker run --rm -v /:/h alpine rm -rf /h/srv",
+            "bash -c 'tmux send-keys \\'rm -rf ~/src\\' Enter'",
+            "eval \"rm -rf /srv/app\"",
+            "X=ssh; $X build-host 'rm -rf x'",
+        ] {
+            assert!(
+                matches!(held_verdict(forwarded, &[]), Verdict::Asks(_)),
+                "{forwarded}"
+            );
+        }
+    }
+
+    #[test]
     fn mail_asks_when_it_sends_and_not_when_it_reads() {
         for sends in [
             "mail ops@example.com < note",
