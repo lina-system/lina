@@ -63,8 +63,8 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
 
 6. Start the core. `LINA_APP_TOKEN` is the token the app and your requests carry; keep it secret.
    `MAGPIE_BASE_URL` and `MAGPIE_API_KEY` are the gateway's address and key (the key is required even when the
-   gateway takes none). `LINA_EMBEDDING_MODEL` must be an embedding model name the gateway lists, or memory search
-   stays off and the core says so.
+   gateway takes none). `LINA_EMBEDDING_MODEL` must be an embedding model the gateway answers: the core tries it
+   once at start, and when the gateway refuses it memory search stays off and the core says so.
 
    ```sh
    export LINA_HOME=~/lina/home LINA_APP_TOKEN=$(openssl rand -hex 24)
