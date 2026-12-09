@@ -463,6 +463,7 @@ mod tests {
             mcp_servers: Vec::new(),
             tool_limit: 0,
             env: CommandEnv::default(),
+            ended_lines: 0,
         }
     }
 

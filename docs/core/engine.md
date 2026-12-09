@@ -95,7 +95,7 @@ One invented example of each:
 | Type | Fields | Meaning |
 |---|---|---|
 | `line` | `line` (string) | One stored line of a session that is opened again. The core sends the session's lines in order after `hello` and before `open`; a new session has none. A `line` after `open` is `malformed`. |
-| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`, `images`), `model` (string), `effort` (string), `session` (string), `mcp_servers` (list of `name`, then `command`, `args` (optional), `env` (optional), or `url`, `headers` (optional); and `timeout_ms` (optional)), `env` (optional, an object of strings) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. A model's `images` says whether its requests carry image parts. For one that takes none the session keeps each image, and the request carries a line of text in its place. The core says `false` of a model that refused them since the core started. `session` is what the session belongs to, the conversation of a turn or the run of a subagent: every model request of the session, a retried one and a subagent's included, names it to the gateway in the header `session-id`, as the core's own requests do. The gateway keeps a conversation on one account by it, counts it against its caps and logs it, and reads `x-session-id` before it, so the engine sends no `x-session-id`. `mcp_servers` are the MCP servers the session may use, each under a `name` of its own: one with a `command` is a program spoken to over stdio, one with a `url` is reached over Streamable HTTP, and each has exactly one of the two. `timeout_ms`, a positive number of milliseconds, bounds connecting to the server and each request to it. Without it, connecting and listing may take 30000, and a tool call 600000, counted again from each progress report up to 3600000 in all. A call whose own arguments ask for a longer wait gets that wait and 30000 more ([mcp.md](mcp.md#time-limits)). An empty list is a session without MCP. `tool_limit` is the core's tool limit in whole seconds (`--tool-limit`), the longest a command of the session may run ([The `lina` entry](#the-lina-entry)). 0, or no field, sets none. `env` names variables and their values that each command `bash` runs gets in its environment, and nothing else of the engine: not the engine's own environment, a model request, an MCP server or a session line. The core fills it with the values the person gave the conversation for a skill's variables (`docs/core/questions.md`); without them it sends none. |
+| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`, `images`), `model` (string), `effort` (string), `session` (string), `mcp_servers` (list of `name`, then `command`, `args` (optional), `env` (optional), or `url`, `headers` (optional); and `timeout_ms` (optional)), `env` (optional, an object of strings), `ended_lines` (number, optional) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. A model's `images` says whether its requests carry image parts. For one that takes none the session keeps each image, and the request carries a line of text in its place. The core says `false` of a model that refused them since the core started. `session` is what the session belongs to, the conversation of a turn or the run of a subagent: every model request of the session, a retried one and a subagent's included, names it to the gateway in the header `session-id`, as the core's own requests do. The gateway keeps a conversation on one account by it, counts it against its caps and logs it, and reads `x-session-id` before it, so the engine sends no `x-session-id`. `mcp_servers` are the MCP servers the session may use, each under a `name` of its own: one with a `command` is a program spoken to over stdio, one with a `url` is reached over Streamable HTTP, and each has exactly one of the two. `timeout_ms`, a positive number of milliseconds, bounds connecting to the server and each request to it. Without it, connecting and listing may take 30000, and a tool call 600000, counted again from each progress report up to 3600000 in all. A call whose own arguments ask for a longer wait gets that wait and 30000 more ([mcp.md](mcp.md#time-limits)). An empty list is a session without MCP. `tool_limit` is the core's tool limit in whole seconds (`--tool-limit`), the longest a command of the session may run ([The `lina` entry](#the-lina-entry)). 0, or no field, sets none. `env` names variables and their values that each command `bash` runs gets in its environment, and nothing else of the engine: not the engine's own environment, a model request, an MCP server or a session line. The core fills it with the values the person gave the conversation for a skill's variables (`docs/core/questions.md`); without them it sends none. `ended_lines` is how many of the stored lines, from the first, are of turns that have ended: every request of the session carries a long tool result among them cut ([A turn on the engine](#a-turn-on-the-engine)). 0, or no field, cuts none. |
 | `say` | `text` (string), `images` (list of strings, optional), `when` (`now` or `after`), `notes` (string, optional) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. With `notes`, the user message the engine makes is `notes`, a blank line, then `text`; without, it is `text`. The core sends `notes` only on the `say` that opens its turn. `images` are the images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in order; they follow the text in the user message. The engine sends an image of 200 to 1568 pixels a side as it is when it is at most 125 KiB, a quarter of the 500 KiB it allows an image. It scales any other into those sides and encodes it again to fit 500 KiB; one it cannot decode goes as it came. The session's lines hold each image's bytes. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
 | `hold` | none | During a turn: before the next model request of the session's own agent, the engine writes `held` and waits, sending no request. A subagent's request is not held. While a process that one of the session's commands left running with `&` or `nohup` still lives, it does not hold at that request and tries again at the next. With no turn running it does nothing, and a hold the turn did not reach is dropped when the turn settles. A `stop` ends a held turn as any other. |
@@ -108,7 +108,7 @@ One invented example of each:
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
-{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"env":{"DEPLOY_TOKEN":"invented-token"}}
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12}
 {"type":"say","text":"Is the build green?","images":["data:image/png;base64,aGVsbG8="],"when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
 {"type":"hold"}
@@ -120,7 +120,16 @@ One invented example of each:
 
 The model gateway's address and key reach the engine only in `open`. The core closes the engine's standard input to
 end a session, and the engine exits. It has the stop time to do so. Then the core kills the engine's whole process group,
-as at every end of a session, so nothing the engine started outlives it.
+as at every end of a session. An engine that exits by itself stops its commands first, and leaves only a process a
+command started with `nohup`.
+
+An engine the core kills while it lives stops nothing itself. That is every end in an error below but `exited`, the
+`reopened` end, a session dropped while its turn runs, and an engine that has not exited within the stop time after
+its input closed. A command the engine runs is a session of its own, outside the engine's group, so the core finds
+every process below the engine in the process table before it kills the group, and kills each: a command that runs,
+what it started, and a process started with `nohup` too. The core cannot tell that one from the rest, and an engine
+killed where it stands has ended nothing in order. An engine that died by itself (`exited`) has no process left
+below it to find: its group is killed, and a command it ran runs on.
 
 A core that shuts down on SIGTERM or SIGINT kills every engine that still runs before it exits, with its process group
 and every process below it, and starts no engine after. A command the engine runs is a session of its own, outside
@@ -129,7 +138,8 @@ ends with the children it left in the background.
 
 ## How a session ends in an error
 
-The session ends, the engine's process group is killed, and the core reports one named error. None of them leaves the
+The session ends, the engine's process group is killed, with the commands of an engine that still lives, and the core
+reports one named error. None of them leaves the
 core waiting.
 
 | Error | When |
@@ -272,7 +282,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
   wrapped around those bytes.
 - A process a command left running with `&` is killed, with what it started, when the session ends
-  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn.
+  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn,
+  unless the core kills the engine while it lives ([Frames the core sends](#frames-the-core-sends)).
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
@@ -477,8 +488,9 @@ stored before the conversation's next turn reads the lines or a compaction repla
   the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
   The opening `say` carries the text of the turn's opening message as the stored user row holds it, its images apart
   in `images` (the `[image]` lines of the row's content stand for them and are not sent), and as `notes`
-  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
-  the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
+  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), on a core with a forge
+  the folder of the Desk's inbox, where the person leaves files for the agents (lina#321), then each note row of the
+  turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
   one turn to the next. The skills note says to load a skill with `skill_view`, which a turn of an app conversation
   is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
@@ -540,6 +552,19 @@ stored before the conversation's next turn reads the lines or a compaction repla
   holds on every later turn: a `done` for one of them would fail. A compaction does empty the list: the lines the
   core writes for the shortened history carry no tool's details, so a `todo` call after it finds no list, also where
   the kept part of the history still shows one, and the tool's answer says the list is empty.
+- **An ended turn's results.** A tool result of a turn that has ended goes out cut when it is longer than 3,000
+  characters: its first 3,000 characters, then a line that says how many were left out and that running the tool
+  again reads them. A character is a Unicode code point. The core sends the number of stored lines that
+  are of ended turns as `open.ended_lines`: the lines before the running turn's own, also when a turn goes on in a new
+  engine after a compaction. The `lina` entry cuts the results of those lines in each request (`engine/lina/ended.ts`).
+  The results of the running turn go out whole, and the message rows keep the whole text. The lines keep it too until
+  a compaction: the lines the core writes for the shortened history hold each ended turn's long result already cut
+  (`wire::before`), with the count of the original's characters, and the `lina` entry sends a result that is already
+  a cut as it is, so the count stays the original's. The cut depends on a result's text alone, so every request after
+  the turn's end carries the same bytes and the cached start of the conversation stays. Only the first request after
+  a turn ends changes, once. A web-heavy turn would
+  otherwise fill the window until a compaction; the engine's own pruning of old results stays off, as it rewrites the
+  session by token counts and the cache's state, so the same result would not go out the same way on every turn.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, when
@@ -593,8 +618,8 @@ goal's session. It differs from an app conversation's turn in this:
 
 - **What it hears.** The opening `say` is the turn's user rows as they were admitted, joined by a blank line: the digest,
   and after it the person's message when they opened the turn.
-- **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
-  stored prompt is rendered again only when its fixed rules changed.
+- **Notes.** The calendar, the setup line and the inbox folder, the library skills, and what the person said about the
+  goal elsewhere. The stored prompt is rendered again only when its fixed rules changed.
 - **Words during the turn.** What the person says about the goal elsewhere while its turn runs reaches the model at
   the turn's next step. Each time a tool call or an `ask` of the turn has its answer, the core
   reads those words; when there are new ones it stores them as a note row of the turn, marks them told by it, and

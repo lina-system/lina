@@ -1025,6 +1025,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
                 call("goal_set", done("Five chair vendors are listed.")),
             ),
             ("goal", text("The goal is done.")),
+            ("app", text("The chair vendors are listed.")),
         ],
     );
     let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
@@ -1119,7 +1120,22 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
     })
     .await;
     assert_eq!(asked(&magpie, "goal").len(), 6);
-    assert!(asked(&magpie, "app").is_empty());
+    // The end is told in one turn of the keeper's own conversation, admitted once the goal's last turn has ended
+    // (crate::goal_end), so it is waited for: the core writes no other request of its own.
+    until("the goal's end was not told", async || {
+        !asked(&magpie, "app").is_empty()
+    })
+    .await;
+    let told = asked(&magpie, "app");
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0]
+            .body
+            .to_string()
+            .contains("Why you are woken: this goal ended."),
+        "{}",
+        told[0].body
+    );
 }
 
 #[tokio::test]

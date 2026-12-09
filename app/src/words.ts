@@ -125,6 +125,9 @@ export const W = {
   lensNoAgent: "에이전트 없음",
   enter: "들어가기",
   thisDevice: "이 기기",
+  versionGroup: "버전",
+  appVersion: "앱",
+  coreVersion: "코어",
   forgetDevice: "이 기기에서 잊기",
   due: "마감일",
   done: "완료",
@@ -140,6 +143,7 @@ export const W = {
   monitor: "모니터",
   /** The chat list's search, the chat head's panel button and its back control. */
   search: "검색",
+  searchNone: "결과 없음",
   panel: "패널",
   resize: "폭 조절",
   back: "뒤로",

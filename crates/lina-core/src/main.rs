@@ -33,7 +33,8 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Config, NoTls};
 
-const USAGE: &str = "usage: lina-core migrate
+const USAGE: &str = "usage: lina-core --version
+       lina-core migrate
        lina-core agent list
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
@@ -520,6 +521,10 @@ async fn voice_check(flags: VoiceFlags<'_>) -> Result<(), Error> {
 
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
+        ["--version"] => {
+            println!("lina-core {}", lina_core::VERSION);
+            Ok(())
+        }
         ["data", "lines"] => data_lines::run(&mut owner_store().await?).await,
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,

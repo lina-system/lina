@@ -64,6 +64,8 @@ export interface OpenFrame {
 	tool_limit: number;
 	/** What each command `bash` runs gets in its environment, and nothing else of the engine: names to values. */
 	env: Record<string, string>;
+	/** How many of the stored lines, from the first, are of turns that have ended. 0, or absent, when none is. */
+	ended_lines: number;
 }
 
 export interface SayFrame {
@@ -300,6 +302,13 @@ function parseToolLimit(open: JsonObject): number {
 	return limit;
 }
 
+function parseEndedLines(open: JsonObject): number {
+	if (open.ended_lines === undefined) return 0;
+	const count = numberField(open, "ended_lines");
+	if (!Number.isInteger(count) || count < 0) throw malformed("open", `"ended_lines" must be a whole number`);
+	return count;
+}
+
 function parseOpen(frame: JsonObject): OpenFrame {
 	const version = numberField(frame, "version");
 	if (version !== PROTOCOL_VERSION) {
@@ -339,6 +348,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		mcp_servers: parseMcpServers(frame),
 		tool_limit: parseToolLimit(frame),
 		env: parseEnv(frame),
+		ended_lines: parseEndedLines(frame),
 	};
 }
 

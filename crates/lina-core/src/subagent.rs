@@ -186,6 +186,7 @@ async fn on_engine(
         mcp_servers: Vec::new(),
         tool_limit: services.tool_limit.as_secs(),
         env: CommandEnv::default(),
+        ended_lines: 0,
     };
     let mut launch = Launch::new(
         engine.program.clone(),

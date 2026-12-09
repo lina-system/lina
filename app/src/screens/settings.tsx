@@ -42,6 +42,7 @@ import { clock, until } from "../time";
 import { CheckIcon } from "../ui/icons";
 import { Disclosure, ErrorLine, Link, useApp } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
+import { APP_VERSION } from "../version";
 import { SEP, W } from "../words";
 import { writeError } from "./write-error";
 
@@ -523,6 +524,18 @@ function ThisDeviceGroup() {
   );
 }
 
+/** The app's and the core's versions (docs/versioning.md), so a person can say which build they run. */
+function VersionGroup() {
+  const { store } = useApp();
+  const core = store.get("status")?.core_version;
+  return (
+    <Group title={W.versionGroup} testid="version">
+      <PlainRow title={W.appVersion} sub={APP_VERSION} testid="version-app" />
+      <PlainRow title={W.coreVersion} sub={core ?? (store.status("status") === "pending" ? W.loading : W.empty)} testid="version-core" />
+    </Group>
+  );
+}
+
 function Pending() {
   const { store } = useApp();
   return <p class="empty">{store.status("settings") === "pending" ? W.loading : W.empty}</p>;
@@ -536,6 +549,7 @@ export function SettingsScreen() {
       <div class="list settings" data-testid="screen-settings">
         <Pending />
         {store.status("settings") === "pending" ? null : <ThisDeviceGroup />}
+        <VersionGroup />
       </div>
     );
   // The revision is the core's record id: never drawn, kept on the screen for tests and the verify drivers.
@@ -551,6 +565,7 @@ export function SettingsScreen() {
       <ModelsGroup />
       <HistoryGroup />
       <ThisDeviceGroup />
+      <VersionGroup />
     </div>
   );
 }
