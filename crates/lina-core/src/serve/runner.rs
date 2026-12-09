@@ -610,7 +610,7 @@ pub(super) fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
 
 /// The joined work machine authenticated by `Authorization: Bearer <token>`. Runs in `FromRequestParts` so
 /// unauthenticated requests are rejected before reading or buffering any request body.
-struct Machine(MachineId);
+pub(super) struct Machine(pub(super) MachineId);
 
 impl FromRef<Arc<App>> for Store {
     fn from_ref(app: &Arc<App>) -> Self {
