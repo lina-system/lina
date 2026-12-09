@@ -4,7 +4,7 @@ The desktop and mobile app for [LINA](../README.md), a fork of Hermes Agent. It 
 
 ## Development
 
-The app version is `package.json`'s `version`, `0.0.1-alpha.YYYYMMDD.N`. `npm test` generates one TypeScript module per core schema file it reads (`../docs/api/*-client.yaml`, in this checkout) into `src/api/`, checks that tracked files contain no personal data, typechecks, runs the tests, and checks that renaming a field the screen reads fails the build. `npm run build` produces the client. `npm run capture` takes captures of every screen at 1280 (light and dark) and 390 wide on the synthetic scene. A web server serves the build under `/app/` on the origin that passes `/api/lina` to the core ([Install](../README.md#install)); `npm run dev` and `npm run preview` serve it there too, and `/app/?source=synthetic` draws the synthetic scene instead of reading the core.
+The app version is `package.json`'s `version`, the same as the Rust workspace's ([versioning](../docs/versioning.md)). `npm test` generates one TypeScript module per core schema file it reads (`../docs/api/*-client.yaml`, in this checkout) into `src/api/`, checks that tracked files contain no personal data, typechecks, runs the tests, and checks that renaming a field the screen reads fails the build. `npm run build` produces the client. `npm run capture` takes captures of every screen at 1280 (light and dark) and 390 wide on the synthetic scene. A web server serves the build under `/app/` on the origin that passes `/api/lina` to the core ([Install](../README.md#install)); `npm run dev` and `npm run preview` serve it there too, and `/app/?source=synthetic` draws the synthetic scene instead of reading the core.
 
 ## Work-only install
 

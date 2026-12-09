@@ -380,6 +380,46 @@ describe("a turn crosses the wire", () => {
 		expect(refusals[1]).toContain("depth");
 	}, 90_000);
 
+	test("a host tool call waits for the command before it in its reply, and not for another host tool call", async () => {
+		// What the core would observe if it broke: a `tool_call` frame before the command that writes what the call reads
+		// (lina#340), or the second of two host calls held back until the first has its result.
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		const marker = path.join(layout.project, "written.txt");
+		const search = { name: "search", arguments: { query: "build status" } };
+		engine.send(
+			openFrame(recorder, {
+				tools: [{ name: "search", description: "Searches.", parameters: { type: "object", properties: { query: { type: "string" } } } }],
+			}),
+		);
+		recorder.script(
+			{ parts: [{ toolCall: { name: "bash", arguments: { command: `sleep 1; echo done > ${marker}` } } }, { toolCall: search }] },
+			{ parts: [{ toolCall: search }, { toolCall: search }] },
+			{ text: "Done." },
+		);
+		engine.send(say("look it up"));
+		const written: boolean[] = [];
+		const held: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type === "ask") engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+			if (frame.type !== "tool_call") continue;
+			if (recorder.chatBodies.length === 1) {
+				written.push(await Bun.file(marker).exists());
+				engine.send({ type: "tool_result", id: frame.id, text: "ok", is_error: false });
+				continue;
+			}
+			// Both calls of the second reply must have left before either has a result.
+			held.push(frame);
+			if (held.length === 2) {
+				for (const call of held) engine.send({ type: "tool_result", id: call.id, text: "ok", is_error: false });
+			}
+		}
+		expect(written).toEqual([true]);
+		expect(held).toHaveLength(2);
+	}, 90_000);
+
 	test("the core's verdict decides whether one of the engine's own tools runs", async () => {
 		const layout = await makeLayout();
 		await Bun.write(path.join(layout.project, "notes.txt"), "CANARY-CONTENT\n");

@@ -905,3 +905,197 @@ async fn a_skill_that_asks_for_a_variable_the_commands_depend_on_opens_no_card()
     assert!(viewed.get("asked").is_none(), "{viewed}");
     assert!(on_person(&core).await.is_empty(), "a card was opened");
 }
+
+/// A person who skipped a variable gives it later: a skill viewed again opens no card, `ask` opens it again for the
+/// skipped variable named there and for no other name, and the answer reaches the conversation's commands.
+#[tokio::test]
+async fn a_skipped_variable_is_asked_again_when_the_view_names_it() {
+    let database = support::database("engine_skills_ask_again");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        view("call_view", "deploy"),
+        says("I asked."),
+        calls(&[(
+            "call_plain",
+            "skill_view",
+            json!({"name": "deploy", "ask": ["NOT_A_VARIABLE"]}),
+        )]),
+        says("It was skipped."),
+        calls(&[(
+            "call_ask",
+            "skill_view",
+            json!({"name": "deploy", "ask": [VARIABLE]}),
+        )]),
+        says("I asked again."),
+        bash("call_len", &length_and_engine_env()),
+        says("The token is set."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+
+    post(&core, "alpha", "Deploy the site.").await;
+    carded(&magpie, "call_view");
+    answer_card(&database, &core, &magpie, json!({"option": "Skip"}), 4).await;
+
+    // A name that is not a variable of the skill asks for nothing, and the note says how to ask again.
+    let viewed = parsed(&magpie, "call_plain");
+    assert!(viewed["asked"].is_null(), "{viewed}");
+    assert_eq!(viewed["missing_environment_variables"], json!([VARIABLE]));
+    let note = viewed["note"].as_str().unwrap();
+    assert!(note.contains("ask"), "{note}");
+    assert!(note.contains(VARIABLE), "{note}");
+    assert!(on_person(&core).await.is_empty(), "the view asked again");
+
+    post(&core, "alpha", "Here is the value now.").await;
+    carded(&magpie, "call_ask");
+    answer_card(&database, &core, &magpie, json!({"text": SECRET}), 8).await;
+
+    assert_eq!(printed(&magpie, "call_len"), "21 0");
+    held_nowhere(&database, &magpie, &core).await;
+}
+
+/// `Skip` on the card `ask` opens keeps the variable skipped, and a name already given asks nothing.
+#[tokio::test]
+async fn skipping_the_card_ask_opens_keeps_the_variable_skipped() {
+    let database = support::database("engine_skills_ask_skip");
+    alpha(&database);
+    let ask = || {
+        calls(&[(
+            "call_ask",
+            "skill_view",
+            json!({"name": "deploy", "ask": [VARIABLE]}),
+        )])
+    };
+    let magpie = Magpie::start(vec![
+        view("call_view", "deploy"),
+        says("I asked."),
+        ask(),
+        says("I asked again."),
+        view("call_last", "deploy"),
+        says("Still skipped."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+
+    post(&core, "alpha", "Deploy the site.").await;
+    answer_card(&database, &core, &magpie, json!({"option": "Skip"}), 3).await;
+    post(&core, "alpha", "Ask again.").await;
+    carded(&magpie, "call_ask");
+    answer_card(&database, &core, &magpie, json!({"option": "Skip"}), 6).await;
+
+    let viewed = parsed(&magpie, "call_last");
+    assert_eq!(viewed["missing_environment_variables"], json!([VARIABLE]));
+    assert!(on_person(&core).await.is_empty(), "the view asked again");
+}
+
+/// The line cap of the engine cuts a long line of a command's output and ends it with a cut mark: a value that begins
+/// right after letters or digits shows no character of itself then, in the result or the stored lines.
+#[tokio::test]
+async fn a_value_cut_by_the_line_cap_shows_none_of_its_characters_after_letters_or_digits() {
+    let database = support::database("engine_skills_cut");
+    alpha(&database);
+    let filler = |digit: &str| format!("head -c 760 /dev/zero | tr '\\000' {digit}");
+    let command = format!(
+        "{a}; printenv {VARIABLE}; {d}; printenv {VARIABLE}; printf 'x '; head -c 758 /dev/zero | tr '\\000' b; printf ' '; printenv {VARIABLE}",
+        a = filler("a"),
+        d = filler("7"),
+    );
+    let magpie = Magpie::start(vec![
+        says("Hi."),
+        bash("call_cut", &command),
+        says("Printed."),
+    ]);
+    let core = answered(&database, &magpie, 3).await;
+
+    let printed = result(&magpie, "call_cut");
+    assert!(
+        printed.contains(&format!("{}\u{2026}", lina_core::redact::SECRET)),
+        "the cut line shows no mask: {printed}"
+    );
+    for start in ["synth", "synthetic-s"] {
+        assert!(!printed.contains(start), "the result shows {start:?}");
+    }
+    held_nowhere(&database, &magpie, &core).await;
+    let shown: i64 = owner(&database)
+        .await
+        .query_one(
+            "SELECT count(*) FROM memory.session_lines AS kept WHERE strpos(to_jsonb(kept)::text, 'synth') > 0",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(shown, 0, "a stored line shows the start of the value");
+}
+
+/// A subagent's `bash` is run for the conversation with the value in its environment, and its result passes the same
+/// mask: the model of the subagent reads it masked and the stored lines hold it masked.
+#[tokio::test]
+async fn a_subagents_command_has_the_value_and_its_result_is_masked() {
+    let database = support::database("engine_skills_subagent");
+    alpha(&database);
+    // The terminal writes only in its scratch folder, so the proof the command has the value is its length, which the
+    // result shows beside the masked value.
+    let command = format!("printf '%s ' \"${{#{VARIABLE}}}\"; printenv {VARIABLE}");
+    let magpie = Magpie::start(vec![
+        says("Hi."),
+        calls(&[(
+            "call_task",
+            "task",
+            json!({
+                "context": "Read the token.",
+                "tasks": [{"task": "Run the command.", "solutionSpace": "one run", "name": "Reader"}],
+            }),
+        )]),
+        // The subagent's thinking level is classified first, in three requests; none of these replies is an answer, so
+        // the subagent keeps its default level.
+        says("-"),
+        says("-"),
+        says("-"),
+        bash("call_sub", &command),
+        // The subagent answers with what its command printed, as it read it.
+        says(&format!(
+            "The command printed 21 {}",
+            lina_core::redact::SECRET
+        )),
+        says("The helper ran it."),
+    ]);
+    let core = answered(&database, &magpie, 8).await;
+
+    let requests = magpie.requests();
+    let (_, seen) = results(&requests[6].body)
+        .into_iter()
+        .rfind(|(call, _)| call == "call_sub")
+        .expect("the subagent read no result");
+    assert!(
+        seen.starts_with("21 "),
+        "the command lacks the value: {seen}"
+    );
+    assert!(seen.contains(lina_core::redact::SECRET), "{seen}");
+    assert!(!seen.contains(SECRET), "the subagent read the value");
+    held_nowhere(&database, &magpie, &core).await;
+    // The subagent's own lines are not stored; what the core keeps of it is the result of the `task` call in the
+    // session that started it, and that and the request the parent then reads hold the mask, not the value.
+    let (_, parent_read) = results(&requests.last().unwrap().body)
+        .into_iter()
+        .rfind(|(call, _)| call == "call_task")
+        .expect("the parent read no task result");
+    assert!(
+        parent_read.contains(lina_core::redact::SECRET),
+        "{parent_read}"
+    );
+    let lines: Vec<String> = owner(&database)
+        .await
+        .query("SELECT to_jsonb(l)::text FROM memory.session_lines l", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("call_task") && line.contains(lina_core::redact::SECRET)),
+        "no stored line holds the masked task result"
+    );
+}
