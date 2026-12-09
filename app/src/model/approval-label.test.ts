@@ -47,6 +47,7 @@ const CORE_CODES = [
   "chmod_execute",
   "sudo_privilege",
   "package_uninstall",
+  "mail_send",
 ];
 
 const approval = (code: string) => ({ target: "x", code });
