@@ -647,7 +647,7 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// `user@name` or an address, never a variable), and the remote command in single quotes. `timeout` may run it.
 pub(super) static SSH_ONLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:timeout(?:\s+-\S+)*\s+\d+[smh]?\s+)?ssh(?:\s+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-[pliJ]\s*[\w.@:%-]+|-o\s*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Port|User|Compression)[=\s][\w.@:/~%-]+))*\s+(?P<host>[A-Za-z0-9_][\w.@-]*)\s+'[^']*'$",
+        r"^(?:timeout(?:[ \t]+-\S+)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-[pliJ][ \t]*[\w.@:%-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Port|User|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'[^']*'$",
     )
     .expect("the ssh pattern compiles")
 });

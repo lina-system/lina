@@ -780,6 +780,8 @@ mod tests {
             "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'",
             "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
             "ssh -F ./made-up-config build-host 'rm -rf ~/x'",
+            // A newline outside the quotes starts a command of this machine.
+            "ssh\neval 'rm -rf ~/work/tmp/x'",
             "ssh build-host echo `rm -rf ~/work/tmp/x`",
             // No one machine as written.
             "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
