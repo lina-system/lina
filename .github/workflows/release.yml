@@ -254,6 +254,9 @@ jobs:
             mkdir -p "stage/$name/licenses"
             cp built/core-$target/* built/engine-$target/lina-engine "stage/$name/"
             cp built/crate-notices/CRATE-NOTICES.txt "stage/$name/licenses/"
+            # The store's first start (README, Install): roles, schemas and row-level security.
+            mkdir -p "stage/$name/store"
+            cp -R services/store/initdb "stage/$name/store/"
             chmod 755 "stage/$name"/lina-*
             pack "$name" lina-core
           done
