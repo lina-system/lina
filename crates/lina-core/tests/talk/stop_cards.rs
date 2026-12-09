@@ -102,7 +102,7 @@ async fn closed(core: &Core, card: &Value) {
 #[tokio::test]
 async fn a_stop_closes_the_approval_card_and_a_late_approve_gives_no_grant() {
     // A command the danger rules ask about. Run, it would say so in `ran`, in its scratch folder.
-    let command = r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/ran""#;
+    let command = r#"chmod 777 no-such-file; echo run >> "$TMPDIR/ran""#;
     let call = |id: &str| {
         (
             id.to_owned(),
