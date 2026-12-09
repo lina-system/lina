@@ -429,11 +429,11 @@ one user.
 the app's labels for the two codes, and the app lays the data out beside the agent that asks. The data never holds a
 field's label or a value.
 
-**How the code and the data travel.** An approval carries `target`, `action_summary` and `code` today
-(the `approval` entry of `talk-client.yaml`), and `action_summary` is a sentence of the core. The approval
-gains one field, `data`, an object of named values, beside `code`. For these two codes `target` is the item's title.
-The contract requires `action_summary`, and the grant and the history read it, so it stays and holds the code, not a
-sentence.
+**How the code and the data travel.** When this was designed an approval carried `target`, `action_summary` and `code`
+(in `approval-client.yaml`, since removed: the `approval` entry of `talk-client.yaml` holds them now, the summary as
+its `content`), and `action_summary` was a sentence of the core. The approval gained one field, `data`, an object of
+named values, beside `code`. For these two codes `target` is the item's title. The contract required
+`action_summary`, and the grant and the history read it, so it stayed and holds the code, not a sentence.
 
 **Delete.** Until the 30 days are over the person can still restore the item in the backend's app. LINA has no
 operation for that, as for the archive.
