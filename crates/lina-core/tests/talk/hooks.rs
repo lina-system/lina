@@ -436,8 +436,8 @@ async fn a_tool_hook_is_held_by_its_own_timeout_and_not_by_the_tool_limit() {
 }
 
 /// A turn with one terminal call under a core started with `args`, whose home has a pre_tool_call hook that leaves a
-/// mark and the opt-in on and no allowlist: whether the hook ran, and the core.
-async fn opted_in(name: &str, args: &[&str]) -> (bool, Core) {
+/// mark and the opt-in on and no allowlist: whether the hook ran, the database the core runs on, and the core.
+async fn opted_in(name: &str, args: &[&str]) -> (bool, support::Database, Core) {
     let database = support::database(name);
     alpha(&database);
     let home = home(name);
@@ -464,19 +464,19 @@ async fn opted_in(name: &str, args: &[&str]) -> (bool, Core) {
 
     let events = events(&frames).join(" ");
     assert!(events.ends_with("run.completed done"), "{events}");
-    (marker.exists(), core)
+    (marker.exists(), database, core)
 }
 
 #[tokio::test]
 async fn hooks_auto_accept_runs_a_hook_the_allowlist_does_not_hold() {
-    let (ran, _core) = opted_in("hooks_auto_accept", &[]).await;
+    let (ran, _database, _core) = opted_in("hooks_auto_accept", &[]).await;
 
     assert!(ran);
 }
 
 #[tokio::test]
 async fn safe_mode_runs_no_hook() {
-    let (ran, core) = opted_in("hooks_safe_mode", &["--safe-mode", "on"]).await;
+    let (ran, _database, core) = opted_in("hooks_safe_mode", &["--safe-mode", "on"]).await;
 
     assert!(!ran);
     core.logged("safe mode is on").await;

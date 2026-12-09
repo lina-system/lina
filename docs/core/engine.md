@@ -448,9 +448,14 @@ stored before the conversation's next turn reads the lines or a compaction repla
   an app conversation is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
-  that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn. A steer the
-  engine read and then dropped, because a `stop` followed it or the engine died, keeps its row and has no line: the
-  history shows it and the next turn's request does not carry it.
+  that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn.
+- **What a stop or a failure cut.** An engine drops a `say` it read and had not run when a `stop` follows it or it
+  dies, and leaves an answer it aborted out of every later request; a queued turn stopped before its engine started
+  has no line at all. Once the last engine of an app turn is gone, a stopped or failed turn adds a line for each of
+  its says the session holds no user line of (the opening one with its notes, and each steer as stored), and a
+  stopped one adds the text of the answer the stop cut, as a finished answer with that answer's own time. Those lines
+  derive no row: the rows are already there. So the next turn's request carries what the history shows, as the core's
+  own loop does.
 - **The end.** The core counts the `say` frames it sent and the ones each `settled` counts. The turn ends on the
   `settled` that leaves none uncounted, with its outcome. A `settled` with a `say` still uncounted is passed over: a
   steer crossed it, and its run is part of the turn, whatever outcome the passed `settled` had: a call that failed

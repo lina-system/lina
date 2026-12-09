@@ -189,15 +189,7 @@ pub(super) async fn heard(
         .iter()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
-        .map(|entry| match &entry["message"]["content"] {
-            Value::String(text) => text.clone(),
-            parts => parts
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|part| part["text"].as_str())
-                .collect(),
-        })
+        .map(|entry| text(&entry["message"]["content"]))
         .collect())
 }
 
@@ -246,4 +238,17 @@ async fn place(
         .await?;
     let image = before::image(transaction, turn.conversation, Some(seq)).await?;
     Ok(Some((system, image)))
+}
+
+/// The text of a message of the session's lines, its content as a string or as text parts.
+pub(super) fn text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        parts => parts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect(),
+    }
 }

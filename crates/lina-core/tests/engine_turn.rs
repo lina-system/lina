@@ -710,9 +710,15 @@ async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lin
         .collect();
     let opened: Vec<String> =
         serde_json::from_str(&fs::read_to_string(&engine.record).unwrap()).unwrap();
+    // After them come only the lines the stop carried for the next turn (lina#282), and never the held one.
     assert_eq!(
-        stored, opened,
-        "the session holds a line the engine of its last turn was not opened with"
+        stored[..opened.len()],
+        opened,
+        "the session changed a line the engine of its last turn was opened with"
+    );
+    assert!(
+        !stored.iter().any(|line| line == "held"),
+        "the session holds the line the first engine wrote after the next turn read the lines"
     );
 }
 
