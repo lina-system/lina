@@ -334,6 +334,7 @@ export const W = {
   more: (n: number) => `외 ${n}개`,
   defaults: "기본값",
   defaultValue: "기본값",
+  ownModel: "자체 모델",
   defaultRunner: "기본 모델",
   fallbackModel: "대체 모델",
   followDefault: "기본값 따름",

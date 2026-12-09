@@ -30,6 +30,11 @@ The `once_key` is `question:<conversation>:<approval|clarify>:<content_version>`
 of the call's name and arguments in canonical JSON. The same call asked twice in one conversation is one open to-do with
 one card.
 
+The card's message keeps the turn whose call asked, as `native.asked_in`. The history lists the card in that turn's
+place, after the message of the person that opened the turn and before what the turn said next: the engine's answer
+that carries the call is stored after the card. A call asked again while its to-do is open keeps the first card, in
+the first turn's place.
+
 ## The answer
 
 - An answer on `POST /api/lina/work/items/{id}/answer` (an option, free text, or `rest: as_recommended`, which a
