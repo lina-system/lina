@@ -48,6 +48,16 @@ fn result(magpie: &Magpie, id: &str) -> String {
     text
 }
 
+/// What the command of call `id` printed on its first line. The engine adds how long a command took when that is
+/// over a second.
+fn printed(magpie: &Magpie, id: &str) -> String {
+    result(magpie, id)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// Until magpie got `requests` and no turn is queued or running.
 async fn settled(database: &Database, magpie: &Magpie, requests: usize) {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -205,7 +215,7 @@ async fn an_answer_to_a_secret_todo_reaches_later_commands_and_nothing_else() {
         says("Still set."),
     ]);
     let core = answered(&database, &magpie, 3).await;
-    assert_eq!(result(&magpie, "call_len").trim(), "21 0");
+    assert_eq!(printed(&magpie, "call_len"), "21 0");
 
     // A later turn starts an engine of its own, and its commands get the value again.
     let frames = post(&core, "alpha", "Deploy again.").await;
@@ -216,7 +226,7 @@ async fn an_answer_to_a_secret_todo_reaches_later_commands_and_nothing_else() {
         "a stream frame shows the value"
     );
 
-    assert_eq!(result(&magpie, "call_again").trim(), "21 0");
+    assert_eq!(printed(&magpie, "call_again"), "21 0");
     held_nowhere(&database, &magpie, &core).await;
 }
 
@@ -436,7 +446,7 @@ async fn skill_view_asks_for_a_missing_variable_as_a_card_and_its_value_is_shown
     );
     held_nowhere(&database, &magpie, &core).await;
     // The command saw the value: its length, and nothing of it.
-    assert_eq!(result(&magpie, "call_len").trim(), "21");
+    assert_eq!(printed(&magpie, "call_len"), "21");
 }
 
 #[tokio::test]
