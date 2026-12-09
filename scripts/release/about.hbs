@@ -1,0 +1,17 @@
+RUST CRATE LICENSES
+===================
+
+The Rust crates built into lina-core, lina-runner, lina-telegram and lina-store-reader, from Cargo.lock, without
+dev-dependencies. Each block lists the crates that share one license text, followed by that text.
+{{#each licenses}}
+
+------------------------------------------------------------------------------
+{{name}} ({{id}})
+
+Used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{text}}
+{{/each}}
