@@ -2,7 +2,7 @@
 //! side is checked against the doc and not against its own types. Arguments: a file that gets the whole environment, a
 //! file that gets the pids of the ignore-stop turn, and how it starts: `hello`, `version2` (a hello of version 2) or
 //! `silent` (no hello). What a `say` does follows its text: `stoppable` waits for a stop and settles stopped, `hold` waits for the next say, settles, then runs that say,
-//! `ignore-stop` starts a child of its own and never settles, `limited` fails with a 429, `garbage` writes a line that
+//! `ignore-stop` starts a child of its own and never settles, `ignore-stop-apart` does so with the child in a session of its own, as a command of the real engine is, `limited` fails with a 429, `garbage` writes a line that
 //! is no frame, `invented` writes a frame of an unknown type, `fail` writes an error frame, `vanish` exits, `leave-a-child` exits and leaves a child that
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
 //! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
@@ -15,6 +15,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write, stdin, stdout};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio, exit};
 use std::thread::sleep;
@@ -119,13 +120,19 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                 }
                 send(&json!({"type": "settled", "says": says, "outcome": "stopped"}).to_string());
             }
-            "ignore-stop" => {
-                let mut child = Command::new("sleep")
+            "ignore-stop" | "ignore-stop-apart" => {
+                let mut command = Command::new("sleep");
+                command
                     .arg("300")
                     .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .spawn()
-                    .unwrap();
+                    .stdout(Stdio::null());
+                if text == "ignore-stop-apart" {
+                    // SAFETY: setsid is async-signal-safe, and nothing else runs between fork and exec.
+                    unsafe {
+                        command.pre_exec(|| Ok(rustix::process::setsid().map(|_| ())?));
+                    }
+                }
+                let mut child = command.spawn().unwrap();
                 fs::write(pids, format!("{}\n{}\n", std::process::id(), child.id())).unwrap();
                 send(r#"{"type":"piece","answer":"1","text":"started"}"#);
                 while lines.next().is_some() {}

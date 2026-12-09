@@ -120,7 +120,16 @@ One invented example of each:
 
 The model gateway's address and key reach the engine only in `open`. The core closes the engine's standard input to
 end a session, and the engine exits. It has the stop time to do so. Then the core kills the engine's whole process group,
-as at every end of a session, so nothing the engine started outlives it.
+as at every end of a session. An engine that exits by itself stops its commands first, and leaves only a process a
+command started with `nohup`.
+
+An engine the core kills while it lives stops nothing itself. That is every end in an error below but `exited`, the
+`reopened` end, a session dropped while its turn runs, and an engine that has not exited within the stop time after
+its input closed. A command the engine runs is a session of its own, outside the engine's group, so the core finds
+every process below the engine in the process table before it kills the group, and kills each: a command that runs,
+what it started, and a process started with `nohup` too. The core cannot tell that one from the rest, and an engine
+killed where it stands has ended nothing in order. An engine that died by itself (`exited`) has no process left
+below it to find: its group is killed, and a command it ran runs on.
 
 A core that shuts down on SIGTERM or SIGINT kills every engine that still runs before it exits, with its process group
 and every process below it, and starts no engine after. A command the engine runs is a session of its own, outside
@@ -129,7 +138,8 @@ ends with the children it left in the background.
 
 ## How a session ends in an error
 
-The session ends, the engine's process group is killed, and the core reports one named error. None of them leaves the
+The session ends, the engine's process group is killed, with the commands of an engine that still lives, and the core
+reports one named error. None of them leaves the
 core waiting.
 
 | Error | When |
@@ -272,7 +282,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
   wrapped around those bytes.
 - A process a command left running with `&` is killed, with what it started, when the session ends
-  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn.
+  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn,
+  unless the core kills the engine while it lives ([Frames the core sends](#frames-the-core-sends)).
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no
@@ -477,8 +488,9 @@ stored before the conversation's next turn reads the lines or a compaction repla
   the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
   The opening `say` carries the text of the turn's opening message as the stored user row holds it, its images apart
   in `images` (the `[image]` lines of the row's content stand for them and are not sent), and as `notes`
-  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
-  the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
+  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), on a core with a forge
+  the folder of the Desk's inbox, where the person leaves files for the agents (lina#321), then each note row of the
+  turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
   one turn to the next. The skills note says to load a skill with `skill_view`, which a turn of an app conversation
   is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
@@ -593,8 +605,8 @@ goal's session. It differs from an app conversation's turn in this:
 
 - **What it hears.** The opening `say` is the turn's user rows as they were admitted, joined by a blank line: the digest,
   and after it the person's message when they opened the turn.
-- **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
-  stored prompt is rendered again only when its fixed rules changed.
+- **Notes.** The calendar, the setup line and the inbox folder, the library skills, and what the person said about the
+  goal elsewhere. The stored prompt is rendered again only when its fixed rules changed.
 - **Words during the turn.** What the person says about the goal elsewhere while its turn runs reaches the model at
   the turn's next step. Each time a tool call or an `ask` of the turn has its answer, the core
   reads those words; when there are new ones it stores them as a note row of the turn, marks them told by it, and
