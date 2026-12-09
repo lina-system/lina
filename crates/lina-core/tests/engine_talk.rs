@@ -41,6 +41,8 @@ mod engine_masks;
 mod engine_mcp_sources;
 #[path = "talk/engine_mentions.rs"]
 mod engine_mentions;
+#[path = "talk/engine_round_bound.rs"]
+mod engine_round_bound;
 #[path = "talk/engine_scratch.rs"]
 mod engine_scratch;
 #[path = "talk/engine_search.rs"]

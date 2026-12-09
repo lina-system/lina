@@ -679,6 +679,15 @@ files that match, stay out of the result, and the result says how many matches i
 asked about: its source was a target of the first `ask`. The lines that remain pass the redaction as every result
 does. A search with no gate set, which is the engine outside `lina`, shows what it found.
 
+### The size of a round's results
+
+A round of tool calls on the engine has no total budget, and no result is kept in a file under the LINA home. The
+bound is each result's own cap: a `read` returns one page of a file, about 49 KB at most, and says how to read the
+next page; a `bash` result keeps about 50 KB of its output. So the results of a round are at most the number of its
+calls times about 50 KB: seven calls put about 357 KB into the next request. The core's own loop held a round under
+200,000 characters in total; this bound is looser, and the conversation's compaction is what keeps the request inside
+the model's window. `crates/lina-core/tests/talk/engine_round_bound.rs` holds each result under 64 KiB.
+
 ### The card
 
 A call that needs the person never waits. Its question becomes the person's to-do at once
