@@ -11,6 +11,13 @@ backend. Build 6 is built: its `delete` and `share`, each after an approval. Bui
 variables and files, the brief's lines, the masked log, the check before a push, an upload and the end report with
 `leak`, and the folders removed at start. Each section changes in the pull request that builds it.
 
+This design names files and frames as they were when each build was made. The `terminal` tool
+(`crates/lina-core/src/tools/terminal/`, documented in `terminal.md`) with its `BLOCKED` list, the core's MCP client
+(`mcp.rs`), `approval-client.yaml` and the `approval.request` frame went with the core's own turn loop, which is
+deleted. Where the text names them it describes the former loop: a command now runs in the engine, whose environment
+the core clears ([engine.md](../core/engine.md#the-engines-environment)), and an approval is a card
+([questions.md](../core/questions.md)).
+
 Where dev stands:
 
 - The core reads its credentials from environment variables and from nowhere else (`required` in
