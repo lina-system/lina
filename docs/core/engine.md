@@ -120,7 +120,16 @@ One invented example of each:
 
 The model gateway's address and key reach the engine only in `open`. The core closes the engine's standard input to
 end a session, and the engine exits. It has the stop time to do so. Then the core kills the engine's whole process group,
-as at every end of a session, so nothing the engine started outlives it.
+as at every end of a session. An engine that exits by itself stops its commands first, and leaves only a process a
+command started with `nohup`.
+
+An engine the core kills while it lives stops nothing itself. That is every end in an error below but `exited`, the
+`reopened` end, a session dropped while its turn runs, and an engine that has not exited within the stop time after
+its input closed. A command the engine runs is a session of its own, outside the engine's group, so the core finds
+every process below the engine in the process table before it kills the group, and kills each: a command that runs,
+what it started, and a process started with `nohup` too. The core cannot tell that one from the rest, and an engine
+killed where it stands has ended nothing in order. An engine that died by itself (`exited`) has no process left
+below it to find: its group is killed, and a command it ran runs on.
 
 A core that shuts down on SIGTERM or SIGINT kills every engine that still runs before it exits, with its process group
 and every process below it, and starts no engine after. A command the engine runs is a session of its own, outside
@@ -129,7 +138,8 @@ ends with the children it left in the background.
 
 ## How a session ends in an error
 
-The session ends, the engine's process group is killed, and the core reports one named error. None of them leaves the
+The session ends, the engine's process group is killed, with the commands of an engine that still lives, and the core
+reports one named error. None of them leaves the
 core waiting.
 
 | Error | When |
@@ -276,7 +286,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
   wrapped around those bytes.
 - A process a command left running with `&` is killed, with what it started, when the session ends
-  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn.
+  (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn,
+  unless the core kills the engine while it lives ([Frames the core sends](#frames-the-core-sends)).
 - Frames leave on a private copy of standard output, and standard output itself is turned to standard error when the
   entry starts. A worker thread or a child process that prints cannot put a byte into the frames.
 - The session's storage is the entry's own (`engine/lina/session-lines.ts`), given to the session builder in code: no

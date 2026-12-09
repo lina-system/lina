@@ -32,11 +32,15 @@ export interface ResultFile {
   readonly name: string;
 }
 
-/** A done card's result file: the first artifact of the newest run that has one, the task's own or its goal's tasks'. */
+/** A done card's result file: the first artifact of the last run of the task, the one its summary comes from; of a goal, the newest such run among its tasks. */
 export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
   const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
   let newest: Run | null = null;
-  for (const task of tasks) for (const run of task.kind === "task" ? task.task.runs : []) if (run.artifacts.length && (!newest || run.at > newest.at)) newest = run;
+  for (const task of tasks) {
+    const runs = task.kind === "task" ? task.task.runs : [];
+    const last = runs.reduce<Run | null>((later, run) => (!later || run.attempt > later.attempt ? run : later), null);
+    if (last?.artifacts.length && (!newest || last.at > newest.at)) newest = last;
+  }
   return newest ? { run: newest.run, name: newest.artifacts[0] } : null;
 }
 
