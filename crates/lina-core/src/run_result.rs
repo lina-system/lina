@@ -17,7 +17,8 @@ pub struct RunResult {
     pub stands: String,
     /// What should happen next.
     pub next: String,
-    /// The names of the files the run says it produced.
+    /// The names of the files the run says it produced. RESULT.md is never one: it is the run's report to the core, not
+    /// a file for the person, so a run that names it is read as if it had not.
     pub artifacts: Vec<String>,
     /// What a blocked run lacked on its machine, such as `web`; empty when it does not say.
     pub needs: String,
@@ -64,7 +65,7 @@ impl RunResult {
                     run_result.artifacts = value
                         .split(',')
                         .map(str::trim)
-                        .filter(|name| !name.is_empty())
+                        .filter(|name| !name.is_empty() && !is_result_file(name))
                         .map(str::to_owned)
                         .collect();
                 }
@@ -77,6 +78,13 @@ impl RunResult {
         }
         Some(run_result)
     }
+}
+
+/// Whether `name` is RESULT.md at the top of the run's folder, however it is spelled (`./RESULT.md`).
+fn is_result_file(name: &str) -> bool {
+    name.split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .eq(["RESULT.md"])
 }
 
 #[cfg(test)]
@@ -100,6 +108,15 @@ mod tests {
                 body: "The cheapest leaves at 7.\n\nSee the file.".into(),
             }
         );
+    }
+
+    #[test]
+    fn a_run_result_that_names_itself_as_an_artifact_names_no_such_artifact() {
+        let run_result = RunResult::parse(
+            "result: done\nstands: Written.\nnext: Read.\nartifacts: RESULT.md, ./RESULT.md, notes.md, docs/RESULT.md\n\nbody",
+        )
+        .unwrap();
+        assert_eq!(run_result.artifacts, ["notes.md", "docs/RESULT.md"]);
     }
 
     #[test]
