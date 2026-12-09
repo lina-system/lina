@@ -2,6 +2,7 @@
  * What the core answers: host tools run in the core, and "may I" is decided there. Each request
  * frame carries an id; the answer frame with the same id ends the wait.
  */
+import * as path from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
@@ -9,6 +10,7 @@ import type { TSchema } from "@oh-my-pi/pi-ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
+import { resolveLocalRoot } from "../packages/coding-agent/src/internal-urls/local-root";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
@@ -194,6 +196,62 @@ const MASK_WAIT_MS = 20_000;
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 
 /**
+ * A saved output that a result names (`local://12.log`). The engine numbers these files and gives them no other name,
+ * so no other file of the session, a plan among them, is ever written back.
+ */
+const SAVED = /local:\/\/(\d+\.log)(?![\w\-/]|\.\w)/g;
+
+/** The largest saved file sent whole as one `mask`: a `bash` output is saved up to 20 MiB, a frame may be 64 MiB. */
+const SAVED_MAX_BYTES = 24 << 20;
+
+const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
+
+/**
+ * A tool that cannot show its output whole saves it to a file of the session as it runs, before the core masks the
+ * result, and names the file in the result. Each file a result names gets the core's mask of its whole text before
+ * the result reaches the model, so a private key block is masked whatever line the result was cut at. A file the core
+ * did not redact keeps one sentence that says so. A file that is not text is left as it is, and so is one unchanged
+ * since it was masked here.
+ */
+async function maskSaved(
+	texts: readonly string[],
+	folder: string,
+	masks: Replies<MaskedFrame>,
+	done: Map<string, number>,
+): Promise<void> {
+	const names = new Set(texts.flatMap(text => Array.from(text.matchAll(SAVED), match => match[1]!)));
+	// One wait for all the files, so a result that names several still ends within the limit for a result handler.
+	const wait = AbortSignal.timeout(MASK_WAIT_MS);
+	for (const name of names) {
+		const file = path.resolve(folder, name);
+		if (!file.startsWith(folder + path.sep)) continue;
+		let bytes: Uint8Array;
+		try {
+			const stat = await Bun.file(file).stat();
+			if (!stat.isFile() || done.get(file) === stat.mtimeMs) continue;
+			bytes = await Bun.file(file).bytes();
+		} catch {
+			continue;
+		}
+		let text: string;
+		try {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		} catch {
+			continue;
+		}
+		let masked = NOT_SAVED;
+		if (bytes.length <= SAVED_MAX_BYTES) {
+			try {
+				const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
+				if (answer.texts.length === 1) masked = answer.texts[0]!;
+			} catch {}
+		}
+		if (masked !== text) await Bun.write(file, masked);
+		done.set(file, (await Bun.file(file).stat()).mtimeMs);
+	}
+}
+
+/**
  * Every result of the engine's own tools reaches the model as the core redacted it, a subagent's too. A host
  * tool's result is the core's own text. A result the core did not redact is replaced whole.
  */
@@ -202,8 +260,9 @@ export function createMaskExtension(
 	masks: Replies<MaskedFrame>,
 	given: boolean,
 ): ExtensionFactory {
+	const maskedFiles = new Map<string, number>();
 	return pi => {
-		pi.on("tool_result", async event => {
+		pi.on("tool_result", async (event, ctx) => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) return undefined;
@@ -214,11 +273,13 @@ export function createMaskExtension(
 			const details = event.toolName === "bash" || given ? event.details : undefined;
 			const leaves = details === undefined ? [] : strings(details);
 			const sent = [...texts, ...leaves];
+			// Together, so both waits fit in the engine's limit for a result handler.
+			const saved = maskSaved(sent, resolveLocalRoot(ctx.sessionManager), masks, maskedFiles);
 			try {
-				const answer = await masks.request(
-					id => ({ type: "mask", id, texts: sent }),
-					AbortSignal.timeout(MASK_WAIT_MS),
-				);
+				const [answer] = await Promise.all([
+					masks.request(id => ({ type: "mask", id, texts: sent }), AbortSignal.timeout(MASK_WAIT_MS)),
+					saved,
+				]);
 				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
 				let next = 0;
 				const masked = () => answer.texts[next++]!;
