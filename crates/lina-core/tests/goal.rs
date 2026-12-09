@@ -2021,7 +2021,11 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
     // place.
     assert_eq!(second.len(), 3, "{second:?}");
     assert_eq!(second[..1], first[..]);
-    assert!(content(&second[2]).contains("\n\n[LINA app] "));
+    // On the engine each message the person sends opens with the calendar lines, then a blank line, then the app line.
+    let next = content(&second[2]);
+    assert!(next.starts_with("Today is "), "{next}");
+    let (_, said) = next.split_once("\n\n").unwrap();
+    assert!(said.starts_with("[LINA app] "), "{next}");
     let notes: usize = second
         .iter()
         .map(|message| content(message).matches("[LINA note]").count())

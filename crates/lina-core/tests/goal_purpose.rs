@@ -194,7 +194,8 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
     .await;
 
     let app = asked(&magpie, "app");
-    // The engine checks a call against the tool's schema before the core sees it, and says which field is missing.
+    // The engine checks a call against the tool's schema before the core sees it, and says which field is missing: a
+    // goal without a purpose never reaches the core, whose refusal the blank purpose below still holds.
     let omitted = result_text(&app[1], "call_omit");
     assert!(
         omitted

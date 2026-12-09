@@ -6,7 +6,7 @@ name: CI
 # Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/), on
 # Linux arm64 and on macOS; the app's jobs (app/ and the schema files under docs/api/ its types
 # come from), with a build and test on Linux arm64; LINA Helper (helper/); and CI's own script
-# tests (tests/ci); and Engine contract with Engine contract (goal) (any change outside app/). A push
+# tests (tests/ci); and Engine contract and Engine contract (goal) (any change outside app/). A push
 # to dev and a manual run also build the Linux binaries for x86_64 and arm64. A skipped job
 # passes its check.
 # No upstream organisation secrets, runners or apps.

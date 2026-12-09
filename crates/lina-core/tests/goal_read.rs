@@ -285,10 +285,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         lines.contains(&format!("- {SKILL}: Name the vendors.").as_str()),
         "{listed}"
     );
-    assert!(
-        lines.iter().any(|line| line.starts_with("- folder-name")),
-        "{listed}"
-    );
+    assert!(lines.contains(&"- folder-name: A fancy name."), "{listed}");
     assert!(!listed.contains("fancy-name"), "{listed}");
     assert!(!listed.contains("profile-only"), "{listed}");
 
@@ -412,7 +409,11 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     // On the engine a need the plan's schema does not allow never reaches the core: the engine refuses the call, and
     // its result is the engine's validation error as plain text, naming the argument (docs/core/engine.md).
     let unknown = result_in(&goal[1].body, "call_unknown");
-    assert!(unknown.contains("cpus"), "{unknown}");
+    let (refusal, _) = unknown.split_once("\n\nReceived arguments:").unwrap();
+    assert_eq!(
+        refusal, "Validation failed for tool \"plan\":\n  - add/0/needs/cpus: must not be present",
+        "{unknown}"
+    );
     let subagent: Value = serde_json::from_str(&result_in(&goal[2].body, "call_sub")).unwrap();
     assert!(
         subagent["error"]

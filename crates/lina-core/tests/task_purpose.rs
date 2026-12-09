@@ -212,7 +212,8 @@ async fn plan_refuses_a_task_with_no_purpose() {
     .await;
 
     let goal = asked(&magpie);
-    // The engine checks a call against the tool's schema before the core sees it, and says which field is missing.
+    // The engine checks a call against the tool's schema before the core sees it, and says which field is missing: a
+    // task without a purpose never reaches the core, so its own refusal of a missing field cannot be reached here.
     let omitted = result_text(&goal[1], "call_omit");
     assert!(
         omitted
