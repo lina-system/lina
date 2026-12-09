@@ -9,7 +9,8 @@ binaries and the app carry one version. The engine (`engine/`) keeps the upstrea
 The base `0.0.1` stays for the whole alpha. The pre-release part counts milestones:
 
 - `0.0.1-alpha.N`: milestone N, titled `MN <name> (alpha.N)`, is closed. `0.0.1-alpha.1` closes M0 and M1 (both
-  titled `(alpha.1)`), `0.0.1-alpha.2` closes M2, and so on.
+  titled `(alpha.1)`), `0.0.1-alpha.2` closes M2, and so on through `0.0.1-alpha.8` (M8 Glasses),
+  `0.0.1-alpha.9` (M9 Records), `0.0.1-alpha.10` (M10 Desktop app) and `0.0.1-alpha.11` (M11 Mobile app).
 - `0.0.1-alpha.N.K`: the K-th release after `0.0.1-alpha.N`, before milestone N+1 closes (K = 1, 2, 3, ...).
 
 Semantic Versioning orders them `0.0.1-alpha.1` < `0.0.1-alpha.1.1` < `0.0.1-alpha.1.2` < `0.0.1-alpha.2`, because

@@ -570,6 +570,16 @@ async fn answer_todo(
                     // with a turn's agent and conversation, and memory.turns ties the two.
                     grant::grant(transaction, keeper, *conversation, content_version, &told.what)
                         .await?;
+                    // A card that names an `ssh` machine is approved for its rule there until the conversation
+                    // ends (crate::policy::command_card).
+                    let lasting = told
+                        .approval
+                        .as_ref()
+                        .map(|approval| crate::policy::lasting_keys_of(&approval["data"]))
+                        .unwrap_or_default();
+                    for key in lasting {
+                        grant::grant(transaction, keeper, *conversation, &key, &told.what).await?;
+                    }
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {

@@ -33,7 +33,8 @@ use crate::store::{StoreError, Transaction};
 
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
-    artifact_add, artifact_claim_holds, artifact_kept, artifact_lookup, artifacts_after,
+    artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
+    artifacts_after,
 };
 pub use connection::connection_read;
 pub use decision::{Content, Decision, Origin, decision_add};
@@ -93,7 +94,7 @@ pub struct GoalId(pub Uuid);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskId(pub Uuid);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RunId(pub Uuid);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -45,7 +45,9 @@ the first turn's place.
   that kept the to-do is not served, the answer ends the to-do and starts no turn.
 - `approve` on an approval's to-do also stores a grant in `memory.call_grants` for that conversation and that
   `content_version`. The call runs once without asking, while its summary is the one the person approved. A grant
-  outlives a restart. A used grant is marked used and not deleted. `reject` and free text only start the turn.
+  outlives a restart. A used grant is marked used and not deleted. A card of a command sent over `ssh` to one machine
+  also grants its rule on that machine until the conversation ends ([engine.md](engine.md#the-card)). `reject` and free
+  text only start the turn.
 - A message the person posts on the talk route that opens a turn in that conversation ends each of its open question
   to-dos as the person's, with those words, except a secret question ([A secret answer](#a-secret-answer)). The words
   are neither a yes nor a no, so they let no call run. A message that steers a running turn leaves the to-dos open.
