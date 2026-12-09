@@ -40,7 +40,7 @@ LINA와 함께 이야기해 보세요. 함께 할 가치가 있는 일을 찾아
 
 LINA는 목표를 할 일 목록으로 나누고, 심층 조사를 수행하며, 각 항목에서 작업자들을 조율합니다. LINA는 모든 노력이 원래의 문제를 향하도록 유지합니다.
 
-계획, 조사, 실행, 검증. 코드, 브라우저, 화면. LINA는 이 모든 것을 자기 손으로 해냅니다. 일상적인 작업은 사람에게 뻔한 일을 승인해 달라고 요청하지 않고도 진행됩니다. 외부로 나가거나, 비용이 들거나, 되돌릴 수 없는 일에만 물어봅니다. 침묵은 동의가 아닙니다. 무엇이 해결할 가치가 있는지, 그리고 그 결과가 실제로 그것을 해결하는지는 당신이 결정합니다.
+계획, 조사, 실행, 검증. 코드, 브라우저, 화면. LINA는 이 모든 것을 자기 손으로 해냅니다. 무엇으로, 어떤 순서로 할지도 LINA가 고릅니다. 도구 이름을 알 필요는 없습니다. 일상적인 작업은 사람에게 뻔한 일을 승인해 달라고 요청하지 않고도 진행됩니다. 외부로 나가거나, 비용이 들거나, 되돌릴 수 없는 일에만 물어봅니다. 침묵은 동의가 아닙니다. 무엇이 해결할 가치가 있는지, 그리고 그 결과가 실제로 그것을 해결하는지는 당신이 결정합니다.
 
 끝에 아무것도 작동하지 않는 아름다운 계획은 여전히 끝에 아무것도 작동하지 않는 것입니다.
 
@@ -64,4 +64,4 @@ LINA는 목표를 할 일 목록으로 나누고, 심층 조사를 수행하며,
 
 > **의도를 가져오세요. LINA가 끝까지 이어갑니다.**
 
-*LINA는 [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent), [oh-my-pi](https://github.com/can1357/oh-my-pi)에서 출발했습니다. 그 작동 방식은 [omo](https://omo.dev/)의 울트라워크 정신에서 영감을 받았습니다.*
+*LINA는 [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent), [oh-my-pi](https://github.com/can1357/oh-my-pi)에서 출발했습니다. 그 작동 방식은 [omo](https://omo.dev/)의 울트라워크 정신에서 영감을 받았고, [pstack](https://github.com/cursor/plugins/tree/main/pstack)과 [paperthin](https://github.com/LilMGenius/paperthin)에서 배웠습니다.*

@@ -40,7 +40,7 @@ The need can surface halfway through a joke, a complaint, or an unrelated conver
 
 LINA breaks a goal into to-dos, does the deep research, and coordinates the workers on each one. LINA keeps the whole effort pointed at the original problem.
 
-Planning, research, execution, verification. Code, the browser, the screen. LINA does all of it with its own hands. Routine work moves forward without asking a human to approve the obvious. Only what goes outside, costs money, or can't be undone gets asked. Silence is not consent. You decide what’s worth solving and whether the result actually solves it.
+Planning, research, execution, verification. Code, the browser, the screen. LINA does all of it with its own hands. LINA also picks what to use and in what order. You don't need to know the names of the tools. Routine work moves forward without asking a human to approve the obvious. Only what goes outside, costs money, or can't be undone gets asked. Silence is not consent. You decide what’s worth solving and whether the result actually solves it.
 
 A beautiful plan with nothing working at the end is still nothing working at the end.
 
@@ -64,4 +64,4 @@ Humanity has spent enough time implementing the clipboard interface.
 
 > **You bring the intent. LINA carries it through.**
 
-*LINA grew out of [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent) and [oh-my-pi](https://github.com/can1357/oh-my-pi). Its way of working is inspired by the ultrawork spirit of [omo](https://omo.dev).*
+*LINA grew out of [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent) and [oh-my-pi](https://github.com/can1357/oh-my-pi). Its way of working is inspired by the ultrawork spirit of [omo](https://omo.dev), and learned from [pstack](https://github.com/cursor/plugins/tree/main/pstack) and [paperthin](https://github.com/LilMGenius/paperthin).*
