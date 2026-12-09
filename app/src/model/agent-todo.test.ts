@@ -73,6 +73,18 @@ test("a question that became a to-do is one card, where it was asked", () => {
   expect(parts).toEqual(["색 정해줘", `card:${lapsed.id}`, "다른 것도 볼게요."]);
 });
 
+test("an answered question is one closed card, the to-do's card is not drawn beside it (lina#390)", () => {
+  const question = { options: ["빨강", "초록"], recommend: null, state: "answered", answer: "빨강", answered_by: "person", answered_at: 102 };
+  const messages = [
+    { role: "user", content: "색 정해줘", timestamp: 100, id: "m_u1", state: "complete" },
+    { role: "clarify", content: lapsed.title, timestamp: 101, id: "call_1", question },
+    { role: "assistant", content: "", timestamp: 103, id: "m_c1", ref: { kind: "item", id: lapsed.id } },
+  ] as Message[];
+  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [lapsed].find((item) => item.id === id));
+  const parts = threadOf([...lines], 200).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? [`asked:${part.asked.answer}`] : part.kind === "group" ? part.lines.map((line) => line.text) : []));
+  expect(parts).toEqual(["색 정해줘", "asked:빨강"]);
+});
+
 test("two questions with the same words are each the card of their own to-do; one with no to-do of its own stays", () => {
   const question = { options: ["빨강", "초록"], recommend: null, state: "unanswered", answer: null, answered_by: null, answered_at: null };
   const second = { ...lapsed, id: "lapsed-2" };
