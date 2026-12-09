@@ -746,7 +746,9 @@ The engine keeps its own state in the folder the core names in `LINA_ENGINE_HOME
 by every session. It holds the copy of the native add-on (`natives/`), the engine's small databases and its logs. The session's
 lines are not there: they go to the core as `line` frames. The engine's session code writes an image of 1024 base64
 characters or more as a `blob:` reference to a file in `blobs/`; the engine puts the bytes back before a line leaves
-it, so the core's lines need no file of this folder. The files stay, one for each image, and nothing removes them. Its expected size is about 160 MB; a new folder measured
+it, so the core's lines need no file of this folder. Each engine process writes those files to a folder of its own,
+`blobs/<pid>`, and removes it as it exits; an engine the core killed leaves its folder, and the next engine to start
+removes the folders of processes that no longer run. Once a turn has ended its images are not in `blobs/`. Its expected size is about 160 MB; a new folder measured
 113 MB on macOS and between 132 and 194 MB on Linux after one start, nearly all of it the add-on. That figure is what to expect, not a limit: nothing fails a run
 or a check on the folder's size.
 
