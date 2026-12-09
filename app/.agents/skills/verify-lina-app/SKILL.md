@@ -28,7 +28,7 @@ Two runs with different `VERIFY_RUN_ID`s run side by side; each has its own buil
 node .agents/skills/verify-lina-app/scripts/verify.mjs doctor
 ```
 
-Read-only. It prints JSON with `"healthy"`, `problems` and `notes`, and exits `1` when unhealthy. It checks that the recorded process is alive, `/app/` answers `200`, the version the sidebar carries (its `data-version`; the build string is no screen text, lina-app#207) equals `package.json`'s, and the first screen shows the fixture (`할 일` `6`, agents `Pesk`, `Mirel`, `Quenna`). That is how it tells this run's fixture instance from any other page. A note says when the checkout has moved past the build's revision; relaunch to drive the current code. Run doctor before the first drive, after any failed drive, and whenever anything looks off.
+Read-only. It prints JSON with `"healthy"`, `problems` and `notes`, and exits `1` when unhealthy. It checks that the recorded process is alive, `/app/` answers `200`, the version the sidebar carries (its `data-version`; the build string is no screen text, lina-app#207) equals the one this run built (`scripts/version.ts`, docs/versioning.md), and the first screen shows the fixture (`할 일` `6`, agents `Pesk`, `Mirel`, `Quenna`). That is how it tells this run's fixture instance from any other page. A note says when the checkout has moved past the build's revision; relaunch to drive the current code. Run doctor before the first drive, after any failed drive, and whenever anything looks off.
 
 ## Drive
 
