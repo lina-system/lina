@@ -173,14 +173,34 @@ pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<
     Ok(true)
 }
 
-/// Gives an open goal this area, or changes the area it already has. False when the goal is not open or already has
-/// this area, and then nothing is written. The core then moves the goal's files from the repository they are in (the
-/// inbox, or the previous area) to the new area's (crate::forge::drive).
+/// Whether `name` is a single repository segment for a goal's area: not empty, not a reserved Desk repository
+/// (`inbox` or `brain`), no leading `.` or `-`, and no path separator, URL delimiter, whitespace, or control byte.
+pub fn valid_area(name: &str) -> bool {
+    if name.is_empty()
+        || name == crate::forge::INBOX
+        || name == crate::forge::BRAIN
+        || name.starts_with('.')
+        || name.starts_with('-')
+    {
+        return false;
+    }
+    !name.chars().any(|ch| {
+        matches!(ch, '/' | '\\' | '\0' | '?' | '#' | ':') || ch.is_whitespace() || ch.is_control()
+    })
+}
+
+/// Gives an open goal this area, or changes the area it already has. False when the area is neither valid nor
+/// `inbox`, or when the goal is not open or already has this area, and then nothing is written. The core then moves
+/// the goal's files from the repository they are in (the inbox, or the previous area) to the new area's
+/// (crate::forge::drive).
 pub async fn goal_area(
     transaction: &Transaction<'_>,
     goal: GoalId,
     area: &str,
 ) -> Result<bool, StoreError> {
+    if area != crate::forge::INBOX && !valid_area(area) {
+        return Ok(false);
+    }
     lock(transaction).await?;
     if transaction.execute(AREA, &[&goal.0, &area]).await? == 0 {
         return Ok(false);
@@ -190,9 +210,9 @@ pub async fn goal_area(
     Ok(true)
 }
 
-/// Keeps `area` in the repository inventory. `inbox` and `brain` are not areas.
+/// Keeps `area` in the repository inventory. `inbox`, `brain`, and invalid names are not areas.
 async fn remember(transaction: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
-    if area == crate::forge::INBOX || area == crate::forge::BRAIN {
+    if !valid_area(area) {
         return Ok(());
     }
     transaction
@@ -252,6 +272,8 @@ pub enum AreaSet {
     Unknown,
     /// The goal is not open, and the area would change.
     NotOpen,
+    /// The area is not a valid single repository name.
+    Invalid,
 }
 
 const CURRENT_AREA: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
@@ -263,6 +285,9 @@ pub async fn goal_area_by_person(
     goal: GoalId,
     area: &str,
 ) -> Result<AreaSet, StoreError> {
+    if !valid_area(area) {
+        return Ok(AreaSet::Invalid);
+    }
     if goal_area(transaction, goal, area).await? {
         return Ok(AreaSet::Changed);
     }
@@ -369,4 +394,39 @@ pub async fn goal_wake(transaction: &Transaction<'_>, goal: GoalId) -> Result<bo
     }
     event(transaction, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_area_accepts_single_segments_and_rejects_unsafe_names() {
+        for name in ["work", "client-acme", "업무", "v1.0", "acme_2"] {
+            assert!(valid_area(name), "{name:?}");
+        }
+        for name in [
+            "",
+            "inbox",
+            "brain",
+            ".",
+            "..",
+            ".hidden",
+            "-flag",
+            "--upload-pack=x",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "a?b",
+            "a#b",
+            "a:b",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "a\x1bb",
+            "a\x7fb",
+        ] {
+            assert!(!valid_area(name), "{name:?}");
+        }
+    }
 }

@@ -123,6 +123,7 @@ const ONCE_KEY: &str = "SELECT once_key FROM work.todos WHERE todo_id = $1";
 const REOPEN: &str =
     "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
+        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM work.todos other WHERE other.once_key = work.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 
 const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
@@ -562,7 +563,7 @@ pub enum Reopened {
     Open,
     /// No to-do has the id.
     Unknown,
-    /// It is open, or an answer or the core ended it.
+    /// It is open, an answer or the core ended it, or an open to-do already holds its once_key.
     Refused,
 }
 

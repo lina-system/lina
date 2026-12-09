@@ -116,6 +116,11 @@ async fn dump(config: &Config, file: &Path) -> Result<(), Error> {
 /// Writes `<repo>.bundle` with every ref of the repository into `into`, by way of a mirror clone that then goes. A
 /// repository with no ref has nothing to bundle.
 async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<(), Error> {
+    if repo != forge::INBOX && repo != forge::BRAIN && !lina_core::work::valid_area(repo) {
+        return Err(Error::Storage(format!(
+            "invalid area repository name: {repo}"
+        )));
+    }
     let clone = into.join("clone");
     let url = url.replace("{repo}", repo);
     let cloned = finish(

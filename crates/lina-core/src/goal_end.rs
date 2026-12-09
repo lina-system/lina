@@ -12,16 +12,32 @@ use crate::goal::{bullets, section};
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Opener, Turn};
 
+macro_rules! endable {
+    () => {
+        "state IN ('done', 'stopped') AND task_id IS NULL AND NOT (state = 'done' AND state_why = 'person')
+      AND state_at > now() - interval '1 day'"
+    };
+}
+
 /// The ends to tell. A linked goal's end is told by the first goal's own session, and the person needs no word of the
 /// end they marked themself. The day's bound keeps the first deploy from telling every goal that ended before it, and
 /// bounds what a restart catches up on. `end` is the id of the end's one turn: a goal that resumes and ends again gets
 /// a new `state_at`, so a new id.
-const ENDS: &str = r#"SELECT goal_id, agent, conversation_id, title, state, state_why, line,
+const ENDS: &str = concat!(
+    "SELECT goal_id, agent FROM work.goals WHERE ",
+    endable!(),
+    " ORDER BY state_at, goal_id"
+);
+
+/// Re-reads the goal inside the locked transaction so a goal resumed or settled since [`ENDS`] is skipped, and any
+/// updated fields (`state`, `state_why`, `line`, `end`) are fresh.
+const END: &str = concat!(
+    r#"SELECT goal_id, conversation_id, title, state, state_why, line,
         md5(goal_id::text || '/' || extract(epoch FROM state_at)::text)::uuid AS "end"
     FROM work.goals
-    WHERE state IN ('done', 'stopped') AND task_id IS NULL AND NOT (state = 'done' AND state_why = 'person')
-      AND state_at > now() - interval '1 day'
-    ORDER BY state_at, goal_id"#;
+    WHERE goal_id = $1 AND "#,
+    endable!()
+);
 
 const TOLD: &str = "SELECT EXISTS (SELECT FROM memory.turns WHERE turn_id = $1)";
 
@@ -62,10 +78,11 @@ pub(crate) async fn admit(store: &Store) -> Vec<Turn> {
     };
     let mut turns = Vec::new();
     for end in &ends {
+        let goal: Uuid = end.get("goal_id");
         let agent = AgentId::new(end.get::<_, String>("agent"));
         let told = store
             .scoped(&agent, async |transaction| {
-                tell(transaction, &agent, end).await
+                tell(transaction, &agent, goal).await
             })
             .await;
         match told {
@@ -81,10 +98,13 @@ pub(crate) async fn admit(store: &Store) -> Vec<Turn> {
 async fn tell(
     transaction: &Transaction<'_>,
     agent: &AgentId,
-    end: &Row,
+    goal: Uuid,
 ) -> Result<Option<Turn>, StoreError> {
     transaction.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(transaction, agent).await? else {
+        return Ok(None);
+    };
+    let Some(end) = transaction.query_opt(END, &[&goal]).await? else {
         return Ok(None);
     };
     let session: Uuid = end.get("conversation_id");
@@ -94,10 +114,9 @@ async fn tell(
     {
         return Ok(None);
     }
-    let material = material(transaction, end).await?;
+    let material = material(transaction, &end).await?;
     let conversation = talk::app_conversation(transaction, agent, &row).await?;
     let mut turn = talk::queue_turn(transaction, agent, &row, conversation, id).await?;
-    let goal: Uuid = end.get("goal_id");
     turn.content = talk::insert_message(
         transaction,
         &turn,

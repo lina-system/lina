@@ -7,7 +7,8 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
 use axum::{Json, Router};
@@ -25,11 +26,11 @@ use crate::run_after::{self, AfterFile};
 use crate::run_result::RunResult;
 use crate::run_skills::{self, Folder, Skills};
 use crate::skills;
-use crate::store::{self, StoreError, Transaction};
+use crate::store::{self, Store, StoreError, Transaction};
 use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::work::{
-    self, AfterRow, Claim, Claimed, End, NewRun, RunId, SecretAction, SecretBy, SecretUse,
-    StartedBy,
+    self, AfterRow, Claim, Claimed, End, MachineId, NewRun, RunId, SecretAction, SecretBy,
+    SecretUse, StartedBy,
 };
 use crate::{guidance, subagent, verify};
 
@@ -156,6 +157,16 @@ enum Read {
     Folder(Folder),
     /// The folder could not be read, so no task's needs could be joined; the claim leaves out runs that name skills.
     Unread,
+}
+
+impl Read {
+    fn allows_take(&self) -> bool {
+        !matches!(self, Self::Unread)
+    }
+}
+
+fn may_take(allows_take: bool, claimed: bool, elapsed: Duration, lease: Duration) -> bool {
+    allows_take && !claimed && elapsed >= lease
 }
 
 /// Joins again, before the match reads them, the needs of each queued run's task that was joined at another version of
@@ -597,6 +608,35 @@ pub(super) fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
         .ok_or_else(unauthorized)
 }
 
+/// The joined work machine authenticated by `Authorization: Bearer <token>`. Runs in `FromRequestParts` so
+/// unauthenticated requests are rejected before reading or buffering any request body.
+pub(super) struct Machine(pub(super) MachineId);
+
+impl FromRef<Arc<App>> for Store {
+    fn from_ref(app: &Arc<App>) -> Self {
+        app.services.store.clone()
+    }
+}
+
+impl<S> FromRequestParts<S> for Machine
+where
+    S: Send + Sync,
+    Store: FromRef<S>,
+{
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Refusal> {
+        let token = bearer(&parts.headers)?;
+        let store = Store::from_ref(state);
+        let machine = store
+            .shared(async |transaction| work::machine_by_token(transaction, token).await)
+            .await
+            .map_err(Refusal::store)?
+            .ok_or_else(unauthorized)?;
+        Ok(Self(machine))
+    }
+}
+
 /// A new machine or device token: 32 random bytes, hex-encoded.
 pub(super) fn mint() -> String {
     let mut bytes = [0u8; 32];
@@ -625,17 +665,13 @@ async fn join(
 
 async fn poll(
     State(app): State<Arc<App>>,
-    headers: HeaderMap,
+    Machine(machine): Machine,
     Json(poll): Json<Poll>,
 ) -> Result<Json<Answer>, Refusal> {
-    let token = bearer(&headers)?;
     let (stop, notes, run) = app
         .services
         .store
         .shared(async |transaction| {
-            let Some(machine) = work::machine_by_token(transaction, token).await? else {
-                return Ok(None);
-            };
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             work::machine_tools(transaction, machine, &poll.failing).await?;
             work::machine_seen(transaction, machine, &poll.tools, &poll.facts).await?;
@@ -659,7 +695,9 @@ async fn poll(
             let mut folder = None;
             if poll.room > 0 && !poll.tools.is_empty() {
                 let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
-                claimed = match rejoin(transaction, &app.services.home).await? {
+                let read = rejoin(transaction, &app.services.home).await?;
+                let allows_take = read.allows_take();
+                claimed = match read {
                     Read::Needless => {
                         work::run_claim(transaction, machine, tools, free, lease).await?
                     }
@@ -673,8 +711,14 @@ async fn poll(
                     }
                 };
                 // The leases ran on while the core was down, so no run is taken before every runner had a whole lease
-                // to poll again.
-                if claimed.is_none() && app.started.elapsed() >= app.lease {
+                // to poll again. When the skills folder could not be read, silent runs are also left alone so a skill
+                // run is not failed immediately with `skills: ...`.
+                if may_take(
+                    allows_take,
+                    claimed.is_some(),
+                    app.started.elapsed(),
+                    app.lease,
+                ) {
                     claimed = work::run_take(
                         transaction,
                         machine,
@@ -692,11 +736,10 @@ async fn poll(
                 }
                 None => None,
             };
-            Ok(Some((stop, notes, run)))
+            Ok((stop, notes, run))
         })
         .await
-        .map_err(Refusal::store)?
-        .ok_or_else(unauthorized)?;
+        .map_err(Refusal::store)?;
     let run = match run {
         // The files first: a run they end gets no secrets, and no use of one is recorded for it.
         Some((given, entries)) => match fill(&app, given).await.map_err(Refusal::store)? {
@@ -717,34 +760,26 @@ async fn poll(
 
 async fn end(
     State(app): State<Arc<App>>,
+    Machine(_machine): Machine,
     Path(run): Path<Uuid>,
-    headers: HeaderMap,
     Json(report): Json<Report>,
 ) -> Result<StatusCode, Refusal> {
-    let token = bearer(&headers)?;
     let ended = app
         .services
         .store
         .shared(async |transaction| {
-            if work::machine_by_token(transaction, token).await?.is_none() {
-                return Ok(None);
-            }
             let (run, claim) = (RunId(run), Claim(report.claim));
             if let Some(leak) = &report.leak {
                 let cause = format!(
                     "secrets: the value of \"{}\" was in {}",
                     leak.item, leak.file
                 );
-                return Ok(Some(
-                    work::run_unstarted(transaction, run, claim, &cause).await?,
-                ));
+                return work::run_unstarted(transaction, run, claim, &cause).await;
             }
             if let Some(until) = report.limit_until {
                 // A reset in the past lets the run go again at once.
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return Ok(Some(
-                    work::run_waits(transaction, run, claim, until, "usage limit").await?,
-                ));
+                return work::run_waits(transaction, run, claim, until, "usage limit").await;
             }
             let kind = transaction
                 .query_opt(KIND, &[&run.0])
@@ -758,11 +793,10 @@ async fn end(
                 result: report.result.as_deref(),
                 head: report.head.as_deref(),
             };
-            Ok(Some(work::run_end(transaction, run, claim, end).await?))
+            work::run_end(transaction, run, claim, end).await
         })
         .await
-        .map_err(Refusal::store)?
-        .ok_or_else(unauthorized)?;
+        .map_err(Refusal::store)?;
     if !ended {
         return Err(stale_claim());
     }
@@ -817,20 +851,11 @@ fn staging_full() -> Refusal {
 /// A run's file under its claim. A claim that is missing or malformed holds nothing.
 async fn upload(
     State(app): State<Arc<App>>,
+    Machine(_machine): Machine,
     Path((run, name)): Path<(Uuid, String)>,
     headers: HeaderMap,
     FileBody(body): FileBody,
 ) -> Result<StatusCode, Refusal> {
-    let token = bearer(&headers)?;
-    let known = app
-        .services
-        .store
-        .shared(async |transaction| Ok(work::machine_by_token(transaction, token).await?.is_some()))
-        .await
-        .map_err(Refusal::store)?;
-    if !known {
-        return Err(unauthorized());
-    }
     let run = RunId(run);
     if !artifacts::valid(&name) {
         return Err(invalid_name());
@@ -926,7 +951,23 @@ async fn lost(app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use super::read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use axum::body::Bytes;
+    use axum::extract::{DefaultBodyLimit, FromRequest, Request};
+    use axum::http::StatusCode;
+    use axum::routing::put;
+    use axum::{Extension, Router};
+    use serde_json::Value;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    use super::{Machine, Read, may_take, read};
+    use crate::large_files::POINTER_LIMIT;
+    use crate::run_skills::Folder;
+    use crate::store::Store;
     use crate::work::secrets::{SecretsError, StandIn, Vault};
 
     #[tokio::test(start_paused = true)]
@@ -943,5 +984,95 @@ mod tests {
             read(Some(&vault), &[("mail", "password")]).await,
             Err(SecretsError::Away(line)) if line == "the vault did not answer within 20 seconds"
         ));
+    }
+
+    #[test]
+    fn poll_skips_run_take_when_skills_folder_is_unread() {
+        let lease = Duration::from_secs(60);
+        let dir = std::env::temp_dir().join(format!("lina-skills-read-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = Folder::read(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(Read::Needless.allows_take());
+        assert!(Read::Folder(folder).allows_take());
+        assert!(!Read::Unread.allows_take());
+
+        assert!(!may_take(Read::Unread.allows_take(), false, lease, lease));
+        assert!(may_take(Read::Needless.allows_take(), false, lease, lease));
+        assert!(!may_take(Read::Needless.allows_take(), true, lease, lease));
+        assert!(!may_take(
+            Read::Needless.allows_take(),
+            false,
+            lease - Duration::from_secs(1),
+            lease,
+        ));
+    }
+
+    struct RejectOverLimit(usize);
+
+    impl<S: Send + Sync> FromRequest<S> for RejectOverLimit {
+        type Rejection = StatusCode;
+
+        async fn from_request(request: Request, state: &S) -> Result<Self, StatusCode> {
+            if let Some(called) = request.extensions().get::<Arc<AtomicBool>>() {
+                called.store(true, Ordering::SeqCst);
+            }
+            Bytes::from_request(request, state)
+                .await
+                .map(|bytes| Self(bytes.len()))
+                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)
+        }
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_large_put_is_rejected_before_reading_body() {
+        let called = Arc::new(AtomicBool::new(false));
+
+        async fn handler(_machine: Machine, body: RejectOverLimit) -> StatusCode {
+            let _ = body.0;
+            StatusCode::NO_CONTENT
+        }
+
+        let router = Router::new()
+            .route(
+                "/runs/{run}/artifacts/{*name}",
+                put(handler).layer(DefaultBodyLimit::max(POINTER_LIMIT as usize)),
+            )
+            .layer(Extension(Arc::clone(&called)))
+            .with_state(Store::unconnected());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{address}/runs/{}/artifacts/a", Uuid::new_v4());
+        let oversized = vec![b'x'; POINTER_LIMIT as usize + 1];
+
+        let missing = client
+            .put(&url)
+            .body(oversized.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        let body: Value = missing.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "unauthorized");
+        assert!(!called.load(Ordering::SeqCst));
+
+        let with_token = client
+            .put(&url)
+            .bearer_auth("any-token")
+            .body(oversized)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_token.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: Value = with_token.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "store_error");
+        assert!(!called.load(Ordering::SeqCst));
     }
 }
