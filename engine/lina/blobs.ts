@@ -1,15 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
-/** Whether a process with this id runs. A process of another user counts as running. */
-function runs(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "EPERM";
-	}
-}
+import { isPidAlive } from "@oh-my-pi/pi-utils";
 
 /**
  * The session code keeps an image of a session in a file named by its hash. Every engine of a home folder runs at the
@@ -21,7 +12,7 @@ export function useOwnBlobsDir(home: string): void {
 	const root = path.join(home, "blobs");
 	fs.mkdirSync(root, { recursive: true });
 	for (const name of fs.readdirSync(root)) {
-		if (/^\d+$/.test(name) && !runs(Number(name))) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+		if (/^\d+$/.test(name) && !isPidAlive(Number(name))) fs.rmSync(path.join(root, name), { recursive: true, force: true });
 	}
 	const own = path.join(root, String(process.pid));
 	fs.mkdirSync(own, { recursive: true });
