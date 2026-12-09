@@ -578,3 +578,68 @@ async fn lifting_a_hold_that_is_not_there_fails_and_writes_nothing() {
     assert!(said.contains("talk on mac-a is not on hold"), "{said}");
     assert_eq!(row(&client).await, before);
 }
+
+#[tokio::test]
+async fn a_delayed_good_pass_after_a_lift_preserves_lifted_and_tells_the_next_fault() {
+    let (database, client) = start("channel_pass_delayed_good_after_lift", Some(true)).await;
+    let due = async || -> Vec<(String, Value)> {
+        client
+            .query("SELECT kind, data FROM channel.notices_due(now())", &[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
+    };
+    let state = async || -> (bool, bool) {
+        let row = client
+            .query_one(
+                "SELECT told, lifted FROM channel.passes WHERE channel = 'talk' AND machine = 'mac-a'",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+
+    let t1 = ago(&client, "6 hours").await;
+    let t2 = ago(&client, "5 hours").await;
+    let t3 = ago(&client, "4 hours").await;
+    let t4 = ago(&client, "3 hours").await;
+    let t5 = ago(&client, "2 hours").await;
+    let t6 = ago(&client, "1 hour").await;
+
+    pass(&database, &t1, "1");
+    failed(&database, &t3, "signed_out");
+    assert_eq!(
+        due().await,
+        [(
+            "channel_failing".to_owned(),
+            json!({"channel": "talk", "machine": "mac-a", "code": "signed_out", "held": true}),
+        )]
+    );
+    database.lina_core(&["keep", "channels", "lift", "talk", "mac-a"]);
+    assert_eq!(state().await, (true, true));
+
+    // A delayed good pass (t1 < t2 <= t3) updates good_at but must preserve told and lifted.
+    pass(&database, &t2, "4");
+    assert_eq!(state().await, (true, true));
+
+    // A new non-refusal fault after the lift is still told.
+    failed(&database, &t4, "no_access");
+    assert_eq!(
+        due().await,
+        [(
+            "channel_failing".to_owned(),
+            json!({"channel": "talk", "machine": "mac-a", "code": "no_access", "held": false}),
+        )]
+    );
+
+    // A good pass after failed_at clears both told and lifted.
+    failed(&database, &t5, "signed_out");
+    assert_eq!(due().await.len(), 1);
+    database.lina_core(&["keep", "channels", "lift", "talk", "mac-a"]);
+    assert_eq!(state().await, (true, true));
+    pass(&database, &t6, "1");
+    assert_eq!(state().await, (false, false));
+}
