@@ -25,10 +25,10 @@ const MAX_DETAIL_CHARS: usize = 512;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// A search waits on its query's vector inside a tool call, so a call that hangs must fail well within the tool limit.
 const EMBED_TIMEOUT: Duration = Duration::from_secs(30);
-/// The bare model id. A route prefix belongs to one gateway, so it is not part of the default. The name keys every
-/// stored vector.
 /// The one short text of the start-up embeddings call.
 const PROBE_TEXT: &str = "ping";
+/// The bare model id. A route prefix belongs to one gateway, so it is not part of the default. The name keys every
+/// stored vector.
 const EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
 
 /// The one model client: magpie's OpenAI-compatible chat completions, streamed.
@@ -445,7 +445,7 @@ pub(crate) async fn record(
 }
 
 /// Magpie's embeddings. A failed call is not repeated here: the refine loop asks again at its next wake, and a search
-/// answers from its words. A model the gateway refuses as unknown, is not asked again.
+/// answers from its words. A model the gateway refuses as unknown is not asked again.
 #[derive(Clone)]
 pub struct Embedding {
     http: Client,
