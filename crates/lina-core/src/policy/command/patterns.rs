@@ -643,10 +643,11 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 });
 
 /// One `ssh` call: its options, the host as written (a name, `user@name` or an address, never a variable), and the
-/// remote command, quoted or running to the end of the simple command.
+/// remote command, quoted or running to the end of the simple command. A redirection is the local shell's, so it ends
+/// the remote command.
 pub(super) static SSH_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"\bssh(?:\s+-(?:[oFiJlpbcDEeIiLmOQRSWw]\s+\S+|[^\s]+))*\s+(?P<host>[A-Za-z0-9_][\w.@-]*)(?:\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^;&|\n]+))?"#,
+        r#"\bssh(?:\s+-(?:[oFiJlpbcDEeIiLmOQRSWw]\s+\S+|[^\s]+))*\s+(?P<host>[A-Za-z0-9_][\w.@-]*)(?:\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^;&|\n<>]+))?"#,
     )
     .expect("the ssh pattern compiles")
 });

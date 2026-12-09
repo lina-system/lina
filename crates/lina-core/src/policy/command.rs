@@ -84,10 +84,10 @@ fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
     }
 }
 
-/// The one machine a command sends its work to over `ssh`, when the rule `code` asked about that work alone: the
-/// command names one host as written, and the same command with the remote part of each `ssh` taken out is not asked
-/// about by `code`. A host held in a variable names no machine here.
-pub fn ssh_host(command: &str, code: &str) -> Option<String> {
+/// The one machine a command sends its work to over `ssh`, when the danger rules asked about that work alone: the
+/// command names one host as written, and the same command with the remote part of each `ssh` taken out is asked about
+/// by no rule. A host held in a variable names no machine here.
+pub fn ssh_host(command: &str) -> Option<String> {
     let mut hosts = patterns::SSH_CALL
         .captures_iter(command)
         .map(|call| call["host"].to_owned());
@@ -96,11 +96,7 @@ pub fn ssh_host(command: &str, code: &str) -> Option<String> {
         return None;
     }
     let local = patterns::SSH_CALL.replace_all(command, "ssh $host");
-    match verdict(&local, &[]) {
-        Verdict::Asks(hit) if hit.code == code => None,
-        Verdict::Refused(_) => None,
-        _ => Some(host),
-    }
+    (verdict(&local, &[]) == Verdict::Runs).then_some(host)
 }
 
 /// Whether the rule `code` asks only about a change to this machine's files, which a hold keeps in the scratch folder.

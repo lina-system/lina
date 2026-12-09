@@ -169,7 +169,7 @@ pub(crate) const LASTING: Lasting = Lasting::EveryRule;
 /// `ssh` to one machine names that machine in `data.host`: a yes then covers the same rule on that machine until the
 /// conversation ends, and the card says so.
 pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
-    let host = command::ssh_host(command, hit.code).filter(|_| match lasting {
+    let host = command::ssh_host(command).filter(|_| match lasting {
         Lasting::EveryRule => true,
         Lasting::FileChanges => command::changes_files(hit.code),
     });
@@ -762,6 +762,9 @@ mod tests {
             // The danger is not in what the ssh call sends.
             "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
             "rm -rf ~/work/tmp/x; ssh build-host true",
+            // Another danger outside the ssh call, and a redirection the local shell makes.
+            "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web",
+            "ssh build-host cat backup > ~/.bashrc",
             // No one machine as written.
             "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
             "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
