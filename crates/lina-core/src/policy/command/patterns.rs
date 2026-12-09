@@ -642,12 +642,13 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     dangerous_rules(&rows)
 });
 
-/// A whole command that is one `ssh` call and nothing else: options that run nothing here (no `-F`, and `-o` only for
-/// settings that name no local command, unlike `ProxyCommand` or `LocalCommand`), the host as written (a name,
+/// A whole command that is one `ssh` call and nothing else: options that run nothing here and leave the machine as the
+/// host names it (no `-F`, `-p`, `-l` or `-J`, and `-o` only for settings that name no local command and no other port,
+/// user or hop), the host as written (a name,
 /// `user@name` or an address, never a variable), and the remote command in single quotes. `timeout` may run it.
 pub(super) static SSH_ONLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:timeout(?:[ \t]+-\S+)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-[pliJ][ \t]*[\w.@:%-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Port|User|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'[^']*'$",
+        r"^(?:timeout(?:[ \t]+-\S+)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-i[ \t]*[\w.@:%/~-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'[^']*'$",
     )
     .expect("the ssh pattern compiles")
 });

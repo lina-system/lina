@@ -757,7 +757,7 @@ mod tests {
         );
         assert_eq!(
             lasting(
-                "timeout 30 ssh -o BatchMode=yes -p 2222 me@build-host 'rm -rf /srv/tmp/x'",
+                "timeout 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'",
                 Lasting::EveryRule
             )
             .as_deref(),
@@ -780,6 +780,11 @@ mod tests {
             "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'",
             "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
             "ssh -F ./made-up-config build-host 'rm -rf ~/x'",
+            // Another port, user or hop can be another machine behind the same name.
+            "ssh -p 2201 build-host 'rm -rf ~/x'",
+            "ssh -o Port=2202 build-host 'rm -rf ~/x'",
+            "ssh -l other build-host 'rm -rf ~/x'",
+            "ssh -J hop build-host 'rm -rf ~/x'",
             // A newline outside the quotes starts a command of this machine.
             "ssh\neval 'rm -rf ~/work/tmp/x'",
             "ssh build-host echo `rm -rf ~/work/tmp/x`",
