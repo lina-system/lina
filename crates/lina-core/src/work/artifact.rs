@@ -19,6 +19,8 @@ const ADD: &str = "INSERT INTO work.artifacts (run_id, name, sha256, bytes, larg
 
 const HELD: &str = "SELECT 1 FROM work.runs WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 
+const BLOB_USED: &str = "SELECT 1 FROM work.artifacts WHERE run_id = $1 AND sha256 = $2 LIMIT 1";
+
 const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
     FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
     WHERE a.run_id = $1 AND a.name = $2";
@@ -149,6 +151,18 @@ pub async fn artifact_claim_holds(
 ) -> Result<bool, StoreError> {
     Ok(transaction
         .query_opt(HELD, &[&run.0, &claim.0])
+        .await?
+        .is_some())
+}
+
+/// Whether any row of `run` names `sha256`.
+pub async fn artifact_blob_used(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    sha256: &[u8],
+) -> Result<bool, StoreError> {
+    Ok(transaction
+        .query_opt(BLOB_USED, &[&run.0, &sha256])
         .await?
         .is_some())
 }
