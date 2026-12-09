@@ -3,6 +3,7 @@
 //! agent's conversations. No other agent, the `lina_agent` included, is told another agent's goal.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -20,10 +21,6 @@ const PRIVATE: &str = "zanzibar-lantern-7731";
 /// The messages of a request after its system prompt.
 fn messages(request: &Request) -> Vec<Value> {
     request.body["messages"].as_array().unwrap()[1..].to_vec()
-}
-
-fn content(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or_default()
 }
 
 /// One step of the person's talk with `agent`.
@@ -108,8 +105,7 @@ async fn the_watcher_is_told_every_stuck_goal_and_reads_no_conversation_of_anoth
 
     let [first] = <[Request; 1]>::try_from(magpie.requests()).unwrap();
     let steps = messages(&first);
-    let note = content(steps.last().unwrap());
-    assert!(note.starts_with("[LINA note]"), "{note}");
+    let (note, _) = opening::noted(steps.last().unwrap());
     let line = format!("Renew the lease (goal {}, kept by Beta Keeper)", goal.0);
     assert!(
         note.contains(&format!(
@@ -150,7 +146,7 @@ async fn the_watch_agent_is_told_the_stuck_goal_and_the_lina_agent_is_not() {
 
     let [watcher, lina] = <[Request; 2]>::try_from(magpie.requests()).unwrap();
     let steps = messages(&watcher);
-    let note = content(steps.last().unwrap());
+    let (note, _) = opening::noted(steps.last().unwrap());
     assert!(
         note.ends_with(&format!(
             "Stuck now: Renew the lease (goal {}, kept by beta).",
@@ -283,7 +279,7 @@ async fn the_watcher_counts_a_goal_held_at_the_ceiling() {
 
     let [first] = <[Request; 1]>::try_from(magpie.requests()).unwrap();
     let steps = messages(&first);
-    let note = content(steps.last().unwrap());
+    let (note, _) = opening::noted(steps.last().unwrap());
     let line = format!(
         "Oil the hinge (goal {}, kept by beta): not_started - judgement to-dos are at the ceiling",
         goal.0

@@ -2,6 +2,7 @@
 //! none of that turn's words: the goal takes the agent's line as its decision and asks nothing again (lina#1756).
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -183,10 +184,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
         .unwrap();
     assert_eq!(decision, format!("agent | Which class time? -> {line}"));
 
-    let digest = asked(&magpie, "goal")[0].body["messages"][1]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let digest = opening::digest(&asked(&magpie, "goal")[0].body["messages"][1]);
     assert!(
         digest.contains(&format!(
             "Decided:\n- Which class time? -> {line} (agent)\n"

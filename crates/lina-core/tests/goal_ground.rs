@@ -4,6 +4,7 @@
 //! which becomes its to-do's reason, and the to-do's item names the decision (lina#1836).
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -319,7 +320,7 @@ fn joined(requests: &[Request]) -> String {
     requests
         .iter()
         .flat_map(messages)
-        .filter_map(|message| message["content"].as_str().map(str::to_owned))
+        .map(|message| opening::text(&message))
         .collect::<Vec<_>>()
         .join("\n")
 }

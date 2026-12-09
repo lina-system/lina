@@ -1,6 +1,7 @@
 //! A goal digest says which proven tool reads the web on which joined machine. Absent means it does not.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -121,10 +122,7 @@ fn digest_of(magpie: &Magpie) -> String {
         .into_iter()
         .find(|request| session(request) == "goal")
         .unwrap();
-    request.body["messages"][1]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    opening::digest(&request.body["messages"][1])
 }
 
 #[tokio::test]
