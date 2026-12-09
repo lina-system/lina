@@ -194,5 +194,9 @@ mod tests {
         let peer = IpAddr::V6(Ipv6Addr::from(0x2001_0db8_0000_0000_0000_0000_0000_0001));
         let parts = request_parts(peer, Some("100.64.0.1"));
         assert_eq!(address(&parts), Some(peer));
+        // Unmapping admits only 127.0.0.0/8; any other IPv4-mapped peer keeps its own address.
+        let mapped = IpAddr::V6(Ipv4Addr::new(100, 64, 0, 9).to_ipv6_mapped());
+        let parts = request_parts(mapped, Some("100.64.0.1"));
+        assert_eq!(address(&parts), Some(mapped));
     }
 }
