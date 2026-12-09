@@ -29,7 +29,7 @@ fn git(args: &[&str]) -> Option<String> {
 /// The version this build reports (docs/versioning.md): the release version on its own tag's commit, else the last
 /// release tag with `+dev.<commits since it>.<commit>`, so an untagged build never claims a release or sorts above the
 /// next one. Without Git (an unpacked source archive) it is the release version with `+dev`.
-fn version() -> String {
+fn build_version() -> String {
     let release = env::var("CARGO_PKG_VERSION").unwrap();
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     // An unpacked source archive can sit inside an unrelated Git checkout.
@@ -65,7 +65,7 @@ fn version() -> String {
 }
 
 fn main() {
-    println!("cargo:rustc-env=LINA_VERSION={}", version());
+    println!("cargo:rustc-env=LINA_VERSION={}", build_version());
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let directory = fs::canonicalize(manifest.join("../../services/store/migrations")).unwrap();
     println!("cargo:rerun-if-changed={}", directory.display());
