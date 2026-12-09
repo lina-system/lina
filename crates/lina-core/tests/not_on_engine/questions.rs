@@ -205,7 +205,7 @@ fn entries(history: &Value) -> (Vec<Value>, Option<f64>) {
 }
 
 /// lina#312: on the engine the card of a command that asks is listed above the message of the person that led to the
-/// call. The command the card shows is held by engine_talk's call_records.
+/// call. The command the card shows is held by engine_talk's approval_card.
 #[tokio::test]
 async fn an_approval_comes_back_in_the_history_with_its_decision() {
     let database = support::database("questions_history_approval");
