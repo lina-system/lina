@@ -1256,12 +1256,15 @@ impl<'a> Conversing<'a, '_> {
     /// Writes the call's row of `memory.model_calls` and keeps its usage as the turn's last. A row that cannot be
     /// written is reported and never fails the turn, as for the core's own calls.
     async fn usage(&mut self, usage: &Usage) {
-        let object = gateway(usage);
+        // The engine counts nothing for a call whose reply reported no usage, or that failed before one. No call has
+        // a prompt of no tokens, so that is no usage, as on the old loop: a stored 0 would be read as the prompt's
+        // size by the next turn's compaction trigger.
+        let object = (prompt_tokens(usage) + usage.output > 0).then(|| gateway(usage));
         let course = model::Course {
             started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
             duration: Duration::from_millis(usage.duration_ms),
             first_token: usage.first_token_ms.map(Duration::from_millis),
-            usage: Some(object.clone()),
+            usage: object.clone(),
             failed: usage.failed,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
@@ -1279,7 +1282,7 @@ impl<'a> Conversing<'a, '_> {
         if let Err(error) = written {
             eprintln!("lina-core: a model call's row is not written: {error}");
         }
-        *self.usage = Some(object);
+        *self.usage = object;
     }
 }
 

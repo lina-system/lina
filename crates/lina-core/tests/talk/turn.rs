@@ -7,8 +7,8 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use super::{
-    Frame, alpha, base, counted, data, events, heard, history, opening, post, said, text_of, turns,
-    usage,
+    Frame, alpha, base, counted, data, events, heard, history, opening, owner, post, said, text_of,
+    turns, usage,
 };
 
 #[tokio::test]
@@ -241,8 +241,15 @@ async fn a_reply_cut_at_a_marker_line_is_two_messages() {
     );
     let run = data(&frames, "run.completed");
     assert_eq!(run[0]["message_id"], *ids[1]);
-    // The gateway reported no usage: the turn's is the engine's count of nothing.
-    assert_eq!(run[0]["usage"], counted(0, 0));
+    // The gateway reported no usage, so the turn has none: a count of nothing would be read as a prompt of 0 tokens.
+    assert_eq!(run[0]["usage"], Value::Null);
+    let stored: Option<Value> = owner(&database)
+        .await
+        .query_one("SELECT usage FROM memory.turns", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, None);
 
     let history = history(&core, "alpha").await;
     let said = said(&history);

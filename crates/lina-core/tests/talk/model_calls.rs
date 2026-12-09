@@ -96,7 +96,7 @@ async fn a_stream_that_fails_before_its_first_token_has_a_failed_row_and_the_cal
     assert_eq!(
         shown,
         [
-            (true, None, Some(counted(0, 0)), true),
+            (true, None, None, true),
             (false, shown[1].1, Some(counted(6, 3)), true),
         ]
     );

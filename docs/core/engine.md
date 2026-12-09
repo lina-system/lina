@@ -474,8 +474,10 @@ stored before the conversation's next turn reads the lines or a compaction repla
 - **Usage.** Each `usage` frame is one row of `memory.model_calls` with the purpose `turn`, the turn's id, `failed`,
   `started_at`, `duration_ms` and `first_token_ms`. Its `usage` object is in the gateway's shape: `prompt_tokens` is
   `input` + `cache_read` + `cache_write`, `completion_tokens` is `output`, `total_tokens` their sum,
-  `prompt_tokens_details.cached_tokens` is `cache_read`, and `cost` is there when the frame has one. The last one is
-  the turn's `usage` and goes on `run.completed`.
+  `prompt_tokens_details.cached_tokens` is `cache_read`, and `cost` is there when the frame has one. A frame that
+  counts no token at all, as for a reply whose gateway reported no usage or a call that failed before any, has no
+  `usage` object: the row's is null, as on the old loop, so the compaction trigger never reads a prompt of 0 tokens.
+  The last one is the turn's `usage` and goes on `run.completed`.
 - **The stream.** The talk stream carries `run.started`, then the answer as it is written: the pieces of each answer
   go through the splitter, each bubble starts with `message.started` under the uid its row gets, and its text follows
   as `assistant.delta`. When the answer's line comes, what the splitter holds goes out. When the turn completes, each
