@@ -349,3 +349,61 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
         ["msg:a:peach", "msg:*:peach", "msg:a:plum"]
     );
 }
+
+/// A language collation passes over the punctuation of a reference, so it puts `xa` before `x-b`; byte order puts
+/// `x-b` first. The hits below tie on everything before the reference, on each place the search compares one.
+#[tokio::test]
+async fn hits_that_tie_come_in_the_byte_order_of_their_references_whatever_the_databases_collation()
+{
+    let database = database_with_agents("search_tie_order");
+    let owner = owner(&database).await;
+    for (uid, content) in [
+        ("a:x-b", "자두 하나"),
+        ("a:xa", "자두 둘"),
+        ("a:y-b", "귤 하나"),
+        ("a:ya", "자두 셋"),
+    ] {
+        owner
+            .execute(
+                "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', 'a', 'user', 'agent', $2, 'x', '2026-01-01T00:00:00Z')",
+                &[&uid, &content],
+            )
+            .await
+            .unwrap();
+    }
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let near = vector(&[1.0]);
+    let far = vector(&[0.0, 1.0]);
+    let search = async |term: &str, query: &str| {
+        store
+            .scoped(&AgentId::new("a"), async |transaction| {
+                for (uid, embedding) in [("a:x-b", &near), ("a:xa", &near), ("a:ya", &far)] {
+                    transaction
+                        .execute(
+                            "SELECT vec.put('msg', message_id, 'm', $2::text::vector, md5(content))
+                             FROM memory.messages WHERE uid = $1",
+                            &[&uid, embedding],
+                        )
+                        .await?;
+                }
+                let rows = transaction
+                    .query(
+                        "SELECT ref FROM memory.search(ARRAY[$1], $2::text::vector, 'm', 2)",
+                        &[&term, &query],
+                    )
+                    .await?;
+                Ok(rows
+                    .iter()
+                    .map(|row| row.get::<_, String>(0))
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap()
+    };
+
+    // No row holds the term and two rows are equally near: the vector leg ranks them by their references.
+    assert_eq!(search("포도", &near).await, ["msg:a:x-b", "msg:a:xa"]);
+    // One row is first by the term and another first by meaning, so their scores are equal: the final order.
+    assert_eq!(search("귤", &far).await, ["msg:a:y-b", "msg:a:ya"]);
+}

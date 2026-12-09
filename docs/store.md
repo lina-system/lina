@@ -921,6 +921,9 @@ tsvector (`deploy*` any word starting with it); Korean, Chinese and Japanese ter
 through `pg_trgm`, so a two-character term such as `회의` finds `회의록을`, as the old `cjk_unicode61` bigram
 index did. A word query that finds nothing is retried as substrings, then with any of its terms.
 
+An order the product shows never depends on the database's collation: `memory.search` compares the kind and the
+reference of its hits with `COLLATE "C"`, so hits that tie come in the same order on every install.
+
 ### Tests
 
 The tests that touch messages run on a real Postgres with pgvector. `scripts/run_tests.sh` starts one for the

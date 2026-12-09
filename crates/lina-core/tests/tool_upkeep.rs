@@ -272,7 +272,8 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
     lina_runner::install(&bin, "codex", lina_runner::STAND_IN);
 
     let magpie = Magpie::start(Vec::new());
-    let core = Core::start_with_args(&database, &magpie, &[]);
+    // A runner polls every third of the lease. With the default 90 s lease two polls took the whole wait of `polls`.
+    let core = Core::start_with_args(&database, &magpie, &["--lease", "2"]);
     let _runner =
         lina_runner::Runner::start(&scratch.0.join("machine"), &core, token, 1, &bin, &[]);
 
