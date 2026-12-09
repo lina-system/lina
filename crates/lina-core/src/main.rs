@@ -441,14 +441,35 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         tool_limit: flags.tool_limit,
         token,
     };
+    serve_until_stop(
+        lina_core::serve::serve(listener, core),
+        lock.lost(),
+        terminate.recv(),
+        interrupt.recv(),
+    )
+    .await
+}
+
+async fn serve_until_stop<S, L, T, I>(
+    served: S,
+    lost: L,
+    terminate: T,
+    interrupt: I,
+) -> Result<(), Error>
+where
+    S: Future<Output = std::io::Result<()>>,
+    L: Future<Output = StoreError>,
+    T: Future<Output = Option<()>>,
+    I: Future<Output = Option<()>>,
+{
     tokio::select! {
-        served = lina_core::serve::serve(listener, core) => Ok(served?),
-        lost = lock.lost() => {
+        served = served => Ok(served?),
+        lost = lost => {
             let _ = end_engines().await;
             Err(lost.into())
         }
-        _ = terminate.recv() => end_engines().await,
-        _ = interrupt.recv() => end_engines().await,
+        _ = terminate => end_engines().await,
+        _ = interrupt => end_engines().await,
     }
 }
 
@@ -615,7 +636,60 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::account;
+    use std::fs;
+    use std::future;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use lina_core::store::StoreError;
+    use lina_core::wire::frame::{CommandEnv, Effort, Open};
+    use lina_core::wire::pump::{Launch, Report, start};
+    use lina_core::wire::session::Event;
+    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+
+    use super::{Error, account, serve_until_stop};
+
+    struct Cleanup {
+        dir: PathBuf,
+        pids: Vec<i32>,
+    }
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for &pid in &self.pids {
+                if !gone(pid)
+                    && let Some(pid) = Pid::from_raw(pid)
+                {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn gone(pid: i32) -> bool {
+        let killed = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        });
+        killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+    }
+
+    fn test_open() -> Open {
+        Open {
+            system_prompt: String::new(),
+            tools: Vec::new(),
+            models: Vec::new(),
+            model: String::new(),
+            effort: Effort::None,
+            session: "lock-loss-test".to_owned(),
+            mcp_servers: Vec::new(),
+            tool_limit: 60,
+            env: CommandEnv::default(),
+            ended_lines: 0,
+        }
+    }
 
     #[test]
     fn secrets_are_on_only_with_the_vault_and_its_token() {
@@ -637,5 +711,94 @@ mod tests {
             Some(no_token.as_str())
         );
         assert_eq!(account(Some("vault"), token()).unwrap().vault, "vault");
+    }
+
+    #[tokio::test]
+    async fn losing_core_lock_terminates_running_engine_trees() {
+        let dir = std::env::temp_dir().join(format!("lina-core-lock-loss-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let pid_file = dir.join("child.pid");
+        let mut cleanup = Cleanup {
+            dir: dir.clone(),
+            pids: Vec::new(),
+        };
+
+        let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir, home);
+        launch.args = vec![
+            "-c".into(),
+            concat!(
+                "sleep 60 </dev/null >/dev/null 2>&1 & ",
+                "printf '%s\\n' \"$!\" > \"$1.tmp\" && ",
+                "mv \"$1.tmp\" \"$1\" && ",
+                "printf '{\"type\":\"hello\",\"version\":1}\\n' && ",
+                "printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && ",
+                "while IFS= read -r _; do :; done",
+            )
+            .into(),
+            "dummy-engine".into(),
+            pid_file.clone().into_os_string(),
+        ];
+
+        let (handle, mut reports) = start(test_open(), Vec::new(), launch).unwrap();
+        let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();
+        cleanup.pids.push(engine_pid);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match reports.recv().await.expect("engine emits ready line") {
+                    Report::Event(Event::Line(line)) if line == "ready" => break,
+                    Report::Event(_) => {}
+                    Report::End(end) => panic!("engine ended before lock loss: {}", end.name()),
+                }
+            }
+        })
+        .await
+        .expect("engine did not become ready in time");
+
+        let child_pid: i32 = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(text) = fs::read_to_string(&pid_file)
+                    && let Ok(pid) = text.trim().parse()
+                {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("child pid file did not appear in time");
+        cleanup.pids.push(child_pid);
+
+        assert!(!gone(engine_pid), "engine must be alive before lock loss");
+        assert!(!gone(child_pid), "child must be alive before lock loss");
+
+        let result = serve_until_stop(
+            future::pending::<std::io::Result<()>>(),
+            future::ready(StoreError::LockLost),
+            future::pending::<Option<()>>(),
+            future::pending::<Option<()>>(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(Error::Store(StoreError::LockLost))),
+            "expected LockLost error, got {result:?}"
+        );
+
+        let by = Instant::now() + Duration::from_secs(2);
+        while !(gone(engine_pid) && gone(child_pid)) && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            gone(engine_pid),
+            "engine {engine_pid} survived CoreLock loss"
+        );
+        assert!(
+            gone(child_pid),
+            "engine child {child_pid} survived CoreLock loss"
+        );
+        drop(handle);
     }
 }
