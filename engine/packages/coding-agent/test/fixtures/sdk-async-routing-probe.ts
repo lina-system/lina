@@ -88,8 +88,6 @@ const settings = Settings.isolated({
 	"retry.enabled": false,
 	"todo.enabled": false,
 	"todo.reminders": false,
-	"advisor.enabled": false,
-	"autolearn.enabled": false,
 	modelRoles: { default: "mock/mock-model" },
 });
 const create = async (

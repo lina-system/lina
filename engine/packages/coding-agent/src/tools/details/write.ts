@@ -1,7 +1,7 @@
 import type { CoordinationDetails } from "./wait";
 import { type ProcWriteDetails } from "./proc-render";
 import { type CfgWriteDetails } from "./cfg-render";
-import type { FileDiagnosticsResult } from "./lsp";
+import type { FileDiagnosticsResult } from "./edit";
 import type { OutputMeta } from "../output-meta-format";
 
 /** Details returned by the write tool for transcript rendering. */

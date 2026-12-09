@@ -9,7 +9,6 @@
  */
 import * as path from "node:path";
 import { errorMessage, getTinyModelsCacheDir, logger, setProcessName } from "@oh-my-pi/pi-utils";
-import { claimWorkerStdout } from "../daemon/modules/speech-frames";
 import { startParentWatchdog } from "../subprocess/parent-watchdog";
 import { lineReader } from "../utils/line-reader";
 import type {
@@ -248,7 +247,7 @@ class OnnxModel {
 /** Run the ONNX worker for {@link TINY_WORKER_MODEL_ENV} over stdin/stdout until stdin closes. */
 export async function startTinyWorkerFromEnvironment(): Promise<void> {
 	// Stdout carries reply lines only; library chatter goes to stderr.
-	const stdout = claimWorkerStdout();
+	const stdout = process.stdout;
 	const stdoutReply: ReplyTransport = {
 		send(message) {
 			stdout.write(`${JSON.stringify(message)}\n`);

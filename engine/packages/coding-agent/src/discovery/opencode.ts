@@ -21,7 +21,6 @@ import { type Skill, skillCapability } from "../capability/skill";
 import { type SlashCommand, slashCommandCapability } from "../capability/slash-command";
 import type { LoadContext, LoadResult } from "../capability/types";
 import { settings } from "../config/settings";
-import { slashCommandFrontmatterDisplay } from "../extensibility/inventory/inspector-model";
 import { cfgCommandsEnableOpencodeProject } from "../extensibility/settings";
 import { createSourceMeta, getProjectPath, loadFilesFromDir, scanSkillsFromDir } from "./helpers";
 
@@ -322,11 +321,17 @@ async function loadSlashCommands(ctx: LoadContext): Promise<LoadResult<SlashComm
 		transform: (name, content, filePath, source) => {
 			const { frontmatter, body } = parseFrontmatter(content, { source: filePath });
 			const commandName = frontmatter.name || name.replace(/\.md$/, "");
+			const description = typeof frontmatter.description === "string" ? frontmatter.description : undefined;
+			const argumentHint =
+				typeof (frontmatter["argument-hint"] ?? frontmatter.argumentHint) === "string"
+					? String(frontmatter["argument-hint"] ?? frontmatter.argumentHint)
+					: undefined;
 			return {
 				name: String(commandName),
 				path: filePath,
 				content: body,
-				...slashCommandFrontmatterDisplay(frontmatter),
+				...(description ? { description } : {}),
+				...(argumentHint ? { argumentHint } : {}),
 				...(frontmatter.side === true ? { side: true } : {}),
 				level: "project",
 				_source: source,

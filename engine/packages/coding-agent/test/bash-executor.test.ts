@@ -14,7 +14,6 @@ import {
 } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
 import * as direnvModule from "@oh-my-pi/pi-coding-agent/exec/direnv";
 import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
-import { evaluateLoopCondition } from "@oh-my-pi/pi-coding-agent/modes/loop-condition";
 import {
 	defaultShellVizPreferences,
 	persistedShellTrace,
@@ -623,76 +622,6 @@ describe("executeBash", () => {
 		vi.restoreAllMocks();
 		await run("export PI_AFTER_ABORT=still_persistent", { sessionKey });
 		expect((await run("printf '%s\n' \"$PI_AFTER_ABORT\"", { sessionKey })).output.trim()).toBe("still_persistent");
-	});
-
-	it("releases a session's own and namespaced shells, leaving other sessions alone", async () => {
-		// Shells live under the session key or `<label>:<session id>` (a /loop condition uses
-		// `loop-condition:<id>`). Release collects both; other sessions' shells are kept.
-		const id = crypto.randomUUID();
-		const other = crypto.randomUUID();
-		const colonId = `/work/repo:${crypto.randomUUID()}`; // session ids may contain a colon
-		const pathLike = `/work/repo:${id}`; // a path prefix is no namespace of `id`
-		const cont = { kind: "continue" } as const;
-		const runIn = (sessionKey: string, command: string) => run(command, { sessionKey });
-		const loop = (sessionId: string, command: string) =>
-			evaluateLoopCondition({ command, until: false }, { cwd: tempDir, timeoutMs: 5000, sessionId });
-		try {
-			for (const [key, name] of [
-				[id, "PI_PLAIN"],
-				[other, "PI_OTHER"],
-				[pathLike, "PI_PATH_KEY"],
-				[colonId, "PI_COLON"],
-			]) {
-				await runIn(key, `${name}=kept`);
-				if (key !== pathLike) expect(await loop(key, `${name}_LOOP=kept`)).toEqual(cont);
-			}
-			releaseShellSessions(id);
-			releaseShellSessions(colonId);
-			for (const [key, name] of [
-				[id, "PI_PLAIN"],
-				[colonId, "PI_COLON"],
-			]) {
-				expect((await runIn(key, `printf "[%s]" "$${name}"`)).output).toBe("[]");
-				expect(await loop(key, `test -z "$${name}_LOOP"`)).toEqual(cont);
-			}
-			expect((await runIn(pathLike, 'printf "[%s]" "$PI_PATH_KEY"')).output).toBe("[kept]");
-			expect((await runIn(other, 'printf "[%s]" "$PI_OTHER"')).output).toBe("[kept]");
-			expect(await loop(other, 'test "$PI_OTHER_LOOP" = kept')).toEqual(cont);
-		} finally {
-			for (const key of [id, other, colonId, pathLike]) releaseShellSessions(key);
-		}
-	});
-
-	itUnix("retains live background jobs when an in-use namespaced shell is released before settling", async () => {
-		const id = crypto.randomUUID();
-		const pidFile = path.join(tempDir, "pid");
-		const gateFile = path.join(tempDir, "gate");
-		const liveJobsSpy = vi.spyOn(piNatives.Shell.prototype, "liveBackgroundJobCount");
-		const loop = (command: string) =>
-			evaluateLoopCondition({ command, until: false }, { cwd: tempDir, timeoutMs: 5000, sessionId: id });
-		let pid: number | undefined;
-		try {
-			const pending = loop(
-				`PI_IN_USE_LOOP=kept; ${shellQuote(sleepBin)} 30 >/dev/null 2>&1 & echo $! > ${shellQuote(pidFile)}; while [ ! -f ${shellQuote(gateFile)} ]; do sleep 0.02; done`,
-			);
-			pid = await waitForPid(pidFile);
-			// The cached key goes now; the shell cannot be retained while still in use.
-			releaseShellSessions(id);
-			expect(liveJobsSpy).not.toHaveBeenCalled();
-			fs.writeFileSync(gateFile, "ok");
-			expect(await pending).toEqual({ kind: "continue" });
-			expect(liveJobsSpy).toHaveBeenCalledTimes(1);
-			// Drop the spy's `mock.contexts` so it does not keep the released Shell alive across gc.
-			liveJobsSpy.mockRestore();
-			// A follow-up starts a fresh shell; the released one stays retained while its child runs.
-			expect(await loop('test -z "$PI_IN_USE_LOOP"')).toEqual({ kind: "continue" });
-			Bun.gc(true);
-			await Bun.sleep(50);
-			expect(isAlive(pid)).toBe(true);
-		} finally {
-			killPid(pid);
-			releaseShellSessions(id);
-		}
 	});
 
 	it("aborts the shell without aborting its native signal when the JavaScript timeout fallback wins", async () => {

@@ -8,8 +8,9 @@ import { type AssistantMessage, type JudgmentState, judgeQuestions, type Model }
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
-import { type JudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
 import questionFile from "../prompts/judge/unexpected-stop.json" with { type: "json" };
+
+export type JudgmentUsage = unknown;
 
 /**
  * Yes-probability at or above which a turn counts as an unexpected stop.
@@ -81,32 +82,8 @@ export function isUnexpectedStopCandidate(message: AssistantMessage): boolean {
 
 /** `true` for an unexpected stop, `false` for a normal end of turn, `undefined` when no judge could answer. */
 export async function classifyUnexpectedStop(
-	stop: UnexpectedStopTurn,
-	deps: ClassifyUnexpectedStopDeps,
+	_stop: UnexpectedStopTurn,
+	_deps: ClassifyUnexpectedStopDeps,
 ): Promise<boolean | undefined> {
-	try {
-		const judge = resolveJudge({
-			settings: deps.settings,
-			registry: deps.registry,
-			sessionModel: deps.model,
-			sessionId: deps.sessionId,
-			metadataResolver: deps.metadataResolver,
-			purpose: "unexpected-stop",
-			onUsage: deps.onUsage,
-			telemetry: deps.telemetry,
-			cache: sharedJudgmentCache(),
-		});
-		const request = stop.request?.trim().slice(0, REQUEST_CHARS);
-		const state: JudgmentState = request ? { request, message: stop.message } : { message: stop.message };
-		const { answers } = await judge.judge(
-			{ state, questions: { stopped: QUESTIONS.stopped } },
-			{ signal: deps.signal },
-		);
-		return answers.stopped.noul >= UNEXPECTED_STOP_THRESHOLD;
-	} catch (error) {
-		logger.debug("unexpected-stop: classification failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
-		return undefined;
-	}
+	return undefined;
 }

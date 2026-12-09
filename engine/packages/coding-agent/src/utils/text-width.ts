@@ -1,6 +1,7 @@
 import {
 	Ellipsis,
 	truncateToWidth as nativeTruncateToWidth,
+	visibleWidth as nativeVisibleWidth,
 	wrapTextWithAnsi as nativeWrapTextWithAnsi,
 } from "@oh-my-pi/pi-natives";
 import { DEFAULT_TAB_WIDTH } from "@oh-my-pi/pi-utils";
@@ -116,4 +117,8 @@ export function replaceTabs(text: string): string {
 /** Tabs expanded and line breaks collapsed to spaces, for text confined to one rendered row. */
 export function singleLine(text: string): string {
 	return replaceTabs(text).replace(/[\r\n]+/g, " ");
+}
+
+export function visibleWidth(text: string): number {
+	return nativeVisibleWidth(text, DEFAULT_TAB_WIDTH);
 }

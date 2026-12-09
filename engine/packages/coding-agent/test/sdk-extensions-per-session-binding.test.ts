@@ -11,7 +11,7 @@ import { type CustomToolAPI, loadCustomTools } from "@oh-my-pi/pi-coding-agent/e
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import type { LoadExtensionsResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { createNoOpUIContext } from "../src/extensibility/utils";
+import { createNoOpUIContext } from "../src/extensibility/extensions/noop-ui-context";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 type BindingProbe = typeof globalThis & { __bindings?: EventBus[] };
@@ -87,7 +87,7 @@ describe("per-session extension and custom-tool binding (#2190)", () => {
 		expect(child.result.tools[0]!.tool).not.toBe(parent.result.tools[0]!.tool);
 
 		const parentUI = parent.api.ui;
-		const childUI = createNoOpUIContext();
+		const childUI = createNoOpUIContext(() => false);
 		childUI.getEditorText = () => "child";
 		child.result.setUIContext(childUI, true);
 		expect(child.api.hasUI).toBe(true);

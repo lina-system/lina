@@ -5,7 +5,7 @@ import { Effort } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import * as autoThinkingClassifier from "@oh-my-pi/pi-coding-agent/auto-thinking/classifier";
 import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgMagicKeyword, cfgMagicKeywordsEnabled } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgMagicKeyword, cfgMagicKeywordsEnabled } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { cfgTaskDisabledAgents } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";

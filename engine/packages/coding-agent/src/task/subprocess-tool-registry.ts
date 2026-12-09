@@ -6,7 +6,10 @@
  * - Trigger subprocess termination on completion
  * - Show extracted data on the task card (`inline` / `final`, see {@link SubprocessToolView})
  */
-import { registerSubprocessToolView, type SubprocessToolView } from "../ui/tools/task/subprocess-views";
+export interface SubprocessToolView<_TData = unknown> {
+	inline?: unknown;
+	final?: unknown;
+}
 
 /** Event from subprocess tool execution (parsed from JSONL) */
 export interface SubprocessToolEvent {
@@ -44,10 +47,6 @@ class SubprocessToolRegistryImpl {
 	 */
 	register<T>(toolName: string, handler: SubprocessToolHandler<T>): void {
 		this.#handlers.set(toolName, handler as SubprocessToolHandler);
-		registerSubprocessToolView(toolName, {
-			inline: handler.inline,
-			final: handler.final,
-		});
 	}
 
 	/**

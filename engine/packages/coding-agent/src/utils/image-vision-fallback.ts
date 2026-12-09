@@ -24,8 +24,14 @@ import type { Api, Context, completeSimple, ImageContent, Message, Model, TextCo
 import { getEffectiveTokenCost, getModelPricingStatus } from "@oh-my-pi/pi-catalog/models";
 import { isEnoent, logger, prompt, toError, untilAborted } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
-import { extractTextContent } from "../commit/utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
+
+function extractTextContent(message: { content: Array<{ type: string; text?: string }> }): string {
+	return message.content
+		.filter((part): part is { type: "text"; text: string } => part.type === "text" && typeof part.text === "string")
+		.map(part => part.text)
+		.join("");
+}
 import type { ModelRegistry } from "../config/model-registry";
 import {
 	expandRoleAlias,

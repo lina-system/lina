@@ -13,7 +13,6 @@ import { wrapToolWithMetaNotice } from "@oh-my-pi/pi-coding-agent/tools/output-m
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
 import { readArchiveEntries, writeArchive } from "@oh-my-pi/pi-utils/ar";
-import { fakeSshTransport } from "./helpers/fake-ssh-transport";
 import { rejectionOf } from "./helpers/rejection";
 
 import {
@@ -194,49 +193,6 @@ describe("write tool read projection guard", () => {
 		expect(writeCalled).toBe(false);
 		expect(resourceContent).toContain("resource 60");
 	});
-
-	it.skipIf(process.platform === "win32")(
-		"refuses a bounded projection for new and existing ssh:// files",
-		async () => {
-			vi.spyOn(capability, "loadCapability").mockResolvedValue({ items: [], all: [], warnings: [], providers: [] });
-			fakeSshTransport(() => tmpDir);
-			const session = createSession(tmpDir);
-			cfgReadDefaultLimit.set(session.settings, 20);
-			const sourcePath = path.join(tmpDir, "source.txt");
-			const original = lines();
-			await Bun.write(sourcePath, original);
-			const projection = await read(session, sourcePath);
-			expect(projection).toContain("[Showing lines 1-20 of 60. Use :21- to continue]");
-
-			// No remote file yet: the copy would be silently incomplete, so the write is refused.
-			const newPath = path.join(tmpDir, "new.txt");
-			const created = await rejectionOf(
-				new WriteTool(session).execute("write-new", { path: `ssh://fixture${newPath}`, content: projection }),
-			);
-			expect(created).toMatchObject({ message: expect.stringContaining("Refusing to create") });
-			expect(await Bun.file(newPath).exists()).toBe(false);
-
-			const longer = await rejectionOf(
-				new WriteTool(session).execute("write-existing", {
-					path: `ssh://fixture${sourcePath}`,
-					content: projection,
-				}),
-			);
-			expect(longer).toMatchObject({ message: expect.stringContaining("incomplete read projection") });
-			expect(await Bun.file(sourcePath).text()).toBe(original);
-
-			// An existing file the read cannot open is not "missing": its read error still fails the write.
-			const lockedPath = path.join(tmpDir, "locked.txt");
-			await Bun.write(lockedPath, original);
-			await fs.chmod(lockedPath, 0o200);
-			const locked = await rejectionOf(
-				new WriteTool(session).execute("write-locked", { path: `ssh://fixture${lockedPath}`, content: projection }),
-			);
-			expect(locked).toMatchObject({ message: expect.stringContaining("Permission denied") });
-			await fs.chmod(lockedPath, 0o600);
-			expect(await Bun.file(lockedPath).text()).toBe(original);
-		},
-	);
 
 	it("rejects write-back of a summarized read of a large local:// code file", async () => {
 		const localRoot = path.join(tmpDir, "artifacts", "local");

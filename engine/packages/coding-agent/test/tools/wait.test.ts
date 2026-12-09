@@ -8,9 +8,6 @@ import {
 import { buildJobResult } from "@oh-my-pi/pi-coding-agent/async/job-control";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import * as daemonClient from "@oh-my-pi/pi-coding-agent/daemon/client";
-import type { DaemonClient } from "@oh-my-pi/pi-coding-agent/daemon/protocol";
-import { runEvalWait } from "@oh-my-pi/pi-coding-agent/eval/handle-bridge";
 import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
 import { USER_AWAIT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-awaits";
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
@@ -78,11 +75,6 @@ function parkDeliveries(manager: AsyncJobManager) {
 		await injected.promise;
 	});
 	return { entered: entered.promise, release: () => injected.resolve() };
-}
-
-function mockBroker(request: (operation: unknown, signal?: AbortSignal) => Promise<unknown>) {
-	const broker = { request, onCompletion: () => () => {}, onNotify: () => () => {}, onReconnect: () => () => {} };
-	vi.spyOn(daemonClient, "daemonClient").mockResolvedValue(broker as unknown as DaemonClient);
 }
 
 // Lets every pending continuation run, so the wait reaches its next block before the test acts.
@@ -535,56 +527,13 @@ describe("wait", () => {
 		expect(delivered).toEqual(["finished afterward"]);
 	});
 
-	test("a hung daemon broker does not fail the wait; the job result still arrives", async () => {
-		mockBroker(async () => {
-			throw new Error("Daemon list request timed out");
-		});
-		const manager = quietManager();
-		const job = runningJob(manager);
-		const waiting = new WaitTool(session(manager, "Main", true)).execute("wait-hung-broker", {});
-		job.resolve("build complete");
-		const result = await waiting;
-		expect(result.details?.jobs?.[0]).toMatchObject({
-			id: job.id,
-			status: "completed",
-			resultText: "build complete",
-		});
-	});
-
-	test("a job that settles while the daemon is still being reached ends the wait", async () => {
-		vi.spyOn(daemonClient, "daemonClient").mockReturnValue(new Promise<DaemonClient>(() => {}));
-		const manager = quietManager();
-		const job = runningJob(manager);
-		const waiting = new WaitTool(session(manager, "Main", true)).execute("wait-during-discovery", {});
-		job.resolve("build complete");
-		const result = await withTimeout(waiting, 1_000, "wait stayed behind daemon discovery");
-		expect(result.details?.jobs?.[0]).toMatchObject({ id: job.id, status: "completed" });
-	});
-
-	test("an abort during the first daemon connect ends the wait at once", async () => {
-		vi.spyOn(daemonClient, "daemonClient").mockReturnValue(new Promise<DaemonClient>(() => {}));
-		const manager = quietManager();
-		runningJob(manager);
-		const abort = new AbortController();
-		const waiting = new WaitTool(session(manager, "Main", true)).execute("wait-abort-connect", {}, abort.signal);
-		abort.abort();
-		await expect(withTimeout(waiting, 1_000, "abort waited on the daemon connect")).rejects.toThrow();
-	});
-
-	describe("an interrupt that aborts the service refresh", () => {
+	describe("an interrupt during wait", () => {
 		const interruptedWait = (manager: AsyncJobManager) =>
 			new WaitTool(session(manager, "Main", true)).execute(
 				"interrupted-refresh",
 				{},
 				AbortSignal.abort(TOOL_INTERRUPT_ABORT_REASON),
 			);
-
-		beforeEach(() => {
-			mockBroker(async (_operation, signal) => {
-				if (signal?.aborted) throw new Error("Daemon broker request aborted");
-				return { units: [] };
-			});
-		});
 
 		// Also covers the uninterrupted wait: a result parked in the sink has not reached the transcript yet.
 		test.each([false, true])("returns a settled job whose notice is still queued (interrupted: %p)", async abort => {
@@ -1014,28 +963,6 @@ describe("wait", () => {
 			expect(IrcBus.global().unansweredSends("Main", 0)).toEqual([
 				{ to: "Child", sentAt: expect.any(Number), promised: true, ask: "which codeword?", promise: "checking" },
 			]);
-		});
-
-		test.each([
-			["returns at once while", undefined],
-			["keeps waiting while", 60_000],
-		])("%s the agent asked runs an eval handle wait on the caller (timeout %p)", async (_, timeoutMs) => {
-			const { child } = registerParentAndChild();
-			const manager = quietManager();
-			const childRun = registerChildJob(manager);
-			const parentSession = { asyncJobManager: manager, getAgentId: () => "Main" } as unknown as ToolSession;
-			const items = [{ kind: "agent" as const, id: "Child" }];
-			const handleWait = runEvalWait({ items, timeoutMs }, { session: parentSession });
-			await ask();
-			if (timeoutMs === undefined) {
-				expect(await idleText(childWait(manager))).toContain("`Main` is waiting on you");
-			} else {
-				const waiting = childWait(manager);
-				await answer();
-				expect(await received(waiting, child)).toMatchObject([answered]);
-			}
-			childRun.resolve("done");
-			await handleWait;
 		});
 
 		test("a broadcast from the agent asked interrupts the wait but leaves the question owed", async () => {

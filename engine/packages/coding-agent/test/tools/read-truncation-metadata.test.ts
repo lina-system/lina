@@ -10,14 +10,7 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { ReadToolDetails, ReadTruncationStats } from "@oh-my-pi/pi-coding-agent/tools/details/read";
 import { formatTruncationMetaNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import { printRows } from "../../src/ui/print-rows";
-import { ToolBlock } from "../../src/ui/transcript/tool-block";
-import { toolCall, toolText } from "../helpers/tool-text";
 import { writeArchive } from "@oh-my-pi/pi-utils/ar";
-import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-
-const restoreTheme = currentTheme();
-afterAll(() => setCurrentTheme(restoreTheme));
 
 function textOutput(result: AgentToolResult<ReadToolDetails>): string {
 	return result.content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("\n");
@@ -122,12 +115,9 @@ describe("read truncation metadata", () => {
 			outputBytes: Buffer.byteLength(preview),
 		});
 		expect(result.details?.meta?.truncation?.nextOffset).toBeUndefined();
-		const rendered = toolText({ name: "read", args: { path: "local://0.log:raw:2-2" }, result, width: 100 });
-		expect(rendered).toContain("First line exceeds");
-		expect(rendered).not.toContain("Showing 0 of");
 	});
 
-	it("preserves the in-memory line cap and rendering of legacy metadata with or without display content", async () => {
+	it("preserves the in-memory line cap and legacy metadata", async () => {
 		const lines = Array.from({ length: DEFAULT_MAX_LINES + 5 }, (_, i) => `row-${String(i + 1).padStart(4, "0")}`);
 		await writeArchive(path.join(root, "rows.zip"), "zip", [["rows.txt", lines.join("\n")]]);
 		const result = persistedResult(await tool.execute("archive-lines", { path: "rows.zip:rows.txt" }));
@@ -147,28 +137,6 @@ describe("read truncation metadata", () => {
 			shownRange: { start: 1, end: DEFAULT_MAX_LINES },
 			nextOffset: DEFAULT_MAX_LINES + 1,
 		});
-
-		for (const expanded of [false, true]) {
-			for (const withDisplayContent of [false, true]) {
-				const details = {
-					...result.details,
-					displayContent: withDisplayContent ? result.details?.displayContent : undefined,
-				};
-				const legacy: AgentToolResult<ReadToolDetails> = JSON.parse(
-					JSON.stringify({
-						...result,
-						details: { ...details, truncation: { ...details.truncation, content: displayBody } },
-					}),
-				);
-				const rows = (card: AgentToolResult<ReadToolDetails>) => {
-					const call = toolCall({ name: "read", args: { path: "rows.zip:rows.txt" }, result: card, expanded });
-					return printRows(() => ToolBlock({ call }), 100);
-				};
-				const current = rows({ ...result, details });
-				expect(current).toEqual(rows(legacy));
-				expect(current.map(line => Bun.stripANSI(line)).join("\n")).toContain("row-0001");
-			}
-		}
 	});
 
 	it("keeps in-memory oversized-first-line metadata even when no complete source line fits", async () => {

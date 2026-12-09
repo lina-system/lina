@@ -25,8 +25,7 @@ import type { Rule } from "../../capability/rule";
 import type { ModelRegistry } from "../../config/model-registry";
 import type { Settings } from "../../config/settings";
 import type { ExecOptions, ExecResult } from "../../exec/exec";
-import type { HookUIContext } from "../../extensibility/hooks/types";
-import type * as PiCodingAgent from "../../index";
+import type { ExtensionUIContext } from "../extensions/types";
 import type { LocalProtocolOptions } from "../../internal-urls/local-protocol";
 import type { ExtensionRender, ExtensionTheme } from "../extensions/render-types";
 import type { ReadonlySessionManager } from "../../session/session-manager";
@@ -34,7 +33,7 @@ import type { TodoItem } from "../../tools/details/todo";
 import type { RetryErrorUpdate } from "../shared-events";
 
 /** Alias for clarity */
-export type CustomToolUIContext = HookUIContext;
+export type CustomToolUIContext = ExtensionUIContext;
 
 // Re-export for backward compatibility
 export type { ExecOptions, ExecResult } from "../../exec/exec";
@@ -75,8 +74,8 @@ export interface CustomToolAPI {
 	arktype: typeof ArkType;
 	/** Injected Zod-compatible omptype builder for custom tools. */
 	zod: typeof zod;
-	/** Injected pi-coding-agent exports */
-	pi: typeof PiCodingAgent;
+	/** Injected pi-coding-agent exports placeholder */
+	pi: Record<string, unknown>;
 	/** Push a preview action that can later be resolved with the hidden resolve tool */
 	pushPendingAction(action: CustomToolPendingAction): void;
 }

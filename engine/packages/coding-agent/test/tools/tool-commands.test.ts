@@ -3,7 +3,6 @@ import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolContext, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { withEvalBridgeToolCall } from "@oh-my-pi/pi-coding-agent/eval/tool-bridge-policy";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { Tool } from "@oh-my-pi/pi-coding-agent/tools";
 import { ToolAbortError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
@@ -369,17 +368,6 @@ describe("dispatchToolCommand", () => {
 			);
 		},
 	);
-
-	it("refuses an eval-bridge call of a tool that must run directly", async () => {
-		const executed: unknown[] = [];
-		const { state, run } = fixture(queryTool("checkpoint", executed));
-		const bridged = await withEvalBridgeToolCall(state, () => run({ q: "x" }));
-		expect(bridged.result.isError).toBe(true);
-		expect(bridged.dispatch.exitCode).toBe(1);
-		expect(executed).toEqual([]);
-		expect((await run({ q: "x" })).result.isError).toBeUndefined();
-		expect(executed).toEqual([{ q: "x" }]);
-	});
 });
 
 describe("toolCommandCallName", () => {

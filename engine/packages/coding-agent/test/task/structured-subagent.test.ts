@@ -21,13 +21,11 @@ import {
 	artifactsDirsFromRegistry,
 	resetRegisteredArtifactDirsForTests,
 } from "@oh-my-pi/pi-coding-agent/internal-urls/registry-helpers";
-import * as planHandoff from "@oh-my-pi/pi-coding-agent/plan-mode/plan-handoff";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
 
 import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import { createEvalCustomTools } from "@oh-my-pi/pi-coding-agent/task/eval-tools";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import * as isolationRunner from "@oh-my-pi/pi-coding-agent/task/isolation-runner";
 import {
@@ -44,7 +42,6 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 import { liveAfterGc } from "../helpers/gc";
 
 import { cfgRetryModelFallback } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgEvalToolsEnabled } from "@oh-my-pi/pi-coding-agent/eval/settings";
 import { cfgTaskEnableEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
 
 type Request = Partial<StructuredSubagentRequest>;
@@ -251,15 +248,6 @@ describe("structured subagent policy", () => {
 		["no effort hint for a level-tagged agent", effort("m1"), { effort: undefined }],
 		["the effort hint for others", effort("m2"), { effort: "hi" }],
 		[
-			"read-only tools without LSP or IRC in plan mode",
-			{ session: { planMode: true }, call: { enableLsp: true, enableIrc: true } },
-			{
-				effectiveAgent: { tools: ["read", "grep", "glob", "web_search", "ast_grep"], spawns: undefined },
-				enableLsp: false,
-				enableIrc: false,
-			},
-		],
-		[
 			"the caller schema first",
 			{ session: inherited, call: strictCaller },
 			{ schema: { schema: callerSchema, source: "caller", mode: "strict", outputSchemaOverridesAgent: true } },
@@ -341,18 +329,6 @@ describe("structured subagent policy", () => {
 			if (previous === undefined) delete Bun.env.PI_BLOCKED_AGENT;
 			else Bun.env.PI_BLOCKED_AGENT = previous;
 		}
-
-		const planSession = session({ planMode: true });
-		await expect(
-			resolveEffectiveSubagentPolicy(request({ session: planSession, isolation: { requested: false } })),
-		).rejects.toThrow("isolation, apply, and merge controls are unavailable in plan mode");
-		cfgEvalToolsEnabled.set(planSession.settings, true);
-		const parameters = { type: "object", properties: {} };
-		const descriptor = { name: "word_count", description: "Count words", parameters, language: "python" as const };
-		const customTools = createEvalCustomTools(planSession, [descriptor]);
-		await expect(resolveEffectiveSubagentPolicy(request({ session: planSession, customTools }))).rejects.toThrow(
-			"Eval-defined tools are unavailable in plan mode.",
-		);
 		expect(discover).not.toHaveBeenCalled();
 	});
 
@@ -513,7 +489,6 @@ describe("structured subagent dispatch", () => {
 		const getApiKey = async () => "exact-account-key";
 		const options = captureDispatch();
 		for (const runSession of [
-			Object.assign(session({ planMode: true }), sources),
 			Object.assign(session(), sources, { preparedExtensions, effectiveExtensionRoots: extensionRoots }),
 			Object.assign(session(), { enableMCP: false }),
 			Object.assign(session(), sources, { restrictToolNames: true, getApiKey }),
@@ -527,8 +502,7 @@ describe("structured subagent dispatch", () => {
 			preloadedExtensionPaths: [],
 			preloadedCustomToolPaths: [],
 		};
-		expect(options[0]).toMatchObject(suppressed);
-		expect(options[1]).toMatchObject({
+		expect(options[0]).toMatchObject({
 			enableMCP: true,
 			restrictToolNames: false,
 			mcpManager,
@@ -536,12 +510,12 @@ describe("structured subagent dispatch", () => {
 			preloadedPreparedExtensions: preparedExtensions,
 			preloadedCustomToolPaths: customToolPaths,
 		});
-		expect(options[1]?.extensionRoots?.()).toEqual(extensionRoots());
+		expect(options[0]?.extensionRoots?.()).toEqual(extensionRoots());
 		explicitRoot = "/plugins/explicit-after-spawn";
-		expect(options[1]?.extensionRoots?.().explicit).toEqual([explicitRoot]);
-		expect(options[2]).toMatchObject({ enableMCP: false });
-		expect(options[3]).toMatchObject({ ...suppressed, getApiKey });
-		for (const index of [0, 2, 3]) expect(options[index]?.mcpManager).toBeUndefined();
+		expect(options[0]?.extensionRoots?.().explicit).toEqual([explicitRoot]);
+		expect(options[1]).toMatchObject({ enableMCP: false });
+		expect(options[2]).toMatchObject({ ...suppressed, getApiKey });
+		for (const index of [1, 2]) expect(options[index]?.mcpManager).toBeUndefined();
 	});
 
 	it("forwards a restricted parent's extension-tool opt-in to its children (#20291)", async () => {
@@ -572,14 +546,6 @@ describe("structured subagent dispatch", () => {
 		// createAgentSession gives every tool session its own protocol options; the fallback built from a
 		// bare test session would close over that session.
 		const localProtocolOptions = { getArtifactsDir: () => null, getSessionId: () => null };
-		const parameters = { type: "object", properties: {} };
-		const descriptor = {
-			name: "review_echo",
-			description: "Echo a review note.",
-			parameters,
-			language: "python" as const,
-		};
-		// What the executor carries past the run; these four end with it.
 		const runScoped = new Set(["onProgress", "onToolResult", "onCleanupDeferred", "signal"]);
 		const kept: Array<Partial<executorModule.ExecutorOptions>> = [];
 		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async executorOptions => {
@@ -589,10 +555,9 @@ describe("structured subagent dispatch", () => {
 		const spawners: WeakRef<ToolSession>[] = [];
 		for (let i = 0; i < 3; i++) {
 			const parent = session();
-			cfgEvalToolsEnabled.set(parent.settings, true);
 			Object.assign(parent, { effectiveExtensionRoots: extensionRoots, localProtocolOptions });
 			spawners.push(new WeakRef(parent));
-			await settle({ session: parent, customTools: createEvalCustomTools(parent, [descriptor]) });
+			await settle({ session: parent });
 		}
 		// The spy's call log holds each run's whole options; keep only `kept`.
 		vi.restoreAllMocks();
@@ -601,16 +566,7 @@ describe("structured subagent dispatch", () => {
 		expect(kept).toHaveLength(3);
 		for (const options of kept) {
 			expect(options.extensionRoots?.()).toBe(roots);
-			expect(options.customTools?.map(tool => tool.name)).toEqual(["review_echo"]);
 		}
-		// With its spawner gone, the child's kernel-defined tool reports itself unavailable.
-		const outcome = await kept[0]!.customTools![0]!.execute("call-1", {}, undefined, undefined as never, undefined);
-		expect(outcome.content).toEqual([
-			{
-				type: "text",
-				text: expect.stringContaining('The session whose python kernel defined "review_echo" has ended.'),
-			},
-		]);
 	});
 });
 
@@ -699,9 +655,6 @@ describe("structured subagent artifacts and results", () => {
 			},
 		} as unknown as ToolSession["agentOutputManager"];
 		await expectLeaseRemoved(runStructuredSubagent(request({ session: failingSession })), "allocate failed");
-
-		vi.spyOn(planHandoff, "loadOverallPlanReference").mockRejectedValue(new Error("plan unavailable"));
-		await expectLeaseRemoved(runStructuredSubagent(request()), "plan unavailable");
 	});
 
 	it("persists nested patch text in the recovery hint, or names why it could not", async () => {

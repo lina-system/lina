@@ -9,18 +9,15 @@ import { createMockModel, type MockResponse, type MockResponseSource } from "@oh
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { cfgAdvisorEnabled } from "@oh-my-pi/pi-coding-agent/advisor/settings";
+import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import type { EffectiveExtensionRoots } from "@oh-my-pi/pi-coding-agent/capability/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import type { PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import type { ExtensionRunner, PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
 import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import { RpcSubagentRegistry } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
-import type { RpcSubagentFrame } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
+import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentLifecyclePayload } from "@oh-my-pi/pi-coding-agent/task/types";
 import {
 	AgentLifecycleManager,
 	type PersistedSubagentReviverFactory,
@@ -900,29 +897,6 @@ describe("persisted subagent revival", () => {
 		expect(() => direct(parentModel)).toThrow(/not approved/);
 	});
 
-	it("restores the persisted per-agent advisor opt-in on cold revival", async () => {
-		const created = stubCreate();
-		const advisorSettings = async (advisor?: string) => {
-			await revivePersisted({ advisor });
-			return revivedSettings(created);
-		};
-
-		const advised = await advisorSettings("moonshot/k3");
-		expect(cfgAdvisorEnabled.get(advised)).toBe(true);
-		expect(advised.getModelRole("advisor")).toBe("moonshot/k3");
-		const roleAdvised = await advisorSettings("on");
-		expect(cfgAdvisorEnabled.get(roleAdvised)).toBe(true);
-		expect(roleAdvised.getModelRole("advisor")).toBeUndefined();
-		expect(cfgAdvisorEnabled.get(await advisorSettings())).toBe(false);
-
-		// A nested spawn persists its owner-resolved advisor; root settings with another advisor don't override it.
-		await revivePersisted(
-			{ advisor: "anthropic/claude-sonnet-4-5:high" },
-			{ settings: Settings.isolated({ modelRoles: { advisor: "anthropic/claude-haiku-4-5" } }) },
-		);
-		expect(revivedSettings(created).getModelRole("advisor")).toBe("anthropic/claude-sonnet-4-5:high");
-	});
-
 	it.each([
 		// A custom role re-resolves with the persisted model as fallback; the default role pins it.
 		{ modelRole: "review-fast", pattern: ["@review-fast", "anthropic/claude-sonnet-4-5"] },
@@ -983,14 +957,14 @@ describe("persisted subagent revival", () => {
 
 	it("installs an IRC wake monitor that emits cold-revive lifecycle frames on the shared bus", async () => {
 		const eventBus = new EventBus();
-		const frames: RpcSubagentFrame[] = [];
+		const frames: Array<{ type: "subagent_lifecycle"; payload: SubagentLifecyclePayload }> = [];
 		const terminal = Promise.withResolvers<void>();
-		const rpcRegistry = new RpcSubagentRegistry(eventBus, frame => {
+		const unsub = eventBus.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => {
+			const frame = { type: "subagent_lifecycle" as const, payload: payload as SubagentLifecyclePayload };
 			frames.push(frame);
-			if (frame.type === "subagent_lifecycle" && frame.payload.status !== "started") terminal.resolve();
+			if (frame.payload.status !== "started") terminal.resolve();
 		});
-		cleanups.push(() => rpcRegistry.dispose());
-		rpcRegistry.setSubscriptionLevel("progress");
+		cleanups.push(unsub);
 		const { ref, handle } = await reviveRegistered(eventBus);
 		await runWake(handle);
 		await terminal.promise;

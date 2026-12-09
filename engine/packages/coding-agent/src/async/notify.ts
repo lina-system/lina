@@ -21,9 +21,47 @@
  */
 import { LineMatcher } from "@oh-my-pi/pi-natives";
 import { ToolError } from "../tools/tool-errors";
-import { truncate } from "@oh-my-pi/pi-utils";
-import { SourceLineReader } from "../job-widgets/runtime";
-import type { JobTextSource } from "../job-widgets/types";
+import { sanitizeText, truncate } from "@oh-my-pi/pi-utils";
+
+const MAX_LINE_CHARS = 4096;
+
+export interface JobTextSource {
+	read(cursor: number): { start: number; end: number; text: string; open: boolean };
+}
+
+class SourceLineReader {
+	#cursor = 0;
+	#partial = "";
+	#torn = false;
+
+	constructor(readonly source: JobTextSource) {}
+
+	read(flush: boolean): { lines: string[]; open: boolean; end: number } {
+		const chunk = this.source.read(this.#cursor);
+		let text = chunk.text;
+		if (chunk.start > this.#cursor) {
+			this.#partial = "";
+			this.#torn = true;
+		}
+		this.#cursor = Math.max(this.#cursor, chunk.end);
+		if (this.#torn) {
+			const lineEnd = text.search(/[\r\n]/);
+			if (lineEnd === -1) text = "";
+			else {
+				text = text.slice(lineEnd + 1);
+				this.#torn = false;
+			}
+		}
+		const raw = (this.#partial + text).replace(/\r\n?/g, "\n").split("\n");
+		this.#partial = (raw.pop() ?? "").slice(0, MAX_LINE_CHARS * 2);
+		if ((flush || !chunk.open) && this.#partial.length > 0) {
+			raw.push(this.#partial);
+			this.#partial = "";
+		}
+		const lines = raw.map(line => sanitizeText(line).slice(0, MAX_LINE_CHARS));
+		return { lines, open: chunk.open, end: chunk.end };
+	}
+}
 
 /** Matching lines arriving within this long of a batch's first one join it. */
 const NOTIFY_BATCH_MS = 200;

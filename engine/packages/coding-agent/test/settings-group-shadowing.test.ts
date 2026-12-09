@@ -3,7 +3,7 @@ import { dropSettingsGroupShadows } from "@oh-my-pi/pi-coding-agent/config/setti
 
 it("drops scalar group shadows without removing valid siblings or unrelated keys", () => {
 	const kept = {
-		tui: { resizeScrollback: "preserve" },
+		task: { maxConcurrency: 4 },
 		autoResume: true,
 		cycleOrder: ["a", "b"],
 		permissions: { allow: ["Bash"] },
@@ -14,5 +14,5 @@ it("drops scalar group shadows without removing valid siblings or unrelated keys
 		...kept,
 		auth: {},
 	});
-	expect(dropSettingsGroupShadows({ tui: "fullscreen" }, file)).toEqual({});
+	expect(dropSettingsGroupShadows({ task: "fast" }, file)).toEqual({});
 });

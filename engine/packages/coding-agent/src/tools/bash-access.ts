@@ -8,9 +8,8 @@
  */
 import type { ToolTier } from "@oh-my-pi/pi-agent-core";
 import type { ShellAccess, ShellFileChange } from "@oh-my-pi/pi-natives";
-import { shellChangeSnapshots } from "../commit/selective/journal";
 import type { BashAccess } from "./details/bash";
-import { FileChanges } from "./file-changes";
+import { FileChanges, shellChangeSnapshots } from "./file-changes";
 import type { ToolCommandDispatch } from "./tool-commands";
 
 const ACCESS_RANK: Readonly<Record<BashAccess, number>> = { read: 1, write: 2, execute: 3 };

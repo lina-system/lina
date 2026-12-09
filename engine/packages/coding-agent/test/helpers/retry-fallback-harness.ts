@@ -15,7 +15,6 @@ import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { __resetDirsFromEnvForTests, TempDir } from "@oh-my-pi/pi-utils";
-import { initTheme } from "../../src/ui/theme/service";
 import { restoreEnvValue } from "./settings-test-state";
 
 export const SONNET = "anthropic/claude-sonnet-4-5";
@@ -354,7 +353,6 @@ export function useRetryFallbackHarness(): RetryFallbackHarness {
 
 	beforeAll(async () => {
 		tempDir = TempDir.createSync("@pi-retry-fallback-");
-		initTheme();
 		authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
 		for (const provider of [
 			"anthropic",

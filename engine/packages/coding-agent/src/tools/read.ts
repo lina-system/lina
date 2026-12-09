@@ -27,7 +27,6 @@ import {
 	readImageMetadata,
 } from "@oh-my-pi/pi-utils";
 import { peekFile } from "@oh-my-pi/pi-utils/peek-file";
-import { cfgDisasmBackend, databaseOwner, isExecutableFile } from "../disasm";
 import { normalizeToLF } from "../edit/normalize";
 import { isRemoteTextWritable, writeRemoteMirror } from "../edit/remote-mirror";
 import { writeResourceBackingFile } from "../internal-urls/filesystem-resource";
@@ -168,16 +167,6 @@ import {
 } from "./read-selector";
 import { splitAddressableFileLines } from "./hashline-format";
 import { formatSingleLine } from "./details/read";
-import {
-	nativeShapingOff,
-	type ShapePart,
-	shapesOutput,
-	shapeToolParts,
-	shapeToolResult,
-	shapingExperiment,
-} from "../spotlight";
-import type { ShapeInput } from "../spotlight/types";
-import { readBinary, resolveBinaryViewPath } from "./read-binary";
 import { readSqlite, resolveSqliteReadPath } from "./read-sqlite";
 import { parseJsonSelector, readJson, resolveJsonReadPath, splitJsonQueryTarget } from "./read-json";
 import {
@@ -205,7 +194,7 @@ import {
 	cfgReadSummarizeEnabled,
 	cfgReadSummarizeProse,
 } from "./settings";
-import { cfgImagesNoAutoResize } from "../modes/settings";
+import { cfgImagesNoAutoResize } from "../session/settings";
 
 /** Largest profile (`*.sample.txt`, `*.cpuprofile`) converted to a bottleneck summary; bigger files read as plain text. */
 const MAX_PROFILE_SUMMARY_BYTES = 32 * 1024 * 1024;
@@ -967,19 +956,24 @@ export type ReadToolInput = typeof readSchema.infer;
 type ReadParams = ReadToolInput;
 
 /**
- * The source window a text read showed, on the result's details (never serialized), for the Spotlight
- * experiment's shaping. Recorded only while the session shapes tool output.
+ * The source window a text read showed, on the result's details (never serialized).
  */
-const kSpotlightWindow = Symbol("read.spotlightWindow");
+const kReadList = Symbol("read.list");
 
-/**
- * Marks a result whose file was gathered past the plain window for shaping (a whole-file read): its plain
- * equivalent, which the trace sizes and a held-out result shows, takes a read of its own. A whole file that fits
- * the plain read's smallest page is not marked: the plain read is the same.
- */
-const kSpotlightWide = Symbol("read.spotlightWide");
+interface ReadDetailsWithWindow extends ReadToolDetails, WithReadOriginals {
+	[kReadList]?: ReadList;
+}
 
-/** Split `text` on `;` outside quotes and `()`/`[]`/`{}` nesting, where a jq filter keeps its own `;`. */
+/** The file a read opened, and its text where the tool held all of it. */
+type OpenedFile = { path?: string; text?: string };
+
+/** A `;`/`,` path list as read: its note, then in order each part read, a nested list, or a part that failed. */
+interface ShapePart<TDetails = unknown> {
+	request: { path?: string; raw?: boolean };
+	result: AgentToolResult<TDetails>;
+}
+
+/** Split a `;` list at top-level (outside quotes and `()` / `[]` / `{}`). */
 function splitTopLevelSemicolons(text: string): string[] {
 	const parts: string[] = [];
 	let depth = 0;
@@ -1002,10 +996,6 @@ function splitTopLevelSemicolons(text: string): string[] {
 	return parts.filter(part => part.length > 0);
 }
 
-/**
- * Split a `;` list whose parts carry `?q=` queries (`a.json?q=.x;b.json?q=.y`) before query routing claims the
- * rest of the list as one filter. Every part must name an existing file or a routed URL.
- */
 async function splitQueryPathList(readPath: string, cwd: string): Promise<string[] | null> {
 	if (!readPath.includes("?") || !readPath.includes(";")) return null;
 	if ((await probeLiteralPathExists(readPath, cwd)) !== "missing") return null;
@@ -1021,25 +1011,13 @@ async function splitQueryPathList(readPath: string, cwd: string): Promise<string
 	return parts;
 }
 
-/**
- * A `;`/`,` path list's structure, on its joined result: {@link ReadTool.execute} shapes its parts as blocks of one
- * call and joins them again ({@link joinReadList}).
- */
-const kReadList = Symbol("read.list");
-
-interface ReadDetailsWithWindow extends ReadToolDetails, WithReadOriginals {
-	[kSpotlightWindow]?: ShapeInput["read"];
-	[kSpotlightWide]?: true;
-	[kReadList]?: ReadList;
-}
-
-/** The file a read opened, and its text where the tool held all of it. */
-type OpenedFile = { path?: string; text?: string };
-
-/** A `;`/`,` path list as read: its note, then in order each part read, a nested list, or a part that failed. */
 interface ReadList {
 	notice: string;
-	entries: ({ part: ShapePart<ReadToolDetails> } | { list: ReadList } | { error: string })[];
+	entries: (
+		| { part: { request: { path?: string; raw?: boolean }; result: AgentToolResult<ReadToolDetails> } }
+		| { list: ReadList }
+		| { error: string }
+	)[];
 }
 
 /**
@@ -1315,7 +1293,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	docTopics(): Record<string, string> {
 		return {
 			sources: prompt.render(readSourcesDoc, {
-				BINARY_VIEWS: cfgDisasmBackend.get(this.session.settings) !== undefined,
+				BINARY_VIEWS: false,
 			}),
 			urls: InternalUrlRouter.instance()
 				.reference()
@@ -1407,9 +1385,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 						? { list: nested }
 						: {
 								part: {
-									request: { path: part, raw: partDetails?.raw, read: partDetails?.[kSpotlightWindow] },
+									request: { path: part, raw: partDetails?.raw },
 									result,
-									plain: partDetails?.[kSpotlightWide] ? () => readPart(part, true) : undefined,
 								},
 							},
 				);
@@ -1943,28 +1920,9 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			: earlierCalls(toolContext, signal, fileOrder("read", this.touchedFiles(params)));
 		if (earlier) await earlier;
 		const inner = await this.#executeInner(toolCallId, params, signal, onUpdate, toolContext);
-		const innerDetails: ReadDetailsWithWindow | undefined = inner.details;
+		const innerDetails = inner.details as ReadDetailsWithWindow | undefined;
 		const list = innerDetails?.[kReadList];
-		const result = list
-			? await this.#shapeList(toolCallId, params, inner, list, signal)
-			: await shapeToolResult(
-					this.session,
-					toolCallId,
-					{
-						tool: "read",
-						source: `read ${params.path}`,
-						path: params.path,
-						raw: innerDetails?.raw,
-						read: innerDetails?.[kSpotlightWindow],
-					},
-					inner,
-					signal,
-					{
-						plain: innerDetails?.[kSpotlightWide]
-							? () => this.#executeInner(toolCallId, params, signal, undefined, toolContext, true)
-							: undefined,
-					},
-				);
+		const result = list ? await this.#shapeList(toolCallId, params, inner, list, signal) : inner;
 		const displayTarget = InternalUrlRouter.instance().locateSync(params.path);
 		if (displayTarget && result.details) result.details.displayTarget = displayTarget;
 		appendRepeatReadHint(this.session, params.path, result);
@@ -1977,35 +1935,20 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 	 * trace. A hint is literal text of the list, outside the part it follows, so the trace's map counts its lines.
 	 */
 	async #shapeList(
-		toolCallId: string,
-		params: ReadParams,
+		_toolCallId: string,
+		_params: ReadParams,
 		inner: AgentToolResult<ReadToolDetails>,
 		list: ReadList,
-		signal: AbortSignal | undefined,
+		_signal: AbortSignal | undefined,
 	): Promise<AgentToolResult<ReadToolDetails>> {
 		const read = joinReadList(list, part => part.result);
-		const hints = new Map<ShapePart<ReadToolDetails>, string>();
+		const hints = new Map<(typeof read.parts)[number], string>();
 		for (const part of read.parts) {
 			const notice = repeatReadNotice(this.session, part.request.path ?? "", part.result);
-			// A raw part's notice goes to notes, not its bytes (`appendReadNotice`); a list keeps no part's notes.
 			if (notice && !part.request.raw) hints.set(part, notice);
 		}
-		const layout = read.layout.flatMap(piece => {
-			const hint = typeof piece === "number" ? hints.get(read.parts[piece]) : undefined;
-			return hint ? [piece, `\n\n${hint}`] : [piece];
-		});
-		const shaped = await shapeToolParts(
-			this.session,
-			toolCallId,
-			{ tool: "read", source: `read ${params.path}` },
-			layout,
-			read.parts,
-			signal,
-		);
-		const results = new Map(read.parts.map((part, i) => [part, shaped.results[i]]));
-		const { content } = joinReadList(list, part => results.get(part) ?? part.result, hints);
-		const details = shaped.spotlight ? { ...inner.details, spotlight: shaped.spotlight } : inner.details;
-		return { ...inner, content, details };
+		const { content } = joinReadList(list, part => part.result, hints);
+		return { ...inner, content, details: inner.details };
 	}
 
 	async #executeInner(
@@ -2275,9 +2218,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			}
 
 			const sqlitePath = await resolveSqliteReadPath(this.session, readPath, suffixCache, signal);
-			// A disassembler database stored as SQLite (Binary Ninja `.bndb`) belongs to its backend:
-			// views take the disassembler route below and a bare read shows database metadata.
-			if (sqlitePath && !databaseOwner(sqlitePath.absolutePath)) {
+			if (sqlitePath) {
 				return readSqlite(sqlitePath, signal);
 			}
 			// local:// locates backing files without its URL query;
@@ -2308,17 +2249,6 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 				if (!located) {
 					readPath = questionTarget.jsonPath;
 					literalSplit = await splitPathAndSelPreferringLiteral(readPath, this.session.cwd);
-				}
-			}
-
-			// `bin:main`, `bin:imports`, `bin:main:10-40`: an executable/IDB prefix
-			// routes to a disassembler view; `:raw` keeps the byte-verbatim escape hatch.
-			// Video frame selectors (`:0`) are no line selectors, and a video is no executable.
-			if (question === undefined && !isVideoPath(literalSplit.path)) {
-				const binaryParsed = parseSel(literalSplit.sel);
-				if (!isRawSelector(binaryParsed)) {
-					const binaryView = await resolveBinaryViewPath(this.session, literalSplit.path);
-					if (binaryView) return readBinary(this.session, binaryView, binaryParsed, signal);
 				}
 			}
 
@@ -2492,18 +2422,6 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			ternShowsMedia(absolutePath)
 		) {
 			media.path = absolutePath;
-		}
-
-		// Metadata inspection precedes whole-file snapshots and never starts analysis.
-		// Raw/image reads retain their existing safety/fallback routes.
-		if (
-			question === undefined &&
-			!isRawSelector(parsed) &&
-			parsed.kind !== "image" &&
-			(databaseOwner(absolutePath) !== undefined || (await isExecutableFile(absolutePath)))
-		) {
-			const backend = cfgDisasmBackend.get(this.session.settings);
-			return readBinary(this.session, { backend, absolutePath, view: "" }, parsed, signal);
 		}
 
 		const ext = path.extname(absolutePath).toLowerCase();
@@ -2708,7 +2626,6 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 			if (
 				parsed.kind === "none" &&
 				cfgReadSummarizeEnabled.get(this.session.settings) &&
-				!nativeShapingOff(this.session) &&
 				(cfgReadSummarizeProse.get(this.session.settings) || !isProseSummaryPath(absolutePath))
 			) {
 				const summary = await trySummarize(this.session, absolutePath, fileSize, signal, buffered?.strippedText);
@@ -2819,16 +2736,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					let startLine = requestedStart - leadingContext;
 					let startLineDisplay = startLine + 1;
 
-					// Spotlight shaping outlines a whole-file read in place of the summarizer, so it collects
-					// the file up to the summarizer's own caps instead of one page; the shaped text then goes
-					// through the inline cap and spill like any result.
-					const wholeFileShaping =
-						offset === undefined &&
-						limit === undefined &&
-						!rawSelector &&
-						fileSize <= MAX_SUMMARY_BYTES &&
-						!plainWindow &&
-						shapesOutput(this.session, "read");
+					const wholeFileShaping = false;
 					const lineCap = wholeFileShaping ? MAX_SUMMARY_LINES : DEFAULT_MAX_LINES;
 					const DEFAULT_LIMIT = wholeFileShaping ? MAX_SUMMARY_LINES : this.#defaultLimit;
 					const effectiveLimit = limit ?? DEFAULT_LIMIT;
@@ -3180,15 +3088,6 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					}
 					if (reachedEof) details.totalLines = totalFileLines;
 					details.rowPrefixes = shouldAddHashLines || shouldAddLineNumbers;
-					if (
-						wholeFileShaping &&
-						(collectedLines.length < totalFileLines ||
-							collectedLines.length > this.#defaultLimit ||
-							collectedBytes >
-								Math.min(DEFAULT_MAX_BYTES, resolveArtifactSpillThreshold(this.session.settings) / 2))
-					) {
-						(details as ReadDetailsWithWindow)[kSpotlightWide] = true;
-					}
 
 					if (hashContext?.tag) {
 						recordFullySeenRows(
@@ -3258,27 +3157,6 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					}
 
 					content = [{ type: "text", text: outputText }];
-					if (
-						!rawSelector &&
-						!firstLineExceedsLimit &&
-						collectedLines.length > 0 &&
-						shapingExperiment(this.session)
-					) {
-						const shown = displayLines.map((line, i) =>
-							formatSingleLine(startLineDisplay + i, line, shouldAddHashLines, shouldAddLineNumbers),
-						);
-						// Shaping replaces the window where it appears verbatim in the text; a window the text
-						// renders otherwise is shaped as plain text.
-						if (outputText.includes(shown.join("\n"))) {
-							(details as ReadDetailsWithWindow)[kSpotlightWindow] = {
-								path: resolvedDisplayPath,
-								lines: collectedLines,
-								shown,
-								firstLine: startLineDisplay,
-								selected: offset !== undefined || limit !== undefined,
-							};
-						}
-					}
 					// `maxBytesForRead` bounds only the selected source lines; row prefixes and
 					// off-window block context ride on top. Skip the spill only while the final page
 					// still fits the inline cap, so block context can never bypass the bound.

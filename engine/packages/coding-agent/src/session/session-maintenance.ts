@@ -84,12 +84,14 @@ import { CHAT_MODEL_ROLE_IDS } from "../config/model-roles";
 import type { Settings } from "../config/settings";
 import type { ExtensionRunner, SessionBeforeCompactResult } from "../extensibility/extensions";
 import type { CompactOptions, ContextUsage } from "../extensibility/extensions/types";
-import type { GoalModeState } from "../goals/state";
-import { resolveMemoryBackend } from "../memory-backend/resolve";
-import type { MemoryBackendOperationContext } from "../memory-backend/types";
 import { customMessageEntryMessage } from "./transcript/transcript-entry";
 import { computeNonMessageTokens, type NonMessageTokenSource } from "./context-usage";
-import { createPlanReadMatcher } from "../plan-mode/plan-protection";
+
+export interface GoalModeState {
+	enabled?: boolean;
+	goal?: { status?: string; [key: string]: unknown };
+	[key: string]: unknown;
+}
 import { isCompleteReadResult } from "../tools/read-supersede";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { AgentSessionEvent } from "./agent-session-events";
@@ -550,7 +552,7 @@ export interface SessionMaintenanceHost {
 	hasExperimentalContextRolloverTools(): boolean;
 	takeExperimentalContextRolloverRequest(context: AgentTurnEndContext | undefined): boolean;
 	queueExperimentalContextNotesReminder(prompt: string): void;
-	memoryBackendSession(): MemoryBackendOperationContext["session"];
+	memoryBackendSession(): unknown;
 	emitSessionEvent(event: AgentSessionEvent, options?: { detachExtensions?: boolean }): Promise<void>;
 	emitNotice(level: "info" | "warning" | "error", message: string, source?: string): void;
 	scheduleAgentContinue(options: {
@@ -950,8 +952,7 @@ export class SessionMaintenance {
 	 * reference path at match time, so retitled plans are covered.
 	 */
 	#withPlanProtection<T extends { protectedTools: ProtectedToolMatcher[] }>(config: T): T {
-		const planMatcher = createPlanReadMatcher(() => this.#host.planReferencePath());
-		return { ...config, protectedTools: [...config.protectedTools, planMatcher] };
+		return config;
 	}
 
 	/**
@@ -2403,29 +2404,13 @@ export class SessionMaintenance {
 	 * compaction (which is itself the recovery path for context overflow).
 	 */
 	async #collectMemoryBackendContext(
-		preparation: {
+		_preparation: {
 			messagesToSummarize: AgentMessage[];
 			turnPrefixMessages: AgentMessage[];
 		},
-		signal: AbortSignal,
+		_signal: AbortSignal,
 	): Promise<string | undefined> {
-		const backend = await resolveMemoryBackend(this.#host.settings);
-		if (!backend.preCompactionContext) return undefined;
-		const messages = preparation.messagesToSummarize.concat(preparation.turnPrefixMessages);
-		try {
-			return await backend.preCompactionContext(
-				messages,
-				this.#host.settings,
-				this.#host.memoryBackendSession(),
-				signal,
-			);
-		} catch (err) {
-			logger.debug("Memory backend preCompactionContext failed", {
-				backend: backend.id,
-				error: String(err),
-			});
-			return undefined;
-		}
+		return undefined;
 	}
 
 	/**
@@ -3529,7 +3514,7 @@ export class SessionMaintenance {
 			contextTokens,
 			contextWindow,
 			methods: resolveCompactionMethodOrder(compactionSettings.methodOrder),
-			goalActive: this.#goalModeState?.enabled === true && this.#goalModeState.goal.status === "active",
+			goalActive: this.#goalModeState?.enabled === true && this.#goalModeState.goal?.status === "active",
 			messagesBefore,
 			messagesAfter: activeMessages.length,
 		});
@@ -4062,7 +4047,7 @@ export class SessionMaintenance {
 		logger.debug("Auto-compaction threshold decision", {
 			phase: "post-agent-end",
 			goalModeEnabled: this.#goalModeState?.enabled === true,
-			goalStatus: this.#goalModeState?.goal.status,
+			goalStatus: this.#goalModeState?.goal?.status,
 			stopReason: assistantMessage.stopReason,
 			sameModel: sameModel === true,
 			contextWindow,

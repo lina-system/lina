@@ -1,7 +1,6 @@
 /** Shared setup of the upstream tests: specs for fixture processes and a `spawn` that records pids. */
 import * as path from "node:path";
-import { spawnManagedChild } from "@oh-my-pi/pi-coding-agent/daemon/children";
-import type { ChildSpawn, ManagedChild } from "@oh-my-pi/pi-coding-agent/daemon/module";
+import { type ChildSpawn, type ManagedChild, spawnManagedChild } from "@oh-my-pi/pi-coding-agent/mcp/spawn-child";
 import type { McpRemoteSpec, McpStdioSpec } from "@oh-my-pi/pi-coding-agent/mcp/host/contract";
 import type { McpPeerDeps, McpRoot } from "@oh-my-pi/pi-coding-agent/mcp/host/peer";
 

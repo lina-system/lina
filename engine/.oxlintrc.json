@@ -43,8 +43,6 @@
 		"crates/**",
 		"types/**",
 		"packages/natives/native/**",
-		"packages/stats/test/**",
-		"packages/coding-agent/src/export/html/**",
 		"**/*.js",
 		"**/*.mjs",
 		"**/*.cjs",

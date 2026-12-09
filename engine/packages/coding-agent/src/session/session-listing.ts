@@ -2,9 +2,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Message } from "@oh-my-pi/pi-ai";
-import { singleLine, stripControl } from "@oh-my-pi/pi-tui/text/sanitize";
+import { singleLine, stripControl } from "@oh-my-pi/pi-utils/text-helpers";
 import { titleTextFromSkillPrompt } from "./transcript/skill-title-input";
-import type { SessionListing } from "../modes/view-model/overlays/session-selector";
+
+export interface SessionListing<T = unknown> {
+	sessions: T[];
+	complete?: Promise<T[]>;
+}
+
+const EVAL_STATE_CONTEXT_TYPE = "eval-state-context";
 import {
 	buildConversationTree,
 	type ConversationNode,
@@ -19,7 +25,6 @@ import * as logger from "@oh-my-pi/pi-utils/logger";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import { parseJsonlLenient } from "@oh-my-pi/pi-utils/stream";
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
-import { EVAL_STATE_CONTEXT_TYPE } from "../eval/state";
 import {
 	parseSessionForkTrigger,
 	parseSessionOrigin,
@@ -38,7 +43,6 @@ import {
 } from "./session-storage";
 import { listSessionTitles, lookupSessionTitle, recordSessionTitle, recordSessionTitles } from "./session-index";
 import { overlapsWindow, type TimeWindow } from "./time-window";
-import { fillIndexedSessionCwds } from "./transcript-index";
 
 /**
  * Coarse lifecycle status of a session, derived from its last persisted message.
@@ -1109,7 +1113,6 @@ async function pickerListing(
 	};
 	let indexed = indexedSessions(missing, titles);
 	if (dedupeAliases) {
-		fillIndexedSessionCwds(indexed);
 		// All projects needs a real grouping key. For files the index hasn't reached,
 		// publish their rows as soon as their headers have been read instead of guessing
 		// where the hyphens in e.g. `--work-design-system--` used to be slashes.

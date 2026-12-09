@@ -8,7 +8,7 @@
  * session. Everything above the peer — multiplexing, caching, lifetime — is
  * era-blind.
  */
-import type { ChildSpawn, ManagedChild, ManagedChildState } from "../../daemon/module";
+import type { ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
 import type { MCPDiscoverResult, MCPSubscriptionFilter } from "../protocol";
 import type { McpEra, McpServerSpec, McpUpstreamExit } from "./contract";
 

@@ -2,6 +2,10 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { refreshShellConfigCache } from "@oh-my-pi/pi-utils/procmgr";
+import type { ModelRegistry } from "../../config/model-registry";
+import type { LocalProtocolOptions } from "../../internal-urls";
 import {
 	type AgentMessage,
 	type AgentTool,
@@ -26,19 +30,10 @@ import {
 	markPerCallContextMessage,
 	setContextHistoryIndex,
 } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { canonicalKeyId, type KeyId } from "../../config/keybindings/key-id";
-import { KeybindingsManager } from "../../config/keybindings/keybindings";
-import { KEYBINDINGS, type Keybinding } from "../../config/keybindings/app-keybindings";
-import { appApproveKeys, appFollowUpKeys } from "../../config/keybindings/matchers";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
-import { refreshShellConfigCache } from "@oh-my-pi/pi-utils/procmgr";
-import { MAIN_AGENT_RULE_NAME } from "../../capability/rule";
-import type { ModelRegistry } from "../../config/model-registry";
-import { type Settings, withActiveSettings } from "../../config/settings";
-import type { LocalProtocolOptions } from "../../internal-urls/local-protocol";
-import type { MemoryRuntimeContext } from "../../memory-backend";
-import type { ComposerShape } from "../../ui/styles/composer/shapes";
+import type { ComposerShape, KeybindingsManager, KeyId } from "./render-types";
 import type { SendUserMessageOptions } from "../../session/agent-session";
+import { MAIN_AGENT_RULE_NAME } from "../../capability/rule";
+import { type Settings, withActiveSettings } from "../../config/settings";
 import { MAIN_AGENT_ID } from "../../registry/agent-registry";
 import type { SessionManager } from "../../session/session-manager";
 import type { ApprovalRecordSink } from "../../session/tool-approval-records";
@@ -55,8 +50,11 @@ import { aggregateExtensionFlags } from "./flags";
 import { ManagedTimers } from "./managed-timers";
 import { createExtensionModelQuery } from "./model-api";
 import { trackUserWaits, type UserWaitTracker } from "./user-wait";
-import { sanitizeDisplayLine } from "../inventory/display-text";
 import type { TodoApplyOutcome, TodoPhase } from "../../tools/details/todo";
+
+type MemoryRuntimeContext = unknown;
+const canonicalKeyId = (k: string): KeyId => k.toLowerCase();
+const sanitizeDisplayLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 import { extensionLinkClicksAvailable } from "./link-clicks";
 import { createNoOpUIContext } from "./noop-ui-context";
 import {
@@ -1595,39 +1593,19 @@ export class ExtensionRunner {
 		].map(canonicalKeyId),
 	);
 
-	/**
-	 * Keymap actions the main editor answers to, where extension shortcuts are bound: app actions,
-	 * and the editing and input keys a shortcut on the same chord would take over.
-	 */
-	static readonly #EDITOR_KEYBINDINGS: readonly Keybinding[] = (Object.keys(KEYBINDINGS) as Keybinding[]).filter(
-		id => id.startsWith("app.") || id.startsWith("tui.editor.") || id.startsWith("tui.input."),
-	);
-
-	/** Default keymap for sessions without a TUI (print, RPC, ACP, SDK). */
+	/** Default keymap for sessions without UI keybindings. */
 	static #defaultKeybindings: KeybindingsManager | undefined;
 
 	/** Backs `ExtensionAPI.getShortcutConflict`; `extensionPath`'s own registrations are not conflicts. */
 	getShortcutConflict(shortcut: KeyId, extensionPath?: string): ShortcutConflict | undefined {
-		// Compare event ids, as the keymap matches keys: every spelling of a chord shares one id.
 		const wanted = canonicalKeyId(shortcut.toLowerCase());
 		if (ExtensionRunner.#RESERVED_SHORTCUTS.has(wanted)) return { kind: "reserved" };
 		const holds = (bound: Iterable<KeyId>): boolean => {
 			for (const key of bound) if (canonicalKeyId(key.toLowerCase()) === wanted) return true;
 			return false;
 		};
-		const keymap = this.#keybindings ?? (ExtensionRunner.#defaultKeybindings ??= KeybindingsManager.inMemory());
-		// Approve and follow-up fall back to Ctrl+Enter when unbound; everything else is its bound keys.
-		const keybindings = ExtensionRunner.#EDITOR_KEYBINDINGS.filter(action =>
-			holds(
-				action === "app.approval.approve"
-					? appApproveKeys(keymap)
-					: action === "app.message.followUp"
-						? appFollowUpKeys(keymap)
-						: keymap.keysFor(action),
-			),
-		);
-		if (keybindings.length > 0) return { kind: "keybinding", keybindings };
-		// `getShortcuts` binds the last registration of a chord in any spelling; report that one.
+		void this.#keybindings;
+		void ExtensionRunner.#defaultKeybindings;
 		const holder = this.extensions.findLast(ext => ext.path !== extensionPath && holds(ext.shortcuts.keys()));
 		return holder ? { kind: "extension", extensionPath: holder.path } : undefined;
 	}

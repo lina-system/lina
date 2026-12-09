@@ -41,6 +41,7 @@ export * from "./sqlite";
 export * from "./stream";
 export * from "./tab-spacing";
 export * from "./temp";
+export * from "./text-helpers";
 export * from "./terminal-output-guard";
 export * from "./tls-fetch";
 export * from "./type-guards";

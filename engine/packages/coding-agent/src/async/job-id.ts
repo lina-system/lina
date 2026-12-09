@@ -1,5 +1,4 @@
 import type { AsyncJobType } from "./job-manager";
-import type { EvalLanguage } from "../tools/details/eval";
 
 const MAX_TOKENS = 2;
 const MAX_TOKEN_CHARS = 14;
@@ -470,12 +469,6 @@ export function deriveTextSlug(text: string): string {
 		if (chosen.length === MAX_TOKENS) break;
 	}
 	return chosen.join("-");
-}
-
-/** Derive a 1-to-2 token slug for an `eval` job from its optional title and language (`eval-py` / `eval-js`). */
-export function deriveEvalJobSlug(title: string | undefined, language: EvalLanguage): string {
-	const fromTitle = title ? deriveTextSlug(title) : "";
-	return fromTitle || `eval-${language === "python" ? "py" : "js"}`;
 }
 
 /** Normalize a caller-supplied slug hint to a URL-safe, widget-safe 1-to-2 token identifier. */

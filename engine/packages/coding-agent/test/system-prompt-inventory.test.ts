@@ -398,25 +398,6 @@ describe("system prompt tool inventory", () => {
 		expect(text).toContain("- prompt-authoring: prompt-authoring description");
 	});
 
-	it("omits eval guidance from tools and prompt when every eval backend is disabled", async () => {
-		const tools = await createTools(toolSession(Settings.isolated({ "eval.py": false, "eval.js": false })), [
-			"bash",
-			"eval",
-		]);
-		const toolNames = tools.map(tool => tool.name);
-		expect(toolNames).toEqual(["bash"]);
-		expect(tools[0].description).not.toContain("`eval`");
-
-		const { text } = await prompt({
-			toolNames,
-			tools: buildSystemPromptToolMetadata(new Map(tools.map(tool => [tool.name, tool]))),
-			nativeTools: true,
-			inlineToolDescriptors: true,
-		});
-		expect(text).not.toContain("Default for any compute");
-		expect(text).not.toContain("use `eval` cells");
-	});
-
 	describe("skill URL guidance", () => {
 		const fetchReader = () => new Map([["fetch", { ...SDK_TOOL, name: "fetch", readsSkillUris: true }]]);
 		it.each<{

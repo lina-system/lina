@@ -10,8 +10,6 @@ import { type FoundMcpServer, findMcpServerForAuth, reauthorizeMcpServer } from 
 import { cfgMcpEnableProjectConfig } from "../mcp/settings";
 import type { MCPServerConfig } from "../mcp/types";
 import type { ToolSession } from "../tools";
-import { openTernPage, type TernPage } from "../tools/browser/tern/user-page";
-import { copyToClipboard } from "../utils/clipboard";
 import { openPath } from "../utils/open";
 import { usageError, usageHelp } from "./usage";
 
@@ -244,7 +242,7 @@ async function connectWithOAuth(
 		if (!target || !session.authStorage) {
 			throw new Error(`${failure.message}; pass --token/--header, or authorize it with /mcp add or /mcp reauth`);
 		}
-		let page: Promise<TernPage | null> | undefined;
+		let page: Promise<{ close(): Promise<void> } | null> | undefined;
 		try {
 			await reauthorizeMcpServer(name, target, {
 				authStorage: session.authStorage,
@@ -289,13 +287,9 @@ async function oauthTarget(
 	});
 }
 
-/** Show an authorization page: a Tern browser block beside omp's pane, else the system browser. */
-async function openAuthorizationPage(url: string): Promise<TernPage | null> {
-	const page = await openTernPage(url, "beside");
-	if (page) return page;
+/** Show an authorization page in the system browser. */
+async function openAuthorizationPage(url: string): Promise<null> {
 	openPath(url);
-	// Over SSH the browser cannot open; OSC 52 still reaches the user's clipboard.
-	copyToClipboard(url).catch(error => logger.debug("Could not copy the MCP authorization URL", { error }));
 	return null;
 }
 

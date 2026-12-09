@@ -1,7 +1,5 @@
 import type { AuthStorage } from "@oh-my-pi/pi-ai";
-import { untilAborted } from "@oh-my-pi/pi-utils";
 import { parseHTML } from "@oh-my-pi/pi-utils/dom";
-import type { Page } from "puppeteer-core";
 import type { SearchResponse } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import { formatScraperQuery, type QuerySyntax } from "../query";
@@ -23,11 +21,6 @@ const MOJEEK_HOME_URL = `${MOJEEK_ORIGIN}/?arc=none&lang=en&lb=en&theme=dark`;
 const MOJEEK_SEARCH_URL = `${MOJEEK_ORIGIN}/search`;
 const DEFAULT_NUM_RESULTS = 10;
 const MAX_NUM_RESULTS = 20;
-/**
- * ALTCHA can complete quickly, but its verified redirect is occasionally
- * delayed by queueing on the challenge backend.
- */
-const CAPTCHA_SOLVE_TIMEOUT_MS = 45_000;
 
 interface ParsedResult {
 	title: string;
@@ -116,23 +109,6 @@ function buildSearchUrl(params: SearchParams, numResults: number): string {
 	return url.href;
 }
 
-/** Solve Mojeek's ALTCHA interstitial and wait for its verified redirect to populate results. */
-async function solveCaptcha(page: Page, signal: AbortSignal): Promise<void> {
-	if (await untilAborted(signal, () => page.$("ul.results-standard li"))) return;
-
-	const checkbox = await untilAborted(signal, () => page.$("altcha-widget input[type=checkbox]"));
-	if (!checkbox) return;
-
-	const navigation = page
-		.waitForNavigation({ waitUntil: "domcontentloaded", timeout: CAPTCHA_SOLVE_TIMEOUT_MS })
-		.catch(() => null);
-	await untilAborted(signal, () => checkbox.click());
-	await untilAborted(signal, () => navigation);
-	await untilAborted(signal, () =>
-		page.waitForSelector("ul.results-standard li", { timeout: CAPTCHA_SOLVE_TIMEOUT_MS }).catch(() => null),
-	);
-}
-
 function isRobotPage(page: LoadedHtmlPage): boolean {
 	return (
 		(page.html.includes("altcha-widget") ||
@@ -155,7 +131,6 @@ async function callMojeekHtml(params: SearchParams, numResults: number): Promise
 			referer: MOJEEK_HOME_URL,
 			browser: {
 				homeUrl: MOJEEK_HOME_URL,
-				afterNavigation: solveCaptcha,
 				shouldFallback: isRobotPage,
 				attempts: 2,
 				retryDelayMs: 1_000,

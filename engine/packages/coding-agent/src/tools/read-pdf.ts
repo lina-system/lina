@@ -1,9 +1,14 @@
 import { pathToFileURL } from "node:url";
-import { untilAborted } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../sdk";
-import type { BrowserHandle } from "./browser/registry";
-import type { ScreenshotResult } from "./browser/tab-protocol";
-import { ToolAbortError, ToolError } from "./tool-errors";
+import { ToolError } from "./tool-errors";
+
+export interface ScreenshotResult {
+	dest: string;
+	mimeType: string;
+	bytes: number;
+	width: number;
+	height: number;
+}
 
 const PDF_IMAGE_MEMBER_RE = /^(.*\.pdf):(.*)$/i;
 const PDF_PAGE_MEMBER_RE = /^(?:p|page[-_]?)(\d+)(?:[-_].*)?\.png$/i;
@@ -72,65 +77,12 @@ export function splitPdfImageReadPath(readPath: string): PdfImageReadTarget | nu
 	return { pdfPath: match[1]!, member, page: Number.isSafeInteger(page) && page > 0 ? page : 1 };
 }
 
-/** Render one PDF page through the browser capability's shared headless Chromium. */
+/** Render one PDF page when headless Chromium is available (disabled in this build). */
 export async function renderPdfPageScreenshot(
-	session: ToolSession,
-	absolutePdfPath: string,
+	_session: ToolSession,
+	_absolutePdfPath: string,
 	page: number,
-	signal?: AbortSignal,
+	_signal?: AbortSignal,
 ): Promise<ScreenshotResult> {
-	const [{ acquireBrowser, holdBrowser, releaseBrowser }, { acquireTab, releaseTab, runInTab }] = await Promise.all([
-		import("./browser/registry"),
-		import("./browser/tab-supervisor"),
-	]);
-	// `acquireTab` counts its worker-init time against this same budget instead of restarting the clock.
-	const deadlineStart = performance.now();
-	const timeoutSignal = AbortSignal.timeout(PDF_RENDER_TIMEOUT_MS);
-	const renderSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-	const tabName = `read-pdf-${Bun.randomUUIDv7()}`;
-	const url = pathToFileURL(absolutePdfPath);
-	url.hash = `page=${page}&toolbar=0&navpanes=0&view=Fit`;
-
-	let leased: BrowserHandle | undefined;
-	try {
-		const browser = await untilAborted(renderSignal, () =>
-			acquireBrowser({ kind: "headless", headless: true }, { cwd: session.cwd, signal: renderSignal }),
-		);
-		holdBrowser(browser);
-		leased = browser;
-		await untilAborted(renderSignal, () =>
-			acquireTab(tabName, browser, {
-				url: url.href,
-				viewport: PDF_VIEWPORT,
-				waitUntil: "load",
-				timeoutMs: PDF_RENDER_TIMEOUT_MS,
-				deadlineStartMs: deadlineStart,
-				signal: renderSignal,
-				ownerSessionId: session.getEvalKernelOwnerId?.() ?? undefined,
-			}),
-		);
-		await releaseBrowser(browser, { kill: false });
-		leased = undefined;
-
-		const result = await runInTab(tabName, {
-			code: PDF_SCREENSHOT_CODE,
-			timeoutMs: PDF_RENDER_TIMEOUT_MS,
-			signal: renderSignal,
-			session,
-		});
-		const screenshot = result.screenshots.at(-1);
-		if (!screenshot) throw new ToolError(`Chromium did not capture PDF page ${page}.`);
-		return screenshot;
-	} catch (error) {
-		if (signal?.aborted) throw new ToolAbortError();
-		if (timeoutSignal.aborted) throw new ToolError(`Timed out rendering PDF page ${page} in Chromium.`);
-		throw error;
-	} finally {
-		try {
-			// A timed-out navigation keeps the published tab, so release it by name.
-			await releaseTab(tabName, { kill: false });
-		} finally {
-			if (leased) await releaseBrowser(leased, { kill: false });
-		}
-	}
+	throw new ToolError(`Cannot render PDF page ${page}: browser screenshot support is disabled.`);
 }

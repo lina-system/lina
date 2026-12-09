@@ -30,7 +30,6 @@ import type { CustomTool } from "../extensibility/custom-tools/types";
 import { sessionLocalProtocolOptions } from "../internal-urls/context";
 import { registerArtifactsDir } from "../internal-urls/registry-helpers";
 import { MCPManager } from "../mcp/manager";
-import { loadOverallPlanReference } from "../plan-mode/plan-handoff";
 import planModeSubagentPrompt from "../prompts/system/plan-mode-subagent.md" with { type: "text" };
 import subagentUserPromptTemplate from "../prompts/system/subagent-user-prompt.md" with { type: "text" };
 import isolationRecoveryHintTemplate from "../prompts/tools/isolation-recovery-hint.md" with { type: "text" };
@@ -497,7 +496,7 @@ export async function resolveEffectiveSubagentPolicy(
 	});
 	const spawnPolicy = resolveSpawnPolicy(request.session.getSessionSpawns());
 	const agentName = request.agent?.trim() || spawnPolicy.defaultAgent;
-	const planMode = request.session.getPlanModeState?.()?.enabled === true;
+	const planMode = false;
 	assertPlanControlsAllowed(request, planMode);
 	const denial = spawnDenial(request.session, agentName, request.blockedAgent);
 	if (denial) throw new StructuredSubagentError("preflight", denial);
@@ -835,8 +834,6 @@ function buildExecutorOptions(
 		preloadedCustomToolPaths: restrictToolNames ? [] : session.customToolPaths,
 		localProtocolOptions,
 		parentArtifactManager: session.getArtifactManager?.() ?? undefined,
-		parentHindsightSessionState: session.getHindsightSessionState?.(),
-		parentMnemopiSessionState: session.getMnemopiSessionState?.(),
 		parentTelemetry: session.getTelemetry?.(),
 		parentAgentId: session.getAgentId?.() ?? MAIN_AGENT_ID,
 		rootSessionId: spawnRootSessionId(session),
@@ -847,14 +844,10 @@ function buildExecutorOptions(
 }
 
 async function loadPlanReference(
-	request: StructuredSubagentRequest,
-	policy: EffectiveSubagentPolicy,
+	_request: StructuredSubagentRequest,
+	_policy: EffectiveSubagentPolicy,
 ): Promise<{ path: string; content: string } | undefined> {
-	if (policy.planMode) return undefined;
-	return loadOverallPlanReference(
-		request.session.getPlanReferencePath?.() ?? "local://PLAN.md",
-		sessionLocalProtocolOptions(request.session),
-	);
+	return undefined;
 }
 
 /**

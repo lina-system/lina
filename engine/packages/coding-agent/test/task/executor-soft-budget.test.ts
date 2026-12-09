@@ -4,8 +4,12 @@ import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@oh-my-pi/pi
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
 import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
-import { RpcSubagentRegistry } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
-import type { RpcSubagentFrame } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
+import type {
+	AgentDefinition,
+	SubagentLifecyclePayload,
+	SubagentProgressPayload,
+} from "@oh-my-pi/pi-coding-agent/task/types";
+import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
@@ -21,8 +25,6 @@ import {
 	runSubprocess,
 } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { cfgTaskAgentSoftRequestBudget } from "@oh-my-pi/pi-coding-agent/task/settings";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import { TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import {
@@ -194,17 +196,33 @@ describe("runSubprocess soft request budget", () => {
 		expect(fake.disposes).toBe(0);
 	};
 
-	/** RPC frames for `bus`, plus a latch resolving at the next terminal lifecycle frame. */
+	type SubagentFrame =
+		| { type: "subagent_lifecycle"; payload: SubagentLifecyclePayload }
+		| { type: "subagent_progress"; payload: SubagentProgressPayload };
+
+	/** Subagent lifecycle and progress frames for `bus`, plus a latch resolving at the next terminal lifecycle frame. */
 	function rpcFrames(bus: EventBus, level: "progress" | "events") {
-		const frames: RpcSubagentFrame[] = [];
+		const frames: SubagentFrame[] = [];
 		let latch: (() => void) | undefined;
-		const registry = new RpcSubagentRegistry(bus, frame => {
+		const unsubLife = bus.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload => {
+			const frame: SubagentFrame = { type: "subagent_lifecycle", payload: payload as SubagentLifecyclePayload };
 			frames.push(frame);
-			if (frame.type !== "subagent_lifecycle" || frame.payload.status === "started") return;
+			if (frame.payload.status === "started") return;
 			latch?.();
 			latch = undefined;
 		});
-		registry.setSubscriptionLevel(level);
+		const unsubProg =
+			level === "progress"
+				? bus.on(TASK_SUBAGENT_PROGRESS_CHANNEL, payload => {
+						frames.push({ type: "subagent_progress", payload: payload as SubagentProgressPayload });
+					})
+				: () => {};
+		const registry = {
+			dispose: () => {
+				unsubLife();
+				unsubProg();
+			},
+		};
 		const nextTerminal = (): Promise<void> => {
 			const deferred = Promise.withResolvers<void>();
 			latch = deferred.resolve;

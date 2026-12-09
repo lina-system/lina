@@ -12,8 +12,6 @@ import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
-import { TanCommandController } from "@oh-my-pi/pi-coding-agent/modes/controllers/tan-command-controller";
-import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
@@ -184,7 +182,6 @@ export function quietWorkerSettings(overrides?: Record<string, unknown>) {
 		"compaction.enabled": false,
 		"retry.enabled": false,
 		"todo.reminders": false,
-		"advisor.enabled": false,
 		...overrides,
 	});
 }
@@ -314,40 +311,6 @@ export async function openMockSession(dir: TempDir, authStorage: AuthStorage, op
 		...options,
 	});
 	return session;
-}
-
-export function interactiveContext(session: AgentSession): InteractiveModeContext {
-	return {
-		session,
-		sessionManager: session.sessionManager,
-		settings: session.settings,
-		showError: (message: string) => {
-			throw new Error(message);
-		},
-		showWarning: () => {},
-		showStatus: () => {},
-		showHookConfirm: async () => true,
-		rebuildChatFromMessages: () => {},
-	} as unknown as InteractiveModeContext;
-}
-
-export async function runTanJob(parent: AgentSession, assignment: string) {
-	const manager = parent.asyncJobManager;
-	if (!manager) throw new Error("Missing async job manager");
-	let runJob: (() => Promise<unknown>) | undefined;
-	vi.spyOn(manager, "register").mockImplementation((_type, _label, run) => {
-		runJob = () =>
-			run({
-				jobId: "tan-test",
-				signal: new AbortController().signal,
-				reportProgress: async () => {},
-				markRunning: () => {},
-			});
-		return "tan-test";
-	});
-	await new TanCommandController(interactiveContext(parent)).start(assignment);
-	if (!runJob) throw new Error("Tan did not register its job");
-	await runJob();
 }
 
 export const prewalkPlanner = "mock-model";

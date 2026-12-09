@@ -95,7 +95,6 @@ import { apiServesKind, modelKind, type ModelKind } from "@oh-my-pi/pi-catalog/t
 import { isOfficialCodexApiUrl } from "@oh-my-pi/pi-catalog/wire/codex";
 import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
-import { generateCodexAttestation } from "../live/attestation";
 import type { AuthStorage } from "../session/auth-storage";
 import { redactUrlForLog } from "../utils/redact-url";
 import { END_SLICE, runSlicedWork } from "../utils/sliced-work";
@@ -185,7 +184,6 @@ import {
 import { probeEndpointType } from "./endpoint-type-probe";
 import { endpointTypeProbeBaseUrl, resolveProviderApi, resolveProviderEndpointType } from "./provider-endpoint-type";
 import type { ModelOverride, ModelsConfig, ProviderAuthMode } from "./models-config-schema";
-import { setConfiguredProviderIcons } from "./provider-icons";
 import { type Settings, settings } from "./settings";
 
 import { cfgDisabledProviders } from "./model-settings";
@@ -195,10 +193,6 @@ import {
 	cfgExtendedContext,
 } from "../session/context-settings";
 import { matchModelCompactionThreshold } from "./compaction-threshold";
-
-// DeviceCheck attestation (`x-oai-attestation`) for ChatGPT-OAuth Codex
-// requests; the pi-ai provider resolves it just-in-time per request.
-setCodexAttestationProvider(generateCodexAttestation);
 
 /** One built-in discovery pass rewriting more payload rows than this is debug-logged. */
 const MODEL_CACHE_REWRITE_LOG_THRESHOLD = 5;
@@ -3036,7 +3030,6 @@ export class ModelRegistry {
 				found: true,
 			};
 		} else if (status === "not-found") {
-			setConfiguredProviderIcons(this.#modelsConfigFile.path(), {});
 			setFallbackProviderImageBudget(undefined);
 			return {
 				models: [],
@@ -3061,7 +3054,6 @@ export class ModelRegistry {
 		const allModelOverrides = new Map<string, Map<string, ModelOverride>>();
 		const keylessProviders = new Set<string>();
 		const discoverableProviders: DiscoveryProviderConfig[] = [];
-		setConfiguredProviderIcons(this.#modelsConfigFile.path(), value.providerIcons ?? {});
 		setFallbackProviderImageBudget(value.fallbackImageCountBudget);
 		const providerEntries = Object.entries(value.providers ?? {});
 		const configuredProviders = new Set(Object.keys(value.providers ?? {}));

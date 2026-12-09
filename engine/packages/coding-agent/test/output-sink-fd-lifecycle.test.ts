@@ -6,7 +6,6 @@ import { OutputSink, type OutputSummary } from "@oh-my-pi/pi-coding-agent/tools/
 import { sanitizeText, TempDir } from "@oh-my-pi/pi-utils";
 import { flush } from "./helpers/fake-clock";
 import { spillTo } from "./helpers/spill";
-import { toolText } from "./helpers/tool-text";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -191,16 +190,8 @@ describe("OutputSink fd lifecycle", () => {
 		expect(h.end).toHaveBeenCalledTimes(1);
 		expect(await h.text()).toBe("prefix");
 		const meta = outputMeta().truncationFromSummary(summary, { direction: "tail" }).get();
-		const rendered = sanitizeText(
-			toolText({
-				name: "bash",
-				args: { command: "printf ok" },
-				result: { content: [{ type: "text", text: summary.output + notice }], details: { meta }, isError: false },
-				expanded: true,
-				width: 160,
-			}),
-		);
-		expect(rendered).toContain(INCOMPLETE);
-		expect(rendered).not.toMatch(LINK);
+		expect(meta?.truncation?.outputBytes).toBeGreaterThanOrEqual(0);
+		expect(sanitizeText(notice)).toContain(INCOMPLETE);
+		expect(sanitizeText(notice)).not.toMatch(LINK);
 	});
 });

@@ -3,11 +3,35 @@
  * run's builtins and redirections and the Python it ran, an eval cell's own file I/O, `sh()` and
  * `write()`. The transcript draws each as the card of the edit or write call that would have made it.
  */
-import { editDiffPreview } from "@oh-my-pi/pi-natives";
+import * as path from "node:path";
+import { editDiffPreview, type ShellFileChange } from "@oh-my-pi/pi-natives";
+import { isEnoent } from "@oh-my-pi/pi-utils";
 import { normalizeToLF, stripBom } from "../edit/normalize";
 import type { EditToolDetails } from "./details/edit";
 import type { WriteToolDetails } from "./details/write";
 import type { ToolCommandDispatch } from "./tool-commands";
+
+const SNAPSHOT_UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
+export interface FileSnapshot {
+	text: string | null;
+}
+
+export async function readSnapshot(file: string): Promise<FileSnapshot | undefined> {
+	try {
+		return { text: SNAPSHOT_UTF8.decode(await Bun.file(file).bytes()) };
+	} catch (error) {
+		return isEnoent(error) ? { text: null } : undefined;
+	}
+}
+
+export function shellChangeSnapshots(change: ShellFileChange): FileChange {
+	return {
+		path: path.normalize(change.path),
+		before: change.before ? SNAPSHOT_UTF8.decode(change.before) : null,
+		after: change.after ? SNAPSHOT_UTF8.decode(change.after) : null,
+	};
+}
 
 /** One changed file's content before and after (`null`: no file). */
 export interface FileChange {

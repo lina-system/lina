@@ -4,9 +4,7 @@ import type { Judge, JudgmentRequest, JudgmentResult, Questions } from "@oh-my-p
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
-import { CodingAgentSpeculativeExecutionHost } from "@oh-my-pi/pi-coding-agent/speculation/host";
 import type { Tool, ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { EvalTool } from "@oh-my-pi/pi-coding-agent/tools/eval";
 import {
 	cfgToolInterceptorRules,
 	DEFAULT_TOOL_INTERCEPTOR_RULES,
@@ -290,60 +288,6 @@ describe("judge-backed question rules with optional pattern prefilter", () => {
 });
 
 describe("ExtensionToolWrapper pre-approval interception across tools", () => {
-	it("rejects an intercepted tool call in always-ask mode without prompting the user", async () => {
-		const select = vi.fn(async () => "Approve");
-		const executeSpy = vi.fn(async () => ({
-			content: [{ type: "text" as const, text: "ran" }],
-			details: undefined,
-		}));
-		const { judge, spy: judgeSpy } = makeMockJudge(() => 0.92);
-
-		const settings = Settings.isolated({
-			"tools.approvalMode": "always-ask",
-			"toolInterceptor.enabled": true,
-			"toolInterceptor.rules": DEFAULT_TOOL_INTERCEPTOR_RULES,
-			"eval.autoBackground.enabled": false,
-		});
-		const session = {
-			cwd: process.cwd(),
-			hasUI: true,
-			getSessionFile: () => null,
-			settings,
-		} as unknown as ToolSession;
-		const evalTool = new EvalTool(session, { proxyExecutor: executeSpy });
-		const runner = {
-			hasHandlers: () => false,
-			consumeToolCallEmitted: () => false,
-			hasUI: () => true,
-			getUIContext: () => ({ select }),
-			hasSessionApproval: () => false,
-			getJudge: () => judge,
-			sessionSettings: settings,
-			sessionId: "tool-interceptor-test",
-			cwd: process.cwd(),
-			runScoped: <T>(fn: () => T): T => fn(),
-		} as unknown as ExtensionRunner;
-		const wrapper = new ExtensionToolWrapper(evalTool as unknown as Tool, runner);
-		const ctx = {
-			settings,
-			toolNames: ALL_DEDICATED_TOOLS,
-		} as unknown as AgentToolContext;
-
-		await expect(
-			wrapper.execute(
-				"call-1",
-				{ language: "py", code: 'import subprocess\nsubprocess.run(["go", "doc", "net/http"])' },
-				undefined,
-				undefined,
-				ctx,
-			),
-		).rejects.toThrow("Do not use `eval` to run standalone shell commands; use the `bash` tool directly.");
-
-		expect(judgeSpy).toHaveBeenCalledTimes(1);
-		expect(select).not.toHaveBeenCalled();
-		expect(executeSpy).not.toHaveBeenCalled();
-	});
-
 	it("intercepts arbitrary non-eval tools when configured in toolInterceptor.rules", async () => {
 		const select = vi.fn(async () => "Approve");
 		const executeSpy = vi.fn(async () => ({
@@ -468,42 +412,6 @@ describe("ExtensionToolWrapper pre-approval interception across tools", () => {
 		).rejects.toThrow("Use the read tool instead of unapproved ad-hoc bash parsing.");
 		expect(judgeSpy).toHaveBeenCalledTimes(1);
 		expect(select).not.toHaveBeenCalled();
-	});
-
-	it("vetoes speculative execution in CodingAgentSpeculativeExecutionHost only for tools targeted by toolInterceptor.rules", async () => {
-		const settings = Settings.isolated({
-			"tools.approvalMode": "yolo",
-			"toolInterceptor.enabled": true,
-			"toolInterceptor.rules": [
-				...DEFAULT_TOOL_INTERCEPTOR_RULES,
-				{
-					tools: ["task"],
-					pattern: "forbiddenTask",
-					message: "Task intercepted.",
-				},
-			],
-		});
-		const toolSession = {
-			cwd: process.cwd(),
-			getToolContext: () => ({ toolNames: [...ALL_DEDICATED_TOOLS, "eval", "task"] }) as unknown as AgentToolContext,
-		} as unknown as ToolSession;
-		const host = new CodingAgentSpeculativeExecutionHost(settings, toolSession, {
-			hasHandlers: () => false,
-		});
-
-		const taskLaunch = host.authorizeLaunch({
-			tool: { name: "task", approval: "exec" },
-			toolCall: { type: "toolCall", id: "call-task", name: "task", arguments: {} },
-			args: { tasks: [] },
-		});
-		expect(taskLaunch).toEqual({ allowed: false, reason: "active tool interceptor rule" });
-
-		const untargetedLaunch = host.authorizeLaunch({
-			tool: { name: "bash", approval: "exec" },
-			toolCall: { type: "toolCall", id: "call-bash", name: "bash", arguments: {} },
-			args: { command: "echo ok" },
-		});
-		expect(untargetedLaunch).toEqual({ allowed: true });
 	});
 
 	it("validates toolInterceptor.rules entries and rejects malformed rules or regexes", () => {

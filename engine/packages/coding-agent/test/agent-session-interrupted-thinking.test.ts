@@ -60,7 +60,7 @@ describe("convertToLlm empty user-interrupted assistant", () => {
 
 describe("AgentSession interrupted thinking persistence", () => {
 	async function createSession(model: Model = GPT, extension?: ExtensionFactory): Promise<TestSession> {
-		const options = { model, agent: { convertToLlm }, settings: { "advisor.enabled": false, "todo.enabled": false } };
+		const options = { model, agent: { convertToLlm }, settings: { "todo.enabled": false } };
 		const harness = extension ? await createExtensionSession(extension, options) : createTestSession(options);
 		harness.settings.setModelRole("default", `${model.provider}/${model.id}`);
 		return harness;

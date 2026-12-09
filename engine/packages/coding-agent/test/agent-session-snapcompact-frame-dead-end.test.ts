@@ -380,7 +380,7 @@ describe("AgentSession snapcompact frame dead-end rescue", () => {
 				const realUsage = session.getContextUsage.bind(session);
 				vi.spyOn(session, "getContextUsage").mockImplementation(options => {
 					const reported = realUsage(options);
-					return reported && { ...reported, tokens: reported.tokens + unstoredTokens };
+					return reported && { ...reported, tokens: (reported.tokens ?? 0) + unstoredTokens };
 				});
 			}
 			if (inFlight) {

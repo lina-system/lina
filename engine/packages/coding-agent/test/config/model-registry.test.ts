@@ -7,8 +7,14 @@ import {
 	ALIBABA_TOKEN_PLAN_CN_BASE_URL,
 	serializeAlibabaTokenPlanCredential,
 } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
-import { runModelsListing } from "../../src/cli/models-cli";
+import {
+	discoverAndLoadExtensions,
+	emitSessionShutdownEvent,
+	ExtensionRunner,
+} from "../../src/extensibility/extensions";
 import { ModelRegistry } from "../../src/config/model-registry";
+import { SessionManager } from "../../src/session/session-manager";
+import { EventBus } from "../../src/utils/event-bus";
 
 const dynamicModel = (id: string) => ({
 	id,
@@ -59,26 +65,44 @@ describe("ModelRegistry", () => {
 		additionalExtensionPaths: string[] = [],
 		action: "ls" | "refresh" = "ls",
 	): Promise<{ models: ListedModel[]; stderr: string }> {
-		const out = { stdout: "", stderr: "" };
-		const spies = (["stdout", "stderr"] as const).map(stream =>
-			vi.spyOn(process[stream], "write").mockImplementation(chunk => {
-				out[stream] += String(chunk);
-				return true;
-			}),
+		let stderr = "";
+		const { extensions, runtime, errors } = await discoverAndLoadExtensions(
+			additionalExtensionPaths,
+			tmpDir,
+			new EventBus(),
+			undefined,
+			{ ambient: false, includeAmbientHooks: false },
 		);
+		const extensionRunner =
+			extensions.length > 0
+				? new ExtensionRunner(extensions, runtime, tmpDir, SessionManager.inMemory(tmpDir), registry)
+				: undefined;
 		try {
-			await runModelsListing({
-				modelRegistry: registry,
-				cwd: tmpDir,
-				action,
-				json: true,
-				additionalExtensionPaths,
-				disableExtensionDiscovery: true,
-			});
+			for (const { path: extPath, error } of errors) {
+				stderr += `Failed to load extension: ${extPath}: ${error}\n`;
+			}
+			const activeSources = extensions.map(extension => extension.path);
+			registry.syncExtensionSources(activeSources);
+			registry.clearSourceRegistrations(new Set(activeSources));
+			for (const { name, config, sourceId } of runtime.pendingProviderRegistrations) {
+				registry.registerProvider(name, config, sourceId);
+			}
+			runtime.pendingProviderRegistrations = [];
+			await registry.refreshRuntimeProviders(action === "refresh" ? "online" : "online-if-uncached");
+			for (const warning of registry.drainConfigWarnings()) {
+				stderr += `Warning: ${warning}\n`;
+			}
+			for (const { provider, status, error } of registry.getDiscoveryFailures({
+				runtimeOnly: action !== "refresh",
+			})) {
+				const detail = error?.replace(/\s+/g, " ").trim();
+				stderr += `Warning: ${provider} model discovery failed (${status}): ${detail}\n`;
+			}
+			const models = registry.getAll().map(model => ({ provider: model.provider, id: model.id }));
+			return { models, stderr };
 		} finally {
-			for (const spy of spies) spy.mockRestore();
+			await emitSessionShutdownEvent(extensionRunner);
 		}
-		return { models: JSON.parse(out.stdout).models, stderr: out.stderr };
 	}
 
 	const compatWarning = (key: string) =>

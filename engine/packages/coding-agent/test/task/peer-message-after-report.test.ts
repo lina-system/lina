@@ -168,7 +168,6 @@ async function startRun(options: {
 			"retry.enabled": false,
 			"todo.enabled": false,
 			"todo.reminders": false,
-			"advisor.enabled": false,
 			modelRoles: { default: "mock/mock-model" },
 		}),
 		enableLsp: false,

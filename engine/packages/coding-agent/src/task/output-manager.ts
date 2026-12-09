@@ -13,8 +13,9 @@
  */
 import * as fs from "node:fs/promises";
 import { isWindowsReservedBasename } from "@oh-my-pi/pi-utils";
-import { ADVISOR_TRANSCRIPT_STEM, JSONL_SUFFIX } from "../advisor/transcript-names";
 import type { Settings } from "../config/settings";
+const ADVISOR_TRANSCRIPT_STEM = "__advisor";
+const JSONL_SUFFIX = ".jsonl";
 import { RESERVED_AGENT_IDS } from "../session/artifacts-dir-entries";
 import { generateTaskName, sanitizeAgentId } from "./name-generator";
 import { cfgTaskCrossInstance } from "./settings";

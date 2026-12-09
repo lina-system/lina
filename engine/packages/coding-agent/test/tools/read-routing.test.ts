@@ -20,8 +20,6 @@ import { ternShowsMedia } from "@oh-my-pi/pi-coding-agent/tools/tern-media";
 import { ToolAbortError, ToolError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
 import { hasFsCode, removeSyncWithRetries, spillUrl, spillUrlIds } from "@oh-my-pi/pi-utils";
 import * as ar from "@oh-my-pi/pi-utils/ar";
-import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { toolText } from "../helpers/tool-text";
 
 const PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
@@ -29,14 +27,12 @@ const PNG = Buffer.from(
 );
 
 let dir: string;
-const restoreTheme = currentTheme();
 
 beforeAll(async () => {
 	resetSettingsForTest();
 	await Settings.init({ inMemory: true });
 });
 afterAll(() => {
-	setCurrentTheme(restoreTheme);
 	resetSettingsForTest();
 });
 beforeEach(() => {
@@ -421,20 +417,4 @@ it("read hands vault://…?op=search&q=… to the vault handler instead of peeli
 	});
 	expect(await readText("vault://Work?op=search&q=plan")).toContain("hit: Plans/roadmap.md");
 	expect(seen.map(url => [url.searchParams.get("op"), url.searchParams.get("q")])).toEqual([["search", "plan"]]);
-});
-
-it("renders framed read results inside the standard tool container", () => {
-	const lines = toolText({
-		name: "read",
-		args: { path: "src/example.ts" },
-		result: {
-			content: [{ type: "text", text: "export const x = 1;" }],
-			details: { displayContent: { text: "export const x = 1;", startLine: 1 }, contentType: "text/plain" },
-		},
-		width: 80,
-	}).split("\n");
-	const top = lines.findIndex(line => line.includes("╭") && line.includes("Read"));
-	expect(top).toBeGreaterThanOrEqual(0);
-	expect(lines[top + 1]).toContain("export const x = 1;");
-	expect(lines.findIndex((line, index) => index > top && line.includes("╰"))).toBeGreaterThan(top);
 });

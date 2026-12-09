@@ -9,7 +9,7 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { CustomTool } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools/types";
 import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import type { Skill } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
-import { cfgStartupQuiet } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgStartupQuiet } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
 import { type CustomMessage, convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -20,7 +20,6 @@ import {
 	projectMountedMCPToolCommandGuidance,
 } from "@oh-my-pi/pi-coding-agent/session/session-tools";
 import { cfgSkillful } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { EvalTool } from "@oh-my-pi/pi-coding-agent/tools/eval";
 import { GlobTool } from "@oh-my-pi/pi-coding-agent/tools/glob";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools/index";
 import {
@@ -814,41 +813,6 @@ describe("AgentSession refreshMCPTools rebuild skipping", () => {
 		expect(session.systemPrompt.join("\n")).toContain(FETCH.name);
 		expect(contexts.flatMap(messages => mountNoticesIn(messages))).toEqual([]);
 		expect(noticeMessages(session)).toHaveLength(0);
-	});
-
-	it("keeps a prefix-bound prompt and eval description fixed while a held MCP mount is announced", async () => {
-		const { session, contexts, systemPrompts } = newSession({
-			toolCommands: true,
-			responses: 3,
-			prefixBound: true,
-			exposeToolCommandCatalog: true,
-		});
-		const evalTool = new EvalTool({
-			cwd: process.cwd(),
-			hasUI: false,
-			settings: session.settings,
-			getSessionFile: () => null,
-			getAdvertisedEvalToolNames: () => session.getAdvertisedEvalToolNames(),
-		} as ToolSession);
-		await session.refreshMCPTools([SEARCH]);
-		await session.prompt("hi");
-		const boundDescription = evalTool.description;
-		const boundPrompt = session.systemPrompt;
-		expect(boundDescription).toContain(SEARCH.name);
-
-		await session.refreshMCPTools([SEARCH, FETCH]);
-		await session.prompt("again");
-		// The cached prefix keeps its bytes; the new tool is callable from cells and announced.
-		expect(evalTool.description).toBe(boundDescription);
-		expect(session.systemPrompt).toEqual(boundPrompt);
-		expect(session.getToolForEvalBridge(FETCH.name)).toBeDefined();
-		expect(mountNoticesIn(contexts[1]).join("\n")).toContain(FETCH.name);
-
-		// e.g. a body-only `manage_skill update`: nothing the prompt renders changed.
-		await session.refreshBaseSystemPrompt();
-		await session.prompt("third");
-		expect(evalTool.description).toBe(boundDescription);
-		expect(systemPrompts[2]).toEqual(systemPrompts[0]);
 	});
 
 	it.each([

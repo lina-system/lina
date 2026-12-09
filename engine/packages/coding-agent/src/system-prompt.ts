@@ -25,8 +25,12 @@ import type { SkillsSettings } from "./extensibility/settings";
 import type { Personality } from "./session/settings";
 import { type ContextFile, loadCapability, type SystemPrompt as SystemPromptFile } from "./discovery";
 import { expandAtImports } from "./discovery/at-imports";
-import type { EvalPreludeDefinition } from "./eval/preludes";
 import { renderSkillDescriptions } from "./extensibility/skill-descriptions";
+
+export interface EvalPreludeDefinition {
+	name: string;
+	guidance?: string;
+}
 import { isSkillListed, loadSkills, type Skill } from "./extensibility/skills";
 import { InternalUrlRouter } from "./internal-urls/router";
 import type { SchemeHost } from "./internal-urls/types";
@@ -39,8 +43,7 @@ import projectPromptTemplate from "./prompts/system/project-prompt.md" with { ty
 import systemPromptTemplate from "./prompts/system/system-prompt.md" with { type: "text" };
 import userAppendPromptTemplate from "./prompts/system/user-append.md" with { type: "text" };
 import type { SystemPromptSource, SystemPromptSources } from "./session/context-usage";
-import type { ActiveRepoContext } from "./modes/view-model/status-line/host";
-import { resolveActiveRepoContext } from "./utils/active-repo-context";
+import { type ActiveRepoContext, resolveActiveRepoContext } from "./utils/active-repo-context";
 import { normalizePromptPath } from "./utils/prompt-path";
 import { quotePosixArgument } from "./utils/shell-quote";
 import { expandTilde } from "./tools/path-utils";
@@ -48,15 +51,6 @@ import { matchModelPattern, type ModelPatternEntry } from "./utils/model-pattern
 import { AGENTS_MD_LIMIT, buildWorkspaceTree, type WorkspaceTree } from "./workspace-tree";
 import { combine } from "./config/registry";
 import { cfgBashAutoBackgroundEnabled } from "./exec/settings";
-import { cfgEvalAutoBackgroundEnabled } from "./eval/settings";
-import { cfgTtsrBuiltinRules, cfgTtsrDisabledRules, cfgTtsrEnabled } from "./export/ttsr-settings";
-import {
-	cfgTuiAutoGraph,
-	cfgTuiReactions,
-	cfgTuiRenderEmbeds,
-	cfgTuiRenderMermaid,
-	cfgTuiRenderSvg,
-} from "./modes/settings";
 import { cfgSecretsEnabled } from "./secrets/settings";
 import { cfgToolsFormat } from "./session/context-settings";
 import {
@@ -68,10 +62,8 @@ import {
 	cfgSystemPromptTemplates,
 } from "./session/settings";
 import { cfgOvnfsPath, cfgTaskBatch, cfgTaskCrossInstance, cfgTaskEager } from "./task/settings";
-import { cfgBrowserCdpUrl, cfgBrowserRelayUrl } from "./tools/browser/settings";
 import {
 	cfgAsyncEnabled,
-	cfgOutEnabled,
 	cfgToolsIntentTracing,
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
@@ -94,30 +86,16 @@ export const cfgSystemPromptInputs = combine({
 	toolCommandDocs: cfgToolsCommandDocs,
 	toolCommandInline: cfgToolsCommandInline,
 	vaultEnabled: cfgVaultEnabled,
-	outEnabled: cfgOutEnabled,
 	crossInstanceAgents: cfgTaskCrossInstance,
-	renderMermaid: cfgTuiRenderMermaid,
-	renderSvg: cfgTuiRenderSvg,
-	renderEmbeds: cfgTuiRenderEmbeds,
-	autoGraph: cfgTuiAutoGraph,
-	reactions: cfgTuiReactions,
 	encourageEdits: cfgEncourageEdits,
 	// Rendered into the bash/eval/task tool descriptions (inline catalog) or read by
 	// the prompt builder (eager/batch delegation).
 	asyncEnabled: cfgAsyncEnabled,
 	bashAutoBackground: cfgBashAutoBackgroundEnabled,
-	evalAutoBackground: cfgEvalAutoBackgroundEnabled,
-	// Browser endpoint changes can enable pre-call platform safety guidance.
-	browserCdpUrl: cfgBrowserCdpUrl,
-	browserRelayUrl: cfgBrowserRelayUrl,
 	taskEager: cfgTaskEager,
 	taskBatch: cfgTaskBatch,
 	// Separate-checkout guidance names the ovnfs command.
 	ovnfsPath: cfgOvnfsPath,
-	// Rule bucketing (TTSR registrations, rulebook, always-apply) runs at rebuild time.
-	ttsrEnabled: cfgTtsrEnabled,
-	ttsrBuiltinRules: cfgTtsrBuiltinRules,
-	ttsrDisabledRules: cfgTtsrDisabledRules,
 	secretsEnabled: cfgSecretsEnabled,
 });
 

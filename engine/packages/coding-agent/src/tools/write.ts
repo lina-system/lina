@@ -30,26 +30,14 @@ import {
 	writeArchive,
 } from "@oh-my-pi/pi-utils/ar";
 import { assertNotHeldOpen } from "@oh-my-pi/pi-utils/held-file";
-import { readSnapshot } from "../commit/selective/journal";
 import { detectLineEnding, normalizeToLF, restoreLineEndings } from "../edit/normalize";
 import { InternalUrlRouter, sessionResolveContext, sessionWriteContext } from "../internal-urls";
-import { createLspWritethrough, type WritethroughCallback, writethroughNoop } from "../lsp";
-import { getLspBatchRequest } from "../lsp/batch";
-import { DeferredDiagnostics } from "../lsp/deferred-diagnostics";
-import { getDiagnosticsLedger } from "../lsp/diagnostics-ledger";
-import {
-	cfgLspDiagnosticsDeduplicate,
-	cfgLspDiagnosticsOnWrite,
-	cfgLspEnabled,
-	cfgLspFormatOnWrite,
-	cfgLspRequestTimeout,
-	cfgOperatorLspSources,
-} from "../lsp/settings";
 import writeDescription from "../prompts/tools/write.md" with { type: "text" };
 import type { ToolSession } from "../sdk";
 import { shortenPath } from "../utils/render-utils";
-import { routeWriteThroughBridge, shouldRouteWriteThroughBridge } from "./acp-bridge";
 import { truncateForPrompt } from "./approval";
+import { readSnapshot } from "./file-changes";
+import { type WritethroughCallback, writethroughNoop } from "./file-write-fallback";
 import { earlierCalls, type FileTouchingTool, fileWriteOrder } from "./earlier-calls";
 import { approvalTargetKey } from "./approval-targets";
 import { assertEditableFile } from "./auto-generated-guard";
@@ -174,17 +162,12 @@ function lastContentLine(content: string): string | undefined {
 	return content.slice(start, end);
 }
 
-/** Current text of a file a write replaces, through the ACP editor when it owns the file; ENOENT → undefined. */
+/** Current text of a file a write replaces; ENOENT → undefined. */
 async function readCurrentWriteSource(
-	session: ToolSession,
-	requestedPath: string,
+	_session: ToolSession,
+	_requestedPath: string,
 	absolutePath: string,
 ): Promise<string | undefined> {
-	const bridgeRead = (await shouldRouteWriteThroughBridge(session, requestedPath, absolutePath))
-		? routeReadThroughBridge(session, absolutePath)
-		: undefined;
-	const bridged = await bridgeRead?.catch(() => undefined);
-	if (bridged !== undefined) return bridged;
 	return Bun.file(absolutePath)
 		.text()
 		.catch(error => {
@@ -426,30 +409,10 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		return stringArg(args, "content");
 	}
 
-	readonly #deferredDiagnostics: DeferredDiagnostics | undefined;
+	constructor(private readonly session: ToolSession) {}
 
-	constructor(private readonly session: ToolSession) {
-		this.#deferredDiagnostics = session.queueDeferredDiagnostics ? new DeferredDiagnostics(session) : undefined;
-	}
-
-	/** Resolves the LSP writethrough from the current `lsp.*` settings so changes apply to the next write. */
-	#lspWritethrough(): { writethrough: WritethroughCallback; deferred: DeferredDiagnostics | undefined } {
-		const { settings } = this.session;
-		if (!(this.session.enableLsp ?? true) || !cfgLspEnabled.get(settings)) {
-			return { writethrough: writethroughNoop, deferred: undefined };
-		}
-		const enableDiagnostics = cfgLspDiagnosticsOnWrite.get(settings);
-		const dedup = enableDiagnostics && cfgLspDiagnosticsDeduplicate.get(settings);
-		const writethrough = createLspWritethrough(this.session.cwd, {
-			enableFormat: cfgLspFormatOnWrite.get(settings),
-			enableDiagnostics,
-			transformDiagnostics: dedup
-				? (path, result) => getDiagnosticsLedger(this.session).reduce(path, result)
-				: undefined,
-			requestTimeoutSec: cfgLspRequestTimeout.get(settings),
-			sourcePolicy: cfgOperatorLspSources.get(settings),
-		});
-		return { writethrough, deferred: enableDiagnostics ? this.#deferredDiagnostics : undefined };
+	#lspWritethrough(): { writethrough: WritethroughCallback; deferred: undefined } {
+		return { writethrough: writethroughNoop, deferred: undefined };
 	}
 
 	/** First `archive:member` split whose archive exists as a file, else the last split as a new archive. */
@@ -711,7 +674,6 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			const absolutePath = await resolvePlanPath(this.session, path, signal);
 			// A located URL write keeps its URL identity in progress, results, and the hashline header.
 			const displayPath = target ? path : formatPathRelativeToCwd(absolutePath, this.session.cwd);
-			const batchRequest = getLspBatchRequest(context?.toolCall);
 
 			const existing = await fs.stat(absolutePath).catch(() => undefined);
 			if (target && existing?.isDirectory()) {
@@ -734,17 +696,9 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				readCurrentWriteSource(this.session, path, absolutePath),
 			);
 
-			// An ACP editor saves with its buffer's own line endings and encoding, so a write routed to
-			// it goes as given. Elsewhere an unreadable file keeps today's behavior.
-			const bridge = this.session.getClientBridge?.();
-			const editorOwnsFile =
-				bridge?.capabilities.writeTextFile === true &&
-				bridge.writeTextFile !== undefined &&
-				(await shouldRouteWriteThroughBridge(this.session, path, absolutePath));
-			const convention =
-				existing?.isFile() && !editorOwnsFile
-					? await readTextFileConvention(absolutePath, existing.size, signal).catch(() => undefined)
-					: undefined;
+			const convention = existing?.isFile()
+				? await readTextFileConvention(absolutePath, existing.size, signal).catch(() => undefined)
+				: undefined;
 			// `untilAborted` has already rejected the call if it was cancelled during the scan; don't write.
 			signal?.throwIfAborted();
 			const { text: writeContent, applied } = applyTextFileConvention(cleanContent, convention);
@@ -789,16 +743,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				};
 			};
 
-			// Editor-visible paths go through the ACP bridge; internal artifacts (local:// plans) are OMP's.
-			const bridgeWrite = await routeWriteThroughBridge(this.session, path, absolutePath, cleanContent, signal);
-			if (bridgeWrite) {
-				// Key the header and executable bit on the verified post-write content so a drifted
-				// write (client format-on-save) still hands back a tag that matches the disk.
-				const madeExecutable = await maybeMarkExecutableForShebang(absolutePath, bridgeWrite.text);
-				return fileResult(bridgeWrite.text, cleanBytes, madeExecutable);
-			}
-
-			const { writethrough, deferred } = this.#lspWritethrough();
+			const { writethrough } = this.#lspWritethrough();
 			// Linters read a shebang's execute bits (Ruff's EXE001), so they are set once the final
 			// bytes land, before the writethrough collects diagnostics for them.
 			let madeExecutable = false;
@@ -807,20 +752,16 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				writeContent,
 				signal,
 				undefined,
-				batchRequest,
-				dst => deferred?.begin(dst),
+				undefined,
+				undefined,
 				async committed => {
 					madeExecutable = await maybeMarkExecutableForShebang(absolutePath, committed);
 				},
 			);
-			if (!deferred || batchRequest?.flush === false) {
-				this.session.bumpFileMutationVersion?.(absolutePath);
-			}
+			this.session.bumpFileMutationVersion?.(absolutePath);
 			const { finalContent } = result;
 			const finalBytes = finalContent === writeContent ? writeBytes : Buffer.byteLength(finalContent, "utf8");
-			// A non-final batch entry returns before the batch's formatter runs: claim nothing yet.
-			const conventionNote =
-				batchRequest?.flush === false ? undefined : textFileConventionNote(applied, finalContent);
+			const conventionNote = textFileConventionNote(applied, finalContent);
 			return fileResult(finalContent, finalBytes, madeExecutable, conventionNote, result.diagnostics);
 		});
 	}

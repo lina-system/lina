@@ -1,15 +1,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { ADVISOR_TRANSCRIPT_FILENAME, isAdvisorTranscriptName } from "../advisor/transcript-names";
 import { resolveExplicitModelRole } from "../config/model-resolver";
+
+const ADVISOR_TRANSCRIPT_FILENAME = "__advisor.jsonl";
+const isAdvisorTranscriptName = (name: string): boolean =>
+	name === ADVISOR_TRANSCRIPT_FILENAME || (name.startsWith("__advisor.") && name.endsWith(".jsonl"));
 import { assistantTurnProducedOutput, usageContextTokens } from "../session/messages";
 import { modelRoleOf } from "../session/session-entries";
 import { readSessionHeaderId, visitEntriesFromFileStream } from "../session/session-loader";
 import { type AiuTotals, addCallAiu, callAiu } from "../session/aiu-billing";
 import { loadBundledAgents } from "../task/agents";
 import { isReadOnlyAgent } from "../task/read-only-policy";
-import { persistedVibeChildIds } from "../vibe/lifecycle";
 import {
 	type AgentHistorySummary,
 	type AgentMetricsSummary,
@@ -429,21 +431,8 @@ async function readPersistedAgentMetadata(
 	};
 }
 
-async function readPersistedVibeChildIds(sessionFile: string, shouldContinue: () => boolean): Promise<Set<string>> {
-	const ids = new Set<string>();
-	try {
-		await visitEntriesFromFileStream(
-			sessionFile,
-			entry => {
-				for (const id of persistedVibeChildIds([entry])) ids.add(id);
-			},
-			{ shouldContinue },
-		);
-		return ids;
-	} catch (error) {
-		if (isFilesystemError(error)) throw error;
-		return new Set();
-	}
+async function readPersistedVibeChildIds(_sessionFile: string, _shouldContinue: () => boolean): Promise<Set<string>> {
+	return new Set();
 }
 
 export async function scanPersistedSubagents(

@@ -8,7 +8,7 @@ import { cfgCompactionAutoContinue, cfgCompactionExperimentalContextManagement }
 import { convertToLlm, USER_INTERRUPT_LABEL } from "../src/session/messages";
 import { SessionMaintenance } from "../src/session/session-maintenance";
 import { SessionManager } from "../src/session/session-manager";
-import { ContextNotesTool, GrepTool, NewContextTool, ReadTool, type ToolSession } from "../src/tools";
+import { GrepTool, ReadTool, type ToolSession } from "../src/tools";
 import {
 	assistantMessage,
 	compactionResult,
@@ -63,7 +63,7 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 			getSessionSpawns: () => null,
 		};
 		// Context rollover needs the experiment's full tool set.
-		const toolClasses = experimental ? [ReadTool, GrepTool, ContextNotesTool, NewContextTool] : [];
+		const toolClasses = experimental ? [ReadTool, GrepTool] : [];
 		const tools = toolClasses.map(ToolClass => new ToolClass(toolSession));
 		const { session, mock } = harness.create({
 			mock: { responses: [{ content: ["result acknowledged"] }] },

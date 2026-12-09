@@ -20,7 +20,6 @@ import { isRecord } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import { isUnresolvedBlobRef } from "@oh-my-pi/pi-ai/utils/blob-ref";
 import { capFrameDataBytes, frameDataBytesBudget, providerImageBudget } from "@oh-my-pi/snapcompact";
-import { supportsRemoteImageUrls } from "../blob-broker/context-images";
 import { declaredTools } from "../utils/tool-declarations";
 import { imageDecodeFailureReason } from "../utils/image-input";
 
@@ -516,7 +515,6 @@ function sendsInlineImageBytes(image: ImageContent, model: Model): boolean {
 				break;
 		}
 	}
-	if (image.url && supportsRemoteImageUrls(model)) return false;
 	return true;
 }
 

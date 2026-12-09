@@ -10,11 +10,6 @@ import {
 } from "@oh-my-pi/pi-utils";
 import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
 import { richTextToPlainCopy } from "../atoms/format";
-import {
-	isValidManagedSkillName,
-	MANAGED_SKILLS_PROVIDER_ID,
-	sanitizeManagedDescription,
-} from "../autolearn/managed-skills";
 import { reset as resetCapabilities } from "../capability";
 import { skillCapability } from "../capability/skill";
 import type { EffectiveExtensionRoots, SourceMeta } from "../capability/types";
@@ -31,7 +26,6 @@ import {
 import { allowsSkillTokens, SKILL_TOKEN_RE } from "./skill-tokens";
 import autoloadTemplate from "../prompts/skills/autoload.md" with { type: "text" };
 import userInvocationTemplate from "../prompts/skills/user-invocation.md" with { type: "text" };
-import { SKILLSHARE_PROVIDER_ID } from "../discovery/skillshare";
 import { substitutePluginRoot } from "../discovery/substitute-plugin-root";
 import type { SkillPromptDetails } from "../session/messages";
 import { expandTilde } from "../tools/path-utils";
@@ -188,8 +182,8 @@ function resolveCollision(
 	}
 
 	const bareSkill = skillMap.get(candidate.name);
-	const candidateInstalled = candidate._source?.provider === SKILLSHARE_PROVIDER_ID;
-	const bareInstalled = bareSkill?._source?.provider === SKILLSHARE_PROVIDER_ID;
+	const candidateInstalled = false;
+	const bareInstalled = false;
 	const candidateCustom = candidate._source?.provider === CUSTOM_DIR_PROVIDER_ID;
 	const bareCustom = bareSkill?._source?.provider === CUSTOM_DIR_PROVIDER_ID;
 	const identical = existingEntries
@@ -265,9 +259,7 @@ export function resetActiveSkillsForTests(): void {
  * reporting a false "Created" for a skill that can never appear.
  */
 export function isNameClaimedByAuthoredSkill(name: string): boolean {
-	return getActiveSkills().some(
-		skill => skill.name === name && skill._source?.provider !== MANAGED_SKILLS_PROVIDER_ID,
-	);
+	return getActiveSkills().some(skill => skill.name === name);
 }
 
 export interface LoadSkillsFromDirOptions {
@@ -347,10 +339,6 @@ export async function loadSkills(options: LoadSkillsOptions = {}): Promise<LoadS
 	}
 	function isSourceEnabled(source: SourceMeta): boolean {
 		const { provider, level } = source;
-		// Managed skills (auto-learn) are OMP-native and discovered unconditionally
-		// — third-party CLI toggles must never silently hide them (cf. #2401). The
-		// master `enabled` flag above still gates them.
-		if (provider === MANAGED_SKILLS_PROVIDER_ID) return true;
 		if (provider === "claude" && level === "project") return enableClaudeProject;
 		if (provider === "native" && level === "user") return enablePiUser;
 		if (provider === "native" && level === "project") return enablePiProject;
@@ -395,7 +383,6 @@ export async function loadSkills(options: LoadSkillsOptions = {}): Promise<LoadS
 	// apply to the raw name so a namespaced alias cannot bypass them; include
 	// patterns are matched against the final name the user actually sees.
 	const filteredSkills = result.all.filter(capSkill => {
-		if (capSkill._source.provider === MANAGED_SKILLS_PROVIDER_ID) return false;
 		if (disabledSkillNames.has(capSkill.name)) return false;
 		if (!isSourceEnabled(capSkill._source)) return false;
 		return !matchesIgnorePatterns(capSkill.name);
@@ -563,65 +550,6 @@ export async function loadSkills(options: LoadSkillsOptions = {}): Promise<LoadS
 
 	// Managed (auto-learn) skills resolve dead-last with first-wins. Source from
 	// result.all (pre-dedup): capability-level dedup runs BEFORE isSourceEnabled,
-	// so a managed skill can be shadowed by a higher-priority authored skill that
-	// is itself disabled here — managed must stay visible regardless of toggles.
-	// Validate the on-disk name (a hand-placed managed file could carry an unsafe
-	// frontmatter name) and re-sanitize the description on read. Descriptions and
-	// names both render unescaped into the system prompt.
-	const managedCandidates = result.all.filter(
-		capSkill =>
-			capSkill._source.provider === MANAGED_SKILLS_PROVIDER_ID &&
-			isValidManagedSkillName(capSkill.name) &&
-			!disabledSkillNames.has(capSkill.name) &&
-			!matchesIgnorePatterns(capSkill.name) &&
-			matchesIncludePatterns(capSkill.name),
-	);
-	// Names claimed by any ENABLED authored skill (from the pre-dedup superset).
-	// Managed defers to these even when capability dedup hid an enabled authored
-	// skill behind a disabled higher-priority one, so managed never masks it.
-	const enabledAuthoredNames = new Set(
-		result.all
-			.filter(
-				capSkill => capSkill._source.provider !== MANAGED_SKILLS_PROVIDER_ID && isSourceEnabled(capSkill._source),
-			)
-			.map(capSkill => capSkill.name),
-	);
-	const managedRealPaths = await Promise.all(
-		managedCandidates.map(async capSkill => {
-			try {
-				return await fs.realpath(capSkill.path);
-			} catch {
-				return capSkill.path;
-			}
-		}),
-	);
-	for (let i = 0; i < managedCandidates.length; i++) {
-		const capSkill = managedCandidates[i];
-		const resolvedPath = managedRealPaths[i];
-		if (realPathSet.has(resolvedPath)) continue;
-		if (enabledAuthoredNames.has(capSkill.name)) continue; // an enabled authored skill owns this name
-		// Already claimed — e.g. by a custom-directory skill. LOAD-BEARING: custom
-		// dirs never enter `result.all`, so they are absent from `enabledAuthoredNames`
-		// above; this map check is the ONLY veto that lets a custom-dir authored skill
-		// win over a same-named managed one. The custom-dir loop (which populates
-		// skillMap, ~30 lines up) MUST run before this block — do not reorder.
-		if (skillMap.has(capSkill.name)) continue;
-		const rawDescription =
-			typeof capSkill.frontmatter?.description === "string" ? capSkill.frontmatter.description : "";
-		skillMap.set(capSkill.name, {
-			name: capSkill.name,
-			description: sanitizeManagedDescription(rawDescription),
-			filePath: capSkill.path,
-			baseDir: capSkill.path.replace(/[\\/]SKILL\.md$/, ""),
-			source: `${capSkill._source.provider}:${capSkill.level}`,
-			...(capSkill.containRoot !== undefined && { containRoot: capSkill.containRoot }),
-			...(capSkill._source?.pluginRoot !== undefined && { pluginRoot: capSkill._source.pluginRoot }),
-			hide: capSkill.frontmatter?.hide === true || capSkill.frontmatter?.disableModelInvocation === true,
-			_source: capSkill._source,
-		});
-		realPathSet.add(resolvedPath);
-	}
-
 	const skills = Array.from(skillMap.values()).filter(skill => matchesIncludePatterns(skill.name));
 	if (manualSkills.length > 0) {
 		const manualGlobs = manualSkills.map(pattern => new Bun.Glob(pattern));

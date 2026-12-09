@@ -27,32 +27,27 @@ import * as fileLock from "@oh-my-pi/pi-utils/file-lock";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
 import {
-	cfgSymbolPreset,
-	cfgDisplayShowTokenUsage,
-	cfgThemeDark,
-	cfgTerminalShowProgress,
-	cfgSetupVersion,
-	cfgStatusLineLeftSegments,
-} from "@oh-my-pi/pi-coding-agent/modes/settings";
-import { cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
-import {
-	cfgProvidersMaxInFlightRequests,
-	cfgRetryFallbackChains,
-	cfgProviderAppendOnlyContext,
 	cfgDefaultThinkingLevel,
 	cfgInlineToolDescriptors,
+	cfgProvidersMaxInFlightRequests,
+	cfgRetryFallbackChains,
 	cfgRetryModelFallback,
+	cfgProviderAppendOnlyContext,
+	cfgSteeringMode,
+	cfgThemeDark,
 } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import {
-	cfgTodoReminders,
-	cfgTodoRemindersMax,
 	cfgDevAutoqa,
 	cfgDevAutoqaConsent,
+	cfgReadLineNumbers,
+	cfgTodoReminders,
+	cfgTodoRemindersMax,
 } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import {
-	cfgTaskMaxConcurrency,
-	cfgTaskEnableEffort,
 	cfgTaskAgentModelOverrides,
+	cfgTaskEnableEffort,
+	cfgTaskMaxConcurrency,
 } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { cfgEditMode } from "@oh-my-pi/pi-coding-agent/edit/settings";
 import { cfgModelRoles, cfgDisabledProviders, cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-settings";
@@ -345,7 +340,7 @@ describe("Settings", () => {
 	const brokenBackups = (dir: string) => fs.readdirSync(dir).filter(name => name.startsWith("config.yml.broken-"));
 	/** Touches an unrelated key so the (migrated) tree is written back, then returns config.yml. */
 	const saveTouched = async (settings: Settings) => {
-		cfgDisplayShowTokenUsage.set(settings, true);
+		cfgReadLineNumbers.set(settings, true);
 		await settings.flush();
 		return readSettings();
 	};
@@ -353,7 +348,7 @@ describe("Settings", () => {
 	const expectConfigLinked = () => expect(fs.lstatSync(getConfigPath()).isSymbolicLink()).toBe(true);
 	const saveVersion = async (version: number) => {
 		const settings = await init();
-		cfgSetupVersion.set(settings, version);
+		cfgTodoRemindersMax.set(settings, version);
 		await settings.flush();
 	};
 	/** config.yml -> mid.yml -> final.yml, with final.yml missing. */
@@ -369,18 +364,18 @@ describe("Settings", () => {
 	describe("main config file selection", () => {
 		it("loads, updates, and clones onto an existing config.yaml without creating config.yml", async () => {
 			const yamlConfigPath = path.join(agentDir, "config.yaml");
-			await writeYaml(yamlConfigPath, { setupVersion: 1 });
+			await writeYaml(yamlConfigPath, { todo: { remindersMax: 1 } });
 
 			const settings = await init();
-			expect(cfgSetupVersion.get(settings)).toBe(1);
-			cfgSetupVersion.set(settings, 2);
+			expect(cfgTodoRemindersMax.get(settings)).toBe(1);
+			cfgTodoRemindersMax.set(settings, 2);
 			await settings.flush();
-			expect((await readYaml(yamlConfigPath)).setupVersion).toBe(2);
+			expect(((await readYaml(yamlConfigPath)) as { todo: { remindersMax: number } }).todo.remindersMax).toBe(2);
 
 			const cloned = await settings.cloneForCwd(tempDir.join("other-project"));
-			cfgSetupVersion.set(cloned, 3);
+			cfgTodoRemindersMax.set(cloned, 3);
 			await cloned.flush();
-			expect((await readYaml(yamlConfigPath)).setupVersion).toBe(3);
+			expect(((await readYaml(yamlConfigPath)) as { todo: { remindersMax: number } }).todo.remindersMax).toBe(3);
 			expect(await Bun.file(getConfigPath()).exists()).toBe(false);
 		});
 
@@ -388,10 +383,10 @@ describe("Settings", () => {
 			const settings = await init();
 			expect(await Bun.file(getConfigPath()).exists()).toBe(false);
 
-			cfgTerminalShowProgress.set(settings, true);
+			cfgReadLineNumbers.set(settings, true);
 			await settings.flush();
 
-			expect(await readSettings()).toEqual({ terminal: { showProgress: true } });
+			expect(await readSettings()).toEqual({ read: { lineNumbers: true } });
 			expect(await Bun.file(path.join(agentDir, "config.yaml")).exists()).toBe(false);
 		});
 
@@ -413,28 +408,6 @@ describe("Settings", () => {
 			expect(content).not.toMatch(/: +$/m);
 			expect(YAML.parse(content)).toEqual({ custom, theme: { dark: "titanium" } });
 		});
-	});
-
-	it("logs each unknown status line segment once per setting while preserving the config", async () => {
-		await writeSettings({
-			statusLine: {
-				preset: "custom",
-				leftSegments: ["modle", "git", "modle"],
-				rightSegments: ["usage", "sesion", "modle"],
-			},
-		});
-		const warn = silenceWarnings();
-
-		const settings = await init();
-
-		expect(cfgStatusLineLeftSegments.get(settings) as unknown).toEqual(["modle", "git", "modle"]);
-		expect(
-			warn.mock.calls.filter(([message]) => String(message).startsWith("Settings: unknown status line")),
-		).toEqual([
-			['Settings: unknown status line segment "modle"', { setting: "statusLine.leftSegments" }],
-			['Settings: unknown status line segment "sesion"', { setting: "statusLine.rightSegments" }],
-			['Settings: unknown status line segment "modle"', { setting: "statusLine.rightSegments" }],
-		]);
 	});
 
 	it.each(["global", "project", "overlay"] as const)(
@@ -567,7 +540,7 @@ describe("Settings", () => {
 		});
 
 		it("falls back to move-aside replacement when Windows reports EPERM", async () => {
-			await writeSettings({ setupVersion: 1 });
+			await writeSettings({ todo: { remindersMax: 1 } });
 			const settings = await init();
 			const canonicalConfigPath = await fs.promises.realpath(getConfigPath());
 			const rename = fs.promises.rename.bind(fs.promises);
@@ -580,11 +553,11 @@ describe("Settings", () => {
 				await rename(source, target);
 			});
 
-			cfgSetupVersion.set(settings, 2);
+			cfgTodoRemindersMax.set(settings, 2);
 			await settings.flush();
 
 			expect(injected).toBe(true);
-			expect(await readSettings()).toEqual({ setupVersion: 2 });
+			expect(await readSettings()).toEqual({ todo: { remindersMax: 2 } });
 			expect(fs.readdirSync(agentDir).some(name => name.endsWith(".tmp") || name.endsWith(".bak"))).toBe(false);
 		});
 	});
@@ -596,7 +569,7 @@ describe("Settings", () => {
 				"an existing target",
 				async () => {
 					const landing = tempDir.join("managed-config.yml");
-					await writeYaml(landing, { setupVersion: 1 });
+					await writeYaml(landing, { todo: { remindersMax: 1 } });
 					await linkConfig(landing);
 					return { landing, links: [] };
 				},
@@ -636,7 +609,7 @@ describe("Settings", () => {
 
 			await saveVersion(2);
 
-			expect(await readYaml(landing)).toEqual({ setupVersion: 2 });
+			expect(await readYaml(landing)).toEqual({ todo: { remindersMax: 2 } });
 			if (stray) expect(fs.existsSync(stray)).toBe(false);
 			for (const link of [getConfigPath(), ...links]) expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
 		});
@@ -650,13 +623,13 @@ describe("Settings", () => {
 				throw new FsCodeError("ENOENT", "injected mid-chain link removal");
 			});
 
-			cfgSetupVersion.set(settings, 4);
+			cfgTodoRemindersMax.set(settings, 4);
 			await settings.flush();
 
 			expect(removed.fired).toBe(true);
 			expectConfigLinked();
 			expect(fs.lstatSync(midPath).isSymbolicLink()).toBe(false);
-			expect(await readYaml(midPath)).toEqual({ setupVersion: 4 });
+			expect(await readYaml(midPath)).toEqual({ todo: { remindersMax: 4 } });
 			expect(fs.existsSync(finalPath)).toBe(false);
 		});
 
@@ -676,7 +649,7 @@ describe("Settings", () => {
 				return readlink(target);
 			}) as typeof fs.promises.readlink);
 
-			cfgSetupVersion.set(settings, 5);
+			cfgTodoRemindersMax.set(settings, 5);
 			await expect(settings.flush()).rejects.toThrow(/ELOOP/);
 			expect(readlinkCalls).toBeLessThanOrEqual(safetyValve);
 		});
@@ -703,8 +676,8 @@ describe("Settings", () => {
 
 				await saveVersion(8);
 
-				expect(await readYaml(resolvedFinal)).toEqual({ setupVersion: 8 });
-				expect(await readYaml(getConfigPath())).toEqual({ setupVersion: 8 });
+				expect(await readYaml(resolvedFinal)).toEqual({ todo: { remindersMax: 8 } });
+				expect(await readYaml(getConfigPath())).toEqual({ todo: { remindersMax: 8 } });
 				expect(fs.existsSync(strayFinal)).toBe(false);
 				expectConfigLinked();
 			},
@@ -722,11 +695,11 @@ describe("Settings", () => {
 				await linkConfig(target);
 				const stray = path.join(agentDir, strayName);
 				const settings = await init();
-				cfgSetupVersion.set(settings, 10);
+				cfgTodoRemindersMax.set(settings, 10);
 				if (symlinkDotsCollapseLexically && windowsResolvesLexically) {
 					await settings.flush();
-					expect(await readYaml(stray)).toEqual({ setupVersion: 10 });
-					expect(await readYaml(getConfigPath())).toEqual({ setupVersion: 10 });
+					expect(await readYaml(stray)).toEqual({ todo: { remindersMax: 10 } });
+					expect(await readYaml(getConfigPath())).toEqual({ todo: { remindersMax: 10 } });
 				} else {
 					await expect(settings.flush()).rejects.toThrow();
 					expect(fs.existsSync(stray)).toBe(false);
@@ -745,7 +718,7 @@ describe("Settings", () => {
 				await expect(init()).rejects.toThrow("Failed to read settings config");
 			} else {
 				const settings = await init();
-				cfgSetupVersion.set(settings, 11);
+				cfgTodoRemindersMax.set(settings, 11);
 				await expect(settings.flush()).rejects.toThrow();
 			}
 
@@ -779,11 +752,11 @@ describe("Settings", () => {
 							fs.rmSync(raceTarget, { recursive: true, force: true }),
 						);
 
-			cfgSetupVersion.set(settings, 15);
+			cfgTodoRemindersMax.set(settings, 15);
 			if (target.includes("..") && symlinkDotsCollapseLexically) {
 				await settings.flush();
 				expect(created.fired).toBe(false);
-				expect(await readYaml(getConfigPath())).toEqual({ keep: "me", setupVersion: 15 });
+				expect(await readYaml(getConfigPath())).toEqual({ keep: "me", todo: { remindersMax: 15 } });
 			} else {
 				await expect(settings.flush()).rejects.toThrow(/ENOTDIR/);
 				expect(created.fired).toBe(true);
@@ -814,10 +787,10 @@ describe("Settings", () => {
 
 	describe("live persisted reload", () => {
 		it("rejects malformed live configs without moving them aside or replacing effective settings", async () => {
-			await writeSettings({ setupVersion: 1, modelRoles: { global_role: "openai/global" } });
+			await writeSettings({ todo: { remindersMax: 1 }, modelRoles: { global_role: "openai/global" } });
 			await writeYaml(projectConfigPath(), { modelRoles: { project_role: "openai/project" } });
 			const settings = await init();
-			const malformedGlobal = 'setupVersion: 2\nmodelRoles:\n  global_role: "unterminated\n';
+			const malformedGlobal = 'todo:\n  remindersMax: 2\nmodelRoles:\n  global_role: "unterminated\n';
 			const malformedProject = 'modelRoles:\n  project_role: "unterminated\n';
 			await Promise.all([
 				Bun.write(getConfigPath(), malformedGlobal),
@@ -830,7 +803,7 @@ describe("Settings", () => {
 			expect(await Bun.file(projectConfigPath()).text()).toBe(malformedProject);
 			expect(brokenBackups(agentDir)).toEqual([]);
 			expect(brokenBackups(path.dirname(projectConfigPath()))).toEqual([]);
-			expect(cfgSetupVersion.get(settings)).toBe(1);
+			expect(cfgTodoRemindersMax.get(settings)).toBe(1);
 			expect(settings.getModelRole("global_role")).toBe("openai/global");
 			expect(settings.getModelRole("project_role")).toBe("openai/project");
 		});
@@ -868,7 +841,7 @@ describe("Settings", () => {
 		});
 
 		it("retries when a persisted setting changes while files are being read", async () => {
-			await writeSettings({ setupVersion: 1 });
+			await writeSettings({ todo: { remindersMax: 1 } });
 			const settings = await init();
 			const loadCapability = discovery.loadCapability;
 			const projectLoadStarted = Promise.withResolvers<void>();
@@ -885,13 +858,13 @@ describe("Settings", () => {
 
 			const reload = settings.reloadFromDisk();
 			await projectLoadStarted.promise;
-			cfgSetupVersion.set(settings, 2);
+			cfgTodoRemindersMax.set(settings, 2);
 			releaseProjectLoad.resolve();
 			await reload;
 			await settings.flush();
 
-			expect(cfgSetupVersion.get(settings)).toBe(2);
-			expect((await readSettings()).setupVersion).toBe(2);
+			expect(cfgTodoRemindersMax.get(settings)).toBe(2);
+			expect(((await readSettings()) as { todo?: { remindersMax?: number } }).todo?.remindersMax).toBe(2);
 		});
 
 		it("preserves runtime overrides and only signals semantic model-role changes", async () => {
@@ -921,14 +894,14 @@ describe("Settings", () => {
 	describe("get()", () => {
 		it("resolves overrides, schema defaults, and falsey values", () => {
 			const isolated = Settings.isolated({
-				"display.showTokenUsage": false,
-				setupVersion: 0,
+				"read.lineNumbers": false,
+				todo: { remindersMax: 0 },
 				shellPath: "",
 				enabledModels: [],
 			});
 
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(false);
-			expect(cfgSetupVersion.get(isolated)).toBe(0);
+			expect(cfgReadLineNumbers.get(isolated)).toBe(false);
+			expect(cfgTodoRemindersMax.get(isolated)).toBe(0);
 			expect(cfgShellPath.get(isolated)).toBe("");
 			expect(cfgEnabledModels.get(isolated)).toEqual([]);
 		});
@@ -946,13 +919,13 @@ describe("Settings", () => {
 		it("invalidates cached resolved values after set, override, and clearOverride", () => {
 			const isolated = Settings.isolated();
 
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(false);
-			cfgDisplayShowTokenUsage.set(isolated, true);
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(true);
-			cfgDisplayShowTokenUsage.override(isolated, false);
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(false);
-			cfgDisplayShowTokenUsage.clearOverride(isolated);
-			expect(cfgDisplayShowTokenUsage.get(isolated)).toBe(true);
+			expect(cfgReadLineNumbers.get(isolated)).toBe(false);
+			cfgReadLineNumbers.set(isolated, true);
+			expect(cfgReadLineNumbers.get(isolated)).toBe(true);
+			cfgReadLineNumbers.override(isolated, false);
+			expect(cfgReadLineNumbers.get(isolated)).toBe(false);
+			cfgReadLineNumbers.clearOverride(isolated);
+			expect(cfgReadLineNumbers.get(isolated)).toBe(true);
 		});
 
 		it("isolates mutable defaults between instances and from the schema", () => {
@@ -1405,9 +1378,12 @@ describe("Settings", () => {
 
 		it("migrates settings.json with comments and does not resurrect it after config.yml is removed", async () => {
 			const jsonPath = path.join(agentDir, "settings.json");
-			await Bun.write(jsonPath, `{\n// comment\n"symbolPreset": "ascii", /* multiline */ "queueMode": "all"\n}`);
+			await Bun.write(
+				jsonPath,
+				`{\n// comment\n"edit": { "mode": "patch" }, /* multiline */ "steeringMode": "all"\n}`,
+			);
 
-			expect(cfgSymbolPreset.get(await init())).toBe("ascii");
+			expect(cfgEditMode.get(await init())).toBe("patch");
 			expect(await Bun.file(getConfigPath()).exists()).toBe(true);
 			expect(fs.existsSync(jsonPath)).toBe(false);
 			expect(fs.existsSync(`${jsonPath}.bak`)).toBe(true);
@@ -1417,7 +1393,7 @@ describe("Settings", () => {
 			AgentStorage.close();
 			const reloaded = await init();
 
-			expect(cfgSymbolPreset.get(reloaded)).toBe("unicode");
+			expect(cfgEditMode.get(reloaded)).toBe("hashline");
 			expect(await Bun.file(getConfigPath()).exists()).toBe(false);
 			expect(fs.existsSync(`${jsonPath}.bak`)).toBe(true);
 		});
@@ -1429,14 +1405,14 @@ describe("Settings", () => {
 				"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0)",
 			);
 			db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 1)").run(
-				"symbolPreset",
-				JSON.stringify("ascii"),
+				"edit.mode",
+				JSON.stringify("patch"),
 			);
 			db.close();
 
 			const first = await init();
-			expect(cfgSymbolPreset.get(first)).toBe("ascii");
-			expect((await readSettings()).symbolPreset).toBe("ascii");
+			expect(cfgEditMode.get(first)).toBe("patch");
+			expect(((await readSettings()) as { edit?: { mode?: string } }).edit?.mode).toBe("patch");
 			const storage = await AgentStorage.open(dbPath);
 			expect(storage.getSettings()).toBeNull();
 
@@ -1445,14 +1421,14 @@ describe("Settings", () => {
 			resetSettingsForTest();
 
 			const second = await init();
-			expect(cfgSymbolPreset.get(second)).toBe("unicode");
-			expect(cfgSymbolPreset.isConfigured(second)).toBe(false);
+			expect(cfgEditMode.get(second)).toBe("hashline");
+			expect(cfgEditMode.isConfigured(second)).toBe(false);
 			expect(await Bun.file(getConfigPath()).exists()).toBe(false);
 		});
 
 		it("keeps settings.json when the migrated config.yml write fails", async () => {
 			const jsonPath = path.join(agentDir, "settings.json");
-			const legacy = { symbolPreset: "ascii", queueMode: "all" };
+			const legacy = { edit: { mode: "patch" }, steeringMode: "all" };
 			await Bun.write(jsonPath, JSON.stringify(legacy));
 			const open = fs.promises.open.bind(fs.promises);
 			vi.spyOn(fs.promises, "open").mockImplementation(async (filePath, flags, mode) => {
@@ -1551,7 +1527,7 @@ describe("Settings", () => {
 	});
 
 	describe("project settings.json parse warnings", () => {
-		const malformedJson = '{ "symbolPreset": "ascii", }';
+		const malformedJson = '{ "edit": { "mode": "patch", } }';
 		const mockCapabilityWarnings = (warnings: string[]) =>
 			vi.spyOn(discovery, "loadCapability").mockResolvedValue({ items: [], all: [], warnings, providers: [] });
 
@@ -1588,7 +1564,7 @@ describe("Settings", () => {
 
 			await Bun.write(projectSettingsJson(), malformedJson);
 			await settings.reloadFromDisk();
-			expect(cfgSymbolPreset.get(settings)).toBe("unicode");
+			expect(cfgEditMode.get(settings)).toBe("hashline");
 			expect(warnSpy).toHaveBeenCalledWith(
 				expect.stringContaining(`Settings: [OMP] Failed to parse ${projectSettingsJson()}`),
 			);

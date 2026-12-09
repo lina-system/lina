@@ -16,16 +16,15 @@ import type {
 	TextContent,
 	TSchema,
 } from "@oh-my-pi/pi-ai";
-import { type KeyId } from "../../config/keybindings/key-id";
-import { hasFsCode, isEacces, isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { type KeyId } from "./render-types";
+import { flattenLine, hasFsCode, isEacces, isEnoent, logger, sanitizeText } from "@oh-my-pi/pi-utils";
 import { type ExtensionModule, extensionModuleCapability } from "../../capability/extension-module";
 import { type Hook, hookCapability } from "../../capability/hook";
 import { isServiceTierFamily, isServiceTierForFamily } from "../../config/service-tier";
 import { loadCapability } from "../../discovery";
 import { getExtensionNameFromPath } from "../../discovery/helpers";
-import type { ExecOptions } from "../../exec/exec";
+import { type ExecOptions } from "../../exec/exec";
 import { execCommand } from "../../exec/exec";
-import { getCodingAgentApi } from "../host-api";
 import type { SendUserMessageOptions } from "../../session/agent-session";
 import type { CustomMessagePayload } from "../../session/messages";
 import type { FileDeleteFallbackHandler, FileWriteFallbackHandler } from "../../tools/file-write-fallback";
@@ -35,12 +34,9 @@ import { InternalUrlRouter } from "../../internal-urls/router";
 import { EventBus } from "../../utils/event-bus";
 import * as TypeBox from "../legacy-typebox";
 import { resolveExtensionDirectory } from "./directory-resolution";
-import { installLegacyPiSpecifierShim, loadLegacyPiModule } from "../plugins/legacy-pi-compat";
-import { getEnabledPlugins, resolvePluginExtensionPaths } from "../plugins/loader";
 
 import { resolvePath, withHostGuard } from "../utils";
-import { type ComposerShape, isBuiltinComposerShape } from "../../ui/styles/composer/shapes";
-import { sanitizeDisplayLine } from "../inventory/display-text";
+import type { ComposerShape } from "./render-types";
 import { notifyTranscriptPresentersChanged } from "../../session/transcript/transcript-presentation";
 import type {
 	AssistantTextRenderer,
@@ -62,8 +58,6 @@ import type {
 	ToolInfo,
 	TranscriptPresenter,
 } from "./types";
-
-installLegacyPiSpecifierShim();
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 type LoadedExtensionModule = ExtensionFactory | { default?: ExtensionFactory };
@@ -221,7 +215,7 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 	}> = [];
 
 	get pi() {
-		return getCodingAgentApi();
+		return {};
 	}
 
 	constructor(
@@ -368,9 +362,6 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 				`Composer shape "${id}" must implement row() and sideWidth() (see the ComposerShape contract in docs/extensions.md)`,
 			);
 		}
-		if (isBuiltinComposerShape(id)) {
-			throw new Error(`Cannot replace built-in composer shape "${id}"`);
-		}
 		this.extension.composerShapes.set(id, shape);
 	}
 
@@ -387,7 +378,7 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		for (const field of ["label", "description"] as const) {
 			const text = definition[field];
 			// Blank once sanitized: a label of escape codes alone would draw as an empty row.
-			if (text !== undefined && (typeof text !== "string" || sanitizeDisplayLine(text).length === 0)) {
+			if (text !== undefined && (typeof text !== "string" || flattenLine(sanitizeText(text)).length === 0)) {
 				throw new TypeError(
 					`Todo backend "${id}" ${field} must be text that is not blank once control sequences are removed`,
 				);
@@ -535,7 +526,7 @@ async function runExtensionFactory(
 export async function importExtensionModule(extensionPath: string, cwd: string): Promise<PreparedExtension> {
 	const resolvedPath = resolvePath(extensionPath, cwd);
 	try {
-		const module = (await withHostGuard(() => loadLegacyPiModule(resolvedPath))) as LoadedExtensionModule;
+		const module = (await withHostGuard(() => import(resolvedPath))) as LoadedExtensionModule;
 		const factory = getExtensionFactory(module);
 
 		if (typeof factory !== "function") {
@@ -711,14 +702,8 @@ export async function listPackageExtensionModules(
 	cwd: string,
 	options: { plugins: boolean; configuredLevel?: "user" | "project" },
 ): Promise<PackageExtensionModule[]> {
+	void options;
 	const modules: PackageExtensionModule[] = [];
-	if (options.plugins) {
-		for (const plugin of await getEnabledPlugins(cwd)) {
-			for (const entry of resolvePluginExtensionPaths(plugin)) {
-				modules.push({ path: entry, level: plugin.scope, toggleable: true });
-			}
-		}
-	}
 
 	const level = options.configuredLevel ?? "user";
 	for (const configuredPath of configuredPaths) {

@@ -9,12 +9,9 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { MCPManagerApi, MCPMountOptions, MCPServerSummary } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import * as oauthReauth from "@oh-my-pi/pi-coding-agent/mcp/oauth-reauth";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import * as clipboard from "@oh-my-pi/pi-coding-agent/utils/clipboard";
-import * as openUtils from "@oh-my-pi/pi-coding-agent/utils/open";
 import type { MCPServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import { runO2ctlCommand } from "@oh-my-pi/pi-coding-agent/o2ctl/index";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import * as ternUserPage from "@oh-my-pi/pi-coding-agent/tools/browser/tern/user-page";
 
 const SHELL_CWD = path.resolve("/work/project");
 const BOTH = { services: true, mcp: true };
@@ -171,33 +168,6 @@ describe("o2ctl mcp mount", () => {
 			expect(result.stderr).toContain("usage: ");
 		}
 		expect(mounts).toEqual([]);
-	});
-
-	it("authorizes a server that refuses for want of OAuth in the browser, then mounts it", async () => {
-		const authUrl = "https://auth.test/authorize?client_id=omp";
-		const reauth = vi.spyOn(oauthReauth, "reauthorizeMcpServer").mockImplementation(async (_name, found, opts) => {
-			opts.onAuth?.({ url: authUrl });
-			return { config: found.config, persisted: false, oauth: {} as never, credentialId: "mcp_oauth:h.test" };
-		});
-		const opened = Promise.withResolvers<string>();
-		// Outside a Tern pane: run from one, the page would open in the user's real Tern instead.
-		vi.spyOn(ternUserPage, "openTernPage").mockResolvedValue(null);
-		vi.spyOn(openUtils, "openPath").mockImplementation(url => opened.resolve(url));
-		vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(undefined);
-		let attempts = 0;
-		const { session, mounts } = mcpSession(async call => {
-			if (attempts++ === 0) throw new Error("HTTP 401 Unauthorized");
-			return defaultMount(call);
-		});
-		session.hasUI = true;
-		session.authStorage = {} as AuthStorage;
-
-		const result = await runO2ctlCommand(session, request(["mount", "api", "--url", "h.test"]), BOTH);
-		expect(result.stdout).toBe("mounted api (http, connected): 2 tools\n");
-		expect(mounts.map(call => call.config)).toEqual([mounts[0]!.config, mounts[0]!.config]);
-		// The flow authorizes the mount's own definition and never writes it to a config file.
-		expect(reauth.mock.calls[0]?.[1]).toMatchObject({ config: mounts[0]!.config, sessionOwned: true });
-		expect(await opened.promise).toBe(authUrl);
 	});
 
 	it.each([

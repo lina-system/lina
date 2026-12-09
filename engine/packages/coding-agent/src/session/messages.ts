@@ -69,8 +69,6 @@ import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@oh-my-pi/pi-wire";
 import { readerIncludesThinking } from "@oh-my-pi/snapcompact";
 import { richTextToLlmText } from "../atoms/format";
 import type { SecretObfuscator } from "../secrets/obfuscator";
-import liveEndedTemplate from "../live/prompts/live-ended.md" with { type: "text" };
-import voiceRequestTemplate from "../live/prompts/voice-request.md" with { type: "text" };
 import userInterjectionTemplate from "../prompts/steering/user-interjection.md" with { type: "text" };
 import { cleanTinyMessage, formatTitleConversationContext, type TitleConversationTurn } from "../tiny/message-preproc";
 
@@ -1296,12 +1294,8 @@ function convertOne(m: AgentMessage, interruptedNext: boolean, obfuscator?: Secr
 					},
 				];
 			}
-			// A spoken request: the model sees how its answer will reach the user; transcripts keep the request alone.
 			if (m.customType === LIVE_DELEGATION_MESSAGE_TYPE && typeof m.content === "string") {
-				const converted = convertMessageToLlm({
-					...m,
-					content: prompt.render(voiceRequestTemplate, { request: m.content }),
-				});
+				const converted = convertMessageToLlm(m);
 				return converted ? [converted] : [];
 			}
 			const split = convertImageBearingCustomMessage(m);
@@ -1397,18 +1391,8 @@ export function liveVoiceScopeChange(m: AgentMessage): boolean | undefined {
 	return inCall ? undefined : false;
 }
 
-/** The notice that the live voice call is over, placed right before the user's prompt `next`. */
-function liveEndedNotice(next: AgentMessage): Message | undefined {
-	const notice = convertMessageToLlm({
-		role: "custom",
-		customType: LIVE_ENDED_MESSAGE_TYPE,
-		content: prompt.render(liveEndedTemplate),
-		display: false,
-		attribution: "agent",
-		timestamp: next.timestamp,
-	});
-	if (notice) copyPerCallContextMessage(notice, next);
-	return notice;
+function liveEndedNotice(_next: AgentMessage): Message | undefined {
+	return undefined;
 }
 
 /**

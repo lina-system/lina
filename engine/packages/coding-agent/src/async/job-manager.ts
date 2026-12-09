@@ -1,7 +1,6 @@
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { PipeStreams } from "@oh-my-pi/pi-natives";
 import { isRecord, logger, truncate } from "@oh-my-pi/pi-utils";
-import { collapseCommand } from "../cli/ps-model";
 import type { StructuredSubagentOutput } from "../task/task-details";
 import type { OutputMeta } from "../tools/output-meta-format";
 import type { ShellTrace } from "@oh-my-pi/pi-wire";
@@ -9,7 +8,17 @@ import { IrcBus } from "../irc/bus";
 import { deriveJobSlug, sanitizeJobSlug } from "./job-id";
 
 import { yieldQueueStaleMessage } from "../session/yield-queue";
-import type { JobWidgetInputs, JobWidgetRegistry } from "../job-widgets/types";
+
+import type { JobTextChunk, JobWidgetBrief, JobWidgetInputs, NamedJobTextSource } from "./text-tap";
+export type { JobTextChunk, JobWidgetBrief, JobWidgetInputs, NamedJobTextSource };
+
+export interface JobWidgetRegistry {
+	dispose(): void;
+	forget(jobId: string): void;
+	subscribe(cb: () => void): () => void;
+	view(job: AsyncJob): import("../tools/details/job-widget").JobWidgetView | undefined;
+	requestCaption?(job: AsyncJob): void;
+}
 
 const DELIVERY_RETRY_BASE_MS = 500;
 const DELIVERY_RETRY_MAX_MS = 30_000;
@@ -26,7 +35,7 @@ export const ASYNC_JOB_LABEL_MAX_CHARS = 120;
 
 /** Format a command into a single-line bounded label stored on a managed job row. */
 export function formatAsyncJobLabel(command: string): string {
-	return truncate(collapseCommand(command), ASYNC_JOB_LABEL_MAX_CHARS, "...");
+	return truncate(command.replace(/\s+/g, " ").trim(), ASYNC_JOB_LABEL_MAX_CHARS, "...");
 }
 /**
  * A settled job row whose result was already consumed — auto-delivered to its

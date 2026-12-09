@@ -16,7 +16,15 @@ import { ASYNC_NOTIFY_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/tra
 import { attachIrcWakeTurnMonitor } from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
 import { createSessionDefaults } from "../helpers/session-defaults";
-import { until } from "../helpers/tcodingagen21";
+
+/** Poll until `predicate` holds; frames ride real WebCrypto, which no fake clock drives. */
+async function until(predicate: () => boolean, message = "condition never held", timeoutMs = 10_000) {
+	const deadline = Date.now() + timeoutMs;
+	while (!predicate()) {
+		if (Date.now() > deadline) throw new Error(message);
+		await Bun.sleep(2);
+	}
+}
 
 type IrcWakeObserver = (records: AgentMessage[]) => ((error?: unknown) => void | Promise<void>) | undefined;
 

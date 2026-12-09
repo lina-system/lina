@@ -6,7 +6,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { InternalUrlRouter } from "../internal-urls";
 import type { Tool, ToolSession } from "../tools";
-import { specialToolCommands } from "../tools/resolve";
 import {
 	dispatchToolCommand,
 	resolveMountedToolCommand,
@@ -57,25 +56,11 @@ function commandTransportActive(session: ToolSession): boolean {
 	return session.toolCommands !== undefined && session.isToolActive?.("bash") === true;
 }
 
-/** Mounted tools plus special commands while `bash` is active in a session with tool-command state; `[]` otherwise. */
+/** Mounted tools while `bash` is active in a session with tool-command state; `[]` otherwise. */
 export function toolCommandNames(session: ToolSession): string[] {
 	const state = session.toolCommands;
 	if (!state || !commandTransportActive(session)) return [];
-	const names = new Set(state.mountedNames);
-	for (const special of specialToolCommands(session)) names.add(special.name);
-	return [...names];
-}
-
-/** Single-tool state that runs a special command through the shared validation and dispatch path. */
-function specialCommandState(state: ToolCommandState, special: Tool): ToolCommandState {
-	const decorate = state.decorateExecution;
-	return {
-		tools: new Map([[special.name, special]]),
-		mountedNames: new Set([special.name]),
-		builtInNames: state.builtInNames,
-		isActive: () => false,
-		...(decorate ? { decorateExecution: (tool: Tool) => decorate.call(state, tool) } : {}),
-	};
+	return [...state.mountedNames];
 }
 
 function appendLine(output: string, text: string): string {
@@ -133,15 +118,12 @@ export function createToolCommandHandler(options: {
 		};
 
 		const state = session.toolCommands;
-		const special = commandTransportActive(session)
-			? specialToolCommands(session).find(tool => tool.name === name)
-			: undefined;
-		const tool = special ?? (state ? resolveMountedToolCommand(state, name) : undefined);
+		const tool = state ? resolveMountedToolCommand(state, name) : undefined;
 		if (!state || !tool) {
 			onDispatch?.(fallback, index);
 			return { stdout: "", stderr: `${name}: command is no longer available\n`, exitCode: 1 };
 		}
-		const dispatchState = special ? specialCommandState(state, special) : state;
+		const dispatchState = state;
 
 		let dispatch: ToolCommandDispatch | undefined;
 		const host: ToolCliHost = {

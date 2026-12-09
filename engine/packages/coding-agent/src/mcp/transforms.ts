@@ -15,7 +15,6 @@ import * as path from "node:path";
 import type { MCPServer } from "../capability/mcp";
 import type { SourceMeta } from "../capability/types";
 import type { Settings } from "../config/settings";
-import { cfgEvalJs } from "../eval/settings";
 import { cfgMcpBuiltinTransforms } from "./settings";
 
 /** What a session offers natively; a transform reads it to tell whether a server is redundant there. */
@@ -81,8 +80,8 @@ export function builtinDropFor(server: MCPServer, context: MCPTransformContext):
  */
 export function resolveMCPTransformContext(
 	settings: Settings,
-	session: { evalActive: boolean },
+	_session: { evalActive: boolean },
 ): MCPTransformContext | undefined {
 	if (!cfgMcpBuiltinTransforms.get(settings)) return undefined;
-	return { evalJs: session.evalActive && cfgEvalJs.get(settings) };
+	return { evalJs: false };
 }

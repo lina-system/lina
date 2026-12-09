@@ -16,7 +16,7 @@ import {
 import { formatModelRoleAlias } from "../config/model-roles";
 import type { Settings } from "../config/settings";
 import { MCPManager } from "../mcp/manager";
-import { initializeExtensions } from "../modes/runtime-init";
+import { initializeExtensions } from "../extensibility/extensions/runtime-init";
 import type { AsyncJobManagerApi } from "../async";
 import type { PreparedExtension } from "../extensibility/extensions/types";
 import type { PersistedSubagentReviverFactory } from "../registry/agent-lifecycle";
@@ -28,9 +28,6 @@ import type { ArtifactManagerApi } from "../session/artifacts";
 import type { CostGateApi } from "../session/cost-gate";
 import { installRetryFallbackRole } from "../session/retry-fallback-chains";
 import type { AuthStorage } from "../session/auth-storage";
-import { revivePersistedPlaced } from "../thread/executor-routing";
-import { rpcSync } from "../thread/rpc";
-import { subagentWorkerPool } from "../thread/subagent-worker";
 import type { PersistedSessionInit } from "../session/session-entries";
 import { extractSessionInit, hasConversationalHistory, SessionManager } from "../session/session-manager";
 import type { EventBus } from "../utils/event-bus";
@@ -217,7 +214,7 @@ export function createPersistedSubagentReviverFactory(
 				taskDepth,
 				root,
 				rootAgentId: ctx.session.getAgentId?.() ?? MAIN_AGENT_ID,
-				extensionRoots: rpcSync(() => root.effectiveExtensionRoots),
+				extensionRoots: () => root.effectiveExtensionRoots,
 				rootSessionId: expectedRef.history?.rootSessionId ?? ctx.session.sessionManager.getSessionId(),
 				costGate: ctx.session.costGate,
 				asyncJobManager: ctx.session.asyncJobManager,
@@ -231,11 +228,7 @@ export function createPersistedSubagentReviverFactory(
 				eventBus: ctx.eventBus,
 				subagentEventBus: ctx.subagentEventBus,
 			};
-			// Worker mode: a revival is placed like a fresh spawn (main thread or a worker).
-			const pool = subagentWorkerPool(ctx.settings);
-			return pool
-				? revivePersistedPlaced(pool, spec, expectedRef, revivePersistedSubagent)
-				: revivePersistedSubagent(spec, expectedRef);
+			return revivePersistedSubagent(spec, expectedRef);
 		};
 	};
 }
@@ -366,17 +359,12 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 		...subagentLspWritethroughSettings(spec.settings),
 		...(init.readSummarize === false ? { "read.summarize.enabled": false } : undefined),
 		...(init.memory === false ? MEMORY_OFF_SETTINGS : undefined),
-		...(init.advisor
+		...(init.advisor && init.advisor !== "on"
 			? {
-					"advisor.enabled": true,
-					...(init.advisor !== "on"
-						? {
-								modelRoles: {
-									...spec.settings.getModelRoles(),
-									advisor: resolveAgentAdvisorRolePattern(init.advisor, spec.settings),
-								},
-							}
-						: undefined),
+					modelRoles: {
+						...spec.settings.getModelRoles(),
+						advisor: resolveAgentAdvisorRolePattern(init.advisor, spec.settings),
+					},
 				}
 			: undefined),
 		...compactionThresholdSettings(init.compactionThreshold),

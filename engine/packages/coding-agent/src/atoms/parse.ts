@@ -1,7 +1,6 @@
 import type { RichTextAtom, RichTextPart } from "@oh-my-pi/pi-wire";
 import { allowsSkillTokens, isLocalExecutionDraft, SKILL_TOKEN_RE } from "../extensibility/skill-tokens";
 import { MODEL_MENTION_RE, resolveModelMentionToken } from "../session/model-mention-syntax";
-import { splitCardTitle } from "../utils/title-card";
 
 type SecretAtom = Extract<RichTextAtom, { type: "secret" }>;
 type ModelAtom = Extract<RichTextAtom, { type: "model" }>;
@@ -66,11 +65,9 @@ function mentionAtom(url: string, host: MentionChipHost): MentionAtom | undefine
 		case "session": {
 			if (rest.includes("/")) return undefined;
 			const title = host.sessionTitle?.(rest)?.replace(/\s+/g, " ").trim();
-			const card = title && splitCardTitle(title);
-			const label = card ? `${card.code}: ${card.title}` : title || rest.slice(0, 8);
+			const label = title || rest.slice(0, 8);
 			const short = label.length > 32 ? `${label.slice(0, 31)}…` : label;
-			const display = card ? `${card.icon} ${short}` : short;
-			return make("chat", display, title ? `${display} (${rest.slice(0, 6)})` : undefined);
+			return make("chat", short, title ? `${short} (${rest.slice(0, 6)})` : undefined);
 		}
 		case "git": {
 			const slash = rest.indexOf("/");

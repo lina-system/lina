@@ -14,8 +14,8 @@ import { AgentBusyError, extractIntent, recordHandoff, resolveTelemetry } from "
 import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
 import { SERVICE_TIER_FAMILIES } from "@oh-my-pi/pi-ai/types";
 import { isCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { flattenLine } from "@oh-my-pi/pi-tui/text/sanitize";
 import {
+	flattenLine,
 	isRecord,
 	logger,
 	popLoopPhase,
@@ -64,12 +64,8 @@ import type { ToolPathWithSource } from "../extensibility/custom-tools";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { PreparedExtension } from "../extensibility/extensions/types";
 import { buildSkillPromptMessage, type Skill } from "../extensibility/skills";
-import type { HindsightSessionStateApi } from "../hindsight/state";
-import type { LocalProtocolOptions } from "../internal-urls";
-import { IrcBus } from "../irc/bus";
 import type { MCPManagerApi, MCPToolGrant, MCPToolScope } from "../mcp/manager";
-import type { MnemopiSessionStateApi } from "../mnemopi/state";
-import { initializeExtensions } from "../modes/runtime-init";
+import { initializeExtensions } from "../extensibility/extensions/runtime-init";
 import subagentAsyncPendingTemplate from "../prompts/system/subagent-async-pending.md" with { type: "text" };
 import subagentSystemPromptTemplate from "../prompts/system/subagent-system-prompt.md" with { type: "text" };
 import submitReminderTemplate from "../prompts/system/subagent-yield-reminder.md" with { type: "text" };
@@ -119,7 +115,6 @@ import {
 } from "../thinking/levels";
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ContextFileEntry, ToolSession } from "../tools";
-import { resolveEvalBackends } from "../tools/eval-backends";
 import { isIrcEnabled } from "../irc/messaging";
 import { LIST_STATUS_ORDER } from "../irc/irc-types";
 import { DEFAULT_PEER_ROSTER_LIMIT } from "../irc/irc-types";
@@ -129,17 +124,17 @@ import { ToolAbortError } from "../tools/tool-errors";
 import { resetYieldTurnState } from "../tools/yield";
 import { type EventBus, emitSubagentFrame } from "../utils/event-bus";
 import { trackLateCleanup } from "../utils/late-cleanup";
-import { isMainThread } from "../thread/identity";
-import { runFollowUpTurnOnHome, runSubprocessPlaced } from "../thread/executor-routing";
-import { existingSubagentWorkerPool, subagentWorkerPool } from "../thread/subagent-worker";
 import { buildNamedToolChoice } from "../utils/tool-choice";
 import type { WorkspaceTree } from "../workspace-tree";
 import { isCompletionProbeEnabled, startCompletionProbe } from "./completion-probe";
-import { appendToolResult, createTaskWidgetInputs, TOOLS_SOURCE_LABEL } from "./widget-inputs";
-import { TextTap } from "../job-widgets/text-tap";
-import { TOOLS_SOURCE_ID } from "../job-widgets/types";
+import {
+	appendToolResult,
+	createTaskWidgetInputs,
+	TextTap,
+	TOOLS_SOURCE_ID,
+	TOOLS_SOURCE_LABEL,
+} from "../async/text-tap";
 import { attributeSubagentError } from "./error-attribution";
-import { generateTaskLabel } from "./label";
 import { resolveAgentPrewalkDefault } from "./prewalk";
 import { isReadOnlyAgent } from "./read-only-policy";
 import { formatTaskResultSummary } from "./result-summary";
@@ -193,7 +188,9 @@ import {
 	PREWALK_INITIAL_TARGET,
 } from "../session/settings";
 import { type AutoPrewalkDecision, classifyAutoPrewalk } from "../auto-prewalk/classifier";
-import { type JudgmentUsage, journalJudgmentUsage, type NativeJudgmentDeps } from "../judgment";
+import type { NativeJudgmentDeps } from "../auto-parallel/planner";
+import type { LocalProtocolOptions } from "../internal-urls";
+import { IrcBus } from "../irc/bus";
 import { cfgDisabledProviders } from "../config/model-settings";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { getRetryFallbackRole, installRetryFallbackRole } from "../session/retry-fallback-chains";
@@ -684,8 +681,6 @@ export interface ExecutorOptions {
 	 * artifacts directory (no per-subagent subdir).
 	 */
 	parentArtifactManager?: ArtifactManagerApi;
-	parentHindsightSessionState?: HindsightSessionStateApi;
-	parentMnemopiSessionState?: MnemopiSessionStateApi;
 	/**
 	 * Parent agent's OpenTelemetry configuration. When defined, the subagent's
 	 * loop is started with the same tracer/hooks but its own agent identity
@@ -1408,17 +1403,12 @@ export function compactionThresholdSettings(
  * under, unless `task.enableLsp` opts in: the per-edit writethrough is the cost
  * that setting gates, while the `lsp` tool itself stays available on demand.
  */
-export function subagentLspWritethroughSettings(settings: Settings): Readonly<Record<string, unknown>> | undefined {
-	return cfgTaskEnableLsp.get(settings)
-		? undefined
-		: { "lsp.formatOnWrite": false, "lsp.diagnosticsOnWrite": false, "lsp.diagnosticsOnEdit": false };
+export function subagentLspWritethroughSettings(_settings: Settings): Readonly<Record<string, unknown>> | undefined {
+	return undefined;
 }
 
-/** Overrides for an agent with `memory: false`: no recall, memory tools, or autolearn writes into the bank. */
-export const MEMORY_OFF_SETTINGS: Readonly<Record<string, unknown>> = {
-	"memory.backend": "off",
-	"autolearn.enabled": false,
-};
+/** Overrides for an agent with `memory: false`. */
+export const MEMORY_OFF_SETTINGS: Readonly<Record<string, unknown>> = {};
 
 export function createSubagentSettings(
 	baseSettings: SubagentChainSettings,
@@ -1464,9 +1454,6 @@ export function createSubagentSettings(
 			// the parent task approval is the authorization boundary. Use yolo mode
 			// to preserve unattended subagent execution. User `tools.approval` policies still apply.
 			"tools.approvalMode": "yolo",
-			// Subagents run unadvised by default; runSubprocess opts a spawn back in
-			// per agent (frontmatter `advisor` / `task.agentAdvisor`) via overrides.
-			"advisor.enabled": false,
 			// A subagent assignment is one turn: its tool loop ends only when the run
 			// yields, so post-turn `checkCompaction` (driven from `agent_end`) fires
 			// after the run is over and `maintainContextMidRun` is the only proactive
@@ -1647,7 +1634,7 @@ async function judgeSubagentAutoPrewalk(
 	try {
 		decision = await classifyAutoPrewalk({ request, history: [] }, deps);
 	} catch (error) {
-		if (deps.signal?.aborted) throw error;
+		if ((deps as { signal?: AbortSignal }).signal?.aborted) throw error;
 		logger.debug("Subagent auto-prewalk judgment failed; skipping prewalk", {
 			agent: agentName,
 			error: error instanceof Error ? error.message : String(error),
@@ -2117,29 +2104,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	// is live (its agent registered) sends no frame: it rides the first frame after
 	// `started`.
 	const labelSource = assignment?.trim();
-	if (!args.description && args.modelRegistry && args.settings && labelSource) {
-		generateTaskLabel(
-			labelSource,
-			args.modelRegistry,
-			args.settings,
-			id,
-			abortSignal,
-			args.parentActiveModelPattern,
-			args.parentActiveProvider,
-			args.journalTaskLabel,
-		)
-			.then(label => {
-				if (!label || abortSignal.aborted || progress.description) return;
-				progress.description = label;
-				if (!resolved && activeSession) scheduleProgress();
-			})
-			.catch(err => {
-				logger.debug("Subagent label generation failed", {
-					id,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			});
-	}
+	void labelSource;
 
 	const getMessageContent = (message: unknown): unknown => {
 		if (!isRecord(message) || !("content" in message)) {
@@ -4559,14 +4524,10 @@ function ownAttachedSession(id: string): AgentSession | undefined {
 export async function runSubagentFollowUpTurn(options: FollowUpTurnOptions): Promise<SingleResult> {
 	const startTime = Date.now();
 	const session = await AgentLifecycleManager.global().ensureLive(options.id);
-	if (!isLocalAgentSession(session)) return runFollowUpTurnOnHome(session, options);
-	// A turn of a main-homed session loads the main thread like a placed run.
-	const endMainRun = isMainThread() ? existingSubagentWorkerPool()?.beginMainRun() : undefined;
-	try {
-		return await driveFollowUpTurn(options, session, startTime);
-	} finally {
-		endMainRun?.();
+	if (!isLocalAgentSession(session)) {
+		throw new Error(`Subagent session '${options.id}' is not local to this process.`);
 	}
+	return await driveFollowUpTurn(options, session, startTime);
 }
 
 /**
@@ -5163,8 +5124,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
  * read from `options.settings`; a call without settings runs here.
  */
 export async function runSubprocess(options: ExecutorOptions): Promise<SingleResult> {
-	const pool = isMainThread() && options.settings ? subagentWorkerPool(options.settings) : undefined;
-	return pool ? runSubprocessPlaced(pool, options, runSubprocessOnThisThread) : runSubprocessOnThisThread(options);
+	return runSubprocessOnThisThread(options);
 }
 
 /** A routed {@link runSubprocess} call as it crosses into a worker. */
@@ -5273,7 +5233,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			...(agent.memory === false ? MEMORY_OFF_SETTINGS : undefined),
 			// Isolated runs must not expose roots outside the worktree.
 			...(worktree !== undefined ? { "workspace.additionalDirectories": [] } : undefined),
-			...(advisorSelection ? { "advisor.enabled": true } : undefined),
 			...(advisorRolePattern
 				? { modelRoles: { ...settings.getModelRoles(), advisor: advisorRolePattern } }
 				: undefined),
@@ -5306,9 +5265,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		toolNames = toolNames.filter(name => name !== "task");
 	}
 	if (toolNames?.includes("exec")) {
-		const backends = resolveEvalBackends({ settings } as ToolSession);
 		const expanded = toolNames.filter(name => name !== "exec");
-		if (backends.python || backends.js) expanded.push("eval");
 		expanded.push("bash");
 		toolNames = Array.from(new Set(expanded));
 	}
@@ -5665,7 +5622,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// spawn) never reaches the hand-off, so it never prewalks either.
 			const perCallModelGrants = options.perCallModelGrants;
 			let prewalk: Prewalk | undefined;
-			const judgmentUsage: JudgmentUsage[] = [];
 			const canPrewalk = !perCallModelGrants && (toolNames === undefined || canArmPrewalkHandoff(toolNames));
 			const unconditionalPattern = !canPrewalk
 				? undefined
@@ -5714,7 +5670,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 								sessionModel: model,
 								sessionId: id,
 								signal: abortSignal,
-								onUsage: usage => judgmentUsage.push(usage),
 								telemetry: subagentTelemetry,
 							}),
 						));
@@ -5804,8 +5759,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					// so nested lifecycle/progress/event frames reach its surfaces
 					// without leaking into another root session's traffic.
 					subagentEventBus: options.subagentEventBus,
-					parentHindsightSessionState: options.parentHindsightSessionState,
-					parentMnemopiSessionState: options.parentMnemopiSessionState,
 					parentTaskPrefix: id,
 					asyncJobManager: options.asyncJobManager,
 					parentAgentId: options.parentAgentId,
@@ -5914,13 +5867,6 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				formatModelStringWithRouting(session.model) === formatModelStringWithRouting(model)
 			) {
 				sessionManager.appendModelChange(formatModelStringWithRouting(model), retryFallbackRole);
-			}
-			// Bill the auto-prewalk judgment to the child session it decided for, only now:
-			// an earlier entry would make the SDK treat this fresh session as resumed and
-			// skip persisting its starting model, effort and service tier.
-			const journalJudgment = journalJudgmentUsage(sessionManager);
-			if (journalJudgment) {
-				for (const usage of judgmentUsage) journalJudgment(usage);
 			}
 			sessionCreatedAt = performance.now();
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgThemeDark } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgThemeDark } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { cfgRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { getProjectAgentDir } from "@oh-my-pi/pi-utils";
 import { isMap, parseDocument } from "yaml";

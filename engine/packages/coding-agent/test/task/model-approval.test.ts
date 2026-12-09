@@ -15,7 +15,6 @@ import { SessionTools, type SessionToolsHost } from "@oh-my-pi/pi-coding-agent/s
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { EvalTool } from "@oh-my-pi/pi-coding-agent/tools/eval";
 import { getProjectAgentDir, TempDir } from "@oh-my-pi/pi-utils";
 import { parseAgent } from "@oh-my-pi/pi-coding-agent/task/agents";
 import {
@@ -332,7 +331,6 @@ describe("per-call model advertisement", () => {
 			advertisedPerCallModel: () => surface.advertisedPerCallModel,
 		} as unknown as ToolSession;
 		const taskTool = await TaskTool.create(toolSession);
-		const evalTool = new EvalTool(toolSession);
 
 		// Prime the applied signature so the later reapply exercises the
 		// steady-state path instead of a first-ever apply, which always builds.
@@ -344,9 +342,7 @@ describe("per-call model advertisement", () => {
 			{ role: "slow", patterns: ["mock/other"] },
 		]);
 		const taskDescription = taskTool.description;
-		const evalDescription = evalTool.description;
 		expect(taskDescription).toContain("`mock/target` (default)");
-		expect(evalDescription).toContain("`mock/target` (default)");
 
 		// A second omp instance rewrites the shared config.yml; this session
 		// reloads it, but the frozen surface must not follow.
@@ -357,14 +353,12 @@ describe("per-call model advertisement", () => {
 		]);
 		expect(surface.advertisedPerCallModel).toBe(frozen);
 		expect(taskTool.description).toBe(taskDescription);
-		expect(evalTool.description).toBe(evalDescription);
 
 		// An ordinary tool reapply after a config reload must not rebuild the
 		// base prompt or move the descriptions either.
 		await surface.applyActiveToolsByName(surface.getActiveToolNames());
 		expect(surface.advertisedPerCallModel).toBe(frozen);
 		expect(taskTool.description).toBe(taskDescription);
-		expect(evalTool.description).toBe(evalDescription);
 
 		// A real base-prompt rebuild is what absorbs the edit.
 		await surface.refreshBaseSystemPrompt();

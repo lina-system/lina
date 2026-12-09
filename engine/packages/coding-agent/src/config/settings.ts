@@ -60,7 +60,6 @@ import {
 import "./all-settings";
 import { cfgDisabledProviders, cfgModelRoles, cfgModelRoleStorage } from "./model-settings";
 import { cfgShellPath } from "../exec/settings";
-import { isLightTheme } from "../ui/theme/service";
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -3146,8 +3145,8 @@ export class Settings {
 				// Built-in defaults — just remove, let new defaults apply
 				delete raw.theme;
 			} else {
-				// Custom theme — detect luminance to place in correct slot
-				const slot = isLightTheme(oldTheme) ? "light" : "dark";
+				// Custom theme — fall back to heuristic dark/light detection without loading UI themes
+				const slot = oldTheme.toLowerCase().includes("light") ? "light" : "dark";
 				raw.theme = { [slot]: oldTheme };
 			}
 		}

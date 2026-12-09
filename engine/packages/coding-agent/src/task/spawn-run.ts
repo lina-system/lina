@@ -10,9 +10,9 @@
  */
 import type { AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import type { TaskToolDetails } from "./task-details";
-import { TextTap } from "../job-widgets/text-tap";
-import { TOOLS_SOURCE_ID } from "../job-widgets/types";
-import { TOOLS_SOURCE_LABEL } from "./widget-inputs";
+import { TextTap, TOOLS_SOURCE_ID } from "../async/text-tap";
+
+const TOOLS_SOURCE_LABEL = "tools";
 
 /** Wall-clock stamps a spawn reports to the executor: call time and permit time. */
 export interface SpawnLaunchTiming {

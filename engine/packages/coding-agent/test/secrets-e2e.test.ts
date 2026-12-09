@@ -442,20 +442,6 @@ describe("session secret boundaries", () => {
 		}
 	});
 
-	it("masks a secret in the title model's first-message prompt", async () => {
-		const model = createMockModel({ handler: { content: ["<title>Rotate deployment credential</title>"] } });
-		const target = await openSession(model, { modelRoles: { tiny: `${model.provider}/${model.id}` } });
-		const { placeholder } = await target.registerNamedSecret(NAMED_ATOM.id, SECRET);
-
-		expect(await target.generateTitle(`Rotate deployment credential ${SECRET} before launch.`)).toBe(
-			"Rotate deployment credential",
-		);
-		expect(model.calls).toHaveLength(1);
-		const prompt = JSON.stringify(model.calls[0]?.context.messages);
-		expect(prompt).toContain(`Rotate deployment credential ${placeholder} before launch.`);
-		expect(prompt).not.toContain(SECRET);
-	});
-
 	it.each(["auto", "on"] as const)("scans unregistered environment secrets only in on mode (%s)", async mode => {
 		const previous = process.env.TEST_API_KEY;
 		process.env.TEST_API_KEY = SECRET;

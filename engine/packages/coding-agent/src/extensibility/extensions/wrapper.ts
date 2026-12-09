@@ -10,8 +10,7 @@ import {
 } from "@oh-my-pi/pi-agent-core";
 import type { ComputerSafetyCheck, ImageContent, Static, TextContent, TSchema } from "@oh-my-pi/pi-ai";
 import { prompt, sanitizeText, untilAborted, toError } from "@oh-my-pi/pi-utils";
-import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
-import { extensionTheme } from "../../ui/extensions/render-output";
+import { noOpExtensionTheme, type ExtensionTheme, type Theme } from "./render-types";
 import nativeDelegationTemplate from "../../prompts/tools/native-delegation.md" with { type: "text" };
 import {
 	type ApprovalOutcome,
@@ -101,7 +100,7 @@ export class RegisteredToolAdapter implements AgentTool<any, any, any> {
 		// discards tool result text (extensions without renderers show blank).
 		if (registeredTool.definition.renderCall) {
 			this.renderCall = (args: any, options: any, theme: Theme) => {
-				const facade = extensionTheme(theme);
+				const facade = theme ? (theme as ExtensionTheme) : noOpExtensionTheme();
 				return registeredTool.definition.renderCall!(args, renderOptionsWithTheme(options, facade), facade);
 			};
 		}
@@ -110,7 +109,7 @@ export class RegisteredToolAdapter implements AgentTool<any, any, any> {
 				registeredTool.definition.renderResult!(
 					result,
 					{ expanded: options.expanded, isPartial: options.isPartial, spinnerFrame: options.spinnerFrame },
-					extensionTheme(theme),
+					theme ? (theme as ExtensionTheme) : noOpExtensionTheme(),
 					args,
 				);
 		}

@@ -1,7 +1,4 @@
-import { collapseCommand } from "../cli/ps-model";
-import { formatDuration } from "@oh-my-pi/pi-utils";
-import type { UnitSnapshot } from "../daemon/daemon-types";
-import { formatBytes, logger, sanitizeText, spillUrl, truncate } from "@oh-my-pi/pi-utils";
+import { formatDuration, formatBytes, sanitizeText, spillUrl, truncate } from "@oh-my-pi/pi-utils";
 import type { AsyncJob } from "../async";
 import {
 	agentStaleNote,
@@ -13,17 +10,6 @@ import {
 	settledJobIds,
 	snapshotJobs,
 } from "../async/job-control";
-import {
-	findService,
-	listServicesTolerant,
-	modeService,
-	sendService,
-	serviceLogPath,
-	serviceLogsWithRows,
-	serviceStatus,
-	serviceUnitLogPath,
-	stopService,
-} from "../launch/services";
 import { AGENT_KILL_LABEL } from "../session/messages";
 import type { ProcReadDetails } from "../tools/details/proc-render";
 import procPromptDoc from "../prompts/internal-urls/proc.md" with { type: "text" };
@@ -40,7 +26,7 @@ import type {
 	WriteContext,
 } from "./types";
 
-import { cfgLaunchEnabled } from "../tools/settings";
+const collapseCommand = (command: string): string => command.replace(/\s+/g, " ").trim();
 
 type ProcTarget =
 	| { id: string; action: "stdin" | "mode" | "kill" }
@@ -80,12 +66,6 @@ function writeOnlyError(id: string, action: "kill" | "mode"): string {
 	if (action === "kill")
 		return `proc://${id}/kill is write-only; reading it did not stop anything. To cancel ${id}, ${killCall(id)}; read proc://${id} for its status.`;
 	return `proc://${id}/mode is write-only; modes and stdin are services-only, not available for in-process jobs or agents. To set a service's mode, call write with ${JSON.stringify({ path: `proc://${id}/mode`, content: "persist" })} (persist, session, or detached); read proc://${id} for its current mode.`;
-}
-
-/** A service's `proc://<id>/mode` value, derived from its unit policy. */
-function serviceMode(service: UnitSnapshot): "persist" | "session" | "detached" {
-	if (service.policy.hold === "detached") return "detached";
-	return service.policy.hold === "persist" ? "persist" : "session";
 }
 
 function ownerJobs(session: ToolSession): AsyncJob[] {
@@ -135,17 +115,11 @@ async function streamsResource(
 	session: ToolSession,
 	id: string,
 	stream: number | undefined,
-	signal: AbortSignal | undefined,
 ): Promise<InternalResource> {
 	const job = ownerJobs(session).find(item => item.id === id);
 	if (!job) {
-		const kind = runningAgentsOutsideJobs(session).some(agent => agent.id === id)
-			? "an agent"
-			: cfgLaunchEnabled.get(session.settings) &&
-				  (await listServicesTolerant(session, signal)).services.some(service => service.key === id)
-				? "a service"
-				: undefined;
-		if (kind) throw new Error(`${id} is ${kind}; it has no streams. Read proc://${id} for its output.`);
+		const isAgent = runningAgentsOutsideJobs(session).some(agent => agent.id === id);
+		if (isAgent) throw new Error(`${id} is an agent; it has no streams. Read proc://${id} for its output.`);
 		const evicted = session.asyncJobManager?.getEvictedJob(id, { ownerId: session.getAgentId?.() ?? undefined });
 		throw new Error(evicted ? `No streams kept: ${describeEvictedJob(evicted)}` : `Background job not found: ${id}`);
 	}
@@ -206,16 +180,11 @@ export class ProcProtocolHandler implements ProtocolHandler {
 	 * so their URLs (and the listing) locate to null without contacting the daemon;
 	 * an id the daemon has no service for locates to null too.
 	 */
-	async locate(url: InternalUrl, context?: ResolveContext, options?: LocateOptions): Promise<string | null> {
+	async locate(url: InternalUrl, context?: ResolveContext, _options?: LocateOptions): Promise<string | null> {
 		const session = context?.session;
 		if (!session) throw new Error("proc:// requires a tool session");
-		const { id, action } = target(url);
-		if (!id || action !== "stdin" || !cfgLaunchEnabled.get(session.settings)) return null;
-		if (ownerJobs(session).some(job => job.id === id)) return null;
-		if (runningAgentsOutsideJobs(session).some(agent => agent.id === id)) return null;
-		const logPath = await serviceLogPath(session, id);
-		if (!logPath) return null;
-		return options?.create || (await Bun.file(logPath).exists()) ? logPath : null;
+		target(url);
+		return null;
 	}
 
 	async resolve(url: InternalUrl, context?: ResolveContext): Promise<InternalResource> {
@@ -223,13 +192,9 @@ export class ProcProtocolHandler implements ProtocolHandler {
 		if (!session) throw new Error("proc:// requires a tool session");
 		const procTarget = target(url);
 		const { id } = procTarget;
-		if (procTarget.action === "streams") return streamsResource(url, session, id, procTarget.stream, context?.signal);
+		if (procTarget.action === "streams") return streamsResource(url, session, id, procTarget.stream);
 		if (procTarget.action !== "stdin") throw new Error(writeOnlyError(id || "<id>", procTarget.action));
 		const jobs = ownerJobs(session);
-		// Jobs and agents are in-process; a hung daemon must not hide them.
-		const { services, error: servicesError } = cfgLaunchEnabled.get(session.settings)
-			? await listServicesTolerant(session, context?.signal)
-			: { services: [], error: undefined };
 		if (!id) {
 			const now = Date.now();
 			const snapshots = snapshotJobs(session, jobs);
@@ -247,30 +212,13 @@ export class ProcProtocolHandler implements ProtocolHandler {
 					agent =>
 						`${agent.id} [task] running up ${formatDuration(agent.ageMs)} — ${agent.activity ?? "agent"}${agentStaleNote(agent)}`,
 				),
-				...services.map(service => serviceStatus(service)),
-				...(servicesError ? [`Services unavailable (daemon): ${servicesError}`] : []),
 			];
 			return textResource(url, rows.join("\n") || "No background jobs or services.", undefined, true, {
 				jobs: snapshots,
 				agents: runningAgentsOutsideJobs(session),
-				daemons: services,
 			});
 		}
-		const service = services.find(item => item.key === id);
-		const job = jobs.find(item => item.id === id) ?? (service ? undefined : runningJobOfAgent(jobs, id));
-		if (job && service) throw new Error(`proc://${id} is ambiguous: both job ${id} and service ${id} exist.`);
-		if (service) {
-			const header = `${serviceStatus(service)}\nready=${service.readyAt !== undefined || service.state === "ready" || service.state === "running"} mode=${serviceMode(service)}${service.exitCode === undefined ? "" : ` exit=${service.exitCode}`}`;
-			const sourcePath = serviceUnitLogPath(service);
-			const logs = await serviceLogsWithRows(session, id, context?.signal);
-			return textResource(
-				url,
-				`${header}${logs.text ? `\n${logs.text}` : ""}`,
-				(await Bun.file(sourcePath).exists()) ? sourcePath : undefined,
-				undefined,
-				{ daemon: service, log: logs.text, ...("terminalRows" in logs ? { terminalRows: logs.terminalRows } : {}) },
-			);
-		}
+		const job = jobs.find(item => item.id === id) ?? runningJobOfAgent(jobs, id);
 		if (job) {
 			const snapshot = snapshotJobs(session, [job])[0];
 			const lines = [
@@ -305,12 +253,10 @@ export class ProcProtocolHandler implements ProtocolHandler {
 			);
 		const evicted = session.asyncJobManager?.getEvictedJob(id, { ownerId: session.getAgentId?.() ?? undefined });
 		if (evicted) return textResource(url, describeEvictedJob(evicted));
-		if (servicesError)
-			throw new Error(`Background job or service not found: ${id} (services unavailable: ${servicesError})`);
 		throw new Error(`Background job or service not found: ${id}`);
 	}
 
-	async write(url: InternalUrl, content: string, context?: WriteContext): Promise<InternalWriteResult> {
+	async write(url: InternalUrl, _content: string, context?: WriteContext): Promise<InternalWriteResult> {
 		const session = context?.session;
 		if (!session) throw new Error("proc:// requires a tool session");
 		const { id, action } = target(url);
@@ -320,9 +266,6 @@ export class ProcProtocolHandler implements ProtocolHandler {
 				"Write requires proc://<service> for stdin, proc://<id>/kill, or proc://<service>/mode; stdin and modes are services-only.",
 			);
 		const ownerId = session.getAgentId?.() ?? undefined;
-		// Stamped before the daemon lookup below: a job that settles while that
-		// await runs finished during this call, and the kill snapshot must say so
-		// rather than calling the result genuinely late (#16052 review).
 		const callStartedAt = Date.now();
 		const manager = session.asyncJobManager;
 		const settledAtEntry = manager ? settledJobIds(manager, ownerId) : undefined;
@@ -330,56 +273,12 @@ export class ProcProtocolHandler implements ProtocolHandler {
 		const exactJob = jobs.find(item => item.id === id);
 		const agentJob = exactJob ? undefined : runningJobOfAgent(jobs, id);
 		const agent = runningAgentsOutsideJobs(session).find(item => item.id === id);
-		let service: UnitSnapshot | undefined;
-		if (cfgLaunchEnabled.get(session.settings)) {
-			try {
-				service = await findService(session, id, context?.signal);
-			} catch (error) {
-				// Killing an in-process job or agent needs no daemon. Skipping the
-				// lookup only loses the job/service collision check, which cannot be
-				// answered while the daemon is down anyway.
-				if (context?.signal?.aborted || action !== "kill" || !(exactJob || agentJob || agent)) throw error;
-				logger.warn("Daemon lookup failed; cancelling in-process target", {
-					id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}
-		}
-		// A service named like an agent wins over that agent's suffixed turn job.
-		const job = exactJob ?? (service ? undefined : agentJob);
-		if ((job || agent) && service)
-			throw new Error(`proc://${id} is ambiguous: both job ${id} and service ${id} exist.`);
-		if ((job || agent) && !service && action !== "kill")
+		const job = exactJob ?? agentJob;
+		if ((job || agent) && action !== "kill")
 			throw new Error(
 				`${id} is an in-process ${job ? "job" : "agent"}; stdin and persist/session/detached modes are services-only. Start long-lived work as a named service when it needs stdin or lifetime controls. To cancel, ${killCall(id)}.`,
 			);
-		if (action === "mode") {
-			if (!service) throw new Error(`Service not found: ${id}`);
-			// Trimmed so `echo persist > proc://<id>/mode` works like the bare word.
-			const mode = content.trim();
-			if (mode !== "persist" && mode !== "session" && mode !== "detached")
-				throw new Error("Service mode must be persist, session, or detached");
-			const updated = await modeService(session, id, mode, context?.signal);
-			return {
-				content: [{ type: "text", text: `${serviceStatus(updated)}; mode=${mode}` }],
-				details: { proc: { action: "mode", daemon: updated, mode }, touchesNoFiles: true },
-			};
-		}
-		if (action === "stdin") {
-			if (!service) throw new Error(`Service not found: ${id}`);
-			const updated = await sendService(session, id, content, context?.signal);
-			return {
-				content: [{ type: "text", text: `Sent input to ${serviceStatus(updated)}` }],
-				details: { proc: { action: "stdin", daemon: updated, input: content }, touchesNoFiles: true },
-			};
-		}
-		if (service) {
-			const updated = await stopService(session, id, context?.signal);
-			return {
-				content: [{ type: "text", text: `Stopped ${serviceStatus(updated)}` }],
-				details: { proc: { action: "stop", daemon: updated } },
-			};
-		}
+		if (action === "mode" || action === "stdin") throw new Error(`Service not found: ${id}`);
 		if ((job || agent) && session.asyncJobManager) {
 			const result = await executeCancel(session, session.asyncJobManager, ownerId, [job?.id ?? id], {
 				startedAtMs: callStartedAt,

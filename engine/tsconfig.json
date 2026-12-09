@@ -14,9 +14,6 @@
 			"path": "./packages/coding-agent"
 		},
 		{
-			"path": "./packages/mnemopi"
-		},
-		{
 			"path": "./packages/natives"
 		},
 		{
@@ -24,15 +21,6 @@
 		},
 		{
 			"path": "./packages/snapcompact"
-		},
-		{
-			"path": "./packages/stats"
-		},
-		{
-			"path": "./packages/stats/tsconfig.client.json"
-		},
-		{
-			"path": "./packages/tui"
 		},
 		{
 			"path": "./packages/utils"

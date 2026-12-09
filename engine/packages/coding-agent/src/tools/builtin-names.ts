@@ -4,33 +4,13 @@ export const BUILTIN_TOOL_NAMES = [
 	"read",
 	"bash",
 	"edit",
-	"ast_grep",
-	"ast_edit",
-	"ask",
-	"debug",
-	"eval",
-	"github",
-	"gitlab",
 	"glob",
 	"grep",
-	"find",
-	"lsp",
-	"checkpoint",
-	"rewind",
-	"context_notes",
-	"new_context",
-	"security_scan",
 	"task",
 	"wait",
 	"todo",
 	"web_search",
 	"write",
-	"memory_edit",
-	"retain",
-	"recall",
-	"reflect",
-	"learn",
-	"manage_skill",
 ] as const;
 
 export type BuiltinToolName = (typeof BUILTIN_TOOL_NAMES)[number];
@@ -48,37 +28,13 @@ export const BUILTIN_TOOL_HELP: Record<BuiltinToolName, BuiltinToolHelp> = {
 	bash: { summary: "Execute shell commands", defaultState: "on" },
 	grep: { summary: "Search file contents by regex", defaultState: "on" },
 	glob: { summary: "Find files by glob pattern", defaultState: "on" },
-	find: {
-		summary: "Find code by describing what it does",
-		defaultState: "detected",
-		detectedWhen: "a native judge model is available",
-	},
-	eval: { summary: "Run Python/JS cells with browser, computer, and binary-analysis helpers", defaultState: "on" },
 	task: { summary: "Launch subagents for parallel work", defaultState: "on" },
 	wait: { summary: "Wait for background jobs", defaultState: "on" },
 	todo: { summary: "Track a todo list", defaultState: "on" },
-	ask: { summary: "Ask the user questions (interactive mode only)", defaultState: "on" },
 	web_search: { summary: "Search the web", defaultState: "on" },
-	lsp: { summary: "Language server queries (code intelligence)", defaultState: "on" },
-	ast_edit: { summary: "Rewrite code with AST patterns", defaultState: "on" },
-	debug: { summary: "Debug a running process over DAP", defaultState: "on" },
-	ast_grep: { summary: "Search code with AST patterns", defaultState: "off" },
-	github: { summary: "Query and act on GitHub repositories, issues, and PRs", defaultState: "off" },
-	gitlab: { summary: "Query and act on GitLab projects, issues, MRs, and CI pipelines", defaultState: "off" },
-	checkpoint: { summary: "Mark a conversation checkpoint before exploratory work", defaultState: "off" },
-	rewind: { summary: "Rewind to a saved checkpoint", defaultState: "off" },
-	context_notes: { summary: "Read or replace the session's persistent context notes", defaultState: "off" },
-	new_context: { summary: "Request a fresh context window after the current turn", defaultState: "off" },
-	retain: { summary: "Store facts in long-term memory", defaultState: "off" },
-	recall: { summary: "Search long-term memory", defaultState: "off" },
-	reflect: { summary: "Synthesize an answer from long-term memory", defaultState: "off" },
-	memory_edit: { summary: "Edit or forget long-term memories", defaultState: "off" },
-	learn: { summary: "Capture reusable lessons in long-term memory", defaultState: "off" },
-	manage_skill: { summary: "Create, update, or delete managed skills", defaultState: "off" },
-	security_scan: { summary: "Run security scans", defaultState: "off" },
 };
 
-export const HIDDEN_TOOL_NAMES = ["yield", "goal", "think"] as const;
+export const HIDDEN_TOOL_NAMES = ["yield"] as const;
 
 export type HiddenToolName = (typeof HIDDEN_TOOL_NAMES)[number];
 
@@ -110,7 +66,6 @@ const CLAUDE_CODE_TOOL_NAMES: ReadonlyMap<string, BuiltinToolName> = new Map([
 	["websearch", "web_search"],
 	["todowrite", "todo"],
 	["todoread", "todo"],
-	["askuserquestion", "ask"],
 ]);
 
 /** Canonicalize a tool name written in the Claude Code dialect, falling back to {@link normalizeToolName}. */

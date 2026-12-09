@@ -14,20 +14,23 @@ import { cfgOffline } from "../config/auxiliary-model-policy";
 import { formatModelString, formatModelStringWithRouting } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import type { LocalProtocolOptions } from "../internal-urls";
-import { resolveApprovedPlan } from "../plan-mode/approved-plan";
-import { autosaveApprovedPlan } from "../plan-mode/plan-autosave";
-import { listPlanFiles, readPlanFile } from "../plan-mode/plan-files";
-import type { PlanModeState } from "../plan-mode/state";
-import planYoloHandoffPrompt from "../prompts/system/plan-yolo-handoff.md" with { type: "text" };
 import prewalkChecklistPrompt from "../prompts/system/prewalk-checklist.md" with { type: "text" };
 import prewalkContinuePrompt from "../prompts/system/prewalk-continue.md" with { type: "text" };
 import prewalkPlanPrompt from "../prompts/system/prewalk-plan.md" with { type: "text" };
+
+export interface PlanModeState {
+	enabled?: boolean;
+	planFilePath?: string;
+	workflow?: string;
+	[key: string]: unknown;
+}
+
+export type PlanProposalHandler = (title: string) => Promise<AgentToolResult<unknown>>;
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import { prewalkWouldBeNoop } from "../thinking/levels";
 import { isMCPToolName } from "../tools/builtin-names";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { shortenEmbeddedPaths, shortenPath, TRUNCATE_LENGTHS } from "../utils/render-utils";
-import type { PlanProposalHandler } from "../tools/resolve";
 import { TOOL_COMMAND_TRANSPORT_TOOLS, toolCommandDispatches } from "../tools/tool-commands";
 import { ToolError } from "../tools/tool-errors";
 import type { PlanYolo, Prewalk } from "./agent-session-types";
@@ -743,43 +746,9 @@ export class PrewalkCoordinator {
 		return "armed";
 	}
 
-	/** Lazily enables plan-yolo's plan phase before the first prompt is built. */
+	/** Plan-yolo is removed in LINA's headless engine. */
 	async armPlanYoloIfNeeded(): Promise<void> {
-		if (!this.#planYolo || this.#planYoloArmed) return;
-		this.#planYoloArmed = true;
-		const previousEnabledTools = this.#host.getEnabledToolNames();
-		const previousMountedTools = this.#host.getMountedToolCommandNames();
-		const previousRegisteredTools = this.#host.getAllToolNames();
-		const previousPlanModeState = this.#host.getPlanModeState();
-		const planModeState: PlanModeState = {
-			enabled: true,
-			planFilePath: this.#host.getPlanReferencePath() || "local://PLAN.md",
-			workflow: "parallel",
-		};
-		// PlanYolo's injected write drafts the plan file; it is not a user grant.
-		// Publish plan mode before applying the tool set: plan mode confines that
-		// write to the plan file, and SessionTools presents `propose` top-level from
-		// it when `propose` cannot run as a `bash` command.
-		this.#host.setPlanModeState(planModeState);
-		// Only the built-in write enforces plan mode's plan-file guard. A shadowing
-		// extension `write` would let the plan phase mutate the workspace, so it is
-		// left out of the plan tool set.
-		const planTools = this.#host.hasBuiltInTool("write")
-			? [...previousEnabledTools, "write"]
-			: previousEnabledTools.filter(name => name !== "write");
-		try {
-			await this.#host.setActiveToolsByName([...new Set(planTools)]);
-		} catch (error) {
-			this.#host.setPlanModeState(previousPlanModeState);
-			this.#planYoloArmed = false;
-			throw error;
-		}
-		this.#planYoloPreviousNonMCPPresentation = {
-			enabled: previousEnabledTools.filter(name => !isMCPToolName(name)),
-			mounted: previousMountedTools.filter(name => !isMCPToolName(name)),
-			registered: previousRegisteredTools,
-		};
-		this.#host.setPlanProposalHandler(title => this.#finalizePlanYoloProposal(title));
+		this.#planYolo = undefined;
 	}
 
 	#scrubPlanNudge(liveMessages?: AgentMessage[], includeContinuation = false): void {
@@ -806,89 +775,7 @@ export class PrewalkCoordinator {
 		}
 	}
 
-	async #finalizePlanYoloProposal(title: string): Promise<AgentToolResult<unknown>> {
-		const planYolo = this.#planYolo;
-		const state = this.#host.getPlanModeState();
-		if (!planYolo || !state?.enabled) throw new ToolError("Plan mode is not active.");
-		if (cfgOffline.get(this.#host.settings) && planYolo.target.provider !== this.#host.model()?.provider) {
-			throw new ToolError("Offline mode restricts plan handoffs to the active provider.");
-		}
-		const {
-			planFilePath,
-			planContent,
-			title: resolvedTitle,
-		} = await resolveApprovedPlan({
-			suppliedTitle: title,
-			statePlanFilePath: state.planFilePath,
-			readPlan: url =>
-				readPlanFile(url, {
-					localProtocolOptions: this.#host.localProtocolOptions(),
-					cwd: this.#host.sessionManager.getCwd(),
-				}),
-			listPlanFiles: () => listPlanFiles({ localProtocolOptions: this.#host.localProtocolOptions() }),
-		});
-		let autosavedPlan: string | null = null;
-		try {
-			autosavedPlan = await autosaveApprovedPlan({
-				settings: this.#host.settings,
-				cwd: this.#host.sessionManager.getCwd(),
-				title: resolvedTitle,
-				planContent,
-			});
-			if (autosavedPlan) {
-				const displayPath = truncateToWidth(replaceTabs(shortenPath(autosavedPlan)), TRUNCATE_LENGTHS.CONTENT);
-				this.#host.emitNotice("info", `Plan autosaved to ${displayPath}.`, "plan-yolo");
-			}
-		} catch (error) {
-			logger.warn("Failed to autosave approved plan", { error });
-			const detail = truncateToWidth(
-				shortenEmbeddedPaths(
-					replaceTabs(error instanceof Error ? error.message : String(error))
-						.replace(/[\r\n]+/g, " ")
-						.trim(),
-				),
-				TRUNCATE_LENGTHS.CONTENT,
-			);
-			this.#host.emitNotice(
-				"warning",
-				`Plan autosave failed: ${detail} Continuing with implementation.`,
-				"plan-yolo",
-			);
-		}
-		this.#host.setPlanModeState(undefined);
-		const previousPresentation = this.#planYoloPreviousNonMCPPresentation;
-		try {
-			if (previousPresentation) {
-				await this.#host.restoreNonMCPToolPresentation(
-					previousPresentation.enabled,
-					previousPresentation.mounted,
-					previousPresentation.registered,
-				);
-			}
-		} catch (error) {
-			this.#host.setPlanModeState(state);
-			throw error;
-		}
-		this.#host.setPlanProposalHandler(null);
-		this.#planYolo = undefined;
-		this.#planYoloPreviousNonMCPPresentation = undefined;
-		await this.#host.setModelTemporary(planYolo.target, planYolo.thinkingLevel);
-		this.#host.emitNotice(
-			"info",
-			`Plan-yolo: plan approved, switched to ${planYolo.target.provider}/${planYolo.target.id} to implement "${resolvedTitle}".`,
-			"plan-yolo",
-		);
-		this.#host.agent.steer({
-			role: "custom",
-			customType: PLAN_YOLO_HANDOFF_MESSAGE_TYPE,
-			content: prompt.render(planYoloHandoffPrompt, { planFilePath, title: resolvedTitle }),
-			attribution: "agent",
-			display: false,
-			timestamp: Date.now(),
-		});
-		return {
-			content: [{ type: "text", text: `Plan approved. Implementing now with ${planYolo.target.id}.` }],
-			details: { planFilePath, title: resolvedTitle, planExists: true },
-		};
+	async #finalizePlanYoloProposal(_title: string): Promise<AgentToolResult<unknown>> {
+		throw new ToolError("Plan mode is not active.");
 	}
 }

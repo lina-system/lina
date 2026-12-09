@@ -146,21 +146,9 @@ async function buildBinary(target: BinaryTarget): Promise<void> {
 	}
 }
 
-async function generateBundle(): Promise<void> {
-	if (isDryRun) {
-		console.log("DRY RUN bun run gen:stats");
-		return;
-	}
-	await runCommand(["bun", "run", "gen:stats"], repoRoot);
-}
+async function generateBundle(): Promise<void> {}
 
-async function resetArtifacts(): Promise<void> {
-	if (isDryRun) {
-		console.log("DRY RUN bun run gen:stats:reset");
-		return;
-	}
-	await runCommand(["bun", "run", "gen:stats:reset"], repoRoot);
-}
+async function resetArtifacts(): Promise<void> {}
 
 async function main(): Promise<void> {
 	const requestedTargets = parseRequestedTargets();

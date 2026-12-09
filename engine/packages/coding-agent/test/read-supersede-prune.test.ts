@@ -60,7 +60,6 @@ beforeAll(async () => {
 		getSessionFile: () => path.join(cwd, "session.jsonl"),
 		getSessionSpawns: () => "*",
 		settings: Settings.isolated({
-			"lsp.enabled": false,
 			"read.summarize.enabled": true,
 			"read.summarize.minBodyLines": 4,
 			"read.summarize.minTotalLines": 100,

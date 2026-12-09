@@ -19,8 +19,9 @@ import { type ChoiceQuestion, Effort, judgeQuestions, type Model, renderQuestion
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
-import { type JudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
 import questionFile from "../prompts/judge/auto-thinking.json" with { type: "json" };
+
+export type JudgmentUsage = unknown;
 import { clampAutoThinkingEffort } from "../thinking/levels";
 import { preprocessTinyMessage } from "../tiny/message-preproc";
 
@@ -145,53 +146,14 @@ function autoEffortCeiling(deps: ClassifyDifficultyDeps): Effort {
  * @throws when the backend cannot produce a usable classification.
  */
 export async function classifyDifficulty(
-	input: DifficultyInput,
+	_input: DifficultyInput,
 	deps: ClassifyDifficultyDeps,
 ): Promise<Effort | undefined> {
-	const judge = resolveJudge({
-		settings: deps.settings,
-		registry: deps.registry,
-		sessionModel: deps.model,
-		sessionId: deps.sessionId,
-		metadataResolver: deps.metadataResolver,
-		purpose: "auto-thinking",
-		onUsage: deps.onUsage,
-		telemetry: deps.telemetry,
-		cache: sharedJudgmentCache(),
-	});
-	const solutionSpace = input.solutionSpace?.trim();
-	const state: Record<string, string> = solutionSpace
-		? { solution_space: preprocessTinyMessage(solutionSpace) }
-		: { request: preprocessTinyMessage(input.request) };
-	const questions = solutionSpace ? SOLUTION_SPACE_QUESTIONS : REQUEST_QUESTIONS;
-	const options = { signal: deps.signal };
 	const ceiling = autoEffortCeiling(deps);
+	const questions = REQUEST_QUESTIONS;
 	const level = filterSupportedLevels(ceiling === Effort.Max ? questions.levelWithMax : questions.level, deps.model);
 	const [onlyLevel, ...otherLevels] = level.levels;
-	// One eligible tier below Max is the answer every candidate reaches (the local
-	// bucket clamps into the same pool), so it needs no judge and no judge credential.
 	if (onlyLevel !== undefined && otherLevels.length === 0 && onlyLevel !== "max") return LEVEL_EFFORT[onlyLevel];
-	// With no online tier, every candidate lands in the same place: the local
-	// bucket's XHigh-capped pool, which is empty (`["max"]`) or holds only a
-	// sub-Low tier (`["minimal"]`).
 	if (onlyLevel === undefined) return clampAutoThinkingEffort(deps.model, Effort.Low, Effort.XHigh);
-	const classified = await judge.withCandidate(async (candidate, kind) => {
-		// The 3-bucket local question cannot select `max`, so its ceiling stays at
-		// XHigh whatever the setting says — otherwise a sparse ladder would snap its
-		// `hard` bucket up to a tier it never chose.
-		if (kind === "local") {
-			const { answers } = await candidate.judge({ state, questions: { bucket: questions.bucket } }, options);
-			return { effort: BUCKET_EFFORT[answers.bucket.choice], ceiling: Effort.XHigh };
-		}
-		if (otherLevels.length === 0) return { effort: LEVEL_EFFORT[onlyLevel], ceiling };
-		const { answers } = await candidate.judge({ state, questions: { level: level.question } }, options);
-		const chosen = level.levels.find(label => label === answers.level.choice);
-		if (chosen === undefined) {
-			throw new Error(`auto-thinking: judge chose unsupported level "${answers.level.choice}"`);
-		}
-		return { effort: LEVEL_EFFORT[chosen], ceiling };
-	}, options);
-	// Local bucket choices are unfiltered and may fall below every supported tier.
-	// Passing the ceiling prevents snapping upward into an excluded tier.
-	return clampAutoThinkingEffort(deps.model, classified.effort, classified.ceiling);
+	throw new Error("auto-thinking: no judge configured");
 }

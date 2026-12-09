@@ -152,8 +152,6 @@ export class Engine {
 			"task.workerThreads": 0,
 			// An isolated task builds its session with none of the parent's hooks.
 			"task.isolation.enabled": false,
-			"eval.py": false,
-			"eval.js": false,
 			// The core judged the path a read names; a missing one must not be read as another file.
 			"read.recoverMissingPath": false,
 			// The model reads a tool's output only in the call's result, which the core redacts. A command that
@@ -172,13 +170,10 @@ export class Engine {
 			"compaction.enabled": false,
 			"compaction.supersedeReads": false,
 			"compaction.dropUseless": false,
-			"ttsr.enabled": false,
 			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
 			"todo.reminders": false,
-			// A new todo list would have a model name the session again, in two requests, though `autoTitle` is off.
-			"title.refreshOnReplan": false,
 			// The `task` agent's own level is `auto`: before a subagent's first request a model would be asked which
 			// level to run it at, in up to three requests per model it tries. A level on its model runs it at the
 			// session's level, and on the session's model.

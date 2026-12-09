@@ -13,15 +13,15 @@
  */
 import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { fromJsonSchema, type } from "@oh-my-pi/omptype";
-import { untilAborted } from "@oh-my-pi/pi-utils";
+import { decodeEntities, untilAborted } from "@oh-my-pi/pi-utils";
 import { Lexer, type Token } from "@oh-my-pi/pi-utils/marked";
-import { decodeEntities } from "@oh-my-pi/pi-tui/text/markdown/inline";
 import type {
 	ExtensionFormDialogResult,
 	ExtensionFormDismissal,
 	ExtensionUIDialogOptions,
+	HtmlFormData,
+	HtmlFormValue,
 } from "../extensibility/extensions/types";
-import type { HtmlFormData, HtmlFormValue } from "../tools/html-form/data";
 import type { MCPElicitFieldSchema, MCPElicitRequest, MCPElicitResult, MCPElicitValue } from "./protocol";
 import type { MCPElicitHandler } from "./types";
 

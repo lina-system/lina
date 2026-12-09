@@ -14,7 +14,6 @@
  */
 
 import { logger } from "@oh-my-pi/pi-utils";
-import type { ComposerHintId } from "../modes/view-model/prompt/composer-hints";
 import { AgentStorage, decayFrecency, type UsageKind, type UsageStat } from "../session/agent-storage";
 
 /** Process-wide usage stats for one {@link UsageKind}, keyed by `Name`. */
@@ -81,4 +80,4 @@ export class UsageCounter<Name extends string = string> {
 export const commandUsage = new UsageCounter("command");
 
 /** Composer hint gesture counts. */
-export const hintUsage = new UsageCounter<ComposerHintId>("hint");
+export const hintUsage = new UsageCounter<string>("hint");

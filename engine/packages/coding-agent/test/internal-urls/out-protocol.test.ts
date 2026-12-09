@@ -1,13 +1,8 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { isReplyWrite } from "@oh-my-pi/pi-coding-agent/session/transcript/reply-write";
 import { Settings } from "../../src/config/settings";
 import { InternalUrlRouter } from "../../src/internal-urls";
 import type { SchemeHost } from "../../src/internal-urls/types";
 import type { ToolSession } from "../../src/tools";
-import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-
-const restoreTheme = currentTheme();
-afterAll(() => setCurrentTheme(restoreTheme));
 
 const host: SchemeHost = {
 	skillUriAccess: false,
@@ -69,15 +64,5 @@ describe("out://", () => {
 			"64 KiB",
 		);
 		await expect(router.resolve("out://")).rejects.toThrow("write-only");
-	});
-
-	it("routes only writes to reply URLs as replies, holding a path that could still become one", () => {
-		expect(isReplyWrite("write", { path: "out://", content: "x" })).toBe(true);
-		expect(isReplyWrite("write", { path: "OUT://notes" })).toBe(true);
-		// Streamed prefixes cannot be classified until the path is known.
-		for (const path of [undefined, "ou", "out:/"]) expect(isReplyWrite("write", { path })).toBeUndefined();
-		for (const path of ["output.md", "src/out.ts", "local://out.md"])
-			expect(isReplyWrite("write", { path })).toBe(false);
-		expect(isReplyWrite("edit", { path: "out://" })).toBe(false);
 	});
 });

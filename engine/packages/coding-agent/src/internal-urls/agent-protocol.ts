@@ -409,9 +409,6 @@ export class AgentProtocolHandler implements ProtocolHandler {
 			if (remote || named === "all" || named === "peers" || url.search) {
 				throw new Error("Agent model controls require a local agent id and no query parameters.");
 			}
-			if (session.getPlanModeState?.()?.enabled) {
-				throw new Error("Agent model controls are unavailable in plan mode.");
-			}
 			const to = resolveRecipient(registry, senderId, named);
 			const target = controlTarget(session, registry, senderId, to);
 			const value = content.trim();

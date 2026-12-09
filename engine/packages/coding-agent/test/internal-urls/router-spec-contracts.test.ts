@@ -100,13 +100,11 @@ describe("InternalUrlRouter URL shape", () => {
 		for (const url of [
 			"vault://W?op=search&q=[x]",
 			"vault://W?op=search&q=a/*.md",
-			"issue://?search=fix*",
-			"issue://owner/repo?state=closed",
 			"vault://Work/a.md?op=backlinks",
 		]) {
 			expect(router.isGlob(url)).toBe(false);
 		}
-		for (const url of ["local://*.md", "local:/drafts/*.md", "memory://root/skills/?.md", "vault://Work/*.md?op=x"]) {
+		for (const url of ["local://*.md", "local:/drafts/*.md", "vault://Work/*.md?op=x"]) {
 			expect(router.isGlob(url)).toBe(true);
 		}
 	});
@@ -142,7 +140,7 @@ describe("InternalUrlRouter write approval", () => {
 			settings: Settings.isolated(),
 		};
 		const tool = new WriteTool(session);
-		for (const target of ["history://Worker", "skill://docs/SKILL.md"]) {
+		for (const target of ["rule://style", "skill://docs/SKILL.md"]) {
 			expect(resolveApproval(tool, { path: target, content: "x" }, "always-ask")).toMatchObject({
 				policy: "deny",
 				source: "tool",

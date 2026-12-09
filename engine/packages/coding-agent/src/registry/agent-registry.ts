@@ -16,7 +16,6 @@ import type { AiuTotals } from "../session/aiu-billing";
 import { AgentAwaits, type AgentAwaitsApi } from "./agent-awaits";
 import { oneLineLabel } from "../task/task-details";
 import { type AgentMetricsSummary, type AgentStatus, MAIN_AGENT_ID } from "./agent-hub-types";
-import { noteAgentArrival } from "../ui/tools/agent-identity";
 export { MAIN_AGENT_ID };
 export type { AgentStatus, AgentMetricsSummary };
 
@@ -267,8 +266,6 @@ export class AgentRegistry implements AgentRegistryApi {
 		Object.defineProperty(ref, kMintedRef, { value: true });
 		this.#refs.set(ref.id, ref);
 		this.#snapshot = undefined;
-		// Name colours follow arrival order; a re-registered or restored ref keeps its original `createdAt`.
-		if (ref.kind === "sub") noteAgentArrival(this);
 		this.#emit({ type: "registered", ref });
 		return ref;
 	}

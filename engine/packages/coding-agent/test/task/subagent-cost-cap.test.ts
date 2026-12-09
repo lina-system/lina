@@ -75,7 +75,6 @@ it.each([
 			"retry.enabled": false,
 			"todo.enabled": false,
 			"todo.reminders": false,
-			"advisor.enabled": false,
 			"session.maxCost": 2.5,
 			modelRoles: { default: "mock/mock-model" },
 		});

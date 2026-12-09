@@ -10,12 +10,7 @@ import type { SessionTreeNode } from "@oh-my-pi/pi-coding-agent/session/session-
 import { ToolChoiceQueue } from "@oh-my-pi/pi-coding-agent/session/tool-choice-queue";
 import { createTools, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { removeWithRetries } from "@oh-my-pi/pi-utils";
-import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { ToolCall } from "../../src/ui/transcript/tool-block";
-import { toolCallText } from "../helpers/tool-text";
-import { renderTreeSelector } from "../helpers/tree-selector";
 
-const restoreTheme = currentTheme();
 const tempDirs: string[] = [];
 let tempDir: string;
 
@@ -25,7 +20,7 @@ function createTestSession(cwd: string, overrides: Partial<ToolSession> = {}): T
 		hasUI: false,
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
-		settings: Settings.isolated({ "astGrep.enabled": true, "astEdit.enabled": true, "tools.commands": false }),
+		settings: Settings.isolated({ "tools.commands": false }),
 		...overrides,
 	};
 }
@@ -80,7 +75,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-	setCurrentTheme(restoreTheme);
 	await Promise.all(tempDirs.map(dir => removeWithRetries(dir)));
 	resetSettingsForTest();
 });
@@ -96,12 +90,11 @@ interface ScopeCase {
 }
 
 describe("tool path arrays", () => {
-	it("grep and ast_grep refuse a scope that names the filesystem root", async () => {
+	it("grep refuses a scope that names the filesystem root", async () => {
 		const { root } = path.parse(tempDir);
 		for (const [name, args] of [
 			["grep", { pattern: "shared-needle", path: `${root}usr/..` }],
 			["grep", { pattern: "shared-needle", path: `apps/; ${root}usr/..` }],
-			["ast_grep", { pat: "legacyWrap($A, $B)", path: path.relative(tempDir, root) }],
 		] as const) {
 			await expect(run(name, args)).rejects.toThrow("Refusing to search the filesystem root");
 		}
@@ -286,57 +279,6 @@ describe("tool path arrays", () => {
 		expect(text).toMatch(/ 3:#endif/);
 	});
 
-	it("grep call card and tree selector show a single-string legacy `paths` scope", () => {
-		// Hub chats and rebuilt transcripts replay calls with the pre-`path` `paths` arg as one string.
-		const args = { pattern: "space-needle", paths: "folder with spaces/" };
-		expect(toolCallText(new ToolCall({ id: "search-call-1", name: "grep", args }))).toContain("folder with spaces/");
-
-		let nextId = 0;
-		const node = (message: unknown, parent: SessionTreeNode | null): SessionTreeNode => {
-			const created: SessionTreeNode = {
-				entry: {
-					type: "message",
-					id: `entry-${nextId++}`,
-					parentId: parent?.entry.id ?? null,
-					timestamp: new Date().toISOString(),
-					message: message as AgentMessage,
-				},
-				children: [],
-			};
-			parent?.children.push(created);
-			return created;
-		};
-		const root = node({ role: "user", content: "grep", timestamp: 1 }, null);
-		const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-		const assistant = node(
-			{
-				role: "assistant",
-				content: [{ type: "toolCall", id: "search-call-1", name: "grep", arguments: args }],
-				api: "test",
-				provider: "test",
-				model: "test",
-				usage: { ...zero, totalTokens: 0, cost: { ...zero, total: 0 } },
-				timestamp: 2,
-				stopReason: "stop",
-			},
-			root,
-		);
-		const result = node(
-			{
-				role: "toolResult",
-				toolCallId: "search-call-1",
-				toolName: "grep",
-				content: [{ type: "text", text: "note.txt" }],
-				isError: false,
-				timestamp: 3,
-			},
-			assistant,
-		);
-		const rendered = renderTreeSelector({ roots: [root], currentLeafId: result.entry.id }, { rows: 60 });
-		expect(rendered).toContain("[grep: /space-needle/ in folder with spaces/]");
-		expect(rendered).not.toContain("[grep: /space-needle/ in .]");
-	});
-
 	it("write reports absolute in-cwd targets relative to cwd", async () => {
 		const dir = await freshDir();
 		const target = path.join(dir, "written.txt");
@@ -393,60 +335,6 @@ describe("tool path arrays", () => {
 		expect(details.notes).toEqual([note, missing]);
 		// An unreadable part gets a null link; the readable peer keeps its resolved fs path (#11732).
 		expect(details.displayReadTargetLinks).toEqual([null, ...links("packages")]);
-	});
-
-	it.each<ScopeCase>([
-		{ path: '"packages/**/*.ts"', dirs: ["packages"], scopePath: "packages" },
-		{
-			path: "apps/**/*.ts; packages/**/*.ts; phases/**/*.ts",
-			dirs: THREE,
-			scopePath: "apps/**/*.ts, packages/**/*.ts, phases/**/*.ts",
-		},
-		{ path: "apps/**/*.ts, packages/**/*.ts", dirs: TWO, scopePath: "apps/**/*.ts, packages/**/*.ts" },
-		{ path: "apps/**/*.ts;packages/**/*.ts", dirs: TWO, scopePath: "apps/**/*.ts, packages/**/*.ts" },
-		{ path: "apps/**/*.ts packages/**/*.ts", dirs: TWO, scopePath: "apps/**/*.ts, packages/**/*.ts" },
-	])("ast_grep scopes `$path` to its entries", async ({ path: scope, dirs, scopePath }) => {
-		const { text, details } = await run("ast_grep", { pat: "providerOptions", path: scope });
-		if (dirs.length > 1) for (const dir of dirs) expect(text).toMatch(sectionOf(dir, "ast.ts"));
-		else expect(text).toContain("ast.ts");
-		for (const dir of TARGETS as readonly string[]) if (!dirs.includes(dir)) expect(text).not.toContain(`# ${dir}`);
-		expect(text).not.toContain("other");
-		expect(details.fileCount).toBe(dirs.length);
-		expect(details.scopePath).toBe(scopePath);
-	});
-
-	it("ast_edit applies across an explicit path array", async () => {
-		const dir = await createSearchFixture();
-		const queue = new ToolChoiceQueue();
-		const { text, details } = await run(
-			"ast_edit",
-			{
-				ops: [{ pat: "legacyWrap($A, $B)", out: "modernWrap($A, $B)" }],
-				paths: ["apps/**/*.ts", "packages/**/*.ts", "phases/**/*.ts"],
-			},
-			dir,
-			{
-				getToolChoiceQueue: () => queue,
-				buildToolChoice: () => ({ type: "tool" as const, name: "resolve" }),
-				steer: () => {},
-			},
-		);
-		for (const target of THREE) {
-			expect(text).toMatch(new RegExp(`^# ${target}\\/\\n## ast\\.ts#[0-9A-F]{4} \\(\\d+ replacement`, "m"));
-		}
-		expect(text).not.toContain("# other");
-		expect(details.totalReplacements).toBe(3);
-		expect(details.scopePath).toBe("apps/**/*.ts, packages/**/*.ts, phases/**/*.ts");
-
-		const invoker = queue.peekPendingInvoker();
-		if (!invoker) throw new Error("Expected pending resolve invoker");
-		await invoker({ action: "apply", reason: "apply multi-path ast edit" });
-		for (const target of TARGETS) {
-			const call = target === "other" ? "legacyWrap" : "modernWrap";
-			expect(await Bun.file(path.join(dir, target, "ast.ts")).text()).toContain(
-				`${call}(${target}Value, ${target}Arg)`,
-			);
-		}
 	});
 
 	it.each<ScopeCase>([

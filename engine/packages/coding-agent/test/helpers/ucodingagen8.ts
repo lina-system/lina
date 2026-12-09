@@ -1,22 +1,5 @@
-import { expect } from "bun:test";
 import { CURRENT_SESSION_VERSION } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { BlobUploader } from "../../src/blob-broker/publication";
-
-export function requiredUploader(uploader: BlobUploader | null): BlobUploader {
-	if (!uploader) throw new Error("Expected the factory to handle this destination");
-	return uploader;
-}
-
-export function formBody(init?: RequestInit): FormData {
-	if (!(init?.body instanceof FormData)) throw new Error("Expected a multipart form body");
-	return init.body;
-}
-
-export function expectExpiry(expiresAt: number | undefined, since: number, ttl: number) {
-	expect(expiresAt).toBeGreaterThanOrEqual(since + ttl);
-	expect(expiresAt).toBeLessThanOrEqual(Date.now() + ttl);
-}
 
 const timestamp = "2026-08-13T17:14:48.125Z";
 

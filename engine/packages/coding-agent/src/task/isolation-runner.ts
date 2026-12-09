@@ -32,7 +32,7 @@ import {
 	releaseLaunchAfter,
 } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
-import { readSnapshot } from "../commit/selective/journal";
+import { readSnapshot } from "../tools/file-changes";
 import type { FileChangeReport, ToolSession } from "../tools";
 import { generateCommitMessage } from "../utils/commit-message-generator";
 import { patchSectionPaths, splitPatchSections } from "../utils/git-diff-paths";

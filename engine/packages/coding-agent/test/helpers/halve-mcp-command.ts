@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeAll, beforeEach, type Mock, vi } from "bun:test";
+import { afterEach, beforeEach, type Mock, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,8 +11,6 @@ import * as mcpClient from "@oh-my-pi/pi-coding-agent/mcp/client";
 import * as oauthFlow from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
 import type { MCPStoredOAuthCredential } from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
 import type { MCPConfigFile, MCPHttpServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { handleMcpAcp } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/mcp";
-import type { SlashCommandResult, SlashCommandRuntime } from "@oh-my-pi/pi-coding-agent/slash-commands/types";
 import {
 	getConfigRootDir,
 	getMCPConfigPath,
@@ -21,7 +19,6 @@ import {
 	setAgentDir,
 	setProjectDir,
 } from "@oh-my-pi/pi-utils";
-import { initTheme } from "../../src/ui/theme/service";
 import { restoreEnvValue } from "./settings-test-state";
 
 export const RAW_SERVER_URL = `https://\${MCP_HOST}/mcp`;
@@ -59,7 +56,6 @@ export function useMcpTestEnv(): McpTestEnv {
 	const originalProjectDir = getProjectDir();
 	const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 	let originalMcpHost: string | undefined;
-	beforeAll(() => initTheme());
 	beforeEach(async () => {
 		env.projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mcp-project-"));
 		env.agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mcp-agent-"));
@@ -178,53 +174,4 @@ export type ConnectSpy = Mock<typeof mcpClient.connectToServer>;
 export function acceptConnect(): ConnectSpy {
 	vi.spyOn(mcpClient, "disconnectServer").mockResolvedValue();
 	return vi.spyOn(mcpClient, "connectToServer").mockResolvedValue({ capabilities: {} } as never);
-}
-
-export interface AcpHarness {
-	runtime: SlashCommandRuntime;
-	outputs: string[];
-	/** Resolves with the first output line matching `predicate`. */
-	waitForOutput(predicate: (line: string) => boolean): Promise<string>;
-	/** Dispatches `/mcp <args>`. */
-	run(args: string): Promise<SlashCommandResult>;
-}
-
-/** Minimal ACP slash-command runtime that records output lines. */
-export function acpRuntime(options: {
-	cwd: string;
-	authStorage?: AuthStorage;
-	signal?: AbortSignal;
-	mcpManager?: SlashCommandRuntime["mcpManager"];
-}): AcpHarness {
-	const outputs: string[] = [];
-	const waiters: Array<{ predicate: (line: string) => boolean; resolve: (line: string) => void }> = [];
-	const runtime = {
-		session: { modelRegistry: { authStorage: options.authStorage ?? {} } },
-		sessionManager: {},
-		settings: Settings.isolated(),
-		cwd: options.cwd,
-		signal: options.signal,
-		mcpManager: options.mcpManager,
-		output: (text: string) => {
-			outputs.push(text);
-			for (let index = waiters.length - 1; index >= 0; index--) {
-				if (!waiters[index]!.predicate(text)) continue;
-				waiters.splice(index, 1)[0]!.resolve(text);
-			}
-		},
-		refreshCommands: () => {},
-		reloadPlugins: () => Promise.resolve(),
-	} as unknown as SlashCommandRuntime;
-	return {
-		runtime,
-		outputs,
-		run: args => handleMcpAcp({ name: "mcp", args, text: `/mcp ${args}` }, runtime),
-		waitForOutput(predicate) {
-			const existing = outputs.find(predicate);
-			if (existing !== undefined) return Promise.resolve(existing);
-			const waiter = Promise.withResolvers<string>();
-			waiters.push({ predicate, resolve: waiter.resolve });
-			return waiter.promise;
-		},
-	};
 }

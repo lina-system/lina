@@ -4,7 +4,12 @@ import * as path from "node:path";
 
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 
-import type { ActiveRepoContext } from "../modes/view-model/status-line/host";
+export interface ActiveRepoContext {
+	cwd: string;
+	repoRoot: string;
+	relativeRepoRoot: string;
+	source: "cwd-inside-repo" | "single-direct-child-repo";
+}
 
 function compareEntryNames(left: fs.Dirent, right: fs.Dirent): number {
 	if (left.name < right.name) return -1;

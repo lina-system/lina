@@ -10,7 +10,6 @@ import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { computeSessionContextBreakdown } from "@oh-my-pi/pi-coding-agent/session/context-usage-runtime";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { disposeStatusLines, statusLine } from "./helpers/session-status-line";
 
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
@@ -48,7 +47,6 @@ describe("Context usage consolidation", () => {
 	});
 
 	afterAll(async () => {
-		disposeStatusLines();
 		authStorage.close();
 		await sharedDir.remove().catch(() => {});
 	});
@@ -178,7 +176,6 @@ describe("Context usage consolidation", () => {
 		const used = session.getContextBreakdown()?.usedTokens;
 		expect(used).toBeNumber();
 		expect(computeSessionContextBreakdown(session).usedTokens).toBe(used!);
-		expect(statusLine(session).contextBreakdown().usedTokens).toBe(used!);
 		expect(session.getContextUsage()?.tokens).toBe(used!);
 	});
 

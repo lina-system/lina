@@ -3,17 +3,83 @@
  */
 
 import { type Model, modelKind } from "@oh-my-pi/pi-catalog/types";
-import {
-	KIND_ROLE_IDS,
-	MODEL_ROLE_IDS,
-	type ModelBrowserRegistry,
-	type ModelRole,
-} from "../modes/view-model/overlays/model-browser";
+import { isForegroundKey } from "@oh-my-pi/pi-utils";
 import type { ModelRegistry } from "./model-registry";
 import type { Settings } from "./settings";
 import { cfgCycleOrder, cfgModelTags } from "./model-settings";
-import { isForegroundKey } from "@oh-my-pi/pi-tui/theme/schema";
-import type { ModelBrowserRoleInfo } from "../modes/view-model/overlays/model-browser";
+
+/** Canonical display ordering of built-in model roles. */
+export type ModelRole =
+	| "default"
+	| "smol"
+	| "slow"
+	| "vision"
+	| "plan"
+	| "commit"
+	| "tiny"
+	| "memory"
+	| "task"
+	| "advisor"
+	| "widget"
+	| "image"
+	| "web"
+	| "speech"
+	| "dictation"
+	| "judge";
+
+export const MODEL_ROLE_IDS: ModelRole[] = [
+	"default",
+	"smol",
+	"slow",
+	"vision",
+	"plan",
+	"commit",
+	"tiny",
+	"memory",
+	"task",
+	"advisor",
+	"widget",
+	"image",
+	"web",
+	"speech",
+	"dictation",
+	"judge",
+];
+
+export const CHAT_MODEL_ROLE_IDS: ModelRole[] = [
+	"default",
+	"smol",
+	"slow",
+	"vision",
+	"plan",
+	"commit",
+	"tiny",
+	"memory",
+	"task",
+	"advisor",
+	"widget",
+];
+
+export const KIND_ROLE_IDS: ModelRole[] = ["image", "web", "speech", "dictation", "judge"];
+
+/** Role lookup used for scoped model resolution. */
+export interface ModelRoleLookup {
+	getModelRole(role: string): string | undefined;
+}
+
+/** Role metadata shown in model selectors. */
+export interface ModelBrowserRoleInfo {
+	tag?: string;
+	name: string;
+	/** Theme color of the role's chip. */
+	color?: string;
+	hidden?: boolean;
+	section: "chat" | "kind";
+	accepts(model: Model): boolean;
+}
+
+/** Minimal registry surface needed for role candidate filtering. */
+export type ModelBrowserRegistry = Pick<ModelRegistry, "getAvailable">;
 
 /** Canonical prefix for a configured model role selector. */
 export const MODEL_ROLE_ALIAS_PREFIX = "@";
@@ -28,9 +94,6 @@ export const DEFAULT_MODEL_ROLE_ALIAS = "*";
 export function formatModelRoleAlias(role: string): string {
 	return `${MODEL_ROLE_ALIAS_PREFIX}${role}`;
 }
-
-export type { ModelRole } from "../modes/view-model/overlays/model-browser";
-export { CHAT_MODEL_ROLE_IDS, KIND_ROLE_IDS, MODEL_ROLE_IDS } from "../modes/view-model/overlays/model-browser";
 
 export type ModelRoleInfo = ModelBrowserRoleInfo;
 

@@ -1241,52 +1241,6 @@ describe("AgentSession retry delay cap", () => {
 		expect(lastAssistant(session).stopReason).toBe("stop");
 	});
 
-	it("tries sibling Codex accounts before advisor model fallback on cyber-policy denials", async () => {
-		registerMockApi(RETRY_CAP_MOCK_API_SOURCE);
-		authStorage.keys.setRuntime("openai", "openai-fallback-key");
-		await authStorage.credentials.set("openai-codex", apiKeys(["A", "B", "C"].map(id => `advisor-codex-key-${id}`)));
-		const advisorKeys: string[] = [];
-		const advisorModels: string[] = [];
-		const advisorRecovered = Promise.withResolvers<void>();
-		const advisorMock = createMockModel({
-			id: "gpt-5.6-sol",
-			provider: "openai-codex",
-			handler: (_context, options) => {
-				advisorKeys.push(keyOf(options));
-				if (new Set(advisorKeys).size < 3) return CYBER_POLICY_FAILURE;
-				advisorRecovered.resolve();
-				return { content: ["Advisor recovered on cyber-approved account"] };
-			},
-		});
-		const { session, events } = retrySession({
-			replies: [{ content: ["Primary complete"] }],
-			roles: { default: SONNET, advisor: CODEX },
-			settings: {
-				"advisor.syncBacklog": "1",
-				"retry.maxRetries": 0,
-				"retry.modelFallback": true,
-				"retry.fallbackChains": { [CODEX]: [GPT55] },
-			},
-			session: {
-				advisorConfigs: [{ name: "cyber-policy", model: CODEX }],
-				advisorStreamFn: (target, context, options) => {
-					advisorModels.push(sel(target));
-					return aiStream.streamSimple(advisorMock, context, options);
-				},
-			},
-		});
-
-		expect(session.setAdvisorEnabled(true)).toBe(true);
-		await session.prompt("Complete one primary turn");
-		await advisorRecovered.promise;
-		await session.waitForIdle();
-
-		expect(advisorModels).toEqual([CODEX, CODEX, CODEX]);
-		expect([...advisorKeys].sort()).toEqual(["advisor-codex-key-A", "advisor-codex-key-B", "advisor-codex-key-C"]);
-		expect(events("retry_fallback_applied")).toEqual([]);
-		expect(session.getAdvisorAgent()?.state.model).toMatchObject({ provider: "openai-codex", id: "gpt-5.6-sol" });
-	});
-
 	it.each([
 		["a timeout after streaming a complete unexecuted write tool call", "The operation timed out.", ["complete"]],
 		["a Codex body-read error with incomplete args", CODEX_BODY_READ_ERROR, ["partial"]],

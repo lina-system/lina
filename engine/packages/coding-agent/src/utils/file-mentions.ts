@@ -10,8 +10,12 @@ import path from "node:path";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { EditStore } from "@oh-my-pi/pi-natives";
 import { countNewlines, formatAge, formatBytes, isProbablyBinary, readImageMetadata } from "@oh-my-pi/pi-utils";
-import { splitMentionNamespace } from "../autocomplete/mentions/parse";
 import { normalizeToLF } from "../edit/normalize";
+
+function splitMentionNamespace(body: string): { namespace: string; rest: string } {
+	const idx = body.indexOf(":");
+	return idx === -1 ? { namespace: "", rest: body } : { namespace: body.slice(0, idx), rest: body.slice(idx + 1) };
+}
 import type { FileMentionMessage } from "../session/messages";
 import { formatHashlineHeader, formatNumberedLines, splitAddressableFileLines } from "../tools/hashline-format";
 import { resolveReadPath } from "../tools/path-utils";

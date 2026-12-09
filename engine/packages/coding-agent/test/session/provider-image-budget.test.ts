@@ -22,7 +22,6 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
 import { DEVIN_DEFAULT_BASE_URL } from "@oh-my-pi/pi-catalog/wire/devin";
 import { factoryDroidWireBaseUrl } from "@oh-my-pi/pi-catalog/wire/factory-droid";
-import { decorateContextImages } from "@oh-my-pi/pi-coding-agent/blob-broker/context-images";
 import {
 	capArchiveFrameBytes,
 	clampProviderContextImageBytes,
@@ -406,9 +405,6 @@ describe("provider context image budgets", () => {
 		expect(keptImages.reduce((size, data) => size + data.length, 0)).toBe(119_616_000);
 		expect(textData(clamped)).toEqual(seq(240, i => (i < 16 ? [`result-${i}`, omitted()] : [`result-${i}`])).flat());
 		expect(imageData(context)).toHaveLength(240);
-
-		const decorated = decorateContextImages(context, () => "https://images.example/frame.png");
-		expect(clampProviderContextImageBytes(decorated, ANTHROPIC_MODEL)).toBe(decorated);
 	});
 
 	it("keeps the newest Anthropic user message's images past the image budget while they fit the body limit", () => {

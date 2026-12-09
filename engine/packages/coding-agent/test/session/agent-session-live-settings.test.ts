@@ -2,8 +2,7 @@ import { expect, it } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgTtsrEnabled } from "@oh-my-pi/pi-coding-agent/export/ttsr-settings";
-import { cfgInterruptMode, cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgInterruptMode, cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-agent/sdk";
 import { cfgToolsFormat } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -78,7 +77,6 @@ it("applies code-driven settings to the running agent and rebuilds the prompt on
 		expect(afterPersonality).not.toBe(initial);
 
 		cfg.cfgIncludeWorkspaceTree.set(settings, true);
-		cfgTtsrEnabled.set(settings, false);
 		cfgToolsFormat.set(settings, "glm");
 		await drain();
 		expect(builds).toBe(2);

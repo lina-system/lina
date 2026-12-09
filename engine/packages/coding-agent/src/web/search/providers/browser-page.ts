@@ -1,12 +1,26 @@
 import type { FetchImpl } from "@oh-my-pi/pi-ai";
 import type { ReaderHeader, ReaderResponse } from "@oh-my-pi/pi-natives";
 import { AbortError } from "@oh-my-pi/pi-utils/abortable";
-import { type BrowseHooks, browse, type LoadedHtmlPage } from "../../browse";
 import { HttpSession } from "../../http-session";
 import { buildBrowserNavigationHeaders } from "./browser-headers";
 import { SEARCH_HARD_TIMEOUT_MS } from "./utils";
 
-export type { LoadedHtmlPage } from "../../browse";
+/** HTML plus the response status and final URL after redirects. */
+export interface LoadedHtmlPage {
+	html: string;
+	status: number;
+	url: string;
+}
+
+/** Optional navigation hooks retained as metadata for search providers. */
+export interface BrowseHooks {
+	homeUrl?: string;
+	ready?: { selector: string; timeoutMs: number };
+	afterNavigation?: (page: never, signal: AbortSignal) => Promise<void>;
+	shouldFallback?: (page: LoadedHtmlPage) => boolean;
+	attempts?: number;
+	retryDelayMs?: number;
+}
 
 interface BrowserFallbackOptions extends BrowseHooks {
 	shouldFallback: (page: LoadedHtmlPage) => boolean;
@@ -36,16 +50,7 @@ function htmlPage(response: ReaderResponse, signal: AbortSignal): LoadedHtmlPage
 	};
 }
 
-async function browseHtmlPage(
-	url: string,
-	options: BrowserFallbackOptions,
-	signal: AbortSignal,
-	timeoutMs = SEARCH_HARD_TIMEOUT_MS,
-): Promise<LoadedHtmlPage> {
-	return htmlPage(await browse(url, signal, timeoutMs, options), signal);
-}
-
-/** Fetch with a fresh browser profile, escalating rejected production responses to the stealth browser. */
+/** Fetch with a fresh browser profile. */
 export async function browserFetch(url: string, options: BrowserFetchOptions): Promise<LoadedHtmlPage> {
 	const { signal, timeoutMs } = options;
 	const profile: Record<string, string> = {
@@ -71,10 +76,5 @@ export async function browserFetch(url: string, options: BrowserFetchOptions): P
 		body: options.init?.body ?? undefined,
 	});
 
-	const fallback = !options.fetch && options.browser;
-	if (response.status === 0 && fallback && !signal.aborted) return browseHtmlPage(url, fallback, signal, timeoutMs);
-	const page = htmlPage(response, signal);
-	const isSuccessful = page.status >= 200 && page.status < 300;
-	if (!fallback || (isSuccessful && !fallback.shouldFallback(page))) return page;
-	return browseHtmlPage(url, fallback, signal, timeoutMs);
+	return htmlPage(response, signal);
 }

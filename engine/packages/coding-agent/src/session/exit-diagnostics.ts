@@ -1,8 +1,14 @@
 import { createSyntheticToolResultMessage, type AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { type AsyncJobManagerApi, formatAsyncJobLabel } from "../async/job-manager";
-import { EVAL_STATE_CONTEXT_TYPE, isEvalStateContext } from "../eval/state";
 import type { SessionEntry } from "./session-entries";
+
+const EVAL_STATE_CONTEXT_TYPE = "eval-state";
+const isEvalStateContext = (message: unknown): boolean =>
+	typeof message === "object" &&
+	message !== null &&
+	"customType" in message &&
+	(message as { customType?: unknown }).customType === EVAL_STATE_CONTEXT_TYPE;
 import type { SessionManager } from "./session-manager";
 
 export const TOOL_EXECUTION_START_CUSTOM_TYPE = "tool_execution_start";

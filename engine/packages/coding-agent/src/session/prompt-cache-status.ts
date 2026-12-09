@@ -3,8 +3,39 @@
  * `cache` marker and its details. Display only: nothing here changes a request.
  */
 import { isPromptCachePersistent } from "@oh-my-pi/pi-catalog/compat/prompt-cache-persistent";
-import type { PromptCacheColdReason, PromptCacheStatus } from "../modes/view-model/status-line/host";
 import type { CacheWarmingStatus, ConfirmedPromptCacheEntry } from "./cache-warmer";
+
+/** Why the next request rewrites the cached prompt prefix instead of reading it. */
+export type PromptCacheColdReason =
+	| { kind: "expired"; at: number }
+	| { kind: "refresh-missed" }
+	| { kind: "model"; from: string; to: string }
+	| { kind: "thinking"; from: string; to: string }
+	| { kind: "tools" }
+	| { kind: "system-prompt" }
+	| { kind: "retention" }
+	| { kind: "compaction" };
+
+/** The cache warmer as it concerns the entry. */
+export interface PromptCacheWarming {
+	state: "scheduled" | "refreshing" | "inactive";
+	nextWarmAt?: number;
+	stopsAt?: number;
+	reason?: string;
+}
+
+/** What the next request finds in the prompt cache. */
+export interface PromptCacheStatus {
+	state: "warm" | "cold";
+	reason?: PromptCacheColdReason;
+	inferred: boolean;
+	tier: "short" | "long";
+	touchedAt: number;
+	ttlMs?: number;
+	cachedTokens: number;
+	nextTokens: number;
+	warming?: PromptCacheWarming;
+}
 
 /**
  * A cache entry the session knows of: confirmed by a response this process saw, or inferred from the transcript.

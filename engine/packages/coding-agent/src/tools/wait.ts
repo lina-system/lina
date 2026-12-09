@@ -16,7 +16,6 @@ import waitIdleForkTemplate from "../prompts/tools/wait-idle-fork.md" with { typ
 import type { ToolSession } from ".";
 import type { AsyncJob, AsyncJobManagerApi } from "../async/job-manager";
 import { buildJobResult, describeEvictedJob, settledJobIds, snapshotJobs, undeliveredJobs } from "../async/job-control";
-import { hasLiveOwnedService, listServicesTolerant, waitForOwnedServiceCompletion } from "../launch/services";
 import { USER_AWAIT_ID } from "../registry/agent-awaits";
 import type { AgentRegistryApi } from "../registry/agent-registry";
 import type { PromptCacheEntry } from "../session/cache-warmer";
@@ -401,34 +400,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 				if (signal?.reason !== TOOL_INTERRUPT_ABORT_REASON) throw error;
 			}
 		};
-		// Set while the refresh is still out after a job settled first.
-		let pendingRefresh: Promise<unknown> | undefined;
-		if (cfgLaunchEnabled.get(this.session.settings)) {
-			const refresh = listServicesTolerant(this.session, signal);
-			let refreshed = false;
-			void refresh.then(
-				() => {
-					refreshed = true;
-				},
-				() => {
-					refreshed = true;
-				},
-			);
-			// A job that settles while the daemon is still being reached ends the wait without it (#16303).
-			const settled = (manager?.getRunningJobs({ ownerId: senderId }) ?? []).map(job =>
-				job.promise.then(
-					() => {},
-					() => {},
-				),
-			);
-			await awaitRefresh(Promise.race([refresh, ...settled]));
-			if (!refreshed) pendingRefresh = refresh;
-			const handOff = messaging && handOffMail(messaging);
-			if (handOff) {
-				await handOff;
-				return interruptedResult();
-			}
-		}
+		void cfgLaunchEnabled;
 		const jobs = manager?.getRunningJobs({ ownerId: senderId }) ?? [];
 		// An accepted completion whose delivery has not reached the transcript
 		// yet (queued, parked on the yield queue, or skipped while an earlier
@@ -440,10 +412,8 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 				settledAtEntry,
 			});
 		}
-		// Nothing settled to return: service state decides what is left to wait for.
-		if (pendingRefresh) await awaitRefresh(pendingRefresh);
-		const serviceRunning = hasLiveOwnedService(this.session);
-		const cycle = messaging && !serviceRunning ? watchedAgentBlockedOnCaller(messaging, jobs) : undefined;
+		const serviceRunning = false;
+		const cycle = messaging ? watchedAgentBlockedOnCaller(messaging, jobs) : undefined;
 		if (cycle) {
 			return {
 				content: [
@@ -521,7 +491,8 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 		const watchedIds = jobs.map(job => job.id);
 		manager?.watchJobs(watchedIds);
 		const serviceAbort = new AbortController();
-		const serviceLeg = serviceRunning ? waitForOwnedServiceCompletion(this.session, serviceAbort.signal) : undefined;
+		const serviceLeg = undefined;
+		void serviceRunning;
 		const replyWait = messaging !== undefined && jobs.length === 0 && !serviceRunning;
 		const span = this.#idleSpan(replyWait, streak, jobs.length);
 		const initialReplies = replyWait ? pendingReplies(messaging) : undefined;
@@ -605,7 +576,6 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 			}
 			const otherLegs = [
 				...(busLeg ? [busLeg.then(() => "message" as const)] : []),
-				...(serviceLeg ? [serviceLeg.then(() => "service" as const)] : []),
 				...(replyWait ? [replyGone.promise.then(() => "unanswerable" as const)] : []),
 				...(span ? [timeout.then(() => "timeout" as const)] : []),
 				abort.promise.then(() => "abort" as const),
@@ -664,10 +634,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 					const text = `${report}\n\n${elapsedReport("No job finished", span, this.#endTurn, blocking)}`;
 					return this.#elapsed({ ...result, content: [{ type: "text", text }] }, span.ms, streak);
 				}
-				// A finished service is news even while every watched job still runs.
-				if (wake !== "service") return result;
-				const { useless: _idle, ...woke } = result;
-				return woke;
+				return result;
 			}
 			if (wake === "timeout" && span) {
 				const blocking = this.#blockedOnIdleCaller(messaging, jobs, serviceRunning);

@@ -10,11 +10,8 @@ import {
 import type { ScopeLike } from "../config/registry";
 import type { AgentSession } from "./agent-session";
 import { resolveSpeculationMethod } from "./compaction-methods";
-import { estimateInlineSavings } from "./snapcompact-inline";
 import { resolveModelCompactionSettings } from "./model-compaction-threshold";
 import { resolveSpeculationLeadTokens } from "./speculation-lead";
-
-import { cfgSnapcompactShape, cfgSnapcompactSystemPrompt, cfgSnapcompactToolResults } from "./context-settings";
 
 /** Resolve session policy before handing pure boundary arithmetic to the UI. */
 export function getSessionCompactionBoundaries(
@@ -41,16 +38,8 @@ export function getSessionCompactionBoundaries(
  * `/context` savings lines. Undefined when no snapcompact inline setting is on;
  * otherwise counting frames resolves an installed font on a native worker.
  */
-export function estimateSessionSnapcompactSavings(session: AgentSession): Promise<ContextSavingsEstimate> | undefined {
-	const renderSystemPrompt = cfgSnapcompactSystemPrompt.get(session.settings);
-	const renderToolResults = cfgSnapcompactToolResults.get(session.settings);
-	if (renderSystemPrompt === "none" && !renderToolResults) return undefined;
-	return estimateInlineSavings({
-		options: { renderSystemPrompt, renderToolResults, shape: cfgSnapcompactShape.get(session.settings) },
-		model: session.model,
-		systemPrompt: session.systemPrompt ?? [],
-		messages: session.messages ?? [],
-	});
+export function estimateSessionSnapcompactSavings(_session: AgentSession): Promise<ContextSavingsEstimate> | undefined {
+	return undefined;
 }
 
 /** Read host settings into the context breakdown, attaching a precomputed snapcompact savings estimate. */

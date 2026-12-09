@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { type completeSimple, Effort, type ImageContent, type Model } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgImagesNoAutoResize } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { cfgImagesNoAutoResize } from "@oh-my-pi/pi-coding-agent/session/settings";
 import type { ImageAttachmentEntry, ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import * as pdfRead from "@oh-my-pi/pi-coding-agent/tools/read-pdf";

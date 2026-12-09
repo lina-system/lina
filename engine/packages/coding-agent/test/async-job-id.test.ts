@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AsyncJobManager, deriveBashJobSlug, deriveEvalJobSlug, deriveJobSlug, sanitizeJobSlug } from "../src/async";
+import { AsyncJobManager, deriveBashJobSlug, deriveJobSlug, sanitizeJobSlug } from "../src/async";
 
 describe("deriveBashJobSlug", () => {
 	test.each([
@@ -32,15 +32,6 @@ describe("deriveBashJobSlug", () => {
 		const slug = deriveBashJobSlug(command);
 		expect(slug).toBe(expected);
 		expect(slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)?$/);
-	});
-});
-
-describe("deriveEvalJobSlug", () => {
-	test("uses title words while skipping stop words and falls back to language", () => {
-		expect(deriveEvalJobSlug("Parse the JSON logs", "python")).toBe("parse-json");
-		expect(deriveEvalJobSlug("Benchmark", "js")).toBe("benchmark");
-		expect(deriveEvalJobSlug(undefined, "python")).toBe("eval-py");
-		expect(deriveEvalJobSlug("...", "js")).toBe("eval-js");
 	});
 });
 

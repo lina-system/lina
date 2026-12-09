@@ -20,8 +20,6 @@ import type {
 	ToolApprovalResolvedEvent,
 	ToolInfo,
 } from "../extensibility/extensions";
-import { type EvalPreludeDefinition, evalPreludeSummary } from "../eval/preludes";
-import { isEvalBridgeToolCallable } from "../eval/tool-bridge-policy";
 import { ExtensionToolWrapper } from "../extensibility/extensions/wrapper";
 import {
 	getActiveSkills,
@@ -32,22 +30,16 @@ import {
 	type SkillWarning,
 	setActiveSkills,
 } from "../extensibility/skills";
-import { isEvalNamespaceTool } from "../mcp/eval-namespaces";
 import { deduplicateMCPToolsByName, resolveMCPToolAlias } from "../mcp/tool-bridge";
-import { resolveMemoryBackend } from "../memory-backend/resolve";
-import { MEMORY_BACKEND_TOOL_NAMES } from "../memory-backend/tool-names";
 import { invalidateToolSchemaMetadata, type SystemPromptSources } from "./context-usage";
-import type { MemoryBackendStartOptions, MemoryPromptPreparation } from "../memory-backend/types";
 import { getPerCallModelAdvertisement, type PerCallModelAdvertisement } from "../task/model-approval";
 import type { AgentDefinition } from "../task/types";
-import evalPreludeNoticePrompt from "../prompts/system/eval-prelude-notice.md" with { type: "text" };
 import mcpInstructionsNoticePrompt from "../prompts/system/mcp-instructions-notice.md" with { type: "text" };
 import sessionAgentNoticePrompt from "../prompts/system/session-agent-notice.md" with { type: "text" };
 import skillNoticePrompt from "../prompts/system/skill-notice.md" with { type: "text" };
 import toolCommandMountNoticePrompt from "../prompts/system/tool-command-mount-notice.md" with { type: "text" };
 import toolRosterNoticePrompt from "../prompts/system/tool-roster-notice.md" with { type: "text" };
-import evalPreludeGuidePrompt from "../prompts/tools/eval-prelude-first-call.md" with { type: "text" };
-import { type BuildSystemPromptResult, toolReadsSkillUris } from "../system-prompt";
+import { type BuildSystemPromptResult, type EvalPreludeDefinition, toolReadsSkillUris } from "../system-prompt";
 import { isMCPToolName, normalizeToolNames, presentationOrder } from "../tools/builtin-names";
 import {
 	type ApprovalMode,
@@ -60,7 +52,6 @@ import {
 import { getApprovalGrants } from "../tools/approval-cache";
 import { wrapToolWithMetaNotice } from "../tools/output-meta";
 import { isFilesystemSourcePath } from "../tools/path-utils";
-import { supportsExternalThinking } from "../tools/think";
 import { ToolAbortError, ToolError } from "../tools/tool-errors";
 import { checkToolInterception, formatInterceptionDenyReason } from "../tools/tool-interceptor";
 import {
@@ -95,9 +86,9 @@ import {
 	cfgIncludeModelInPrompt,
 	cfgInlineToolDescriptors,
 	cfgSkillful,
+	cfgStartupQuiet,
 	systemPromptTemplatePatterns,
 } from "./settings";
-import { cfgStartupQuiet } from "../modes/settings";
 import {
 	cfgToolInterceptorEnabled,
 	cfgToolInterceptorRules,
@@ -168,7 +159,7 @@ export interface SessionToolsHost {
 	queuedMessageCount(): number;
 	planModeEnabled(): boolean;
 	model(): Model | undefined;
-	memoryBackendSession(): MemoryBackendStartOptions["session"];
+	memoryBackendSession(): unknown;
 	clearInheritedProviderPromptCacheKey(): void;
 	clearMemoryPromotionSnapshot(): void;
 	captureMemoryPromotionSnapshot(prompt: string[]): void;
@@ -247,8 +238,7 @@ interface SessionToolsOptions {
 
 interface SystemPromptPreparation {
 	systemPrompt: string[];
-	/** Memory backend note to deliver with the turn ({@link MemoryPromptPreparation.notice}). */
-	memoryNotice?: MemoryPromptPreparation["notice"];
+	memoryNotice?: { level: "info" | "warning" | "error"; message: string; source?: string };
 	/** Publish staged state at validated delivery; false declines the prepared turn without mutation. */
 	commit?(): boolean;
 }
@@ -1060,16 +1050,7 @@ export class SessionTools {
 
 	/** Canonical and unambiguous wire names accepted by the eval bridge. */
 	getEvalBridgeToolNames(): string[] {
-		const names = new Set<string>();
-		for (const name of this.getEnabledToolNames()) {
-			const tool = this.#toolRegistry.get(name);
-			if (!tool || !isEvalBridgeToolCallable(tool)) continue;
-			names.add(name);
-			if (tool.customWireName && resolveToolWireName(this.#toolRegistry, tool.customWireName) === tool) {
-				names.add(tool.customWireName);
-			}
-		}
-		return [...names];
+		return [];
 	}
 
 	/**
@@ -1753,13 +1734,7 @@ export class SessionTools {
 			selectedTools.some(({ name }) => name === "bash");
 		const isPresentationPinned = (name: string): boolean =>
 			this.#presentationPinnedToolNames?.has(name) === true || this.#runtimeSelectedToolNames?.has(name) === true;
-		// The setting, not a pin, decides MCP presentation: eval namespaces replace
-		// both surfaces whenever `eval` (essential, so never mounted) is selected.
-		const evalBound = new Set(
-			this.#bindsMcpToEval?.() === true && selectedTools.some(({ name }) => name === "eval")
-				? selectedTools.filter(({ tool }) => isEvalNamespaceTool(tool)).map(({ name }) => name)
-				: [],
-		);
+		const evalBound = new Set<string>();
 		const mountEligible = selectedTools.filter(
 			({ name, tool }) =>
 				this.#toolCommands !== undefined &&
@@ -2283,50 +2258,7 @@ export class SessionTools {
 	 * the live set), compaction (which drops old notices), and resume.
 	 */
 	takeEvalPreludeNotice(): CustomMessage<EvalPreludeNoticeDetails> | undefined {
-		const base = this.#baseSystemPrompt.join("\n\n");
-		const known = new Map(this.#promptSurface.evalPreludes.map(definition => [definition.name, base]));
-		for (const message of this.#host.agent.state.messages) {
-			if (message.role !== "custom" || message.customType !== EVAL_PRELUDE_NOTICE_MESSAGE_TYPE) continue;
-			const details = message.details;
-			if (!isRecord(details) || !Array.isArray(details.added) || !Array.isArray(details.removed)) continue;
-			for (const name of details.added) if (typeof name === "string") known.set(name, String(message.content));
-			for (const name of details.removed) if (typeof name === "string") known.delete(name);
-		}
-		const live = this.#host.evalPreludes();
-		const liveNames = new Set(live.map(definition => definition.name));
-		const added = live.filter(
-			definition =>
-				!known.has(definition.name) ||
-				(Boolean(definition.guidance) && !known.get(definition.name)?.includes(definition.guidance!.trim())),
-		);
-		const removed = [...known.keys()].filter(name => !liveNames.has(name));
-		if (added.length === 0 && removed.length === 0) return undefined;
-		// Topic docs are served through `read`; sessions without it get them inline,
-		// matching the eval description's `inlineTopics` fallback.
-		const canRead = this.getActiveToolNames().includes("read");
-		const entries = added.map(definition => ({
-			name: definition.name,
-			summary: evalPreludeSummary(definition),
-			firstCall: canRead && Boolean(definition.firstCallDocumentation?.trim()),
-		}));
-		return {
-			role: "custom",
-			customType: EVAL_PRELUDE_NOTICE_MESSAGE_TYPE,
-			content: prompt.render(evalPreludeNoticePrompt, {
-				added: entries,
-				anyFirstCall: entries.some(entry => entry.firstCall),
-				removed,
-				canRead,
-				sections: added.flatMap(definition => [
-					...(canRead ? [] : [definition.documentation.trim()]),
-					...(definition.guidance ? [definition.guidance.trim()] : []),
-				]),
-			}),
-			details: { added: added.map(definition => definition.name), removed },
-			attribution: "agent",
-			display: false,
-			timestamp: Date.now(),
-		};
+		return undefined;
 	}
 
 	/**
@@ -2413,58 +2345,7 @@ export class SessionTools {
 	 * delivery point, and a resumed session does not repeat it.
 	 */
 	takeEvalPreludeGuide(): CustomMessage<EvalPreludeGuideDetails> | undefined {
-		const called = this.#evalPreludesCalled;
-		if (called.size === 0 || !this.getActiveToolNames().includes("read")) return undefined;
-		const messages = this.#host.agent.state.messages;
-		const definitions = this.#host.evalPreludes();
-		const guides: Array<{ name: string; guide: string }> = [];
-		for (const definition of definitions) {
-			const guide = called.has(definition.name) ? definition.firstCallDocumentation?.trim() : undefined;
-			if (!guide) continue;
-			const hit = this.#evalPreludeGuideHits.get(definition.name);
-			if (
-				hit &&
-				messages[hit.index] === hit.message &&
-				hit.message.customType === EVAL_PRELUDE_GUIDE_MESSAGE_TYPE &&
-				hit.message.content === hit.content &&
-				hit.guide === guide
-			) {
-				continue;
-			}
-			let found = false;
-			for (let index = messages.length - 1; index >= 0; index--) {
-				const message = messages[index];
-				if (message.role !== "custom" || message.customType !== EVAL_PRELUDE_GUIDE_MESSAGE_TYPE) continue;
-				const details = message.details;
-				if (!isRecord(details) || !Array.isArray(details.names) || !details.names.includes(definition.name))
-					continue;
-				const expected = details.names.flatMap(name => {
-					const prelude = definitions.find(candidate => candidate.name === name);
-					const text = prelude?.firstCallDocumentation?.trim();
-					return prelude && text ? [{ name: prelude.name, guide: text }] : [];
-				});
-				if (expected.length !== details.names.length) continue;
-				const content = prompt.render(evalPreludeGuidePrompt, { guides: expected });
-				if (message.content !== content) continue;
-				this.#evalPreludeGuideHits.set(definition.name, { index, message, content, guide });
-				found = true;
-				break;
-			}
-			if (!found) {
-				this.#evalPreludeGuideHits.delete(definition.name);
-				guides.push({ name: definition.name, guide });
-			}
-		}
-		if (guides.length === 0) return undefined;
-		return {
-			role: "custom",
-			customType: EVAL_PRELUDE_GUIDE_MESSAGE_TYPE,
-			content: prompt.render(evalPreludeGuidePrompt, { guides }),
-			details: { names: guides.map(guide => guide.name) },
-			attribution: "agent",
-			display: false,
-			timestamp: Date.now(),
-		};
+		return undefined;
 	}
 
 	/**
@@ -2845,62 +2726,13 @@ export class SessionTools {
 	}
 
 	/** Replaces memory-backend tools while preserving unrelated selections. */
-	replaceMemoryTools(tools: AgentTool[]): Promise<void> {
-		return this.runToolRegistryMutation(async () => {
-			const removed = new Set<string>(MEMORY_BACKEND_TOOL_NAMES.filter(name => this.#builtInToolNames.has(name)));
-			const nextActive = this.getEnabledToolNames().filter(name => !removed.has(name));
-			for (const name of removed) {
-				this.#toolRegistry.delete(name);
-				this.#builtInToolNames.delete(name);
-			}
-
-			for (const tool of tools) {
-				if (!MEMORY_BACKEND_TOOL_NAMES.some(name => name === tool.name) || this.#toolRegistry.has(tool.name)) {
-					continue;
-				}
-				const wrapped = this.#wrapRuntimeTool(tool);
-				this.#toolRegistry.set(wrapped.name, wrapped);
-				this.#builtInToolNames.add(wrapped.name);
-				nextActive.push(wrapped.name);
-			}
-			await this.#applyActiveToolsByName([...new Set(nextActive)]);
-		});
+	replaceMemoryTools(_tools: AgentTool[]): Promise<void> {
+		return Promise.resolve();
 	}
 
-	/**
-	 * Reconciles the private `think` scratchpad with the `externalThinking`
-	 * setting and the active model. Enabling constructs the tool once;
-	 * disabling removes it from the active set but keeps its registry entry.
-	 *
-	 * @returns false when enabling was requested but this session cannot build the tool.
-	 */
+	/** Think scratchpad is removed in LINA's headless engine. */
 	reconcileThinkTool(): Promise<boolean> {
-		return this.#setThinkToolActive(
-			cfgExternalThinking.get(this.#host.settings) && supportsExternalThinking(this.#host.model()),
-		);
-	}
-
-	#setThinkToolActive(enabled: boolean): Promise<boolean> {
-		return this.runToolRegistryMutation(async () => {
-			const active = this.getEnabledToolNames();
-			if (!enabled) {
-				if (active.includes("think")) {
-					await this.#applyActiveToolsByName(active.filter(name => name !== "think"));
-				}
-				return true;
-			}
-			if (!this.#toolRegistry.has("think")) {
-				const tool = await this.#createThinkTool?.();
-				if (tool?.name !== "think") return false;
-				const wrapped = this.#wrapRuntimeTool(tool);
-				this.#toolRegistry.set(wrapped.name, wrapped);
-				this.#builtInToolNames.add(wrapped.name);
-			}
-			if (!active.includes("think")) {
-				await this.#applyActiveToolsByName([...active, "think"]);
-			}
-			return true;
-		});
+		return Promise.resolve(false);
 	}
 
 	/**
@@ -3065,62 +2897,13 @@ export class SessionTools {
 		};
 	}
 
-	/** Stages memory prompt injection; the owning turn commits it together with extension policy. */
+	/** Stages memory prompt injection; disabled in LINA's headless engine. */
 	async buildSystemPromptForAgentStart(
-		promptText: string,
-		isCurrent: () => boolean,
-		signal?: AbortSignal,
+		_promptText: string,
+		_isCurrent: () => boolean,
+		_signal?: AbortSignal,
 	): Promise<SystemPromptPreparation> {
-		const backend = await resolveMemoryBackend(this.#host.settings);
-		if (!isCurrent() || !backend.beforeAgentStartPrompt) return { systemPrompt: this.#baseSystemPrompt };
-
-		try {
-			const memory = await backend.beforeAgentStartPrompt(this.#host.memoryBackendSession(), promptText, signal);
-			if (!isCurrent() || !memory) return { systemPrompt: this.#baseSystemPrompt };
-			const injected = memory.context;
-			if (!injected) {
-				return {
-					systemPrompt: this.#baseSystemPrompt,
-					memoryNotice: memory.notice,
-					commit: () => isCurrent() && memory.commit(),
-				};
-			}
-
-			let refreshed: SystemPromptPreparation | undefined;
-			try {
-				refreshed = await this.runToolRegistryMutation(() => this.#prepareBaseSystemPrompt(isCurrent));
-			} catch (refreshErr) {
-				logger.debug("Memory backend prompt refresh after beforeAgentStartPrompt failed", {
-					backend: backend.id,
-					error: String(refreshErr),
-				});
-			}
-			if (!isCurrent()) return { systemPrompt: this.#baseSystemPrompt };
-
-			const preparedBase = refreshed?.systemPrompt ?? this.#baseSystemPrompt;
-			const stablePrompt = [...preparedBase, injected];
-			return {
-				systemPrompt: stablePrompt,
-				memoryNotice: memory.notice,
-				commit: () => {
-					if (!isCurrent() || !memory.commit()) return false;
-					refreshed?.commit?.();
-					// A handler may have refreshed tools or policy. Promote the recall onto
-					// that winning base, never replace it with the preparation's snapshot.
-					const currentBase = this.#baseSystemPrompt;
-					this.#host.captureMemoryPromotionSnapshot(currentBase);
-					this.#baseSystemPrompt = currentBase === preparedBase ? stablePrompt : [...currentBase, injected];
-					this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
-					return true;
-				},
-			};
-		} catch (err) {
-			logger.debug("Memory backend beforeAgentStartPrompt failed", {
-				backend: backend.id,
-				error: String(err),
-			});
-			return { systemPrompt: this.#baseSystemPrompt };
-		}
+		return { systemPrompt: this.#baseSystemPrompt };
 	}
 
 	/**

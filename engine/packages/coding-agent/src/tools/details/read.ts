@@ -5,7 +5,6 @@ import type { OutputMeta } from "../output-meta-format";
 import type { TruncationResult } from "../streaming-output";
 import { splitUrlScheme } from "../../internal-urls/url-scheme";
 import type { CfgReadDetails } from "./cfg-render";
-import type { ProcReadDetails } from "./proc-render";
 
 /** Read result metadata retains truncation statistics, not a second copy of the body. */
 export type ReadTruncationStats = Omit<TruncationResult, "content">;
@@ -13,7 +12,6 @@ export type ReadTruncationStats = Omit<TruncationResult, "content">;
 /** Display metadata for file and URL reads. */
 export interface ReadToolDetails {
 	kind?: "file" | "url";
-	proc?: ProcReadDetails;
 	cfg?: CfgReadDetails;
 	/** Filesystem hyperlink target resolved by the executing tool. */
 	displayTarget?: string;

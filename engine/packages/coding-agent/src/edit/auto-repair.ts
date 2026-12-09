@@ -18,9 +18,9 @@ import { diffLineRuns, editDiffString, parseCodeStatus } from "@oh-my-pi/pi-nati
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { resolveRoleSelection } from "../config/model-resolver";
-import type { WritethroughCallback } from "../lsp";
 import { journalCompletion } from "../session/model-usage-journal";
 import type { ToolSession } from "../tools";
+import type { WritethroughCallback } from "../tools/file-write-fallback";
 import repairPromptSource from "./auto-repair.md" with { type: "text" };
 import type { AppliedEditSnapshot } from "./blackbox";
 
