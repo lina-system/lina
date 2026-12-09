@@ -37,6 +37,8 @@ mod engine_mentions;
 mod engine_scratch;
 #[path = "talk/engine_search.rs"]
 mod engine_search;
+#[path = "talk/engine_skill_view.rs"]
+mod engine_skill_view;
 #[path = "talk/engine_skills.rs"]
 mod engine_skills;
 #[path = "talk/engine_sources.rs"]
@@ -91,6 +93,8 @@ mod secrets;
 mod secrets_file;
 #[path = "talk/shutdown.rs"]
 mod shutdown;
+#[path = "talk/skill_roles.rs"]
+mod skill_roles;
 #[path = "talk/skills.rs"]
 mod skills;
 #[path = "talk/steer.rs"]

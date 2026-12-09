@@ -118,6 +118,8 @@ const CLOSE: &str =
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement, once_key, created_at";
 
+const ONCE_KEY: &str = "SELECT once_key FROM work.todos WHERE todo_id = $1";
+
 const REOPEN: &str =
     "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
@@ -589,7 +591,8 @@ pub async fn todo_reopen(
 /// Ends an open to-do with the answer and who ended it. `note` is the agent's line: beside the person's words, or alone
 /// when the agent ended it with no answer of theirs. On a goal it is also a decision: the person's answer when they
 /// ended it, and the agent's line when an agent did, with the person's words beside it when they are stored, so a
-/// sentence of the person's alone never stands as an agent's decision.
+/// sentence of the person's alone never stands as an agent's decision. The answer to a secret question's to-do is not
+/// stored: the to-do and the calls that asked keep only that it was answered, by whom and when.
 pub async fn todo_close(
     transaction: &Transaction<'_>,
     todo: TodoId,
@@ -598,12 +601,21 @@ pub async fn todo_close(
     note: Option<&str>,
 ) -> Result<bool, StoreError> {
     lock(transaction).await?;
+    let secret = transaction
+        .query_opt(ONCE_KEY, &[&todo.0])
+        .await?
+        .and_then(|row| {
+            row.get::<_, Option<&str>>(0)
+                .and_then(crate::ask::todo::secret)
+        })
+        .is_some();
+    let stored = answer.filter(|_| !secret);
     let Some(row) = transaction
         .query_opt(
             CLOSE,
             &[
                 &todo.0,
-                &answer,
+                &stored,
                 &ended_by.as_str(),
                 &note,
                 &ended_by.source(),
@@ -625,7 +637,7 @@ pub async fn todo_close(
         let goal = GoalId(goal);
         touch(transaction, goal).await?;
         if let Some((origin, message)) = ended_by.decides() {
-            let said = match (note, answer) {
+            let said = match (note, stored) {
                 (Some(note), Some(words)) => format!("{note} (the person: {words})"),
                 (note, answer) => note.or(answer).unwrap_or_default().to_owned(),
             };

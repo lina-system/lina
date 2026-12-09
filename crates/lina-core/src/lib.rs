@@ -35,6 +35,7 @@ pub mod run_result;
 pub mod run_skills;
 pub mod runner_tools;
 pub mod serve;
+mod shells;
 pub mod skills;
 mod sources;
 mod speech;

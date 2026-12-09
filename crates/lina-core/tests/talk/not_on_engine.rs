@@ -27,16 +27,12 @@ mod point;
 mod read_file;
 #[path = "not_on_engine/references.rs"]
 mod references;
-#[path = "not_on_engine/roles.rs"]
-mod roles;
 #[path = "not_on_engine/round.rs"]
 mod round;
 #[path = "not_on_engine/search_files.rs"]
 mod search_files;
 #[path = "not_on_engine/secrets.rs"]
 mod secrets;
-#[path = "not_on_engine/skills.rs"]
-mod skills;
 #[path = "not_on_engine/sources.rs"]
 mod sources;
 #[path = "not_on_engine/terminal.rs"]

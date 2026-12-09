@@ -53,7 +53,8 @@ use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::before;
 use crate::wire::frame::{
-    self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
+    self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
+    Words,
 };
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -667,6 +668,8 @@ async fn launch(
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        // Read at each launch, as each turn starts its own engine: a value given since the last turn is there.
+        env: CommandEnv(services.shells.given(turn.conversation)),
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -763,10 +766,7 @@ async fn setup(
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
     match kind {
-        Kind::App => {
-            let loader = skills::Loader::Read;
-            skills::note(transaction, &services.home, turn, &role, loader).await?;
-        }
+        Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
         // A goal loads no skill: it names them on a task.
         Kind::Goal => skills::library_note(transaction, &services.home, turn, &role).await?,
     }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lina_core::store::{AgentId, Store, StoreError};
-use lina_core::wire::frame::{Effort, Open};
+use lina_core::wire::frame::{CommandEnv, Effort, Open};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Fit};
 use lina_core::wire::pump::{Launch, Report};
@@ -330,6 +330,7 @@ fn engine_open() -> Open {
         session: "conversation".to_owned(),
         mcp_servers: Vec::new(),
         tool_limit: 0,
+        env: CommandEnv::default(),
     }
 }
 

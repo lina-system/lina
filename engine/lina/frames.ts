@@ -62,6 +62,8 @@ export interface OpenFrame {
 	mcp_servers: McpServerSpec[];
 	/** The longest a command may run, in seconds: the core's tool limit. 0, or absent, sets none. */
 	tool_limit: number;
+	/** What each command `bash` runs gets in its environment, and nothing else of the engine: names to values. */
+	env: Record<string, string>;
 }
 
 export interface SayFrame {
@@ -336,7 +338,14 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		session: stringField(frame, "session"),
 		mcp_servers: parseMcpServers(frame),
 		tool_limit: parseToolLimit(frame),
+		env: parseEnv(frame),
 	};
+}
+
+function parseEnv(open: JsonObject): Record<string, string> {
+	if (open.env === undefined) return {};
+	if (!isStringMap(open.env)) throw malformed("open", `"env" must be an object of strings`);
+	return { ...open.env };
 }
 
 /** Decodes one stdin line. Throws {@link FrameError} named `malformed` or `unknown_frame`. */

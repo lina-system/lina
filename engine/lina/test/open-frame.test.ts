@@ -1,4 +1,4 @@
-/** What the engine takes and refuses in `open`'s `mcp_servers` and `tool_limit` (docs/core/engine.md). */
+/** What the engine takes and refuses in `open`'s `mcp_servers`, `tool_limit` and `env` (docs/core/engine.md). */
 import { expect, test } from "bun:test";
 import * as path from "node:path";
 import { type OpenFrame, parseCoreFrame } from "../frames";
@@ -48,7 +48,27 @@ test.each([
 test("the example open line of the protocol document is accepted", async () => {
 	const doc = await Bun.file(path.join(import.meta.dir, "..", "..", "..", "docs", "core", "engine.md")).text();
 	const line = doc.split("\n").find(text => text.startsWith('{"type":"open"'))!;
-	expect((parseCoreFrame(line) as OpenFrame).mcp_servers.map(server => server.name)).toEqual(["notes", "tracker"]);
+	const parsed = parseCoreFrame(line) as OpenFrame;
+	expect(parsed.mcp_servers.map(server => server.name)).toEqual(["notes", "tracker"]);
+	expect(parsed.env).toEqual({ DEPLOY_TOKEN: "invented-token" });
+});
+
+const withEnv = (env: unknown) => JSON.stringify({ ...JSON.parse(open()), env });
+
+test("env is read as names to values, and none is an empty one", () => {
+	expect((parseCoreFrame(withEnv({ DEPLOY_TOKEN: "invented-token" })) as OpenFrame).env).toEqual({
+		DEPLOY_TOKEN: "invented-token",
+	});
+	expect((parseCoreFrame(open()) as OpenFrame).env).toEqual({});
+});
+
+test.each([
+	["a list", ["DEPLOY_TOKEN"]],
+	["a value that is no string", { DEPLOY_TOKEN: 1 }],
+])("an env that is %s is malformed", (_name, env) => {
+	expect(() => parseCoreFrame(withEnv(env))).toThrow(
+		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"env"') }),
+	);
 });
 
 test("the tool limit is read in whole seconds, and none is 0", () => {

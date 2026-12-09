@@ -67,7 +67,7 @@ fn skill(folder: &Path, name: &str, roles: &str) {
     .unwrap();
 }
 
-/// The names the "- name: description (path)" lines of a request's "[LINA skills]" note hold.
+/// The names the "- name: description" lines of a request's "[LINA skills]" note hold.
 fn noted(request: &Value) -> BTreeSet<String> {
     request["messages"]
         .as_array()

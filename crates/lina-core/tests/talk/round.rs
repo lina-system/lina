@@ -32,6 +32,8 @@ const OFFERED: &[&str] = &[
     "routine_set",
     "search",
     "secrets",
+    "skill_view",
+    "skills_list",
     "todo_close",
     "todo_open",
     "work_list",
