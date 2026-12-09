@@ -27,6 +27,8 @@ mod compress;
 mod compress_order;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
+#[path = "talk/engine_broken_arguments.rs"]
+mod engine_broken_arguments;
 #[path = "talk/engine_folder_gone.rs"]
 mod engine_folder_gone;
 #[path = "talk/engine_images.rs"]
