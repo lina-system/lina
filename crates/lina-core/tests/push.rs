@@ -422,6 +422,22 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
     let first = setup.open("Pick the venue").await;
     let before = service.after(1).await;
     assert_eq!(shown(phone.read(&before[0])), show(first, "Pick the venue"));
+    // The sender records a push only once its service has answered. A core killed before that has no record of the
+    // `show`, so after the restart it owes the device no `close` for it.
+    until("the core recorded the first push", async || {
+        setup
+            .store
+            .shared(async |transaction| {
+                let row = transaction
+                    .query_one("SELECT count(*) FROM work.pushes", &[])
+                    .await?;
+                Ok(row.get::<_, i64>(0))
+            })
+            .await
+            .unwrap()
+            == 1
+    })
+    .await;
     drop(core);
 
     let second = setup.open("Book the band").await;

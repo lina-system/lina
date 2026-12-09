@@ -47,6 +47,12 @@ Cyrillic, Kana or Latin) is not stored, and the batch is drawn once more. Latin 
 Spanish message is kept.
 A line of the second draw that still fails is not stored. Lines already written are left as they are.
 
+An agent may keep a fact itself in the turn, with [`remember`](tools/remember.md), in its own words. The store skips
+a refiner's line only when the page holds the same text once folded, so the same fact in other words would be written
+a second time. The extract request therefore holds, after the messages and under `Already kept:`, the text of each
+shown line that cites a message of the batch, and one rule of the extract instruction says to state none of them
+again. The verify request does not hold them. A batch none of whose messages a line cites has no such part.
+
 A pass reads the served agents, the rows of `work.agents` whose model is set, in `Store::shared`, in id
 order. For each agent it asks the summary refiner, the person refiner, the extract refiner, then the embed refiner, for inputs
 until the refiner has none. One input takes three steps:

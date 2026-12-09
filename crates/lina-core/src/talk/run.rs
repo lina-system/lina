@@ -791,11 +791,17 @@ async fn setup(
         Kind::Goal => skills::library_note(transaction, &services.home, turn, &role).await?,
     }
     goal::note(transaction, turn, kind, &timezone).await?;
-    let mut notes = vec![format!(
+    let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
         prompt::setup(&model, &effort, person.as_deref())
-    )];
+    );
+    // In the notes, not the stored prompt, which a conversation keeps from its first turn: a forge set since then is
+    // named on the next turn, and the cached prefix stays as it was.
+    if let Some(forge) = &services.forge {
+        head = format!("{head}\n{}", prompt::inbox(&forge.inbox));
+    }
+    let mut notes = vec![head];
     notes.extend(
         transaction
             .query(NOTES, &[&turn.id, &opened])

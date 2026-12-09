@@ -1299,9 +1299,8 @@ async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_na
     let _runner =
         lina_runner::Runner::start(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
 
-    // The core rejects a result that names a file it never got, so the run says why.
-    let (cause, _, _, _) = reaches(&store, run_id, "rejected").await;
-    assert_eq!(cause, "exit: RESULT.md was not uploaded");
+    // Naming RESULT.md changes nothing: the run is judged as if it had listed only notes.md.
+    reaches(&store, run_id, "proven").await;
     for (name, kept) in [("notes.md", true), ("RESULT.md", false)] {
         let stored = shared(&store, async |transaction| {
             work::artifact(transaction, run_id, name).await
