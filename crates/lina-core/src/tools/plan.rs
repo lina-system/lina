@@ -211,7 +211,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "required": ["said", "tier"]
                         }
                     },
-                    "line": {"type": "string", "description": "Your one sentence on where the goal stands, which the person sees on it"}
+                    "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"}
                 }
             }),
             step: Step::Goal,

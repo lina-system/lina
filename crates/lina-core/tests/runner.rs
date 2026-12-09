@@ -1282,3 +1282,31 @@ async fn the_runners_git_runs_nothing_a_checkout_names() {
 async fn an_unconfined_machine_runs_nothing_a_checkout_names() {
     planted_git_is_not_run("runner_planted_open", true).await;
 }
+
+/// Writes a notes file and a RESULT.md that names itself beside it.
+const NAMING_RESULT: &str = "echo notes > notes.md
+printf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: RESULT.md, notes.md\\n\\nSee the file.\\n' > RESULT.md
+";
+
+#[tokio::test]
+async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_name() {
+    let (database, store, magpie) = core_and_store("runner_result_artifact").await;
+    let scratch = Scratch::new("result-artifact");
+    let (_, _, run_id) = queued_task(&store, TaskKind::Other { doer: None }, NAMING_RESULT).await;
+    let (_, token) = machine(&store, "namer").await;
+    let core = Core::start_with_args(&database, &magpie, &["--lease", LEASE]);
+    let bin = lina_runner::stand_in(&scratch.0);
+    let _runner =
+        lina_runner::Runner::start(&scratch.0.join("machine"), &core, &token, 1, &bin, &[]);
+
+    // The core rejects a result that names a file it never got, so the run says why.
+    let (cause, _, _, _) = reaches(&store, run_id, "rejected").await;
+    assert_eq!(cause, "exit: RESULT.md was not uploaded");
+    for (name, kept) in [("notes.md", true), ("RESULT.md", false)] {
+        let stored = shared(&store, async |transaction| {
+            work::artifact(transaction, run_id, name).await
+        })
+        .await;
+        assert_eq!(stored.is_some(), kept, "{name}");
+    }
+}
