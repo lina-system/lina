@@ -197,8 +197,10 @@ describe.skipIf(process.platform === "win32")("MCP through the daemon", () => {
 			expect(isAlive(modernPid)).toBe(true);
 			expect(isAlive(oldPid)).toBe(true);
 
-			await manager.disconnectAll();
+			// LINA: the clock is read before the disconnect, whose link drop starts the idle window: read after it, a slow
+			// disconnectAll on a loaded runner shortened the window the test measured (#355).
 			const disconnectedAt = Date.now();
+			await manager.disconnectAll();
 
 			await waitFor(() => !isAlive(oldPid), "handshake-era server exit", IDLE_MS / 2);
 			expect(isAlive(modernPid)).toBe(true);
