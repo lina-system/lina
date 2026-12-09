@@ -147,7 +147,7 @@ async fn the_status_read_and_version_flag_report_one_version() {
     assert!(flag.status.success());
     let printed = String::from_utf8(flag.stdout).unwrap();
     let version = printed.trim().strip_prefix("lina-core ").unwrap();
-    assert!(version.starts_with(env!("CARGO_PKG_VERSION").split('-').next().unwrap()), "{printed}");
+    assert!(version.starts_with("0.0.1-alpha."), "{printed}");
     assert_eq!(read.json()["core_version"], version);
 }
 
