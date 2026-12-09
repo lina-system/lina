@@ -178,6 +178,10 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
 - The system prompt is the text of `open`, byte for byte. The engine adds no prompt block of its own, no tool guide and
   no date or folder reminder (`noDateCwdReminder`, one of the two options this entry added to the engine's session
   builder; the other is `fileMentions`, below).
+- The engine holds a host tool's call to the schema of `open` before it sends `tool_call`, and a call that does not
+  fit gets the engine's validation error as its result and never leaves. An argument the schema does not allow
+  (`additionalProperties: false`), at any depth, is such a call, and the error names the argument: the engine's
+  repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
@@ -552,6 +556,16 @@ the turn. A `clarify` call gets a result that says the question is a card and it
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
+
+A stop of the turn ends the cards its calls opened: each open to-do a call of that turn asked for ends as the core's
+(`ended_by` core), with no answer, in the commit that ends the turn as `interrupted`. It no longer waits for the
+person, and an answer sent for it afterwards is answered 409 `not_open`, so an `approve` writes no row of
+`memory.call_grants` and words start no turn. The same call made in a later turn asks again, with a new to-do.
+The result each of those calls got still says its answer comes as a new message, so the conversation's next turn says
+in its notes, beside the calendar, that the questions are withdrawn, that no answer to them will come and that they
+are not to be asked again unless the person brings them up, with each question's words. It names the questions of
+every stopped turn since the conversation's last turn that ended another way, so a turn after one that was not
+stopped says nothing of them.
 
 ### What the core records
 
