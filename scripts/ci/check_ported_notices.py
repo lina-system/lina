@@ -102,9 +102,30 @@ def check(root: Path) -> list[str]:
     if not slices:
         errors.append(f"{TABLE}: no table with the columns {' | '.join(COLUMNS)}")
 
+    carried: dict[str, set[str]] = {}
+    all_carried: set[str] = set()
+    release = root / RELEASE_LIST
+    if not release.is_file():
+        errors.append(f"{RELEASE_LIST} is missing: it lists the files each release archive carries")
+    else:
+        for line in release.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            path, *archives = line.split()
+            if not (root / path).is_file():
+                errors.append(f"{RELEASE_LIST}: {path} does not exist")
+            if not archives or set(archives) - ARCHIVES:
+                errors.append(f"{RELEASE_LIST}: {path} needs archives out of {sorted(ARCHIVES)}")
+            all_carried.add(path)
+            for archive in archives:
+                carried.setdefault(archive, set()).add(path)
+        for archive in sorted(ARCHIVES):
+            for path in sorted(({"LICENSE"} | shipped.get(archive, set())) - carried.get(archive, set())):
+                errors.append(f"{RELEASE_LIST}: the archive {archive} must carry {path} ({TABLE})")
+
     for path in tracked:
         if path.startswith("LICENSES/"):
-            if path != RELEASE_LIST and path not in named_notices:
+            if path != RELEASE_LIST and path not in named_notices and path not in all_carried:
                 errors.append(f"{path}: no row of {TABLE} names it as a notice file")
             continue
         if _under(path, covered):
@@ -121,25 +142,6 @@ def check(root: Path) -> list[str]:
             if MARKER.search(line) or (spdx and spdx.group(1) != OWN):
                 errors.append(f"{path}:{number}: names another source or licence, and no row of {TABLE} holds the file")
                 break
-
-    carried: dict[str, set[str]] = {}
-    release = root / RELEASE_LIST
-    if not release.is_file():
-        errors.append(f"{RELEASE_LIST} is missing: it lists the files each release archive carries")
-    else:
-        for line in release.read_text(encoding="utf-8").splitlines():
-            if not line.strip() or line.startswith("#"):
-                continue
-            path, *archives = line.split()
-            if not (root / path).is_file():
-                errors.append(f"{RELEASE_LIST}: {path} does not exist")
-            if not archives or set(archives) - ARCHIVES:
-                errors.append(f"{RELEASE_LIST}: {path} needs archives out of {sorted(ARCHIVES)}")
-            for archive in archives:
-                carried.setdefault(archive, set()).add(path)
-        for archive in sorted(ARCHIVES):
-            for path in sorted(({"LICENSE"} | shipped.get(archive, set())) - carried.get(archive, set())):
-                errors.append(f"{RELEASE_LIST}: the archive {archive} must carry {path} ({TABLE})")
     return errors
 
 

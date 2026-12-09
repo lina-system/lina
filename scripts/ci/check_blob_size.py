@@ -13,14 +13,12 @@ Judged per changed path, base -> head:
   ``MAX_BYTES``, whether added, modified or renamed with edits;
 * a newly added text file over ``MAX_BYTES``. Edits to existing text files are not judged here:
   the code-health FILE_LINES ratchet already caps their growth, and the repo has legitimate
-  generated or vendored text files over the limit (``uv.lock``, lockfiles).
+  generated or vendored text files over the limit (lockfiles).
 
 Content the base tree already holds (a pure rename, a copy, a revert to a tracked version) adds no
 bytes to the pack and is never judged. Paths listed in
 ``.github/blob-size-allowlist.txt`` (exact paths, one per line) are exempt; that file is
-CODEOWNERS-reviewed, so every exception gets a core review. ``engine/`` is exempt as a whole: it is
-the upstream engine's tree, whose large files (tokenizer tables, model data) arrive and change
-through the upstream merges (docs/core/engine.md), and its history already holds them.
+CODEOWNERS-reviewed, so every exception gets a core review. ``engine/`` is exempt as a whole: it is LINA's agent engine fork, whose history already holds large tokenizer tables and model fixtures.
 
     python scripts/ci/check_blob_size.py                    # working tree vs merge-base with origin/main
     python scripts/ci/check_blob_size.py --base HEAD^1      # CI: the PR merge commit vs main
@@ -231,7 +229,7 @@ def render(offenders: list[Offender], limit: int) -> list[str]:
         "  - images that must ship: compress them (oxipng -o max / pngquant / jpegoptim / webp)",
         "  - test data or archives: generate them in the test's tmp dir instead of committing them",
         f"  - a file that must ship at this size: add its exact path to {ALLOWLIST}",
-        "    (needs a hermes-agent-core review; keep that list short)",
+        "    (needs a maintainer review; keep that list short)",
         "Reproduce locally: python scripts/ci/check_blob_size.py",
     ]
     return lines

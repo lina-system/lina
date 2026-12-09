@@ -3,6 +3,8 @@
 # login roles and row-level security on agent_id. A restored cluster already holds all of this.
 set -eu
 
+: "${HONCHO_DB_PASSWORD:=disabled-honcho-role}"
+
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
     -v app_password="$LINA_APP_PASSWORD" -v honcho_password="$HONCHO_DB_PASSWORD" <<'SQL'
 CREATE EXTENSION IF NOT EXISTS vector;

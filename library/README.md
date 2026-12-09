@@ -9,7 +9,6 @@ principle of both sources and says where each went, and why.
 |---|---|
 | [`base/`](base/) | The core's base text and the rules for how an agent talks to the person. |
 | `skills/<name>/` | One skill: a `SKILL.md`, and the scripts and references it uses. The folders are flat, so a link `../<name>/SKILL.md` reaches another skill. |
-| `skills/follow-playbook/playbooks/` | The playbooks. `follow-playbook` routes a task to one of them. |
 | [`TABLE.md`](TABLE.md) | Where every skill, playbook, principle, rule and check of the two sources went, the names that changed, and the contradictions that were settled. |
 
 ## Roles
@@ -32,8 +31,7 @@ names the skills a task needs in the run's brief.
 | `named` | It starts when the person asks for it, or when a run's brief names it. The goal session writes that name into the brief. | A skill or a principle that the person asks for, or that a brief names. |
 | `person` | It starts only when the person asks for it. A brief names it only when the person asked, and says so. | A skill that starts only when the person asks. Each gives its reason in its own text. |
 
-A skill that has started may open the skills that its own steps name. `follow-playbook` opens a playbook and the
-principles it applies in this way. The frontmatter line `disable-model-invocation: true` is kept from the source
+A skill that has started may open the skills that its own steps name. The frontmatter line `disable-model-invocation: true` is kept from the source
 and marks every skill that is not `any`.
 
 ## How a skill reads in LINA
@@ -64,8 +62,7 @@ These rules hold for every skill of the set. A skill text that depends on one of
   tool's own task list, and `skill_view` means opening the skill's file.
 - **Writing rules by scope.** `unslop` and `technical-writing` govern the prose that an agent writes. `re0`,
   `debloat`, `dedash` and `dedot` edit a text that exists and keep its voice.
-- **Scripts.** Read each script for whether it needs Node or bun. A skill's tests sit beside its scripts and are
-  run by hand. A script is the source's file, except
+- **Scripts.** Read each script for whether it needs Node or bun. A script is the source's file, except
   where [TABLE.md](TABLE.md#scripts-that-differ-from-the-source) records a change.
 - **The target is not the set.** A skill that works on a repository's release, install text or list of skills
   means the files of that repository. The set itself has no installer, no update job and no release.

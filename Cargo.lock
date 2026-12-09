@@ -61,12 +61,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arraydeque"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
-
-[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1113,15 +1107,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lina-cli"
-version = "0.0.1-alpha.1"
-dependencies = [
- "saphyr-parser",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "lina-core"
 version = "0.0.1-alpha.1"
 dependencies = [
@@ -1168,17 +1153,6 @@ version = "0.0.1-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "lina-store-reader"
-version = "0.0.1-alpha.1"
-dependencies = [
- "postgres",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror",
 ]
 
 [[package]]
@@ -1486,20 +1460,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
-]
-
-[[package]]
-name = "postgres"
-version = "0.19.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33ad20e0aa0b24f5a394eab4f78c781d248982b22b25cecc7e3aa46a681605bd"
-dependencies = [
- "bytes",
- "fallible-iterator",
- "futures-util",
- "log",
- "tokio",
- "tokio-postgres",
 ]
 
 [[package]]
@@ -1926,16 +1886,6 @@ name = "ryu-js"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
-
-[[package]]
-name = "saphyr-parser"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
-dependencies = [
- "arraydeque",
- "thiserror",
-]
 
 [[package]]
 name = "scopeguard"

@@ -116,7 +116,7 @@ jobs:
       - name: Build the binaries
         run: |
           cargo build --release --locked \
-            --bin lina-core --bin lina-runner --bin lina-telegram --bin lina-store-reader
+            --bin lina-core --bin lina-runner --bin lina-telegram
       - name: The binaries report the version
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -131,7 +131,6 @@ jobs:
             target/release/lina-core
             target/release/lina-runner
             target/release/lina-telegram
-            target/release/lina-store-reader
           retention-days: 7
           if-no-files-found: error
 

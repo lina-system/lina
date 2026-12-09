@@ -107,7 +107,7 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     (["crates/lina-core/src/lib.rs"], "true", "false"),
     (["README.md"], "true", "false"),
     (["docs/api/work-client.yaml"], "true", "true"),
-    (["docs/api/cli-entry-record.schema.json"], "true", "false"),
+    (["docs/api/other.json"], "true", "false"),
     (["crates/lina-core/src/lib.rs", "app/src/api/work.generated.ts"], "true", "true"),
     ([], "true", "true"),
 ], ids=["app-only", "core-only", "docs-only", "api-schema", "other-api-file", "both", "empty-diff"])

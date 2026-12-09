@@ -260,6 +260,7 @@ pub fn start(
         }
         (child, group.map(Listed))
     };
+    #[allow(clippy::drop_non_drop)]
     drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())

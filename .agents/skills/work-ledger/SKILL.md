@@ -9,7 +9,7 @@ metadata:
   hermes:
     tags: [work, goals, evidence]
     category: productivity
-    related_skills: [verification-gate, writing-review, owner-intake]
+    related_skills: [verification-gate]
 ---
 
 # Work Ledger Skill
