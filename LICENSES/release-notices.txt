@@ -1,14 +1,15 @@
 # The licence and notice files each release archive must carry (docs/licenses.md).
 # One line: a path in this repository, then the archives that hold a copy of it.
-# Archives: lina, lina-core, app. scripts/ci/check_ported_notices.py checks this list.
-LICENSE lina lina-core app
-LICENSES/Hermes-MIT.txt lina lina-core
+# Archives: lina-core (each Linux target: the core's binaries and lina-engine),
+# lina-engine (macOS arm64: the engine alone), app (the web app's build).
+# scripts/ci/check_ported_notices.py checks this list.
+LICENSE lina-core lina-engine app
+LICENSES/Hermes-MIT.txt lina-core
 LICENSES/Apache-2.0.txt app
-app/native/LICENSES.md app
-engine/LICENSE lina-core
-engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt lina-core
-engine/packages/natives/THIRD-PARTY-NOTICES.txt lina-core
-engine/crates/shell/NOTICE lina-core
-engine/packages/coding-agent/src/markit/NOTICE lina-core
-engine/crates/natives/src/hpatch/LICENSE.HDiffPatch lina-core
+engine/LICENSE lina-core lina-engine
+engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt lina-core lina-engine
+engine/packages/natives/THIRD-PARTY-NOTICES.txt lina-core lina-engine
+engine/crates/shell/NOTICE lina-core lina-engine
+engine/packages/coding-agent/src/markit/NOTICE lina-core lina-engine
+engine/crates/natives/src/hpatch/LICENSE.HDiffPatch lina-core lina-engine
 library/NOTICES.md lina-core
