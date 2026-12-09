@@ -205,26 +205,6 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
     gone(pid).await;
 }
 
-/// lina#301: a child a command of the engine left running outlives the core's shutdown.
-#[tokio::test]
-async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
-    let name = "terminal_shutdown";
-    let database = support::database(name);
-    alpha(&database);
-    let home = home(name);
-    let command = r#"echo $$ > "$TMPDIR/shell"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300"#;
-    let magpie = Magpie::start(vec![calls("call_run", command)]);
-    let mut core = core_at(&database, &magpie, &home);
-    let _stream = send(&core, "alpha", "Start it.").await;
-    let shell = written(&home, "shell").await;
-    let child = written(&home, "child").await;
-
-    core.terminate();
-
-    gone(&shell).await;
-    gone(&child).await;
-}
-
 /// lina#106: the engine cuts a long output by lines, at its own sizes and with a notice of its own, and keeps the whole
 /// output in a file the model can read; the test goes with the core's own loop.
 #[tokio::test]

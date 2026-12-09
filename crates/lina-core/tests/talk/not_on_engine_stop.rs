@@ -240,25 +240,26 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
     );
 }
 
-/// lina#249: the call's row of `memory.tool_calls`.
-#[tokio::test]
-async fn a_tool_result_stored_before_a_kill_stays_and_the_tool_ran_once() {
-    a_stored_result_stays("talk_kill_after_result", true).await;
-}
-
-/// lina#249: the call's row of `memory.tool_calls`. lina#282: the next request carries the answer the stop cut.
+/// lina#282: the next request carries the answer the stop cut. The call's `done` row is held on the engine by
+/// engine_talk's stop::a_stop_after_a_stored_tool_result_keeps_the_call_and_its_result.
 #[tokio::test]
 async fn a_stop_after_a_stored_tool_result_keeps_the_call_and_its_result() {
     a_stored_result_stays("talk_stop_after_result", false).await;
 }
 
-/// lina#249: the rows of `memory.tool_calls`, by which a call sent again is answered from the store.
+/// lina#348: the `outcome_unknown` row of a cut call, by which a call sent again is answered from the store. On the
+/// engine the commands end and the next request carries each cut call (engine_talk's
+/// stop::a_stop_ends_the_running_commands_and_the_next_request_says_they_were_cut), and a cut call of a host tool is
+/// `unknown` (call_records::a_call_cut_off_by_a_stop_or_a_dead_core_is_unknown_and_has_one_result).
 #[tokio::test]
 async fn a_stop_ends_running_tools_and_keeps_only_a_call_with_an_effect() {
     cut_off_calls("talk_stop_tools", false).await;
 }
 
-/// lina#249: the rows of `memory.tool_calls`, by which a call sent again is answered from the store.
+/// lina#348: the `outcome_unknown` row a crash leaves, by which a call sent again is answered from the store. On the
+/// engine the commands end and the next request carries each cut call (engine_talk's
+/// stop::a_kill_ends_the_running_commands_and_the_next_request_says_their_outcome_is_unknown), and a cut call of a
+/// host tool is `unknown` (call_records::a_call_cut_off_by_a_stop_or_a_dead_core_is_unknown_and_has_one_result).
 #[tokio::test]
 async fn a_kill_during_running_tools_keeps_only_a_call_with_an_effect() {
     cut_off_calls("talk_kill_tools", true).await;

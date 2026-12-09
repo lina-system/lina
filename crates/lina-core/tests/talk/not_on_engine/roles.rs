@@ -115,7 +115,8 @@ fn noted(request: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// lina#298, lina#306.
+/// lina#298: skills_list and skill_view. On the engine a skill is a file, and that an agent reads and searches only
+/// its role's skills is held by engine_talk's engine_skills.
 #[tokio::test]
 async fn each_role_is_listed_and_told_exactly_its_skills() {
     let database = support::database("talk_roles_listed");
@@ -143,7 +144,8 @@ async fn each_role_is_listed_and_told_exactly_its_skills() {
     }
 }
 
-/// lina#298, lina#306.
+/// lina#298: skills_list and skill_view. On the engine a skill is a file, and that an agent reads and searches only
+/// its role's skills is held by engine_talk's engine_skills.
 #[tokio::test]
 async fn each_role_views_its_skills_and_no_other() {
     let database = support::database("talk_roles_viewed");
@@ -183,7 +185,8 @@ async fn each_role_views_its_skills_and_no_other() {
     }
 }
 
-/// lina#298, lina#306.
+/// lina#298: skills_list and skill_view. On the engine a skill is a file, and that an agent reads and searches only
+/// its role's skills is held by engine_talk's engine_skills.
 #[tokio::test]
 async fn arguments_cannot_ask_for_another_roles_skills() {
     let database = support::database("talk_roles_arguments");
