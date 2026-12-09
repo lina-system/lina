@@ -215,9 +215,10 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`additionalProperties: false`), at any depth, is such a call, and the error names the argument: the engine's
   repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
   The same holds for an argument of the wrong container type: a list or an object where the schema wants text is
-  refused with an error that names the argument, and never turned into its JSON text for the core's tool to read. The
+  refused with an error that names the argument, and not turned into its JSON text for the core's tool to read. The
   repairs that lose nothing stay: JSON text parsed where a container is expected, boolean spellings, a number written
-  where text is expected.
+  where text is expected. Both hold outside a branch of a union (`anyOf`, `oneOf`), which no host tool's schema has:
+  the engine's repair of one branch is as it was.
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports

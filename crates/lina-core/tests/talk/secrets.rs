@@ -352,10 +352,10 @@ async fn a_write_of_a_list_of_titles_or_of_a_file_outside_the_scratch_folder_is_
         .into_iter()
         .find(|(call, _)| call == "call_many")
         .unwrap();
+    // The message also repeats the arguments it got, so the issue's own line is what names the argument.
     assert!(
         many.starts_with("Validation failed for tool \"secrets\"")
-            && many.contains("title")
-            && many.contains("string"),
+            && many.contains("title: expected string, received array"),
         "{many}"
     );
     assert!(!many.contains("No item is titled"), "{many}");

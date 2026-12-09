@@ -1609,7 +1609,8 @@ function coerceArgsFromIssues(
 	let nextArgs: unknown = args;
 	for (const issue of issues) {
 		// Failed union branches still contribute schema-directed type repairs.
-		// Container-to-string conversion remains enabled for string branches.
+		// Container-to-string conversion remains enabled for string branches,
+		// unless `keepUnknownKeys`.
 		if (issue.keyword === "unrecognized") {
 			if (issue.unionBranch || keepUnknownKeys) continue;
 			if (droppedRootKeys) {

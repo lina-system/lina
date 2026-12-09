@@ -660,15 +660,20 @@ describe("keepUnknownKeys", () => {
 	const schema = closed({ title: str, count: num });
 
 	it("refuses a list or object where a string is expected, and names the field", () => {
-		for (const title of [["mail", "bank"], { name: "mail" }]) {
+		// The message also repeats the arguments it got, so the issue's own line is what names the field.
+		for (const [title, received] of [
+			[["mail", "bank"], "array"],
+			[{ name: "mail" }, "object"],
+		] as const) {
 			const message = errorOf(() => run(schema, { title, count: 1 }, { keepUnknownKeys: true }));
-			expect(message).toContain("title");
-			expect(message).toContain("string");
+			expect(message).toContain(`title: expected string, received ${received}`);
 		}
 	});
 
 	it("still repairs what loses nothing", () => {
 		expect(run(schema, { title: 7, count: "3" }, { keepUnknownKeys: true })).toEqual({ title: "7", count: 3 });
+		const tagged = closed({ tags: { type: "array", items: str } });
+		expect(run(tagged, { tags: '["a","b"]' }, { keepUnknownKeys: true })).toEqual({ tags: ["a", "b"] });
 	});
 
 	it("leaves the repair on without it", () => {
