@@ -966,9 +966,14 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
  */
 function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): ThreadLine[] {
   const seen = new Set(lines.flatMap((line) => (line.id === undefined ? [] : [line.id])));
-  const pending = (history.reply ?? []).filter((item) => item.content !== "" && !seen.has(item.id));
-  if (!pending.length) return lines;
-  const extra = pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }));
+  const reply = history.reply ?? [];
+  const pending = reply.filter((item) => item.content !== "" && !seen.has(item.id));
+  // A reload during a turn reads a reply with no text yet: the typing dots stand for it.
+  const waiting = historyFlight(history).streaming && reply.every((item) => item.content === "");
+  if (!pending.length && !waiting) return lines;
+  const extra = pending.length
+    ? pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }))
+    : [{ key: "r-running", mine: false, text: "", at: null, state: "streaming" } satisfies ThreadLine];
   const at = runningEnd(lines, history);
   return [...lines.slice(0, at), ...extra, ...lines.slice(at)];
 }
@@ -1368,7 +1373,7 @@ export function TalkHead({ agent }: { agent: string }) {
   );
   if (!known || side.agent !== agent) return <div class="talk-head">{parts}</div>;
   return (
-    <button type="button" class="talk-head talk-head-open" onClick={() => side.open(agent, { kind: "agent" }, "chat")} data-testid="talk-head-open">
+    <button type="button" class="talk-head talk-head-open" aria-label={agentName(model, agent)} onClick={() => side.open(agent, { kind: "agent" }, "chat")} data-testid="talk-head-open">
       {parts}
     </button>
   );

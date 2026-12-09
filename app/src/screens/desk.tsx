@@ -66,13 +66,13 @@ export function DeskScreen() {
   );
 }
 
-function Nodes({ repo, nodes, depth, open, toggle }: { repo: string; nodes: readonly DeskNode[]; depth: number; open: ReadonlySet<string>; toggle: (key: string) => void }) {
+export function Nodes({ repo, nodes, depth, open, toggle }: { repo: string; nodes: readonly DeskNode[]; depth: number; open: ReadonlySet<string>; toggle: (key: string) => void }) {
   return (
     <>
       {nodes.map((node) => {
         const key = `${repo}/${node.path}`;
         return node.kind === "folder" ? (
-          <Folder key={key} name={node.name} depth={depth} open={open.has(key)} onToggle={() => toggle(key)}>
+          <Folder key={key} name={node.name} depth={depth} open={open.has(key)} empty={node.children.length === 0} onToggle={() => toggle(key)}>
             <Nodes repo={repo} nodes={node.children} depth={depth + 1} open={open} toggle={toggle} />
           </Folder>
         ) : (
@@ -83,14 +83,14 @@ function Nodes({ repo, nodes, depth, open, toggle }: { repo: string; nodes: read
   );
 }
 
-function Folder({ name, depth, open, onToggle, children }: { name: string; depth: number; open: boolean; onToggle: () => void; children: ComponentChildren }) {
+function Folder({ name, depth, open, empty, onToggle, children }: { name: string; depth: number; open: boolean; empty?: boolean; onToggle: () => void; children: ComponentChildren }) {
   return (
     <li>
       <button type="button" class="desk-row" style={{ "--depth": depth }} aria-expanded={open} onClick={onToggle}>
         <FolderIcon />
         <span class="desk-name">{name}</span>
       </button>
-      {open ? <ul>{children}</ul> : null}
+      {open ? <ul>{empty ? <li><p class="empty">{W.empty}</p></li> : children}</ul> : null}
     </li>
   );
 }
