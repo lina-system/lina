@@ -792,7 +792,7 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   after another and stop at the first failing chunk. A few of upstream's tests fail one run in a few on GitHub's runners and skip
   themselves there only, when the lane sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change
   tracker tests, the image question timeout, a browser relay PDF download, a browser fill, the crashed-renderer
-  browser tabs an extension hook test whose bash result is not the hook's text one run in a few,
+  browser tabs, an extension hook test whose bash result is not the hook's text one run in a few,
   and a process stop whose 1 s grace a loaded runner outlasts. The native bucket's shards run two
   chunks at a time, so a shard's browser chunks do not all run at once on the runner's four CPUs.
 
