@@ -174,6 +174,10 @@ impl Vault {
     }
 }
 
+/// The fewest characters of a value that is kept out of results: a shorter one cannot be told apart from ordinary text
+/// there. A vault item's value and a secret answer on a card share it.
+pub const SHORTEST: usize = 8;
+
 impl Secrets for Vault {
     async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
         match self {
@@ -194,7 +198,7 @@ impl Secrets for Vault {
         let short = pairs
             .iter()
             .zip(&used)
-            .find(|(_, used)| used.value.0.chars().count() < 8);
+            .find(|(_, used)| used.value.0.chars().count() < SHORTEST);
         match short {
             Some(((title, _), _)) => Err(SecretsError::TooShort((*title).to_owned())),
             None => Ok(used),

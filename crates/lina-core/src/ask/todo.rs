@@ -69,10 +69,6 @@ pub fn secret(once_key: &str) -> Option<String> {
     }
 }
 
-/// The fewest characters a secret value has. The mask of a command's output matches a value exactly, and a shorter one
-/// would mask the same characters in every result.
-pub const SHORTEST_SECRET: usize = 8;
-
 /// What the person's answer to the to-do of this once_key sets in the conversation's shell, on the item or typed to
 /// the conversation: a value, or that they chose an option and gave none. None for a to-do whose question is not
 /// secret, and for words that are empty.
@@ -95,11 +91,11 @@ impl Setting {
         })
     }
 
-    /// Whether a value it sets is long enough to mask ([`SHORTEST_SECRET`]); a declined one sets none.
+    /// Whether a value it sets is long enough to mask ([`crate::work::secrets::SHORTEST`]); a declined one sets none.
     pub fn long_enough(&self) -> bool {
         self.value
             .as_ref()
-            .is_none_or(|value| value.chars().count() >= SHORTEST_SECRET)
+            .is_none_or(|value| value.chars().count() >= crate::work::secrets::SHORTEST)
     }
 
     /// An option the person chose, which gives no value.

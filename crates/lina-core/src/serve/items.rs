@@ -516,7 +516,7 @@ async fn answer_todo(
                     &format!(
                         "a value for a skill's variable needs at least {} characters, so that it can be masked \
                          wherever a command shows it; the card stays open",
-                        crate::ask::todo::SHORTEST_SECRET
+                        crate::work::secrets::SHORTEST
                     ),
                 )));
             }

@@ -155,8 +155,8 @@ conversation's shell in the core's memory only, which that conversation's comman
 `env` ([engine.md](engine.md#the-engines-environment)); a restart forgets it. Only two answers set it: the answer on the
 card (the items route), and on the core's own loop the answer given while the turn still waited. A value shorter than 8
 characters is refused on the card with `400 secret_too_short`, which says why, nothing is stored and the card stays
-open: a command's output is masked by matching the value exactly, and a shorter one would mask the same characters in
-every result. The choice `Skip` gives no value, and the skill is not asked for it again until a restart. Words the
+open: the rule and its reason are the ones a vault item's value has ([the secrets design](../design/secrets.md#a-run)).
+The choice `Skip` gives no value, and the skill is not asked for it again until a restart. Words the
 person types into the conversation never answer a secret question: they answer the conversation's other open questions
 as before, and the secret one stays open on its card. A value typed there is the person's message, stored as any message
 is, and sets nothing.
