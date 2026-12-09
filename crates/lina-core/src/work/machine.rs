@@ -35,6 +35,9 @@ const INVITE: &str =
     "INSERT INTO work.machines (machine_id, name, keeper, join_code_sha256, join_until)
     VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))";
 
+const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM work.machines
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
+
 /// A used code was cleared, so it matches no row.
 const JOIN: &str = "UPDATE work.machines
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
@@ -230,12 +233,29 @@ pub async fn machine_invite(
     Ok(machine)
 }
 
+fn valid_code(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// Trades a join code for `token`; a code that is unknown, used or past its time joins nothing.
 pub async fn machine_join(
     transaction: &Transaction<'_>,
     code: &str,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
+    if !valid_code(code) {
+        return Ok(None);
+    }
+    if !transaction
+        .query_one(PENDING, &[&code])
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(None);
+    }
     lock(transaction).await?;
     let Some(row) = transaction.query_opt(JOIN, &[&code, &token]).await? else {
         return Ok(None);
@@ -404,4 +424,20 @@ pub async fn machine_ask_end(
     };
     event(transaction, Kind::Machine, row.get(0)).await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_code;
+
+    #[test]
+    fn join_code_validator_rejects_malformed_codes() {
+        assert!(valid_code("0123456789abcdef0123456789abcdef"));
+        assert!(valid_code("code-1"));
+        assert!(!valid_code(""));
+        assert!(!valid_code(&"a".repeat(65)));
+        assert!(!valid_code("bad code"));
+        assert!(!valid_code("bad/code"));
+        assert!(!valid_code("bad\ncode"));
+    }
 }

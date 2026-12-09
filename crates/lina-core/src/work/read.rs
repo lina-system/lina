@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{GoalId, TodoId};
@@ -200,7 +201,7 @@ const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reason
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM work.person";
 
 /// The to-dos the core raised (a once_key), and those an agent opened with no goal; the person's own tells nobody.
-const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, '') FROM work.todos
+const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM work.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 
 const KEEPER: &str = "SELECT keeper FROM work.todos WHERE todo_id = $1";
@@ -324,6 +325,8 @@ pub struct Told {
     pub once_key: Option<String>,
     /// The answer that ended it; empty while it is open.
     pub answer: String,
+    /// What an approval's card showed: its target, code and data; None for any other to-do.
+    pub approval: Option<Value>,
 }
 
 /// Where a goal stands, read from its rows (W6).
@@ -505,6 +508,7 @@ pub async fn todo_told(
         what: row.get(1),
         once_key: row.get(2),
         answer: row.get(3),
+        approval: row.get(4),
     }))
 }
 

@@ -55,8 +55,8 @@ use crate::shells::Shells;
 use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
 use crate::talk::run::Engine;
 use crate::talk::steer::Steers;
-use crate::work;
 use crate::work::secrets::Vault;
+use crate::work::{self, PairingId};
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
@@ -293,19 +293,36 @@ fn holds_token(app: &App, token: Option<&[u8]>) -> bool {
     token.unwrap_or_default().ct_eq(app.token.as_bytes()).into()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Caller {
+    App,
+    Paired(PairingId),
+}
+
+impl Caller {
+    pub(super) fn pairing(self) -> Option<PairingId> {
+        match self {
+            Caller::App => None,
+            Caller::Paired(id) => Some(id),
+        }
+    }
+}
+
 /// Whether the header holds the app token or a paired device's. A device's is looked up on every call, so one taken
 /// back is refused on the next.
-async fn admits(app: &App, token: Option<&[u8]>) -> Result<bool, StoreError> {
+async fn admits(app: &App, token: Option<&[u8]>) -> Result<Option<Caller>, StoreError> {
     if holds_token(app, token) {
-        return Ok(true);
+        return Ok(Some(Caller::App));
     }
     let Some(token) = token.and_then(|token| str::from_utf8(token).ok()) else {
-        return Ok(false);
+        return Ok(None);
     };
-    app.services
+    Ok(app
+        .services
         .store
         .shared(async |transaction| work::pairing_by_token(transaction, token).await)
-        .await
+        .await?
+        .map(Caller::Paired))
 }
 
 fn header_token(request: &Request) -> Option<&[u8]> {
@@ -326,16 +343,19 @@ fn query(uri: &Uri, name: &str) -> Option<String> {
 /// header on the socket, so `/events` also takes a one-time ticket as `?ticket=`. The token in the address is not a
 /// credential. This runs before the upgrade, so a request with neither a token in the header nor a live ticket is
 /// answered 401.
-async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+async fn require_token(State(app): State<Arc<App>>, mut request: Request, next: Next) -> Response {
     let ticket = (request.uri().path() == "/events")
         .then(|| query(request.uri(), "ticket"))
         .flatten();
     let token = header_token(&request);
-    let admitted = match admits(&app, token).await {
-        Ok(admitted) => admitted,
+    let caller = match admits(&app, token).await {
+        Ok(caller) => caller,
         Err(error) => return Refusal::store(error).into_response(),
     };
-    if admitted || app.tickets.redeem(ticket.as_deref()).await {
+    if let Some(caller) = caller {
+        request.extensions_mut().insert(caller);
+        next.run(request).await
+    } else if app.tickets.redeem(ticket.as_deref()).await {
         next.run(request).await
     } else {
         Refusal::unauthorized().into_response()

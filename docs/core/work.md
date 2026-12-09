@@ -241,7 +241,7 @@ writer. The person renames through `POST /work/items/{id}/title`
 ([`work-client.yaml`](../api/work-client.yaml)). When the new title differs, it inserts the old title as the next
 `n`, sets the goal's title, and appends one `goal` event. The same title again writes nothing.
 
-An open goal's `area` names the repository its files live in. Null means the inbox. `goal_area` sets that area or
+An open goal's `area` names the repository its files live in. Null means the inbox. An area is one repository name: not empty, not `inbox` or `brain`, with no `.` or `-` at its start and no `/`, `\`, `?`, `#`, `:`, space or control character; any other name is refused (`400 invalid_area`) and is never kept in `work.area_repos`. `goal_area` sets that area or
 changes the one the goal already has, and the core then moves the goal's files from the repository they are in to the
 new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
 ([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The names `inbox` and
@@ -284,7 +284,7 @@ names no tool counts a machine only when one of its proven tools has a row with 
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
-with no claim or lease, a `not_before` and a cause: the same row waits, and no new attempt is made. A run whose tool hit
+with no claim or lease, no machine or GPU, the task's own tool in place of the one the machine chose, a `not_before` and a cause: the same row waits, for any machine that can take it, and no new attempt is made. A run whose tool hit
 its usage limit waits for the limit's reset with cause `usage limit`. A run whose secrets the backend could not give,
 because secrets are off or the backend did not answer, waits 5 minutes with cause `secrets: ...`
 ([below](#a-tasks-secrets)).

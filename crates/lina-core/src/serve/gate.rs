@@ -85,7 +85,7 @@ fn not_owner_device() -> Refusal {
 /// ignored, and an entry that is not an address leaves the direct peer.
 fn address(parts: &Parts) -> Option<IpAddr> {
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>()?.0.ip();
-    if !peer.is_loopback() {
+    if !peer.to_canonical().is_loopback() {
         return Some(peer);
     }
     let forwarded = parts
@@ -161,5 +161,42 @@ impl FromRequestParts<Arc<App>> for Device {
             Ok(Some(device)) => Ok(device),
             Ok(None) | Err(_) => Err(not_owner_device()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+
+    use super::address;
+
+    fn request_parts(peer: IpAddr, forwarded: Option<&str>) -> axum::http::request::Parts {
+        let mut builder = Request::builder().extension(ConnectInfo(SocketAddr::new(peer, 4000)));
+        if let Some(value) = forwarded {
+            builder = builder.header("x-forwarded-for", value);
+        }
+        builder.body(()).unwrap().into_parts().0
+    }
+
+    #[test]
+    fn ipv4_mapped_loopback_peer_resolves_x_forwarded_for() {
+        let mapped_loopback = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+        let client: IpAddr = "100.64.0.1".parse().unwrap();
+        let parts = request_parts(mapped_loopback, Some("203.0.113.5, 100.64.0.1"));
+        assert_eq!(address(&parts), Some(client));
+    }
+
+    #[test]
+    fn non_loopback_peer_ignores_x_forwarded_for() {
+        let peer = IpAddr::V6(Ipv6Addr::from(0x2001_0db8_0000_0000_0000_0000_0000_0001));
+        let parts = request_parts(peer, Some("100.64.0.1"));
+        assert_eq!(address(&parts), Some(peer));
+        // Unmapping admits only 127.0.0.0/8; any other IPv4-mapped peer keeps its own address.
+        let mapped = IpAddr::V6(Ipv4Addr::new(100, 64, 0, 9).to_ipv6_mapped());
+        let parts = request_parts(mapped, Some("100.64.0.1"));
+        assert_eq!(address(&parts), Some(mapped));
     }
 }

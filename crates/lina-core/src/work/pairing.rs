@@ -9,8 +9,15 @@ use uuid::Uuid;
 use super::{Kind, PairingId, event, lock};
 use crate::store::{StoreError, Transaction};
 
+const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+const CODE_LENGTH: usize = 10;
+
 const START: &str = "INSERT INTO work.pairings (pairing_id, name, code_sha256, code_until)
     VALUES ($1, $2, sha256(convert_to($3, 'UTF8')), now() + make_interval(secs => $4))";
+
+const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM work.pairings
+    WHERE code_sha256 = sha256(convert_to($1, 'UTF8')) AND code_until > now() AND removed_at IS NULL)";
 
 /// A used code was cleared, so it matches no row.
 const REDEEM: &str = "UPDATE work.pairings
@@ -22,8 +29,8 @@ const REMOVE: &str = "UPDATE work.pairings
     SET removed_at = now(), code_sha256 = NULL, code_until = NULL, token_sha256 = NULL
     WHERE pairing_id = $1 AND removed_at IS NULL";
 
-const BY_TOKEN: &str = "SELECT EXISTS (SELECT 1 FROM work.pairings
-    WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL)";
+const BY_TOKEN: &str = "SELECT pairing_id FROM work.pairings
+    WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 const PAIRED: &str =
     "SELECT pairing_id, name, extract(epoch FROM paired_at)::bigint FROM work.pairings
@@ -54,12 +61,26 @@ pub async fn pairing_start(
     Ok(pairing)
 }
 
+fn valid_code(code: &str) -> bool {
+    code.len() == CODE_LENGTH && code.bytes().all(|byte| ALPHABET.contains(&byte))
+}
+
 /// Trades a code for `token`: the pairing and its name. A code that is unknown, used or past its time pairs nothing.
 pub async fn pairing_redeem(
     transaction: &Transaction<'_>,
     code: &str,
     token: &str,
 ) -> Result<Option<(PairingId, String)>, StoreError> {
+    if !valid_code(code) {
+        return Ok(None);
+    }
+    if !transaction
+        .query_one(PENDING, &[&code])
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(None);
+    }
     lock(transaction).await?;
     let Some(row) = transaction.query_opt(REDEEM, &[&code, &token]).await? else {
         return Ok(None);
@@ -82,12 +103,13 @@ pub async fn pairing_remove(
     Ok(true)
 }
 
-/// Whether a paired device holds `token`; a removed one's token was cleared, so it matches none.
+/// The paired device that holds `token`; a removed one's token was cleared, so it matches none.
 pub async fn pairing_by_token(
     transaction: &Transaction<'_>,
     token: &str,
-) -> Result<bool, StoreError> {
-    Ok(transaction.query_one(BY_TOKEN, &[&token]).await?.get(0))
+) -> Result<Option<PairingId>, StoreError> {
+    let row = transaction.query_opt(BY_TOKEN, &[&token]).await?;
+    Ok(row.map(|row| PairingId(row.get(0))))
 }
 
 /// The paired devices, oldest paired first.
@@ -101,4 +123,22 @@ pub async fn pairings(transaction: &Transaction<'_>) -> Result<Vec<Pairing>, Sto
             paired_at: row.get(2),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_code;
+
+    #[test]
+    fn pairing_code_validator_rejects_malformed_codes() {
+        assert!(valid_code("ABCDEFGHJK"));
+        assert!(valid_code("23456789AB"));
+        assert!(!valid_code(""));
+        assert!(!valid_code("ABCDE"));
+        assert!(!valid_code("ABCDEFGHJKL"));
+        assert!(!valid_code("abcdefghjk"));
+        assert!(!valid_code("ABCDE-FGHJ"));
+        assert!(!valid_code("ABCDEFGH01"));
+        assert!(!valid_code("ABCDEFGHIO"));
+    }
 }

@@ -726,6 +726,18 @@ commit that ends the to-do. The next time the same call, same name and same argu
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
 
+A card of a `bash` command that is one `ssh` call and nothing else, to a machine named as written, with its remote
+command in single quotes and no option that runs a local program (`-F`, `ProxyCommand`, `LocalCommand`), carries that
+machine and every rule that asks about the command: its `data` is `{"host": <machine>, "lasts":
+"conversation", "codes": [<code>, ...]}`, and the app's card shows the first rule's label, the machine and "이 대화
+동안" (lina#428). `approve` on it also writes one row `lasting:<code>@<machine>` for each code, which is never marked
+used. In that conversation a later command over `ssh` to that machine runs without a card when it has such a row for
+every rule that asks about it. A rule with no row, another machine, another conversation and any command a rule asks
+about on this machine still card. Any other command, a second command beside the `ssh` call, a redirection, a remote
+command in double quotes or unquoted, a host in a variable, gives no such card: the text cannot show for sure what of it
+runs here. `policy::LASTING` narrows it to cards whose every rule asks only about a change to files,
+so that a push, a database, a service, a signal or a secret ask on every call.
+
 A stop of the turn ends the cards its calls opened: each open to-do a call of that turn asked for ends as the core's
 (`ended_by` core), with no answer, in the commit that ends the turn as `interrupted`. It no longer waits for the
 person, and an answer sent for it afterwards is answered 409 `not_open`, so an `approve` writes no row of
