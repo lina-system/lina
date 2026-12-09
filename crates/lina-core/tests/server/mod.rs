@@ -72,6 +72,9 @@ pub struct Core {
 
 /// `lina-core serve` against this database and magpie, with the goal driver off and nothing set on where its output
 /// goes. A later `--goal-driver on` wins. With the `engine` feature, on the real engine.
+///
+/// It passes no switch that keeps the core from writing into its home: the test that a fresh home gets no
+/// `mcp.json` (tests/home.rs) relies on that.
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command

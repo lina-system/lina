@@ -43,9 +43,8 @@ pub fn kill_trees(groups: &[Pid]) {
     kill_same(&descendants);
 }
 
-/// Ends the group `group`: SIGTERM, then SIGKILL when it has not emptied within GRACE. It blocks. Called for a shell
-/// that exited, the group's id stays its own while any process is left in the group, and a check every REAP_STEP stops
-/// the signals once none is.
+/// Ends the group `group`: SIGTERM, then SIGKILL when it has not emptied within GRACE. It blocks. The group's id
+/// stays its own while any process is left in the group, and a check every REAP_STEP stops the signals once none is.
 fn end_group(group: Pid) {
     // An empty group answers ESRCH, and macOS answers EPERM for a group of zombies: both mean nothing is left to end.
     if kill_process_group(group, Signal::TERM).is_err() {
@@ -94,7 +93,7 @@ fn end_if_same(group: i32, started_at: &str) {
     match started(group) {
         Some(now) if now == started_at => {}
         Some(_) => return,
-        // On Linux the shell dies with the core, and a child can remain in its group.
+        // The leader is gone, and a child can remain in its group.
         None => {}
     }
     if let Some(pid) = Pid::from_raw(group) {

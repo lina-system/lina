@@ -37,7 +37,7 @@ pub struct Granted {
     pub access: BTreeMap<String, Access>,
 }
 
-/// The keys of an entry that the core's own client reads and a turn on the engine does not.
+/// The keys of an entry that a turn on the engine does not carry: only the core's deleted MCP client read them.
 const NOT_CARRIED: [&str; 4] = ["connect_timeout", "tool_costs", "spend_limit", "cost_unit"];
 
 /// The longest timeout sent, in milliseconds: the engine's timers fire at once above 2^31 - 1.
