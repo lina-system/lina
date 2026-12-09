@@ -780,12 +780,14 @@ fn prefixed(text: &str) -> String {
 fn assigned(name: &str, value: &str) -> String {
     let parts: Vec<String> = name.split('_').map(str::to_ascii_uppercase).collect();
     let has = |set: &[&str]| parts.iter().any(|part| set.contains(&part.as_str()));
-    let (quote, inner, rest) = match value.chars().next() {
-        Some(q @ ('"' | '\'')) if value[1..].contains(q) => {
-            let end = 1 + value[1..].find(q).unwrap();
-            (&value[..1], &value[1..end], &value[end..])
-        }
-        _ => {
+    let (quote, inner, rest) = match value
+        .chars()
+        .next()
+        .filter(|&q| q == '"' || q == '\'')
+        .and_then(|q| closing_quote(value, q))
+    {
+        Some(end) => (&value[..1], &value[1..end], &value[end..]),
+        None => {
             let end = value.find(char::is_whitespace).unwrap_or(value.len());
             ("", &value[..end], &value[end..])
         }
@@ -799,6 +801,20 @@ fn assigned(name: &str, value: &str) -> String {
         return value.to_owned();
     }
     format!("{quote}{SECRET}{rest}")
+}
+
+/// The byte offset of the closing `quote` for a value starting with `quote`, skipping backslash escapes inside
+/// double quotes.
+fn closing_quote(value: &str, quote: char) -> Option<usize> {
+    let mut chars = value.char_indices().skip(1);
+    while let Some((i, ch)) = chars.next() {
+        if quote == '"' && ch == '\\' {
+            chars.next();
+        } else if ch == quote {
+            return Some(i);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -979,6 +995,18 @@ mod tests {
         assert_eq!(
             file_content("PASSWORD=alpha\\\"beta\nX=1&Y=2\n", true),
             format!("PASSWORD={SECRET}\nX=1&Y=2\n")
+        );
+    }
+
+    #[test]
+    fn double_quoted_assignment_skips_escaped_quotes_and_keeps_even_backslashes() {
+        assert_eq!(
+            file_content(r#"MY_PASSWORD_VALUE="a\"secret""#, true),
+            format!(r#"MY_PASSWORD_VALUE="{SECRET}""#)
+        );
+        assert_eq!(
+            file_content(r#"MY_PASSWORD_VALUE="a\\" # keep"#, true),
+            format!(r#"MY_PASSWORD_VALUE="{SECRET}" # keep"#)
         );
     }
 

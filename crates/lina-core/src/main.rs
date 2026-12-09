@@ -443,7 +443,10 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     };
     tokio::select! {
         served = lina_core::serve::serve(listener, core) => Ok(served?),
-        lost = lock.lost() => Err(lost.into()),
+        lost = lock.lost() => {
+            let _ = end_engines().await;
+            Err(lost.into())
+        }
         _ = terminate.recv() => end_engines().await,
         _ = interrupt.recv() => end_engines().await,
     }

@@ -13,11 +13,12 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::signal::unix::{Signal as UnixSignal, SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
@@ -382,7 +383,7 @@ struct Pump {
 impl Pump {
     async fn run(self, open: Open, lines: Vec<String>) {
         let Self {
-            mut child,
+            child,
             group: listed,
             stdout,
             errors,
@@ -394,6 +395,8 @@ impl Pump {
         } = self;
         let (mut session, mut acts) = Session::start(open, lines);
         let group = listed.as_ref().map(|listed| listed.0);
+        // Created before polling `waitid`, so an exit after the check cannot miss its signal.
+        let mut sigchld = signal(SignalKind::child()).ok();
         // Set when the engine exits: its output is read until then and no longer, however often a line still comes.
         let mut drained: Option<Instant> = None;
         let mut lines = Lines {
@@ -439,7 +442,7 @@ impl Pump {
                     },
                     Ok(false) | Err(_) => session.output_closed(),
                 },
-                _ = child.wait(), if drained.is_none() => {
+                _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => {
                     drained = Some(Instant::now() + DRAIN);
                     Vec::new()
                 }
@@ -471,7 +474,7 @@ impl Pump {
                 }
             };
         };
-        reap(child, group, writes, &end, stop_time).await;
+        reap(child, listed, writes, &end, stop_time, sigchld).await;
         drain(&mut lines, &reports).await;
         // The tail is whole when the end is reported, unless something the engine started still holds the pipe.
         let _ = time::timeout(DRAIN, errors).await;
@@ -479,20 +482,46 @@ impl Pump {
     }
 }
 
-/// Closes the engine's input and kills its whole process group, then reaps it. A session that ended normally lets the
-/// engine exit by itself first. The group is killed even after the engine exited, since what it started may not have.
-/// An engine killed while it lives had no chance to stop the commands it runs, each a session of its own outside the
-/// group, so they are killed with it (lina#358).
+/// Waits until `pid` has exited without reaping it (`WNOWAIT`), keeping its PID pinned until [`reap`] finishes
+/// killing its process tree and removes it from [`RUNNING`].
+async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
+    let (Some(pid), Some(sigchld)) = (pid, sigchld.as_mut()) else {
+        return future::pending().await;
+    };
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(error) if error == rustix::io::Errno::INTR => continue,
+            Err(_) => return,
+        }
+        if sigchld.recv().await.is_none() {
+            return future::pending().await;
+        }
+    }
+}
+
+/// Closes the engine's input and kills its whole process group, then drops `listed` and reaps it. A session that
+/// ended normally lets the engine exit by itself first without reaping its PID early. The group is killed even after
+/// the engine exited, since what it started may not have. An engine killed while it lives had no chance to stop the
+/// commands it runs, each a session of its own outside the group, so they are killed with it (lina#358).
 async fn reap(
     mut child: Child,
-    group: Option<Pid>,
+    listed: Option<Listed>,
     writes: mpsc::UnboundedSender<Vec<u8>>,
     end: &End,
     stop_time: Duration,
+    mut sigchld: Option<UnixSignal>,
 ) {
+    let group = listed.as_ref().map(|listed| listed.0);
     let exited = *end == End::Closed && {
         drop(writes);
-        time::timeout(stop_time, child.wait()).await.is_ok()
+        time::timeout(stop_time, exited_unreaped(group, &mut sigchld))
+            .await
+            .is_ok()
     };
     // Any other end kills before the input closes: an engine that read the end of its input would start to exit
     // by itself and could write a line on the way.
@@ -504,6 +533,9 @@ async fn reap(
             let _ = tokio::task::spawn_blocking(move || kill_trees(&[group])).await;
         }
     }
+    // Remove from `RUNNING.groups` (and wait for any in-flight `end_engines`) before reaping so the OS cannot
+    // reuse `child`'s PID while a tree kill still targets it.
+    drop(listed);
     let _ = child.wait().await;
 }
 
