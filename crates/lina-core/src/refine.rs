@@ -148,7 +148,9 @@ async fn batch(services: &Services) {
         drain(services, agent, &consolidate).await;
     }
     for agent in &agents {
-        drain(services, agent, &embed::Vectors(&services.embed)).await;
+        if services.embed.asking() {
+            drain(services, agent, &embed::Vectors(&services.embed)).await;
+        }
     }
     eprintln!(
         "lina-core: the nightly batch ended: promote {}; consolidate {}",

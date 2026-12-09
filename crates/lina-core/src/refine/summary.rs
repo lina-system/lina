@@ -57,7 +57,7 @@ const MESSAGES: &str = "SELECT m.role, coalesce(m.content, ''), m.tool_calls
     ORDER BY t.seq, m.message_id";
 
 /// The agent's summaries no summary one depth up holds, by conversation and depth, oldest first, each with whether a
-/// held one comes right before it.
+/// held one or an uncovered turn with messages comes right before it.
 const NODES: &str = "WITH marked AS (
         SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text,
             EXISTS (SELECT FROM memory.summaries AS up
@@ -65,10 +65,24 @@ const NODES: &str = "WITH marked AS (
                         AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
         FROM memory.summaries AS s
     ), placed AS (
-        SELECT *, coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held
+        SELECT *,
+            coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held,
+            lag(to_turn) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn) AS prev_to
         FROM marked
     )
-    SELECT conversation_id, depth, from_turn, to_turn, text, after_held FROM placed WHERE NOT held
+    SELECT conversation_id, depth, from_turn, to_turn, text,
+        after_held OR (
+            prev_to IS NOT NULL AND EXISTS (
+                SELECT FROM memory.turns AS t
+                JOIN memory.messages AS m ON m.turn_id = t.turn_id
+                WHERE t.conversation_id = placed.conversation_id
+                    AND t.seq > placed.prev_to
+                    AND t.seq < placed.from_turn
+                    AND m.turn_id IS NOT NULL
+                    AND m.forgotten_at IS NULL
+            )
+        ) AS broken
+    FROM placed WHERE NOT held
     ORDER BY conversation_id, depth, from_turn";
 
 /// The store grades it by the messages under it. A compression and the loop may make a summary of the same turns at
@@ -277,8 +291,8 @@ async fn node(refiner: &Summary, transaction: &Transaction<'_>) -> Result<Option
         if !refiner.covers(level[0].get(0)) {
             continue;
         }
-        let after_held: Vec<bool> = level.iter().map(|row| row.get(5)).collect();
-        let Some(start) = fan(&after_held) else {
+        let broken: Vec<bool> = level.iter().map(|row| row.get(5)).collect();
+        let Some(start) = fan(&broken) else {
             continue;
         };
         let under = &level[start..start + FAN];
@@ -332,12 +346,13 @@ fn chunk(refiner: &Summary, turns: &[Turn]) -> Option<(i64, i64, i64)> {
     Some((first.seq, last, size))
 }
 
-/// Where the oldest FAN summaries start that no summary one depth up holds and none comes between, among the summaries
-/// of one depth in a conversation that none holds, oldest first; each flag says a held one comes right before it.
-fn fan(after_held: &[bool]) -> Option<usize> {
+/// Where the oldest FAN summaries start that no summary one depth up holds and no held summary or uncovered turn
+/// comes between, among the summaries of one depth in a conversation that none holds, oldest first; each flag says a
+/// held one or an uncovered turn with messages comes right before it.
+fn fan(broken: &[bool]) -> Option<usize> {
     let mut start = 0;
-    for (index, &after) in after_held.iter().enumerate() {
-        if after {
+    for (index, &split) in broken.iter().enumerate() {
+        if split {
             start = index;
         }
         if index + 1 - start == FAN {
