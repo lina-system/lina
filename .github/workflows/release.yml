@@ -86,7 +86,7 @@ jobs:
     name: Core (${{ matrix.target }})
     needs: version
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - { target: linux-x86_64, os: ubuntu-24.04 }
@@ -153,7 +153,7 @@ jobs:
     name: Engine (${{ matrix.target }})
     needs: version
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - { target: linux-x86_64, os: ubuntu-24.04 }
@@ -173,9 +173,13 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install packages
         run: bun install --frozen-lockfile
-      # The release build of the add-on and of the binary that embeds it, never a cached add-on.
+      # The add-on and the binary that embeds it, built here, never a cached add-on. Cargo profile `ci` (thin LTO), the
+      # engine's profile for builds it ships from CI: `release` (fat LTO, one codegen unit) was stopped after 18 minutes
+      # on the hosted arm64 runner (run 48264490044).
       - name: Build lina-engine
-        run: bun lina/build.ts --release
+        env:
+          OMP_NATIVE_CARGO_PROFILE: ci
+        run: bun lina/build.ts
       - name: Start lina-engine
         run: packages/coding-agent/dist/lina-engine --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
