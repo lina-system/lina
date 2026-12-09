@@ -3,12 +3,15 @@
 //! from the repository's config, so a setting Git adds later is never run here either: this directory's config is
 //! the one `git init` wrote, plus the task's repository URL.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use uuid::Uuid;
+
+use crate::beneath::Dir;
 
 /// Removed when dropped, including when the push it served is dropped by a stop or the wall time.
 pub struct Seal {
@@ -44,8 +47,8 @@ impl Seal {
     /// hooks, `info/` (grafts, alternates, commit-graph) and `refs/replace` stay behind.
     pub fn take(&self, work: &Path) -> io::Result<()> {
         let from = work.join(".git");
-        let to = self.git_dir();
-        link_objects(&from.join("objects"), &to.join("objects"))?;
+        let to = Dir::open(&self.dir, ".git")?;
+        link_objects(&from.join("objects"), &to)?;
         copy_refs(&from, &to)?;
         Ok(())
     }
@@ -54,9 +57,9 @@ impl Seal {
     /// can see them. The branch and the index are left as the tool had them.
     pub fn land_fetch(&self, work: &Path) -> io::Result<()> {
         let from = self.git_dir();
-        let to = work.join(".git");
-        link_objects(&from.join("objects"), &to.join("objects"))?;
-        replace_dir(&from.join("refs/remotes"), &to.join("refs/remotes"))?;
+        let to = Dir::open(work, ".git")?;
+        link_objects(&from.join("objects"), &to)?;
+        replace_dir(&from.join("refs/remotes"), &to.sub("refs")?, "remotes")?;
         Ok(())
     }
 
@@ -66,20 +69,20 @@ impl Seal {
         let Some(sha) = sha(&self.git_dir(), name) else {
             return Ok(());
         };
-        let dest = work.join(".git").join(name);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(dest, format!("{sha}\n"))
+        let dest = Path::new(".git").join(name);
+        let (Some(folder), Some(file)) = (dest.parent(), dest.file_name()) else {
+            return Err(io::Error::other(format!("{name} is no ref name")));
+        };
+        Dir::open(work, folder)?.write(file, format!("{sha}\n").as_bytes())
     }
 
     /// Writes the branch, HEAD and index a fast-forward updated. The worktree files are already the merge's.
     pub fn land_branch(&self, work: &Path) -> io::Result<()> {
         let from = self.git_dir();
-        let to = work.join(".git");
-        replace_dir(&from.join("refs/heads"), &to.join("refs/heads"))?;
-        copy_file(&from.join("HEAD"), &to.join("HEAD"))?;
-        copy_file(&from.join("index"), &to.join("index"))?;
+        let to = Dir::open(work, ".git")?;
+        replace_dir(&from.join("refs/heads"), &to.sub("refs")?, "heads")?;
+        copy_file(&from.join("HEAD"), &to, "HEAD")?;
+        copy_file(&from.join("index"), &to, "index")?;
         copy_shared_indexes(&from, &to)?;
         Ok(())
     }
@@ -114,8 +117,9 @@ pub fn tracks(work: &Path, path: &Path) -> io::Result<bool> {
     let seal = Seal::create(work)?;
     let format = object_format(&work.join(".git"));
     git(&seal, &["init", "-q", &format!("--object-format={format}")])?;
-    copy_file(&work.join(".git/index"), &seal.git_dir().join("index"))?;
-    copy_shared_indexes(&work.join(".git"), &seal.git_dir())?;
+    let git_dir = Dir::open(seal.dir(), ".git")?;
+    copy_file(&work.join(".git/index"), &git_dir, "index")?;
+    copy_shared_indexes(&work.join(".git"), &git_dir)?;
     let output = Command::new("git")
         .args([
             "--no-replace-objects",
@@ -192,17 +196,18 @@ pub fn is_sha(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn link_objects(from: &Path, to: &Path) -> io::Result<()> {
+/// Links the objects at `from` into the `objects` folder of the git directory `to`.
+fn link_objects(from: &Path, to: &Dir) -> io::Result<()> {
     if !from.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(to)?;
+    let to = to.sub("objects")?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         if entry.file_name() == "info" {
             continue;
         }
-        link_path(&entry.path(), &to.join(entry.file_name()))?;
+        link_path(&entry.path(), &to, &entry.file_name())?;
     }
     Ok(())
 }
@@ -221,63 +226,50 @@ fn gone<T>(path: &Path, result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn link_path(from: &Path, to: &Path) -> io::Result<()> {
+fn link_path(from: &Path, to: &Dir, name: &OsStr) -> io::Result<()> {
     let Some(meta) = gone(from, fs::symlink_metadata(from))? else {
         return Ok(());
     };
     if meta.is_dir() {
-        fs::create_dir_all(to)?;
+        let to = to.sub(name)?;
         let Some(entries) = gone(from, fs::read_dir(from))? else {
             return Ok(());
         };
         for entry in entries {
             let entry = entry?;
-            link_path(&entry.path(), &to.join(entry.file_name()))?;
+            link_path(&entry.path(), &to, &entry.file_name())?;
         }
         return Ok(());
     }
     if meta.is_file() {
-        gone(from, link_or_copy(from, to))?;
+        gone(from, to.link(from, name))?;
     }
     Ok(())
 }
 
-fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        return Ok(());
-    }
-    match fs::hard_link(from, to) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            fs::copy(from, to).map(|_| ())
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn copy_refs(from_git: &Path, to_git: &Path) -> io::Result<()> {
+fn copy_refs(from_git: &Path, to_git: &Dir) -> io::Result<()> {
     let from = from_git.join("refs");
     if from.is_dir() {
+        let refs = to_git.sub("refs")?;
         for entry in fs::read_dir(&from)? {
             let entry = entry?;
             if entry.file_name() == "replace" {
                 continue;
             }
-            replace_dir(&entry.path(), &to_git.join("refs").join(entry.file_name()))?;
+            replace_dir(&entry.path(), &refs, entry.file_name())?;
         }
     }
     if let Some(packed) = packed_without_replace(&from_git.join("packed-refs")) {
-        fs::write(to_git.join("packed-refs"), packed)?;
+        to_git.write("packed-refs", packed.as_bytes())?;
     }
-    copy_file(&from_git.join("HEAD"), &to_git.join("HEAD"))?;
-    copy_file(&from_git.join("index"), &to_git.join("index"))?;
+    copy_file(&from_git.join("HEAD"), to_git, "HEAD")?;
+    copy_file(&from_git.join("index"), to_git, "index")?;
     copy_shared_indexes(from_git, to_git)?;
     Ok(())
 }
 
 /// A split index names a `sharedindex.*` file beside it. The index alone does not open.
-fn copy_shared_indexes(from_git: &Path, to_git: &Path) -> io::Result<()> {
+fn copy_shared_indexes(from_git: &Path, to_git: &Dir) -> io::Result<()> {
     let Ok(entries) = fs::read_dir(from_git) else {
         return Ok(());
     };
@@ -287,7 +279,7 @@ fn copy_shared_indexes(from_git: &Path, to_git: &Path) -> io::Result<()> {
             continue;
         };
         if name.starts_with("sharedindex.") {
-            copy_file(&entry.path(), &to_git.join(name))?;
+            copy_file(&entry.path(), to_git, name)?;
         }
     }
     Ok(())
@@ -324,33 +316,25 @@ fn packed_without_replace(path: &Path) -> Option<String> {
     Some(out)
 }
 
-fn replace_dir(from: &Path, to: &Path) -> io::Result<()> {
+/// Makes `name` in `to` what `from` is, a folder or a file, with whatever was there removed first.
+fn replace_dir(from: &Path, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
+    let name = name.as_ref();
     let meta = match fs::symlink_metadata(from) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if to.exists() {
-        if to.is_dir() {
-            fs::remove_dir_all(to)?;
-        } else {
-            fs::remove_file(to)?;
-        }
-    }
+    to.remove(name)?;
     if meta.is_dir() {
-        copy_dir(from, to)
+        copy_dir(from, &to.sub(name)?)
     } else if meta.is_file() {
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(from, to).map(|_| ())
+        to.write(name, &fs::read(from)?)
     } else {
         Ok(())
     }
 }
 
-fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
+fn copy_dir(from: &Path, to: &Dir) -> io::Result<()> {
     let Some(entries) = gone(from, fs::read_dir(from))? else {
         return Ok(());
     };
@@ -360,22 +344,20 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
         let Some(meta) = gone(&entry.path(), fs::symlink_metadata(entry.path()))? else {
             continue;
         };
-        let dest = to.join(entry.file_name());
         if meta.is_dir() {
-            copy_dir(&entry.path(), &dest)?;
-        } else if meta.is_file() {
-            gone(&entry.path(), fs::copy(entry.path(), &dest))?;
+            copy_dir(&entry.path(), &to.sub(entry.file_name())?)?;
+        } else if meta.is_file()
+            && let Some(bytes) = gone(&entry.path(), fs::read(entry.path()))?
+        {
+            to.write(entry.file_name(), &bytes)?;
         }
     }
     Ok(())
 }
 
-fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_file(from: &Path, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
     if fs::symlink_metadata(from).is_ok_and(|meta| meta.is_file()) {
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(from, to)?;
+        to.write(name, &fs::read(from)?)?;
     }
     Ok(())
 }
@@ -387,6 +369,70 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    /// Every file under `dir`, with what it holds.
+    fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files(&path));
+            } else {
+                found.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// The tool writes work/ and may leave a link in its git to a folder or file outside it, or swap one in while a
+    /// push runs. No landing writes, replaces or removes anything through it.
+    #[test]
+    fn every_landing_stays_in_the_work_folder() {
+        let root = std::env::temp_dir().join(format!("seal-link-{}", Uuid::new_v4()));
+        let outside = root.join("outside");
+        for (path, text) in [
+            ("remotes/origin/keep", "mine"),
+            ("heads/keep", "mine"),
+            ("HEAD", "mine"),
+        ] {
+            fs::create_dir_all(outside.join(path).parent().unwrap()).unwrap();
+            fs::write(outside.join(path), text).unwrap();
+        }
+        let before = files(&outside);
+        let sha = "a".repeat(40);
+        let sealed = |work: &Path| {
+            let seal = Seal::create(work).unwrap();
+            for name in ["refs/remotes/origin/b", "refs/heads/b"] {
+                fs::create_dir_all(seal.git_dir().join(name).parent().unwrap()).unwrap();
+                fs::write(seal.git_dir().join(name), format!("{sha}\n")).unwrap();
+            }
+            fs::write(seal.git_dir().join("HEAD"), "ref: refs/heads/b\n").unwrap();
+            seal
+        };
+
+        // refs/ is a link to a folder outside.
+        let work = root.join("refs-linked/work");
+        fs::create_dir_all(work.join(".git")).unwrap();
+        std::os::unix::fs::symlink(&outside, work.join(".git/refs")).unwrap();
+        let seal = sealed(&work);
+        assert!(seal.land_ref(&work, "refs/remotes/origin/b").is_err());
+        assert!(seal.land_fetch(&work).is_err());
+        assert!(seal.land_branch(&work).is_err());
+
+        // HEAD is a link to a file outside: it is replaced, not written through.
+        let work = root.join("head-linked/work");
+        fs::create_dir_all(work.join(".git/refs")).unwrap();
+        std::os::unix::fs::symlink(outside.join("HEAD"), work.join(".git/HEAD")).unwrap();
+        sealed(&work).land_branch(&work).unwrap();
+        assert_eq!(
+            fs::read_to_string(work.join(".git/HEAD")).unwrap(),
+            "ref: refs/heads/b\n"
+        );
+
+        assert_eq!(files(&outside), before);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     /// The objects of a checkout are linked while another git makes and removes a lock file among them, as the upkeep
     /// a fetch starts in the background does: every link goes through, and the objects arrive.
@@ -407,14 +453,14 @@ mod tests {
             })
         };
         let failed = (0..2000).find_map(|round| {
-            let to = root.join(format!("to-{round}"));
+            let to = Dir::open(&root, format!("to-{round}")).unwrap();
             link_objects(&from, &to)
                 .err()
                 .map(|error| format!("round {round}: {error}"))
         });
         stop.store(true, Ordering::Relaxed);
         churn.join().unwrap();
-        let linked = fs::read_to_string(root.join("to-0/ab/cdef"));
+        let linked = fs::read_to_string(root.join("to-0/objects/ab/cdef"));
         let _ = fs::remove_dir_all(&root);
         assert_eq!(failed, None);
         assert_eq!(linked.unwrap(), "object");

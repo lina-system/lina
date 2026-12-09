@@ -1,10 +1,10 @@
 //! The skills of a run, written into the project skills folder of the tool the run starts, under work/. Each skill's
 //! folder and name carry the prefix lina-, which keeps them apart from the skills of the repository.
 
+use crate::beneath::{self, Dir};
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use lina_core::artifacts;
@@ -69,7 +69,7 @@ fn clean(work: &Path, checkout: bool) -> io::Result<()> {
             {
                 continue;
             }
-            fs::remove_dir_all(entry.path())?;
+            Dir::open(work, relative)?.remove(&name)?;
         }
     }
     Ok(())
@@ -81,7 +81,8 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
     let relative = folder(tool);
     let dir = unlinked(work, relative)
         .ok_or_else(|| refused(format!("{relative} leads out of work/")))?;
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(work)?;
+    let skills_dir = Dir::open(work, relative)?;
     // Every skill is checked before any is written, so a render that is refused writes nothing.
     let names: Vec<String> = skills
         .skills
@@ -109,32 +110,31 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
         }
     }
     for (skill, name) in skills.skills.iter().zip(&names) {
-        let folder = dir.join(name);
         // The marker comes first, so a render cut off partway leaves a folder the next run removes.
-        fs::create_dir_all(&folder)?;
-        fs::write(folder.join(MARKER), "")?;
+        let folder = skills_dir.sub(name)?;
+        folder.write(MARKER, b"")?;
         for file in &skill.files {
-            let path = folder.join(&file.path);
-            fs::create_dir_all(
-                path.parent()
-                    .expect("a skill file is in its skill's folder"),
-            )?;
-            if file.path == "SKILL.md" {
-                fs::write(&path, renamed(&file.content, name))?;
+            let path = Path::new(&file.path);
+            let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            let content = if file.path == "SKILL.md" {
+                renamed(&file.content, name)
             } else {
-                fs::write(&path, &file.content)?;
-            }
-            if file.executable {
-                let mut permissions = fs::metadata(&path)?.permissions();
-                permissions.set_mode(permissions.mode() | 0o111);
-                fs::set_permissions(&path, permissions)?;
-            }
+                file.content.clone()
+            };
+            let mode = if file.executable {
+                beneath::EXECUTABLE
+            } else {
+                beneath::FILE
+            };
+            folder.at(parent)?.write_with(file_name, &content, mode)?;
         }
     }
     // Each rendered folder by its name: a glob would also hide the tool's own lina- skills from its commits.
     if checkout {
         for name in &names {
-            exclude(work, &format!("/{relative}/{name}/"))?;
+            crate::folder::exclude(work, &format!("/{relative}/{name}/"))?;
         }
     }
     Ok(format!(
@@ -161,21 +161,6 @@ fn renamed(content: &[u8], name: &str) -> Vec<u8> {
         renamed.extend_from_slice(line);
     }
     renamed
-}
-
-/// Adds the line to the clone's own exclude file, once.
-fn exclude(work: &Path, line: &str) -> io::Result<()> {
-    let path = work.join(".git/info/exclude");
-    let text = fs::read_to_string(&path)?;
-    if text.lines().any(|had| had == line) {
-        return Ok(());
-    }
-    let start = if text.is_empty() || text.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    writeln!(OpenOptions::new().append(true).open(path)?, "{start}{line}")
 }
 
 #[cfg(test)]

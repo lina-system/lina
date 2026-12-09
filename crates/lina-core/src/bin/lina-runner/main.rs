@@ -3,6 +3,7 @@
 //! It reads only its folder: state.json, which the join writes, tasks/, files/, which holds what `lina-runner fetch`
 //! got, and the proof-<tool>/ of a proof that failed.
 
+mod beneath;
 mod disk;
 mod drive;
 mod facts;
