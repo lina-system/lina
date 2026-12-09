@@ -8,7 +8,7 @@ publish = false
 # The probe tool of the stop and kill tests (src/tools/probe.rs). Only the dev-dependency below turns it on, so
 # `cargo test` builds the binary with it and every other build leaves it out.
 test-tools = []
-# The tests that start lina-engine built from engine/, which `LINA_ENGINE` names. Only the Engine contract job turns it
+# The tests that start lina-engine built from engine/, which `LINA_ENGINE` names. Only the Engine contract jobs turn it
 # on: a lane that builds no engine does not build the targets that need it, so none of their tests is there to be
 # skipped. With the feature every test core of the package is served on the engine (tests/server/mod.rs), so a run
 # names its targets with `--test`: a target still written for the core's own loop does not hold there.
