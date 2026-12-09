@@ -23,7 +23,7 @@ _TOKEN = re.compile(r"""\s*(?:
     (?P<str>'(?:[^']|'')*')
   | (?P<num>-?\d+(?:\.\d+)?)
   | (?P<op>==|!=|&&|\|\||<=|>=|[!()<>,])
-  | (?P<path>[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_*][A-Za-z0-9_-]*)*)
+  | (?P<path>[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_*][A-Za-z0-9_-]*|\[\d+\])*)
 )""", re.VERBOSE)
 _TEMPLATE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 
@@ -196,10 +196,14 @@ class _Parser:
 
     def lookup(self, path: str) -> Any:
         node: Any = self.ctx
-        for part in path.split("."):
+        for part in re.findall(r"[^.\[\]]+|\[\d+\]", path):
             if part == "*":
                 raise Unsupported(f"object filter in {self.text!r}")
-            node = node.get(part) if isinstance(node, Mapping) else None
+            if part.startswith("["):
+                index = int(part[1:-1])
+                node = node[index] if isinstance(node, list) and index < len(node) else None
+            else:
+                node = node.get(part) if isinstance(node, Mapping) else None
         return node
 
 
@@ -224,6 +228,6 @@ def render(text: Any, context: Mapping[str, Any]) -> Any:
     if not isinstance(text, str):
         return text
     whole = _TEMPLATE.fullmatch(text.strip())
-    if whole:
+    if whole and "}}" not in whole.group(1):
         return evaluate(whole.group(1), context)
     return _TEMPLATE.sub(lambda m: to_string(evaluate(m.group(1), context)), text)
