@@ -263,6 +263,26 @@ async fn a_command_that_prints_the_value_shows_the_model_a_mask() {
     );
 }
 
+/// An output too long to show whole is saved by the engine as a file of its own, which is masked as the result is.
+#[tokio::test]
+async fn a_long_output_that_holds_the_value_is_saved_masked() {
+    let database = support::database("engine_skills_long");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        says("Hi."),
+        bash(
+            "call_long",
+            &format!("printenv {VARIABLE}; seq 1 400000; printenv {VARIABLE}"),
+        ),
+        says("Printed."),
+    ]);
+    let core = answered(&database, &magpie, 3).await;
+
+    let printed = result(&magpie, "call_long");
+    assert!(printed.contains("400000"), "the result has no end");
+    held_nowhere(&database, &magpie, &core).await;
+}
+
 /// Writes the skill `folder`/SKILL.md with this frontmatter and body.
 fn skill(folder: &Path, frontmatter: &str, body: &str) {
     fs::create_dir_all(folder).unwrap();

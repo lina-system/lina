@@ -172,7 +172,9 @@ store, a session line, a file of its own or a model request. A command that prin
 answer to `mask` masks each value of `env`, also the start of one that a line cut at the column cap ends with, and each
 string of the details of a `bash` result, which its session line keeps, goes through the same mask. A file a command
 writes it into is that command's; when a tool reads such a file, the text the core keeps of it as a source is masked the
-same way. A file too large to keep whole is kept by its digest and size alone, which hold no value.
+same way. A file too large to keep whole is kept by its digest and size alone, which hold no value. An output too long to
+show whole is saved by the engine to a file of the session as the command runs, before the core masks the result, so
+`bash` itself puts the mask in place of each value of `env` in what a command prints, before it is shown or saved.
 
 In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder and to
 `/dev/null`, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The

@@ -552,10 +552,24 @@ const SERVICE_READY = type({
  * Only the command's environment holds them: never this process's own environment.
  */
 let hostCommandEnv: Readonly<Record<string, string>> = {};
+/** The values of {@link hostCommandEnv}, longest first, and what each becomes in what a command printed. */
+let hostCommandValues: { values: string[]; mask: string } = { values: [], mask: "" };
 
-/** Sets {@link hostCommandEnv} for the commands run from now on. */
-export function setHostCommandEnv(env: Record<string, string>): void {
+/**
+ * Sets {@link hostCommandEnv} for the commands run from now on. With a `mask`, each value a command prints becomes
+ * it before the output is shown or saved to a file.
+ */
+export function setHostCommandEnv(env: Record<string, string>, mask?: string): void {
 	hostCommandEnv = { ...env };
+	const values = mask === undefined ? [] : Object.values(env).filter(value => value.length > 0);
+	hostCommandValues = { values: values.sort((a, b) => b.length - a.length), mask: mask ?? "" };
+}
+
+/** `sanitize`, then the host's values masked; `sanitize` itself when the host gave none to mask. */
+function maskingHostValues(sanitize: ((text: string) => string) | undefined): ((text: string) => string) | undefined {
+	const { values, mask } = hostCommandValues;
+	if (values.length === 0) return sanitize;
+	return text => values.reduce((masked, value) => masked.replaceAll(value, mask), sanitize?.(text) ?? text);
 }
 
 const bashSchemaBase = type({
@@ -1725,7 +1739,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		}
 
 		const toolSecrets = options.context?.toolSecrets;
-		const sanitizeOutput = toolSecrets?.sanitizeText;
+		const sanitizeOutput = maskingHostValues(toolSecrets?.sanitizeText);
 		const observableCommand = sanitizeOutput?.(options.command) ?? options.command;
 		const observableCwd = sanitizeOutput?.(options.commandCwd) ?? options.commandCwd;
 		const label = formatAsyncJobLabel(observableCommand);
@@ -2076,7 +2090,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// for a plain command. Only `async: true` or a `notify` regex is an async
 		// request, a blank `name` is no service name, and service-only fields
 		// with nothing in them are not a service request.
-		const sanitizeOutput = ctx?.toolSecrets?.sanitizeText;
+		const sanitizeOutput = maskingHostValues(ctx?.toolSecrets?.sanitizeText);
 		const name = blankToUndefined(rawName);
 		const ready = normalizeReady(rawReady);
 		const notifySource = blankToUndefined(rawNotify);

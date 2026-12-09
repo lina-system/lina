@@ -50,6 +50,9 @@ import {
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
+/** What a secret's value becomes, as the core writes it (`redact::SECRET`). */
+const SECRET_MASK = "«redacted-secret»";
+
 /** The level the engine runs a session at for each effort the core names. */
 const THINKING: Record<Effort, ThinkingLevel> = {
 	none: ThinkingLevel.Off,
@@ -245,8 +248,9 @@ export class Engine {
 			await sessionManager.ensureOnDisk();
 		}
 		// The commands `bash` runs get these and nothing else of the engine does: not this process's environment,
-		// so neither an MCP server nor anything the engine starts on its own sees them.
-		setHostCommandEnv(open.env);
+		// so neither an MCP server nor anything the engine starts on its own sees them. A long output is saved to a
+		// file as the command runs, before the core masks the result, so the tool masks these itself.
+		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
 		try {
