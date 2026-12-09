@@ -80,10 +80,29 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
      -d '{"message":"Hello"}' http://127.0.0.1:8642/api/lina/agents/lina/talk
    ```
 
-8. The app: unpack `lina-app-<version>.tar.gz` and serve its `app/` folder under `/app/` on the same origin that
-   passes `/api/lina` to the core, with any web server. The app asks for `LINA_APP_TOKEN` once. Changes from the app
-   (settings, answers, to-dos) are taken only from your own devices: start the core with `--owner-login` and
-   `--owner-devices` on a Tailscale network ([docs/core/settings.md](docs/core/settings.md#who-writes)).
+8. The app. The core serves only `/api/lina`, so a web server serves the app's files under `/app/` and passes
+   `/api/lina` to the core, on one origin. With [Caddy](https://caddyserver.com), for example:
+
+   ```sh
+   mkdir -p ~/lina/www && tar -xzf lina-app-<version>.tar.gz -C ~/lina/www --strip-components=1
+   cat > ~/lina/Caddyfile <<EOF
+   :8080 {
+     handle /api/lina/* {
+       reverse_proxy 127.0.0.1:8642
+     }
+     handle_path /app/* {
+       root * $HOME/lina/www/app
+       try_files {path} /index.html
+       file_server
+     }
+   }
+   EOF
+   caddy run --config ~/lina/Caddyfile
+   ```
+
+   Open `http://<this machine>:8080/app/`; the app asks for `LINA_APP_TOKEN` once. Changes from the app (settings,
+   answers, to-dos) are taken only from your own devices: start the core with `--owner-login` and `--owner-devices` on
+   a Tailscale network ([docs/core/settings.md](docs/core/settings.md#who-writes)).
 
 The core's other flags and variables (large files, secrets, push, channels) are in
 [docs/core/README.md](docs/core/README.md).
