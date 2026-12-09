@@ -2,9 +2,12 @@
 //! written before the row that names them, and the same bytes always have the same path, so a write never changes bytes
 //! another row points at, and a rolled back or refused upload leaves only a file nothing names.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, PoisonError, Weak};
 
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -103,10 +106,57 @@ async fn unstage(path: PathBuf) {
     let _ = tokio::task::spawn_blocking(move || remove_staged(&path)).await;
 }
 
+type BlobKey = (RunId, [u8; 32]);
+type BlobLocks = HashMap<BlobKey, Weak<tokio::sync::Mutex<()>>>;
+
+static BLOB_LOCKS: LazyLock<std::sync::Mutex<BlobLocks>> = LazyLock::new(std::sync::Mutex::default);
+
+/// Holds the per-blob async mutex alive for one `keep` call and prunes its dead `Weak` entry on drop.
+struct BlobSlot {
+    key: BlobKey,
+    mutex: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Drop for BlobSlot {
+    fn drop(&mut self) {
+        drop(self.mutex.take());
+        let mut locks = BLOB_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Entry::Occupied(entry) = locks.entry(self.key)
+            && entry.get().strong_count() == 0
+        {
+            entry.remove();
+        }
+    }
+}
+
+fn lock_blob(run: RunId, sha256: [u8; 32]) -> BlobSlot {
+    let key = (run, sha256);
+    let mut locks = BLOB_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mutex = match locks.entry(key) {
+        Entry::Occupied(mut entry) => match entry.get().upgrade() {
+            Some(existing) => existing,
+            None => {
+                let fresh = Arc::new(tokio::sync::Mutex::new(()));
+                entry.insert(Arc::downgrade(&fresh));
+                fresh
+            }
+        },
+        Entry::Vacant(entry) => {
+            let fresh = Arc::new(tokio::sync::Mutex::new(()));
+            entry.insert(Arc::downgrade(&fresh));
+            fresh
+        }
+    };
+    BlobSlot {
+        key,
+        mutex: Some(mutex),
+    }
+}
+
 /// Keeps a file of a running run under `claim`: verifies the claim first, stages the bytes, then writes its row under
 /// the claim. False when the claim does not hold the run; if the claim is lost while staging, a newly staged blob is
-/// removed. A file of pointer shape is not kept, nor one that would take the staging over [`STAGING_LIMIT`]; uploads
-/// at the same time may each pass that check. The name must be one [`valid`] accepts.
+/// removed only if no row in `work.artifacts` names it. A file of pointer shape is not kept, nor one that would take the
+/// staging over [`STAGING_LIMIT`]; uploads at the same time may each pass that check. The name must be one [`valid`] accepts.
 pub async fn keep(
     store: &Store,
     home: &Path,
@@ -126,6 +176,15 @@ pub async fn keep(
     }
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
+    // Coordinate staging, DB commit, and cleanup for the same `(run, sha256)` so concurrent identical uploads cannot
+    // delete a blob that another upload committed.
+    let slot = lock_blob(run, sha256);
+    let _blob_guard = slot
+        .mutex
+        .as_ref()
+        .expect("blob slot holds mutex until drop")
+        .lock()
+        .await;
     let folder = home.join("artifacts");
     let path = blob(home, run, &sha256);
     let held = path.clone();
@@ -147,7 +206,12 @@ pub async fn keep(
         })
         .await;
     if !matches!(result, Ok(true)) && !existed {
-        unstage(path).await;
+        let used = store
+            .shared(async |transaction| work::artifact_blob_used(transaction, run, &sha256).await)
+            .await;
+        if matches!(used, Ok(false)) {
+            unstage(path).await;
+        }
     }
     Ok(result?)
 }
@@ -296,5 +360,33 @@ mod tests {
         remove_staged(&second);
         assert!(!second.exists());
         assert!(!second.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn blob_lock_slot_reuses_live_entry_and_prunes_when_last_holder_drops() {
+        let run = RunId(Uuid::new_v4());
+        let hash = sha256(b"lock-slot");
+        let first = lock_blob(run, hash);
+        let second = lock_blob(run, hash);
+        assert!(Arc::ptr_eq(
+            first.mutex.as_ref().unwrap(),
+            second.mutex.as_ref().unwrap()
+        ));
+
+        drop(first);
+        assert!(
+            BLOB_LOCKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&(run, hash))
+        );
+
+        drop(second);
+        assert!(
+            !BLOB_LOCKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&(run, hash))
+        );
     }
 }
