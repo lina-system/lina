@@ -212,6 +212,8 @@ async function maskSaved(
 	done: Map<string, number>,
 ): Promise<void> {
 	const names = new Set(texts.flatMap(text => Array.from(text.matchAll(SAVED), match => match[1]!)));
+	// One wait for all the files, so a result that names several still ends within the limit for a result handler.
+	const wait = AbortSignal.timeout(MASK_WAIT_MS);
 	for (const name of names) {
 		const file = path.resolve(folder, name);
 		if (!file.startsWith(folder + path.sep)) continue;
@@ -232,10 +234,7 @@ async function maskSaved(
 		let masked = NOT_SAVED;
 		if (bytes.length <= SAVED_MAX_BYTES) {
 			try {
-				const answer = await masks.request(
-					id => ({ type: "mask", id, texts: [text] }),
-					AbortSignal.timeout(MASK_WAIT_MS),
-				);
+				const answer = await masks.request(id => ({ type: "mask", id, texts: [text] }), wait);
 				if (answer.texts.length === 1) masked = answer.texts[0]!;
 			} catch {}
 		}
