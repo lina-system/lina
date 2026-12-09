@@ -88,6 +88,7 @@ fn core_frame(kind: &str) -> ToEngine {
                         timeout_ms: None,
                     },
                 ],
+                tool_limit: 60,
             },
         },
         "say" => ToEngine::Say {

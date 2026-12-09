@@ -254,6 +254,7 @@ impl Reader<'_> {
             effort: Effort::None,
             session: self.conversation.to_string(),
             mcp_servers: Vec::new(),
+            tool_limit: 0,
         };
         let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
         handle.say("read-back", When::Now, None);

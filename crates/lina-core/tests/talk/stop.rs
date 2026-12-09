@@ -577,6 +577,14 @@ async fn a_stop_ends_the_turn_while_its_results_wait_to_be_stored() {
     hold(&owner, "NEW.tool_call_id = 'call_b'").await;
     let mut first = send(&core, "alpha", "First.").await;
     held(&owner).await;
+    // A stop before that call would leave the held reply to the next turn.
+    tokio::time::timeout(WAIT, async {
+        while magpie.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the engine did not ask the model again");
 
     stopped_within(&core, &database).await;
 

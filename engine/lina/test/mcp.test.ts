@@ -68,6 +68,10 @@ test("a listed server's tool is offered, asked about with its server, and runs o
 	expect(await engine.untilSettled()).toMatchObject({ outcome: "completed" });
 	expect(lastToolResult()).toContain("Not twice.");
 	expect(await Bun.file(effectsOf(layout)).text()).toBe("record_effect\n");
+	// What the server answered is kept under the tool's name; the blocked call answered nothing.
+	expect(engine.seen.filter(frame => frame.type === "read")).toEqual([
+		{ type: "read", tool: TOOL, call: first.call, kind: "tool_result", source: TOOL, text: "effect recorded" },
+	]);
 	expect(engine.stderr).toContain('MCP server "broken" did not connect');
 }, 90_000);
 
