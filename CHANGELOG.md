@@ -6,7 +6,7 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 
 ## [Unreleased]
 
-## [0.0.1-alpha.1]
+## [0.0.1-alpha.1] - 2026-12-09
 
 ### Added
 
@@ -20,6 +20,7 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - Recorded tool calls on engine turns in conversation history with their approvals, questions, answers, and secret-use records (#249).
 - Kept content read by the `read` tool (#258) and responses from MCP server tools (#356) as turn sources with secrets masked.
 - Restored `skills_list` and `skill_view` on engine turns: required skill variables are requested via a card, passed only through session environment variables, masked in model output, and never persisted (#298).
+- One version, `0.0.1-alpha.1`, for the core and the app: `lina-core --version`, `lina-runner --version`, the status read (`core_version`) and a new 버전 group in the app settings report it, and a build that is not a release says so with `+dev` (lina#406).
 
 ### Changed
 
@@ -30,6 +31,9 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - Consolidated command, read, and write rules into one policy module and slimmed the former turn module ahead of engine cutover (#235, #236).
 - Continuous integration: added Linux arm64 test lanes and binaries (#201, #202), parallel Rust test execution and lower test disk writes (#219, #367), merge-queue check skipping and status deduplication (#83, #204), non-incremental Linux Rust builds and longer macOS test timeouts (#189, #342), scoped Swift CodeQL scans (#2), manifesto protection checks (#195, #222), shared label rules (#327), timing fixes (#232), and a pinned Postgres `15.20` test image (#386).
 - Tests: migrated the turn, steer, stop, question, read, memory, tool, goal, voice, and to-do suites to run against the real engine with a local mock model gateway (#117, #271), isolated test homes and cluster folders (#373, #376), and fixed timing and environment flakiness across runner, voice, forge, digest, midnight seed, and steer tests (#205, #210, #217, #220, #240, #254, #260, #330, #365).
+- Where the operating system holds a conversation's terminal to its scratch folder, a command whose only danger is a change to that machine's files (a recursive delete, `git reset --hard`, a heredoc script, `sudo`) runs without an approval card; a command sent over `ssh`, into a container or through `eval` still asks, and sending mail now asks (lina#428).
+- A yes to a command sent over `ssh` covers the same kind of command on that machine until the conversation ends, and its card says so; commands on this machine still ask each time (lina#428).
+- Agents send work for another machine as one `ssh` call with its command in single quotes, so one approval covers that kind of work on that machine for the rest of the conversation (lina#447).
 
 ### Fixed
 
@@ -61,6 +65,46 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - Ended running engine commands and their background child processes when `lina-core` shuts down on SIGTERM or SIGINT (#301).
 - Delivered owner comments about a goal into a running goal turn on the engine (#303).
 - Stopped storing a zero prompt size when a model reply reports no token usage (#369).
+- A replaced picture of the person or of an agent shows in the app without a reload: the picture is read again once no mark shows it, and the old one's object address is released (lina#105).
+- The person refiner is shown the lines an agent already kept from the messages it reads, and is told not to state them again, so a fact kept with `remember` is not written a second time in other words (lina#131).
+- Search hits that tie come in the same order on every install: the store compares their references by byte order, not by the database's collation (lina#146).
+- A turn on the engine names the folder of the Desk's inbox to the model in its notes, as the core's former loop did, so an agent can read a file the person left there when asked (lina#321).
+- On a conversation on the engine, a later request carries a long tool result of an ended turn cut to its first 3,000 characters and a line to run the tool again, the same bytes every time, as the core's former loop did (lina#322).
+- The image files the engine keeps under its `blobs` folder no longer pile up: each engine process keeps them in a folder of its own and removes it as it exits (lina#334).
+- On the engine, a call of a tool of the core waits for the commands and file writes before it in the same reply of the model. A `secrets` call with a `file` source in the reply of the command that wrote the file read it too early and found no file (lina#340).
+- On the engine, a list or an object where a tool of the core takes text is refused with a result that names the argument. It was turned into its JSON text, and the tool ran with that text as the value (lina#341).
+- On a turn on the engine, what a web search found is kept as a source: the result the model read, kept as a tool result under `web_search` (lina#359).
+- A skill variable the person skipped can be given later without a restart: the agent views the skill again with `ask`, which opens the card again. A given value that the engine cut at its line limit is masked whatever stands before it (lina#362).
+- A long command output that the engine saves to a file of the session is masked there too: a token, a private key block or a password in an address no longer stays in that file after the call returns (lina#377).
+- The core decides at start whether the embedding model works by one real embeddings call, not by the gateway's model list: a name that answers is used even when `GET /models` does not list it, and a name the gateway refuses turns embedding off with the gateway's own error (lina#385).
+- A run of a tool a work machine starts without its own sandbox writes only in its task folder, the temporary folders and the tool's own state folders, and a run takes a step outside its folder only on the person's answer to a to-do of its task, never on words of its brief (lina#388).
+- A job card attaches a file only from the run its summary comes from, and the goal digest names the machine each run worked on. (lina#389)
+- An answered question shows as one closed card, not two (lina#390)
+- A run never uploads its RESULT.md as an artifact, and the goal line asks for where the work stands without tools, machines, paths or commands (lina#391).
+- The search panel shows a short "no results" label when the typed text matches nothing (lina#392).
+- An answer from a page an agent read or a search it ran now links that page by name and address (lina#394).
+- Settings reads the built-in runner as `claude`, not the removed `omo`: a runner with no model shows 자체 모델 instead of 없음, and choosing a default model on a fresh install writes a key the core accepts. (lina#395)
+- An empty Desk folder shows the empty label, a running turn with no text yet shows the answering bubble after a reload, and the chat header button is named by the agent (lina#396).
+- A conversation renders its stored system prompt again only after a pause of an hour, the life the gateway gives a cached start, instead of five minutes, so a pause inside the hour no longer writes the rest of the prompt to the cache again (lina#405).
+- A run that names RESULT.md under its artifacts is judged as if it had not named it, and is no longer rejected for it (lina#416).
+- A `task` call on the engine sends no model request of the engine's own: its subagent runs at the turn's effort, on the turn's model, where the engine first asked a model which level to run it at, in one to three requests, and ran it at that level or at `high` (lina#456).
+- Encode non-ASCII brain page slugs as ASCII in `session-id` headers sent to the model gateway (lina#471)
+- Reconnect transient WebSocket handshake failures instead of dropping valid sessions, prevent duplicate sockets on resume, and reject control characters in stored app tokens (lina#474)
+- A rate limit that names a wait in fractional seconds, or a clock set back during a model call, no longer ends the engine session as malformed: the engine sends waits and durations as whole milliseconds, never negative (lina#475).
+- A stopped answer keeps the lines the engine hands over more than a second after the stop: only a line the store itself holds for a second is dropped, where every line after that second was (lina#477).
+- Prevent daily garbage collection from deleting live or reused large files, clean orphan staging folders, and use settled artifact reads (lina#478)
+- Authenticate runner uploads before buffering bodies, check artifact claims before staging, and skip run_take when skills cannot be read (lina#479)
+- Validate goal area names as single repository segments across area, Desk, and backup paths (lina#480)
+- Keep live message heads from being overwritten by archive replays and preserve lifted pass state on delayed good reports (lina#482)
+- Clear tool, machine, and GPU bindings when run_waits requeues an untyped task run (lina#483)
+- Return 409 not_reopenable instead of a database error when reopening a to-do that shares a once_key with an open to-do (lina#484)
+- Scan full RESULT.md and log tails for secrets before truncating run outputs (lina#485)
+- Re-read goal state and wake counts inside each locked goal transaction in drive and goal_end (lina#486)
+- Discard stopped steers before inserting them into a turn and finish queuing committed talk turns if the client disconnects (lina#487)
+- Honor stopped embedding models during nightly batches and prevent summary nodes from spanning deleted turn gaps (lina#488)
+- Answering a card a goal turn opened, such as an approval or a question, wakes the goal with its digest again, so it carries on with what it knows of the goal instead of the answer alone (lina#489).
+- Handle IPv4-mapped loopback addresses in owner checks, escape runner settings lookups, revoke pending event tickets on pairing removal, avoid locking on malformed join/pairing codes, and fix quota reset tie-breaking (lina#490)
+- A core that loses its lock on the store ends the engines it started, with what they run, before it exits. An engine that exited is not reaped until its process tree is ended, so the kill cannot reach another process that got its id. A secret in double quotes with an escaped quote in it is masked whole (lina#491).
 
 ### Removed
 
@@ -69,17 +113,7 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 
 ### Known issues
 
-- A work run can act outside its folder based on brief text without an approval card (#388).
-- App settings still treat the removed `omo` runner as built-in, showing default and job models as "none" and rejecting selections (#395).
-- An answered question card is shown twice in a conversation, including after reload (#390).
-- The search panel stays blank when nothing matches instead of showing an empty state (#392).
-- Small app UI defects remain in Desk empty folder labels, reload addresses, answering bubbles, and header names (#396).
-- The app's lens history and picture cache can go stale while the app stays open (#105).
 - Saving into a Desk goal folder whose area has no forge repository yet fails as an unreachable forge (#183).
-- A finished job card can attach a file from an earlier failed run instead of the summarized run (#389).
-- `RESULT.md` can be attached raw as a run artifact, and goal status lines can expose internal tool or machine details (#391).
-- Copied `--input` files for worker tasks are not removed from the worker node after the task settles (#39).
-- The person refiner may restate facts that an agent already saved during a turn (#131).
 - Large tool results on one gateway route can be truncated to a file pointer instead of reaching the model whole (#133).
 - A question that became a to-do is not always ended by the person's next message (#134).
 - An external brain line received through a channel cannot be confirmed by a second room (#145).
@@ -87,21 +121,13 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - A turn on the engine whose tool calls make no progress does not stop automatically after repeated failures or identical results (#259).
 - Stopping an engine turn can lag in proportion to how much output the turn has already produced (#286).
 - Engine result masking inspects text without knowing the source file path, missing path-based redaction cases (#297).
-- Conversation history can list an approval card before the message that triggered it (#312).
-- Engine search silently skips unreadable folders instead of reporting them (#316).
-- Searching the home folder on macOS can trigger OS permission prompts for protected folders such as Desktop, Documents, and Downloads (#318).
-- A model tool call with invalid JSON arguments is not retried automatically on the engine (#319).
-- Tool results from a single round on the engine are not capped by a shared round budget (#320).
-- Engine turns are not told the path of the Desk inbox folder (#321).
-- Long tool results from earlier ended turns are not trimmed in later requests, consuming extra context (#322).
-- Image files under `<engine_home>/blobs/` are never cleaned up (#334).
-- A `secrets` call reading a file can run alongside a command in the same reply instead of waiting for it (#340).
-- Killing an engine session can leave background commands it started running (#358).
-- `web_search` results on engine turns are not saved as turn sources (#359).
-- A skipped skill variable cannot be given until `lina-core` restarts, and cut or subagent values may lose masking (#362).
-- Long command output saved to a session file by the engine does not receive pattern masking (#377).
-- An embedding model that the gateway answers but does not list verbatim in `/models` disables embeddings (#385).
-- Answers based on a fetched web page do not always include a link to that page (#394).
+- A fresh install needs the Desk's two Git repositories (`inbox` and `brain`) made by hand; the README's Install says how (#446).
+- A subagent's model requests are not counted in the usage records (#458).
+- A subagent's answer is kept in a file under the core's home before the core masks it, so a secret value it repeated can stay unmasked there (#459).
+- Restoring a backup onto a new database server leaves the core unable to read its memory until a missing database role is created; restoring onto the server it came from works (#470).
+- The first load of the app after a new version is deployed can show the previous version from the browser's cache until the page is reloaded once (#550).
+- An approval card can be drawn twice in a conversation (#551).
+- A goal can plan the same task twice, and can report the wrong machine for where its work ran (#552).
 
 ## Before 0.0.1
 
