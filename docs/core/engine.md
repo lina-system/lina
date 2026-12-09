@@ -216,8 +216,8 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
-  A host tool call waits, before it sends `tool_call`, for the commands and writes that come before it in the same
-  reply of the model, as a read of the engine does; host tool calls do not wait for each other.
+  A host tool call waits, before it sends `tool_call`, for the earlier calls of its reply that a read of the engine
+  waits for (commands, writes, subagent tasks); host tool calls do not wait for each other.
   The `ask` carries the tier the tool declares for the call (its `approval`) and the targets it reports
   (`approvalCacheTargets`), read from the tool object of the session that makes the call, which the entry finds in the
   engine's agent registry under the id of the hook's agent: a subagent's ask is read from the subagent's own tool.
