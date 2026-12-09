@@ -77,13 +77,9 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - A turn on the engine whose tool calls make no progress does not stop automatically after repeated failures or identical results (#259).
 - Stopping an engine turn can lag in proportion to how much output the turn has already produced (#286).
 - Engine result masking inspects text without knowing the source file path, missing path-based redaction cases (#297).
-- A model tool call with invalid JSON arguments is not retried automatically on the engine (#319).
-- Image files under `<engine_home>/blobs/` are never cleaned up (#334).
 - A fresh install needs the Desk's two Git repositories (`inbox` and `brain`) made by hand; the README's Install says how (#446).
-- A `task` call on the engine makes an extra model request of its own to pick a subagent's thinking level (#456).
 - A subagent's model requests are not counted in the usage records (#458).
 - A subagent's answer is kept in a file under the core's home before the core masks it, so a secret value it repeated can stay unmasked there (#459).
-- A held command that names a path containing `ssh` or `docker` asks for an approval card even when the command itself needs none (#466).
 - Restoring a backup onto a new database server leaves the core unable to read its memory until a missing database role is created; restoring onto the server it came from works (#470).
 
 ## Before 0.0.1

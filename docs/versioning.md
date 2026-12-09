@@ -50,7 +50,8 @@ What reports it, with the rule above for builds that are not releases:
 ## Making a release
 
 1. On `dev`, in one pull request: set the version in `Cargo.toml` (and `Cargo.lock`) and in `app/package.json` (and
-   `app/package-lock.json`), and move the `## [Unreleased]` lines of `CHANGELOG.md` under `## [<version>] - <date>`.
+   `app/package-lock.json`), and fold the fragments of `changelog.d/` into `## [<version>] - <date>` of `CHANGELOG.md` with
+   `scripts/release/fold_changelog.py <version>`.
 2. After that pull request is merged with the required checks green, fast-forward `main` to that `dev` commit.
 3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag and makes the
    release page. Tags are never moved or deleted.
