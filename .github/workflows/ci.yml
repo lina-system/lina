@@ -518,6 +518,14 @@ jobs:
           path: app/captures/
           if-no-files-found: error
 
+      # What a failed Playwright test left: its screenshot and its attachments.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-failures
+          path: app/test-results/
+          if-no-files-found: ignore
+
   app-arm64:
     # A required check. The app's install, tests and build on arm64 Linux, on the `app` lane. No
     # secrets and no Playwright: its `--with-deps` needs root, which the project's runners do not

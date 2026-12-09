@@ -1047,11 +1047,7 @@ async fn a_subagents_command_has_the_value_and_its_result_is_masked() {
                 "tasks": [{"task": "Run the command.", "solutionSpace": "one run", "name": "Reader"}],
             }),
         )]),
-        // The subagent's thinking level is classified first, in three requests; none of these replies is an answer, so
-        // the subagent keeps its default level.
-        says("-"),
-        says("-"),
-        says("-"),
+        // The subagent's first request: the engine asks no model which level to run it at (lina#456).
         bash("call_sub", &command),
         // The subagent answers with what its command printed, as it read it.
         says(&format!(
@@ -1060,10 +1056,10 @@ async fn a_subagents_command_has_the_value_and_its_result_is_masked() {
         )),
         says("The helper ran it."),
     ]);
-    let core = answered(&database, &magpie, 8).await;
+    let core = answered(&database, &magpie, 5).await;
 
     let requests = magpie.requests();
-    let (_, seen) = results(&requests[6].body)
+    let (_, seen) = results(&requests[3].body)
         .into_iter()
         .rfind(|(call, _)| call == "call_sub")
         .expect("the subagent read no result");
