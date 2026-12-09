@@ -3,8 +3,6 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-	AstMatchStrictness,
-	astMatch,
 	countTokens,
 	Encoding,
 	executeShell,
@@ -12,24 +10,13 @@ import {
 	fuzzyFind,
 	type GlobMatch,
 	GrepOutputMode,
-	getSupportedLanguages,
 	glob,
 	grep,
-	HighlightStream,
-	highlightCode,
-	macOSAutocorrectWord,
-	macOSCheckSpelling,
-	macOSSpellCheckerAvailable,
 	MessageCounter,
-	matchesKey,
-	PowerAssertion,
-	PtySession,
-	parseKey,
 	pdfToMarkdown,
 	type RenderHtmlOptions,
 	renderHtml,
 	summarizeCode,
-	supportsLanguage,
 	ThinkingReplay,
 	truncateToWidth,
 	visibleWidth,
@@ -39,18 +26,6 @@ import { evalScript, useTempDirs } from "./helpers/tnatives1";
 
 const addonUrl = new URL("../native/index.js", import.meta.url).href;
 const tempDir = useTempDirs();
-const notDarwin = process.platform !== "darwin";
-const COLORS = {
-	comment: "<c>",
-	keyword: "<k>",
-	function: "<f>",
-	variable: "<v>",
-	string: "<s>",
-	number: "<n>",
-	type: "<t>",
-	operator: "<o>",
-	punctuation: "<p>",
-};
 
 /** Blocks the JS thread, so native work completes before JS can observe it. */
 function blockJs(ms: number): void {
@@ -78,33 +53,6 @@ function textPdf(text: string): Uint8Array {
 	document += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
 	return Buffer.from(document);
 }
-
-describe("macOS spelling", () => {
-	it("reports platform capability and uses UTF-16 ranges", async () => {
-		const nonsense = "qzxvplmokn";
-		expect(macOSSpellCheckerAvailable()).toBe(!notDarwin);
-		if (notDarwin) expect(await macOSCheckSpelling(nonsense)).toEqual([]);
-		else expect(await macOSCheckSpelling(nonsense)).toContainEqual({ start: 0, length: nonsense.length });
-	});
-
-	it.skipIf(notDarwin)("returns only word spans, never the whole-string orthography result", async () => {
-		// Automatic language identification also yields an orthography result spanning the whole string.
-		expect(await macOSCheckSpelling("hello qzxvplmokn world ")).toEqual([{ start: 6, length: 10 }]);
-	});
-
-	it.skipIf(notDarwin)("resolves language per word script for autocorrection", async () => {
-		expect(await macOSAutocorrectWord("Bonjour le monde, je suis recu", 26, 4)).toBe("reçu");
-	});
-
-	it.skipIf(notDarwin)("only corrects a word the spelling pass flags", async () => {
-		// The pass accepts `artifacts` under generic `en`; a British-preferred word lookup used to propose `artefacts`.
-		expect(await macOSCheckSpelling("artifacts")).toEqual([]);
-		expect(await macOSAutocorrectWord("artifacts", 0, 9)).toBeNull();
-		expect(await macOSAutocorrectWord("alpha bravo\nartifacts ", 12, 9)).toBeNull();
-		expect(await macOSCheckSpelling("recieved")).not.toEqual([]);
-		expect(await macOSAutocorrectWord("recieved ", 0, 8)).toBe("received");
-	});
-});
 
 describe("countTokens", () => {
 	it("counts native UTF-16 content without its N-API terminator and sums arrays", () => {
@@ -284,48 +232,6 @@ describe("omp-natives", () => {
 			expect(summarizeCode({ path: "fixture.ts", code }).elided).toBe(false);
 			expect(summarizeCode({ path: "fixture.ts", code, minBodyLines: 3 }).elided).toBe(true);
 		});
-	});
-
-	describe("highlight", () => {
-		it("recognizes Emacs Lisp aliases", () => {
-			expect(supportsLanguage("emacs-lisp")).toBe(true);
-			expect(supportsLanguage("elisp")).toBe(true);
-		});
-
-		// Vendored syntaxes: an alias alone would let supportsLanguage pass while highlightCode echoes the source.
-		it.each([
-			["Julia", ["julia", "jl"], "function f(x)\n  return x + 1  # add\nend\n", ["<k>function", "<n>1", "<c> add"]],
-			["Zig", ["zig", "zon"], 'const std = @import("std");\n// greet\n', ["<k>const", '<s>"std"', "<c>// greet"]],
-		])("highlights %s via the vendored syntax", (language, aliases, code, tokens) => {
-			expect(getSupportedLanguages()).toContain(language);
-			for (const alias of aliases) expect(supportsLanguage(alias)).toBe(true);
-			const out = highlightCode(code, aliases[0], COLORS);
-			for (const token of tokens) expect(out).toContain(token);
-		});
-
-		it("chunked HighlightStream pushes are byte-identical to one-shot highlighting across multi-line state", () => {
-			// Streamed rows are later repainted via highlightCode; the docstring spans a chunk boundary.
-			const code = 'def f():\n    """doc\n    string"""\n    return 1\n';
-			const stream = new HighlightStream("python", COLORS);
-			expect(stream.supported).toBe(true);
-			const chunked =
-				stream.push("def f():\n") + stream.push('    """doc\n    string"""\n') + stream.push("    return 1\n");
-			expect(chunked).toBe(highlightCode(code, "python", COLORS));
-		});
-
-		it("HighlightStream echoes input unchanged for an unresolved language", () => {
-			const stream = new HighlightStream("no-such-lang", COLORS);
-			expect(stream.supported).toBe(false);
-			expect(stream.push("plain text\n")).toBe("plain text\n");
-		});
-	});
-
-	it("matches Ghostty's super+alt Backspace Kitty wire", () => {
-		const wire = "\x1b[127;11u";
-		expect(matchesKey(wire, "super+alt+backspace", true)).toBe(true);
-		expect(matchesKey(wire, "alt+super+backspace", true)).toBe(true);
-		expect(matchesKey(wire, "alt+backspace", true)).toBe(false);
-		expect(parseKey(wire, true)).toBe("alt+super+backspace");
 	});
 
 	describe("grep", () => {
@@ -566,106 +472,6 @@ try {
 		expect(wrapTextWithAnsi("\tfoo", 4, 4)).toEqual(["\t", "foo"]);
 	});
 
-	describe("pty", () => {
-		const options = (args: string[]) => ({
-			application: process.execPath,
-			args,
-			cwd: testDir,
-			timeoutMs: 5_000,
-			cols: 80,
-			rows: 24,
-		});
-
-		it("passes executable arguments without shell quoting", async () => {
-			const script = path.join(testDir, "pty-argv.ts");
-			const expected = ["argument with spaces", 'quote"inside', "backslash\\end"];
-			await Bun.write(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)) + "\\n");\n');
-			let output = "";
-			const result = await new PtySession().startArgv(options([script, ...expected]), (error, chunk) => {
-				if (error) throw error;
-				output += chunk;
-			});
-			expect(result).toMatchObject({ exitCode: 0, timedOut: false });
-			// ConPTY interleaves terminal negotiation (CSI, OSC title) with the payload. The OSC body match is
-			// non-greedy: `[^\u0007]` also matches ESC, so a greedy run would eat past an `ESC \` terminator.
-			const payload = output
-				.replace(/\u001b\][^\u0007]*?(?:\u0007|\u001b\\)|\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
-				.trim();
-			expect(JSON.parse(payload)).toEqual(expected);
-		});
-
-		it("reports the child PID as soon as the PTY process starts", async () => {
-			const session = new PtySession();
-			const started = Promise.withResolvers<number>();
-			const run = session.startArgv(options(["-e", "process.stdin.resume()"]), undefined, (error, pid) =>
-				error ? started.reject(error) : started.resolve(pid),
-			);
-			const pid = await started.promise;
-			expect(pid).toBeGreaterThan(0);
-			expect(process.kill(pid, 0)).toBe(true);
-			session.kill();
-			expect((await run).cancelled).toBeTrue();
-		});
-
-		// Needs this PR's rust; PR CI loads the published natives leaf.
-		it.skipIf(process.env.GITHUB_EVENT_NAME === "pull_request" || process.platform === "win32")(
-			"keeps a fast PTY child blocked while onChunk is stalled and still delivers every byte",
-			async () => {
-				const blockBytes = 64 * 1024;
-				const blocks = 80;
-				const script = path.join(testDir, "pty-slow-consumer.ts");
-				await Bun.write(
-					script,
-					`const block = Buffer.alloc(${blockBytes}, 0x78);\nfor (let i = 0; i < ${blocks}; i++) process.stdout.write(block);\nprocess.stdout.write("END\\n");\n`,
-				);
-				let pid = 0;
-				let aliveDuringStall: boolean | undefined;
-				let output = "";
-				const result = await new PtySession().startArgv(
-					{ ...options([script]), timeoutMs: 30_000, cols: 400 },
-					(_error, chunk) => {
-						output += chunk;
-						if (aliveDuringStall !== undefined || !output.includes("x")) return;
-						const until = Date.now() + 400;
-						while (Date.now() < until) {}
-						aliveDuringStall = pid > 0 && process.kill(pid, 0);
-					},
-					(_error, childPid) => {
-						pid = childPid;
-					},
-				);
-				expect(result).toMatchObject({ timedOut: false, cancelled: false, exitCode: 0 });
-				expect(aliveDuringStall).toBe(true);
-				expect(output.split("x").length - 1).toBe(blockBytes * blocks);
-				expect(output).toContain("END");
-			},
-		);
-
-		it.skipIf(process.platform === "win32" || !Bun.which("bash"))(
-			"times out detached background workloads without hanging",
-			async () => {
-				const session = new PtySession();
-				try {
-					const outcome = await Promise.race([
-						session.start({
-							command: 'bash -lc "set -m; sleep 30 & disown; sleep 30"',
-							cwd: testDir,
-							timeoutMs: 150,
-							cols: 120,
-							rows: 40,
-						}),
-						Bun.sleep(4000).then(() => "hang" as const),
-					]);
-					expect(outcome).toMatchObject({ timedOut: true });
-				} finally {
-					try {
-						session.kill(); // throws once the session already ended
-					} catch {}
-				}
-			},
-		);
-	});
-
 	describe.skipIf(process.platform === "win32")("shell timeout", () => {
 		it.each([
 			[
@@ -805,73 +611,5 @@ console.log("ok");
 			const { stdout, stderr, exitCode } = await evalScript(script, { killAfterMs: 25_000 });
 			expect({ exitCode, stdout: stdout.trim(), stderr }).toMatchObject({ exitCode: 0, stdout: "ok" });
 		}, 30_000);
-	});
-
-	describe("PowerAssertion", () => {
-		it("creates a stoppable handle, or fails in the bus/service vocabulary where the host has none", () => {
-			let assertion: PowerAssertion;
-			try {
-				assertion = PowerAssertion.start({ reason: "omp-natives test" });
-			} catch (error) {
-				// A wrong export or a no-op stub fails with any other message.
-				expect(String(error)).toMatch(/(system|session) bus|login1|screensaver|inhibit/i);
-				return;
-			}
-			assertion.stop();
-			assertion.stop();
-		});
-
-		it.skipIf(process.platform !== "linux" || !Bun.which("systemd-inhibit"))(
-			"registers a login1 inhibitor for the handle's lifetime",
-			() => {
-				const reason = `omp-natives ${crypto.randomUUID()}`;
-				const held = () =>
-					Bun.spawnSync(["systemd-inhibit", "--list", "--no-pager"]).stdout.toString().includes(reason);
-				let assertion: PowerAssertion;
-				try {
-					assertion = PowerAssertion.start({ reason, idle: true });
-				} catch {
-					return; // No system bus here; the failure vocabulary is covered above.
-				}
-				try {
-					expect(held()).toBe(true);
-				} finally {
-					assertion.stop();
-				}
-				expect(held()).toBe(false);
-			},
-		);
-	});
-
-	describe("astMatch", () => {
-		it("matches a pattern against an in-memory source string", async () => {
-			const result = await astMatch({
-				source: 'function greet() {\n\tconsole.log("hi");\n}',
-				lang: "ts",
-				patterns: ["console.log($MSG)"],
-				strictness: AstMatchStrictness.Smart,
-				includeMeta: true,
-			});
-			expect(result.totalMatches).toBe(1);
-			expect(result.matches[0]?.text).toBe('console.log("hi")');
-			expect(result.matches[0]?.metaVariables?.MSG).toBe('"hi"');
-		});
-
-		it("enforces metavariable equality within a pattern", async () => {
-			const count = async (source: string) =>
-				(await astMatch({ source, lang: "ts", patterns: ["if ($X) clearTimeout($X)"] })).totalMatches;
-			expect(await count("if (x) clearTimeout(x);")).toBe(1);
-			expect(await count("if (x) clearTimeout(y);")).toBe(0);
-		});
-
-		it("reports parse errors for incomplete source without throwing", async () => {
-			const result = await astMatch({ source: "console.log(", lang: "ts", patterns: ["console.log($A)"] });
-			expect(result.totalMatches).toBe(0);
-			expect(result.parseErrors?.length).toBeGreaterThan(0);
-		});
-
-		it("rejects an empty language", async () => {
-			await expect(astMatch({ source: "const a = 1;", lang: "  ", patterns: ["const $A = $B"] })).rejects.toThrow();
-		});
 	});
 });

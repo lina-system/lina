@@ -2,166 +2,6 @@
 /* eslint-disable */
 
 /**
- * Default-microphone capture converted to mono `f32` at the requested sample
- * rate.
- */
-export declare class AudioCapture {
-  /** Open the default microphone and deliver low-latency mono PCM chunks. */
-  constructor(sampleRate: number, onAudio: (error: Error | null, samples: Float32Array) => void)
-  /** Stop capture immediately and release the microphone. */
-  stop(): void
-}
-
-/** Gapless mono `f32` playback through the default speaker. */
-export declare class AudioPlayback {
-  /** Open the default speaker at the requested logical sample rate. */
-  constructor(sampleRate: number)
-  /** Queue mono floating-point PCM in playback order. */
-  write(samples: Float32Array): void
-  /** Scale audio at render time so gain changes affect already queued samples. */
-  setGain(gain: number): void
-  /**
-   * Close input, wait until queued samples reach the speaker, then release
-   * it.
-   */
-  end(): Promise<void>
-  /** Stop immediately and discard all queued samples. */
-  stop(): void
-}
-
-/** Reads the stdin console's input on a native thread until stopped. */
-export declare class ConsoleInputReader {
-  /**
-   * Stop reading. Input not yet read stays in the console for the next
-   * reader (another program after a handoff). Idempotent.
-   */
-  stop(): void
-}
-
-/** Persistent, serialized native desktop capture/input/accessibility session. */
-export declare class DesktopSession {
-  constructor(options?: DesktopSessionOptions | undefined | null)
-  /**
-   * Asks the worker when it is idle, so permissions are read live. While
-   * another operation holds the worker, answers from the snapshot of the
-   * latest capabilities read or capture instead of blocking the JS thread
-   * behind it.
-   */
-  get capabilities(): DesktopCapabilities
-  /**
-   * Lock and display-sleep state read on the calling thread, never queued
-   * behind the worker, so it answers at once even while a request is stuck.
-   */
-  get screenState(): DesktopScreenState
-  /**
-   * Keeps the display awake from the next activity request until
-   * `releaseDisplayAwake()`, however long the session sits idle in between,
-   * instead of for the grace period after the last request. An agent calls
-   * this when it acts inside a turn.
-   */
-  holdDisplayUntilReleased(): void
-  /**
-   * Lets the display sleep now if a turn holds it, without waiting behind
-   * queued requests, and returns later activity to the grace period. Activity
-   * outside a turn keeps its grace. An agent calls this when its turn ends.
-   */
-  releaseDisplayAwake(): void
-  /**
-   * How many times the user's physical Escape has stopped takeover input in
-   * this session, or under its `escapeStopKey`. Host cancels, retirement and
-   * release never count, so a rise tells the host the user stopped the work.
-   */
-  get escapeStops(): number
-  listDisplays(): Promise<Array<DesktopDisplay>>
-  listWindows(): Promise<Array<DesktopWindow>>
-  listApplications(options?: ApplicationQuery | undefined | null): Promise<Array<Application>>
-  openApplication(id: string, options?: ApplicationOpenOptions | undefined | null): Promise<OpenedApplication>
-  /**
-   * Capture and accessibility share one serialized request. Neither a failed
-   * snapshot nor an abandoned reply replaces the last delivered input frame.
-   */
-  observe(target: string, caps?: CaptureCaps | undefined | null, axOptions?: AxSnapshotOptions | undefined | null): Promise<DesktopObservation>
-  menuItems(target: string, path?: Array<string> | undefined | null): Promise<Array<DesktopMenuItem>>
-  menuSelect(target: string, path: Array<string>): Promise<undefined>
-  bringToCurrentSpace(windowId: string): Promise<undefined>
-  holdKeys(target: string, keys: Array<string>, options: HoldOptions): Promise<DesktopFocusReturn | undefined | null>
-  holdMouse(target: string, x: number, y: number, options: HoldOptions): Promise<DesktopFocusReturn | undefined | null>
-  /**
-   * Native ownership only. Human approval is required by the host before
-   * calling this method.
-   */
-  acquireControl(): Promise<DesktopControlState>
-  releaseControl(): void
-  controlState(): DesktopControlState
-  /** Retire queued work from a completed helper without revoking task control. */
-  retire(): void
-  /**
-   * Sets when the current run ends, `remaining_ms` from now; each run sets
-   * it before its first call. Input waiting for the user to pause in its app
-   * (macOS), for a Wayland permission prompt or for another session's input
-   * lock gives up shortly before it.
-   */
-  setRunDeadline(remainingMs: number): void
-  capture(target: string, caps?: CaptureCaps | undefined | null): Promise<DesktopCapture>
-  /**
-   * Capture a fresh native-detail region without replacing the full input
-   * coordinate frame.
-   */
-  captureRegion(target: string, region: CaptureRegion, caps?: CaptureCaps | undefined | null): Promise<DesktopCapture>
-  click(target: string, x: number, y: number, opts?: PointerOptions | undefined | null): Promise<DesktopFocusReturn | undefined | null>
-  moveMouse(target: string, x: number, y: number, opts?: PointerOptions | undefined | null): Promise<DesktopFocusReturn | undefined | null>
-  /**
-   * Drags along `path`. A macOS background left drag across the text of one
-   * native text element is made as that element's selection through
-   * accessibility, with no mouse event, and resolves to the selection read
-   * back; a drag posted as input resolves to where a takeover left focus.
-   */
-  drag(target: string, path: Array<DesktopPoint>, opts?: PointerOptions | undefined | null): Promise<DesktopDragResult>
-  scroll(target: string, x: number, y: number, dx: number, dy: number, opts?: PointerOptions | undefined | null): Promise<DesktopFocusReturn | undefined | null>
-  typeText(target: string, text: string, opts?: PointerOptions | undefined | null): Promise<DesktopTypeResult>
-  keyChord(target: string, keys: Array<string>, opts?: PointerOptions | undefined | null): Promise<DesktopFocusReturn | undefined | null>
-  raiseWindow(windowId: string): Promise<undefined>
-  axSnapshot(target: string, opts?: AxSnapshotOptions | undefined | null): Promise<AxSnapshot>
-  axQuery(target: string, query: AxQuery): Promise<Array<AxNode>>
-  /**
-   * Accessibility hit-test at global logical desktop coordinates; needs no
-   * prior capture.
-   */
-  axElementAt(target: string, x: number, y: number): Promise<AxNode | undefined | null>
-  axFocused(): Promise<AxNode | undefined | null>
-  axNode(reference: string): Promise<AxNode>
-  axAttributes(reference: string): Promise<Array<[string, string]>>
-  axChildren(reference: string): Promise<Array<AxNode>>
-  axParent(reference: string): Promise<AxNode | undefined | null>
-  /**
-   * Performs `action` on the element; with `menu`, chooses that item path
-   * in the menu the action opens, which closes it.
-   */
-  axPerform(reference: string, action: string, menu?: Array<string> | undefined | null): Promise<undefined>
-  axSetValue(reference: string, value: string): Promise<undefined>
-  /**
-   * Selects `text` in the element's value by accessibility, or places a
-   * caret at its start or end, without focus change or keystrokes.
-   */
-  axSelectText(reference: string, text: string, opts?: AxSelectTextOptions | undefined | null): Promise<AxTextSelection>
-  axFocus(reference: string): Promise<undefined>
-  axClick(reference: string, opts?: PointerOptions | undefined | null): Promise<DesktopFocusReturn | undefined | null>
-  /**
-   * Types `text` into the element: native text fields take it by AX
-   * insertion, other elements as keystrokes once they hold keyboard focus.
-   */
-  axType(reference: string, text: string, opts?: PointerOptions | undefined | null): Promise<DesktopTypeResult>
-  /** Presses a key chord in the element once it holds keyboard focus. */
-  axKeyChord(reference: string, keys: Array<string>, opts?: PointerOptions | undefined | null): Promise<DesktopFocusReturn | undefined | null>
-  /**
-   * Immediately cancel operations submitted before this call. Later
-   * operations may proceed.
-   */
-  cancel(): void
-  close(): Promise<undefined>
-}
-
-/**
  * Incrementally ingests old/new text and computes an exact line diff on a
  * worker thread once both sides finish.
  *
@@ -196,25 +36,6 @@ export declare class DiffStream {
   openFile(side: DiffSide, path: string, maxBytes?: number | undefined | null, signal?: unknown | undefined | null): Promise<DiffStreamProgress>
   /** Compute exact Myers runs and unified hunks off the JavaScript thread. */
   finish(context?: number | undefined | null): Promise<DiffStreamResult>
-}
-
-/** Watches one directory for changes until closed. */
-export declare class DirectoryWatcher {
-  /**
-   * Start watching `dir`, its whole subtree when `recursive`. Changes that
-   * happen once the promise resolves are reported. Opening the directory and
-   * arming the first read run off the JS thread (each is a round trip on a
-   * network share). Rejects when the directory cannot be opened or watched;
-   * on platforms other than Windows, always.
-   */
-  static start(dir: string, recursive: boolean, callback: (err: null | Error, changes: DirectoryChanges) => void): Promise<DirectoryWatcher>
-  /**
-   * Stop watching without waiting: the reader thread cancels its pending
-   * reads (a round trip on a network share) and exits on its own. Batches or
-   * an error it queued before stopping may still reach the callback
-   * afterwards; ignore them.
-   */
-  close(): void
 }
 
 /** One edit tool call's streaming session. */
@@ -341,145 +162,6 @@ export declare class FileLock {
   release(): void
 }
 
-/**
- * Stateful incremental syntax highlighter for streamed code.
- *
- * Carries syntect parser state across [`HighlightStream::push`] calls so
- * chunked highlighting of a growing buffer is byte-identical to highlighting
- * the concatenated text in one call. Feed newline-terminated complete lines;
- * only the final push may omit the trailing newline. An unresolved language
- * echoes input unchanged.
- */
-export declare class HighlightStream {
-  /** Create a stream for `lang`; an unknown language yields a passthrough. */
-  constructor(lang: string | undefined | null, colors: HighlightColors)
-  /** Whether the language resolved to a grammar; `false` means passthrough. */
-  get supported(): boolean
-  /** Highlight the next chunk and advance parser state. */
-  push(chunk: string): string
-  /**
-   * Highlight a provisional tail without consuming it. The next push still
-   * starts at the last committed line, even if the provisional line opened a
-   * string or comment.
-   */
-  preview(chunk: string): string
-}
-
-/** One accepted or dialed IPC connection. */
-export declare class IpcConnection {
-  /**
-   * Dial `endpoint`. Rejects with code ENOENT (no endpoint), ECONNREFUSED
-   * (stale socket / no listener), ETIMEDOUT, EACCES (peer owned by another
-   * user, or permission), or the OS errno name.
-   */
-  static connect(endpoint: string, options: IpcConnectOptions): Promise<IpcConnection>
-  /**
-   * Dial TCP `host:port` (`TCP_NODELAY` set; no peer-credential check:
-   * authenticate in-band). Rejects with code ECONNREFUSED, ETIMEDOUT
-   * (`timeoutMs` expired), EADDRNOTAVAIL, or the OS errno name.
-   */
-  static connectTcp(host: string, port: number, options: IpcConnectOptions): Promise<IpcConnection>
-  /**
-   * Begin delivery on a `lines` connection (throws `TypeError` on a `raw`
-   * one). Call `start`/`startRaw` exactly once. Frames received before
-   * start are buffered, never dropped. `onLine` gets each non-empty line
-   * (one trailing CR stripped, invalid UTF-8 replaced lossily). `onClose`
-   * fires exactly once, after the last frame — including after local
-   * `end()`/`destroy()`: `null` for an orderly close, otherwise
-   * `"<CODE>: <message>"`.
-   */
-  start(onLine: (line: string) => void, onClose: (reason: string | null) => void): void
-  /**
-   * Same as `start()` for a `raw` connection (throws `TypeError` on a
-   * `lines` one): `onChunk` gets each received chunk.
-   */
-  startRaw(onChunk: (chunk: Uint8Array) => void, onClose: (reason: string | null) => void): void
-  /**
-   * On a started `lines` connection: stop line framing. Bytes received
-   * past the last line already passed to `onLine` — including the rest of
-   * the batch when called from inside `onLine` — and every later byte go to
-   * `onChunk`, in order, nothing lost or reframed. `send()` then takes raw
-   * strings (UTF-8) / `Uint8Array` written as-is, without an LF. The
-   * `onClose` given to `start` still fires exactly once, last.
-   * `maxFrameBytes` stops applying once the switch reaches the reader. Throws
-   * `TypeError` on a `raw` connection, `ERR_INVALID_STATE` before `start` or
-   * when already upgraded.
-   */
-  upgradeRaw(onChunk: (chunk: Uint8Array) => void): void
-  /**
-   * Send one frame. lines: a string without LF (`TypeError` otherwise);
-   * LF is appended. raw (or after `upgradeRaw`): string (UTF-8) or
-   * `Uint8Array` written as-is.
-   * Frames sent during one JS task are written together when it ends (a
-   * microtask), in order; `end()` writes them first. Returns false once
-   * unwritten bytes exceed 1 MiB (await `drained()` before sending more).
-   * After close: returns false and drops the frame.
-   */
-  send(frame: string | Uint8Array): boolean
-  /** Resolves when the write queue is empty, or the connection closed. */
-  drained(): Promise<void>
-  /**
-   * Graceful: write everything queued, then shut the write half (Unix) /
-   * close the pipe (Windows); onClose follows when the read side ends.
-   */
-  end(): void
-  /**
-   * Immediate close; queued writes are dropped; onClose(null) follows.
-   * Idempotent.
-   */
-  destroy(): void
-  /** Keep the event loop alive while delivering (default). */
-  ref(): void
-  /** Let the event loop exit while this connection is open. */
-  unref(): void
-  /** Whether the connection is closed (or `destroy()` was called). */
-  get closed(): boolean
-}
-
-/** Listening IPC endpoint. */
-export declare class IpcServer {
-  /**
-   * Bind and listen.
-   *
-   * Unix: creates the parent dir (0700) if missing; under an exclusive flock
-   * on `<path>.bind.lock`, rejects EADDRINUSE when a live server answers,
-   * otherwise replaces the stale socket file; the socket is chmod 0600 before
-   * `listen()`. Windows: first pipe instance (exists → EADDRINUSE), remote
-   * clients rejected, DACL granting only the current user.
-   * `onConnection` receives each accepted, peer-verified connection (not yet
-   * started).
-   */
-  static listen(endpoint: string, options: IpcListenOptions, onConnection: (connection: IpcConnection) => void): Promise<IpcServer>
-  /**
-   * Bind and listen on TCP `host:port`; `port` 0 picks an ephemeral port
-   * (read it back from `port`). Loopback and non-loopback hosts are both
-   * allowed. No peer-credential check: authenticate in-band. Accepted
-   * sockets have `TCP_NODELAY` set. `onConnection` receives each accepted
-   * connection (not yet started). Rejects with code EADDRINUSE,
-   * EADDRNOTAVAIL, EACCES, or the OS errno name.
-   */
-  static listenTcp(host: string, port: number, options: IpcListenOptions, onConnection: (connection: IpcConnection) => void): Promise<IpcServer>
-  /**
-   * The endpoint this server listens on: the socket path / pipe name, or
-   * `"<ip>:<port>"` for TCP.
-   */
-  get endpoint(): string
-  /**
-   * The bound TCP port (the real one when listening on port 0); `null` for
-   * Unix-socket / named-pipe servers.
-   */
-  get port(): number | null
-  /**
-   * Stop accepting. Unix: unlink the socket file if it is still the inode
-   * this server bound. Accepted connections are untouched. Idempotent.
-   */
-  close(): Promise<void>
-  /** Keep the event loop alive while listening (default). */
-  ref(): void
-  /** Let the event loop exit while listening. */
-  unref(): void
-}
-
 /** Native multi-pattern line matcher returning named captures per line. */
 export declare class LineMatcher {
   /**
@@ -502,66 +184,6 @@ export declare class LineMatcher {
    */
   matchLines(text: string): LineMatches
 }
-
-/** WebRTC peer that accepts 16 kHz mono PCM and renders remote Opus audio. */
-export declare class LiveWebRtcPeer {
-  /**
-   * Create an idle peer and register its event, output-level, and failure
-   * callbacks.
-   */
-  constructor(onEvent: (error: Error | null, payload: string) => void, onLevel: (error: Error | null, level: number) => void, onFailure: (error: Error | null, message: string) => void)
-  /** Start the native media peer and return its SDP offer. */
-  createOffer(): Promise<string>
-  /** Apply the remote SDP answer returned by Codex signaling. */
-  acceptAnswer(sdp: string): Promise<void>
-  /** Wait until the `oai-events` data channel is open. */
-  waitForOpen(timeoutMs?: number | undefined | null): Promise<void>
-  /** Queue 16 kHz mono floating-point PCM for Opus transmission. */
-  pushAudio(samples: Float32Array): void
-  /**
-   * Enable or disable microphone transmission, discarding partial muted
-   * frames.
-   */
-  setMuted(muted: boolean): void
-  /** Close media, the data channel, the peer connection, and speaker playback. */
-  close(): Promise<void>
-}
-
-/**
- * Long-lived macOS appearance observer.
- *
- * Subscribes to `AppleInterfaceThemeChangedNotification` via
- * `CFDistributedNotificationCenter` and calls the provided callback
- * with `"dark"` or `"light"` on each change (and once on start).
- *
- * A 2-second polling timer also runs as fallback — distributed
- * notifications may not reliably reach background threads on all
- * macOS versions.
- *
- * On non-macOS platforms, `start()` returns a no-op observer.
- */
-export declare class MacAppearanceObserver {
-  static start(callback: (err: null | Error, appearance: MacOSAppearance) => void): MacAppearanceObserver
-  stop(): void
-}
-
-/** The app the user had in front when `macOSFrontApp()` read it. */
-export declare class MacOSFrontApp {
-  /**
-   * Puts this app back in front, without raising its windows, each time the
-   * app that took the front from it takes it again during the next
-   * `durationMs`. Ends early once a hardware mouse button or ⌘/⌃ is used
-   * after the app was read, the app came from a launcher or Spotlight panel,
-   * or a different app comes forward: that is the user picking an app.
-   * Typing does not end it, and a hand-back macOS refuses for a key typed
-   * meanwhile is asked again. Holds nothing when called over a second after
-   * the latest read, as picks made since then went unwatched. Owns desktop
-   * input/focus control only for each hand-back, and rejects if another
-   * operation owns it then. Resolves how many times it put the app back.
-   */
-  keepInFront(durationMs: number): Promise<number>
-}
-export type MacosFrontApp = MacOSFrontApp
 
 /**
  * Prices agent messages as the requests that carry them, one message per
@@ -591,49 +213,6 @@ export declare class MessageCounter {
   count(message: { readonly role: string }, plan?: ReplayPlan | undefined | null): number
 }
 
-/** A transactional, process-owned native OAuth callback receiver. */
-export declare class NativeOAuthCallback {
-  /** Create a receiver without touching the filesystem or OS registration. */
-  constructor(options: NativeOAuthCallbackOptions)
-  /**
-   * Register the scheme transactionally. Returns false on unsupported or
-   * remote sessions.
-   */
-  start(): Promise<boolean>
-  /** Cancel an in-progress start and every pending callback wait. */
-  cancel(): void
-  /** Wait for and atomically claim the callback URL. */
-  waitForCallback(timeoutMs?: number | undefined | null): Promise<string>
-  /** Restore prior OS state and release ownership. Safe to call repeatedly. */
-  dispose(): Promise<undefined>
-}
-
-/** One loaded Phonon checkpoint, English normalization, CPU inference. */
-export declare class PhononTts {
-  /**
-   * Load the checkpoint in `modelDir`: `config.json`, `tokenizer.json`,
-   * `model.q8.gguf`, and voice embeddings under `voices/` (registered by
-   * file stem) plus `default-voice.safetensors` (registered as `default`).
-   *
-   * # Errors
-   * Rejects when a required file is missing or the weights fail to load.
-   */
-  static load(modelDir: string): Promise<PhononTts>
-  /** PCM sample rate of every synthesized buffer, in Hz. */
-  get sampleRate(): number
-  /** Registered voice names, sorted. */
-  get voices(): Array<string>
-  /**
-   * Synthesize `text` as mono `f32` PCM at [`Self::sample_rate`].
-   * Requests run one at a time; a concurrent call waits for the previous one.
-   *
-   * # Errors
-   * Rejects for an unregistered voice, a `durationDelta` the conditioner
-   * rejects, or a generation failure.
-   */
-  synthesize(text: string, options?: PhononSpeechOptions | undefined | null): Promise<Float32Array>
-}
-
 /**
  * The output of one shell run that never reaches its own stdout, during and
  * after the run: the bytes crossing its pipeline pipes, and the files its
@@ -656,26 +235,6 @@ export declare class PipeStreams {
    * keeps.
    */
   read(id: number, from?: number | undefined | null): PipeStreamChunk | null
-}
-
-/**
- * Long-lived cross-platform power assertion.
- *
- * macOS uses `IOKit`, Linux holds login1 and desktop `ScreenSaver` inhibitors,
- * and Windows holds thread-affine execution state until the handle is stopped
- * or dropped. Other platforms return a no-op handle.
- */
-export declare class PowerAssertion {
-  /**
-   * Acquire a power assertion. Unsupported platforms return a no-op handle
-   * so callers can stay cross-platform.
-   */
-  static start(options?: PowerAssertionOptions | undefined | null): PowerAssertion
-  /**
-   * Release every assertion held by this handle. Safe to call multiple
-   * times; subsequent calls are a no-op.
-   */
-  stop(): void
 }
 
 /** Stable process reference. */
@@ -736,70 +295,6 @@ export declare class Process {
    * platform reports it; a pid-reuse guard for re-adopting processes.
    */
   startTime(): number | null
-}
-
-/** Stateful PTY session for interactive stdin/stdout passthrough. */
-export declare class PtySession {
-  constructor()
-  /**
-   * Wrap an inherited pty master fd and its child pid (e.g. kept across
-   * `execReplace`); call `resume` to drive it like a started session.
-   */
-  static adopt(masterFd: number, pid: number): PtySession
-  /** Unix pty master fd of the running session, for `execReplace` keepFds. */
-  masterFd(): number | null
-  /** Process id of the running session's child. */
-  pid(): number | null
-  /**
-   * Whether the program in the terminal waits on the user's keys.
-   *
-   * `true` while echo is off (a password prompt such as `sudo`'s, or a
-   * full-screen program like `less`) or, on Linux, while a foreground
-   * process is blocked reading the terminal or polling it for input (a
-   * `[y/N]` prompt). `false` when no session runs or, on Linux, no
-   * foreground process reads the terminal. `null` when an echoing line
-   * prompt cannot be told from a busy program: always on macOS and Windows,
-   * and on Linux when a foreground process cannot be inspected (one running
-   * setuid, or memory a Yama ptrace scope hides).
-   */
-  awaitsInput(): boolean | null
-  /**
-   * Start a shell command, stream output chunks, and report the spawned child
-   * PID.
-   */
-  start(options: PtyStartOptions, onChunk?: ((error: Error | null, chunk: string) => void) | undefined | null, onStart?: ((error: Error | null, pid: number) => void) | undefined | null): Promise<PtyRunResult>
-  /**
-   * Start an executable with separate arguments, stream output chunks, and
-   * report the spawned child PID.
-   */
-  startArgv(options: PtyArgvStartOptions, onChunk?: ((error: Error | null, chunk: string) => void) | undefined | null, onStart?: ((error: Error | null, pid: number) => void) | undefined | null): Promise<PtyRunResult>
-  /**
-   * Drive an adopted session: stream output chunks and resolve when the
-   * child exits (exit code via `waitpid`).
-   */
-  resume(onChunk: (error: Error | null, chunk: string) => void): Promise<PtyRunResult>
-  /** Write raw input bytes to PTY stdin. */
-  write(data: string): void
-  /** Resize the active PTY. */
-  resize(cols: number, rows: number): void
-  /** Force-kill the active PTY command. */
-  kill(): void
-  /**
-   * Stop reading output without closing the master. Resolves once every
-   * chunk read before the pause has been delivered to `onChunk`, including
-   * partial UTF-8 held by the decoder (flushed lossily); unread bytes stay in
-   * the kernel buffer. Input, resize, kill and child-exit handling keep
-   * working. No-op (resolved) when no session runs or output is already
-   * paused. A run whose child exits while paused stops waiting for output
-   * as for a slave held open elsewhere, leaving the unread bytes unread.
-   *
-   * Windows: `ConPTY` output is a blocking pipe read that cannot be
-   * interrupted without losing its bytes, so this resolves immediately and
-   * reading continues.
-   */
-  pauseOutput(): Promise<void>
-  /** Restart reading output after `pauseOutput()`. No-op when not paused. */
-  resumeOutput(): void
 }
 
 /**
@@ -958,75 +453,6 @@ export declare class ShellVisualization {
   present(options: ShellVizOptions): string
   /** Reduce and render the stored trace off the UI thread. */
   presentAsync(options: ShellVizOptions): Promise<string>
-}
-
-/** One word-completion engine running on its own thread. */
-export declare class TextPredictor {
-  /**
-   * Spawn the engine thread and start opening the engine; load errors
-   * surface from [`TextPredictor::ready`] and every later call.
-   *
-   * # Errors
-   * Returns an error when the engine thread cannot be spawned.
-   */
-  constructor(options: TextPredictorOptions)
-  /**
-   * Resolve once the engine has loaded.
-   *
-   * # Errors
-   * Rejects with the engine's load error (missing weights, corrupt state).
-   */
-  ready(): Promise<void>
-  /**
-   * Ghost text for `prefix` typed after `before`, or `null`.
-   *
-   * # Errors
-   * Rejects when the engine failed to load.
-   */
-  complete(before: string, prefix: string): Promise<PredictedWord | null>
-  /**
-   * Learn from submitted prompts, in submission order.
-   *
-   * # Errors
-   * Rejects when the engine failed to load.
-   */
-  observe(prompts: Array<string>): Promise<void>
-  /**
-   * Learn from a suggestion the user accepted (`true`) or typed past.
-   *
-   * # Errors
-   * Rejects when the engine failed to load.
-   */
-  feedback(before: string, prefix: string, suggestion: string, accepted: boolean): Promise<void>
-  /**
-   * Flush learned state to the state directory.
-   *
-   * # Errors
-   * Rejects when the engine failed to load or the state cannot be written.
-   */
-  persist(): Promise<void>
-}
-
-export declare class TouchBroker {
-  static listen(endpoint: string, token: string, onLivenessChange: () => void): Promise<TouchBroker>
-  get active(): boolean
-  stopIfIdle(): boolean
-  stopAccepting(): void
-  close(): Promise<void>
-}
-
-/** Authenticated owner of routes whose writers report to this process. */
-export declare class TouchOwner {
-  /**
-   * Connect to a local broker and complete the versioned hello before
-   * exposing the session.
-   */
-  static connect(endpoint: string, token: string): Promise<TouchOwner>
-  get closed(): boolean
-  /** Reserve one route for a step; the returned opaque ID goes to its writers. */
-  open(step: string): Promise<string>
-  revoke(id: string): void
-  close(): void
 }
 
 /**
@@ -1328,67 +754,6 @@ export declare function __piNativesBuildVersion(): string | null
 /** Parses and classifies a bash or zsh command for `bash` tool approval. */
 export declare function analyzeBashApproval(command: string, dialect?: 'bash' | 'zsh'): BashApprovalAnalysis
 
-/**
- * Reports whether the on-device model can generate, as an `availability`
- * event JSON: `{available, reason?, contextSize?, variant?, vision?,
- * toolCalling?}`.
- */
-export declare function appleFmAvailability(): Promise<string>
-
-/**
- * Cancels a generation; its stream then ends with a `cancelled` error event.
- * Unknown or finished handles are ignored.
- */
-export declare function appleFmCancel(handle: number): void
-
-/**
- * Starts one model turn for a JSON request and streams JSON events to
- * `on_event` until a terminal `done` or `error` event. Returns a handle for
- * [`apple_fm_cancel`].
- */
-export declare function appleFmGenerate(request: string, onEvent: (err: null | Error, event: string) => void): number
-
-/**
- * Installed application identity with currently observable process
- * information.
- */
-export interface Application {
-  id: string
-  name: string
-  path: string
-  running: boolean
-  pid?: number
-}
-
-/**
- * How `apps.open` opens its target.
- *
- * `activate` deliberately brings the application forward. On macOS a file,
- * folder or URL target opens in its default application, or in `app` (an
- * application ID, name or path); `reveal` instead shows the file or folder
- * selected in Finder, which comes to the front.
- */
-export interface ApplicationOpenOptions {
-  activate?: boolean
-  reveal?: boolean
-  app?: string
-}
-
-/** Filters the native application inventory without requiring screen access. */
-export interface ApplicationQuery {
-  query?: string
-  runningOnly?: boolean
-}
-
-/**
- * Applies an `HDiffPatch` single-stream patch to `oldPath`, writing `outPath`.
- *
- * Accepts HDIFFSF20 patches, zstd-compressed or uncompressed; `outPath` is
- * created or truncated. Resolves to the result's size in bytes. Rejects on I/O
- * failure, a damaged or unsupported patch, or a patch made for other old data.
- */
-export declare function applyBinaryPatch(oldPath: string, patchPath: string, outPath: string): Promise<number>
-
 export interface ApprovalAndClause {
   text: string
   simple?: ApprovalSimpleCommand
@@ -1405,336 +770,6 @@ export interface ApprovalSimpleCommand {
   globWordIndices: Array<number>
   expansionFree: boolean
   strictlyLiteral: boolean
-}
-
-/**
- * Apply ast-grep rewrite rules to matching files; honors `dryRun` and returns
- * a promise.
- */
-export declare function astEdit(options: AstReplaceOptions): Promise<AstReplaceResult>
-
-/** One ast-grep match with source range and optional meta-variables. */
-export interface AstFindMatch {
-  /** Display path of the matching file. */
-  path: string
-  /** Matched source text. */
-  text: string
-  /** Start byte offset in the file (UTF-8 byte index). */
-  byteStart: number
-  /** End byte offset in the file (exclusive UTF-8 byte index). */
-  byteEnd: number
-  /** 1-based start line. */
-  startLine: number
-  /** 1-based start column. */
-  startColumn: number
-  /** 1-based end line. */
-  endLine: number
-  /** 1-based end column. */
-  endColumn: number
-  /** Meta-variable name to captured text, when `includeMeta` was enabled. */
-  metaVariables?: Record<string, string>
-}
-
-/** Options for `astGrep`: patterns, scan scope, and match limits. */
-export interface AstFindOptions {
-  /** ast-grep patterns to search for (OR across patterns). */
-  patterns?: Array<string>
-  /** Language override; otherwise inferred from file extension per candidate. */
-  lang?: string
-  /**
-   * Single file or directory to scan (combined with `glob` when set): a
-   * host path or an absolute `scheme://` URL.
-   */
-  path?: string
-  /** Optional glob filter relative to the search root. */
-  glob?: string
-  /** Rule selector for multi-rule ast-grep configurations. */
-  selector?: string
-  /** Pattern strictness; defaults to smart matching when omitted. */
-  strictness?: AstMatchStrictness
-  /** Maximum matches to return after `offset` (default applies when omitted). */
-  limit?: number
-  /** Number of leading matches to skip before applying `limit`. */
-  offset?: number
-  /** When true, include meta-variable bindings per match. */
-  includeMeta?: boolean
-  /**
-   * Reserved for contextual snippets; not used by the current native find
-   * path.
-   */
-  context?: number
-  /** Optional cancellation handle (library-specific). */
-  signal?: unknown
-  /** Wall-clock timeout for the worker task in milliseconds. */
-  timeoutMs?: number
-  /**
-   * Filesystem candidates are resolved, walked, and read through (native
-   * when absent).
-   */
-  filesystem?: ShellFilesystem
-}
-
-/** Aggregated search statistics and any parse or compile diagnostics. */
-export interface AstFindResult {
-  /** Page of matches after sort, offset, and limit. */
-  matches: Array<AstFindMatch>
-  /** Total matches found before paging (can exceed `matches.length`). */
-  totalMatches: number
-  /** Distinct files that contained at least one match. */
-  filesWithMatches: number
-  /** Files examined for the query. */
-  filesSearched: number
-  /** True when results were truncated by `limit`. */
-  limitReached: boolean
-  /** Non-fatal parse or pattern errors collected during the run. */
-  parseErrors?: Array<string>
-  /**
-   * Languages whose on-demand grammar is not installed; their files were
-   * skipped (see `wasmGrammarFor`).
-   */
-  missingGrammars?: Array<string>
-}
-
-/**
- * Search source files with ast-grep patterns; returns a promise resolved on a
- * worker thread.
- */
-export declare function astGrep(options: AstFindOptions): Promise<AstFindResult>
-
-/**
- * Match ast-grep patterns against an in-memory source string; returns a
- * promise resolved on a worker thread.
- *
- * This is the file-free counterpart to [`ast_grep`]: callers that already hold
- * the source (streaming buffers, generated code, editor contents) avoid a
- * temp-file round trip. `lang` is required since there is no path to infer it
- * from.
- */
-export declare function astMatch(options: AstMatchOptions): Promise<AstMatchResult>
-
-/**
- * Options for `astMatch`: run ast-grep patterns against an in-memory source
- * string instead of files on disk.
- */
-export interface AstMatchOptions {
-  /** Source code to match against (parsed in memory, never read from disk). */
-  source: string
-  /** Language of `source` (required; e.g. "ts", "tsx", "rust", "python"). */
-  lang: string
-  /** ast-grep patterns to search for (OR across patterns). */
-  patterns: Array<string>
-  /** Rule selector for multi-rule ast-grep configurations. */
-  selector?: string
-  /** Pattern strictness; defaults to smart matching when omitted. */
-  strictness?: AstMatchStrictness
-  /** Maximum matches to return after `offset` (default applies when omitted). */
-  limit?: number
-  /** Number of leading matches to skip before applying `limit`. */
-  offset?: number
-  /** When true, include meta-variable bindings per match. */
-  includeMeta?: boolean
-  /** Optional cancellation handle (library-specific). */
-  signal?: unknown
-  /** Wall-clock timeout for the worker task in milliseconds. */
-  timeoutMs?: number
-}
-
-/** Result of an in-memory `astMatch` run. */
-export interface AstMatchResult {
-  /** Page of matches after sort, offset, and limit. */
-  matches: Array<AstFindMatch>
-  /** Total matches found before paging (can exceed `matches.length`). */
-  totalMatches: number
-  /** True when results were truncated by `limit`. */
-  limitReached: boolean
-  /** Non-fatal parse or pattern-compile errors collected during the run. */
-  parseErrors?: Array<string>
-}
-
-/** ast-grep pattern strictness (controls how patterns match syntax). */
-export declare enum AstMatchStrictness {
-  /** Match at the concrete syntax tree level. */
-  Cst = 'cst',
-  /** Balanced default suitable for most searches. */
-  Smart = 'smart',
-  /** Match at the AST level. */
-  Ast = 'ast',
-  /** More permissive matching. */
-  Relaxed = 'relaxed',
-  /** Match structural signatures. */
-  Signature = 'signature',
-  /** Template-style pattern matching. */
-  Template = 'template',
-}
-
-/**
- * One textual replacement applied to a file (before/after slice and
- * coordinates).
- */
-export interface AstReplaceChange {
-  /** File path for this change. */
-  path: string
-  /** Original matched text. */
-  before: string
-  /** Replacement text. */
-  after: string
-  /** Start byte offset of the replaced span. */
-  byteStart: number
-  /** End byte offset of the replaced span (exclusive). */
-  byteEnd: number
-  /**
-   * Length of deleted text in bytes (may differ from `byteEnd - byteStart`
-   * for edge cases).
-   */
-  deletedLength: number
-  /** 1-based start line of the match. */
-  startLine: number
-  /** 1-based start column. */
-  startColumn: number
-  /** 1-based end line. */
-  endLine: number
-  /** 1-based end column. */
-  endColumn: number
-}
-
-/** Per-file replacement count after an `astEdit` run. */
-export interface AstReplaceFileChange {
-  /** File that had replacements. */
-  path: string
-  /** Number of replacements in that file. */
-  count: number
-}
-
-/**
- * Options for `astEdit`: rewrite rules, scan scope, safety limits, and
- * dry-run.
- */
-export interface AstReplaceOptions {
-  /** Map of pattern string to replacement template. */
-  rewrites?: Record<string, string>
-  /**
-   * Language override applied to every file; otherwise inferred per file, so
-   * mixed-language paths rewrite each file in its own language.
-   */
-  lang?: string
-  /**
-   * Single file or directory to rewrite: a host path or an absolute
-   * `scheme://` URL.
-   */
-  path?: string
-  /** Optional glob filter within the search root. */
-  glob?: string
-  /** Rule selector for multi-rule configurations. */
-  selector?: string
-  /** Pattern strictness for rewrites. */
-  strictness?: AstMatchStrictness
-  /** When true (default), compute changes without writing files. */
-  dryRun?: boolean
-  /** Cap on replacement applications across all files. */
-  maxReplacements?: number
-  /** Cap on distinct files that may be modified. */
-  maxFiles?: number
-  /** Fail the operation when a file cannot be parsed for rewriting. */
-  failOnParseError?: boolean
-  /** Optional cancellation handle. */
-  signal?: unknown
-  /** Wall-clock timeout for the worker task in milliseconds. */
-  timeoutMs?: number
-  /**
-   * Filesystem candidates are resolved, walked, read, and written through
-   * (native when absent).
-   */
-  filesystem?: ShellFilesystem
-}
-
-/** Summary of an ast-grep rewrite pass, including whether disk writes occurred. */
-export interface AstReplaceResult {
-  /** Individual replacement records (may be large). */
-  changes: Array<AstReplaceChange>
-  /** Replacement counts grouped by file. */
-  fileChanges: Array<AstReplaceFileChange>
-  /** Total replacements applied or previewed. */
-  totalReplacements: number
-  /** Files that had at least one replacement. */
-  filesTouched: number
-  /** Files considered for rewriting. */
-  filesSearched: number
-  /** False when `dryRun` prevented writing. */
-  applied: boolean
-  /** True when limits stopped further replacements. */
-  limitReached: boolean
-  /** Parse or pattern errors when not failing the whole operation. */
-  parseErrors?: Array<string>
-  /**
-   * Languages whose on-demand grammar is not installed; their files were
-   * skipped (see `wasmGrammarFor`).
-   */
-  missingGrammars?: Array<string>
-}
-
-export interface AxNode {
-  ref: string
-  role: string
-  nativeRole: string
-  title?: string
-  value?: string
-  description?: string
-  enabled: boolean
-  focused: boolean
-  x?: number
-  y?: number
-  width?: number
-  height?: number
-  actions?: Array<string>
-  childCount: number
-}
-
-export interface AxQuery {
-  role?: string
-  title?: string
-  value?: string
-  limit?: number
-}
-
-/** Where `axSelectText` looks for its text and what it selects there. */
-export interface AxSelectTextOptions {
-  /** Text that must directly precede the match. */
-  prefix?: string
-  /** Text that must directly follow the match. */
-  suffix?: string
-  /** `text` (default) selects the match; `start` and `end` place a caret. */
-  select?: string
-}
-
-export interface AxSnapshot {
-  text: string
-  nodeCount: number
-  truncated: boolean
-  /**
-   * The window appeared fully covered around the read, and its app can stop
-   * updating its tree while covered (Chromium on Windows), so the tree may
-   * be stale.
-   */
-  covered: boolean
-}
-
-export interface AxSnapshotOptions {
-  maxDepth?: number
-  maxNodes?: number
-  all?: boolean
-}
-
-/** The selection read back after `axSelectText`, in UTF-16 code units. */
-export interface AxTextSelection {
-  start: number
-  length: number
-  /** The selected text, empty for a caret. */
-  text: string
-  /**
-   * Whether the element is focused in its app: typing and AX insertion
-   * act on the focused element.
-   */
-  focused: boolean
 }
 
 export interface BashApprovalAnalysis {
@@ -1783,50 +818,6 @@ export interface BlockRangeOptions {
   line: number
 }
 
-export interface CaptureCaps {
-  maxWidth?: number
-  maxHeight?: number
-}
-
-/** Rectangle in pixels of the most recent full screenshot of the same target. */
-export interface CaptureRegion {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-/** Clipboard image payload encoded as PNG bytes. */
-export interface ClipboardImage {
-  /** PNG-encoded image bytes. */
-  data: Uint8Array
-  /** MIME type for the encoded image payload. */
-  mimeType: string
-}
-
-/**
- * Invalidates this process's event taps before it exits.
- *
- * No desktop session here sees the user's input again afterwards. A macOS tap
- * that dies with its process while the user types makes `WindowServer`
- * deliver their key again; Bun's `process.exit` runs no native exit hook, so
- * the host calls this from its exit handler.
- */
-export declare function closeDesktopEventTaps(): void
-
-/**
- * One batch of console input: the text typed or pasted, and the window size
- * when the batch resized the console.
- */
-export interface ConsoleInputChunk {
-  /** Characters the batch typed, in order; empty for a resize alone. */
-  text: string
-  /** The console window's new column count; absent unless it resized. */
-  columns?: number
-  /** The console window's new row count; absent unless it resized. */
-  rows?: number
-}
-
 /** A context line (before or after a match). */
 export interface ContextLine {
   /** 1-indexed line number in the source file. */
@@ -1834,28 +825,6 @@ export interface ContextLine {
   /** Raw line content (trimmed line ending). */
   line: string
 }
-
-/**
- * Copy plain text to the system clipboard.
- *
- * # Parameters
- * - `text`: UTF-8 text to place on the clipboard.
- *
- * # Errors
- * Returns an error if clipboard access fails.
- */
-export declare function copyToClipboard(text: string): void
-
-/**
- * All pairs `(i, j)` with `i < j` whose cosine similarity meets `threshold`.
- *
- * `vectors` is `count` vectors flattened row-major at `dim` `f64` elements
- * per row (zero-padded, which matches the TS `?? 0` missing-element
- * semantics), so the similarity is bit-identical to the TS pairwise loop in
- * `clusterBySimilarity`. Returns pairs flattened as `[i0, j0, i1, j1, ...]`
- * in the same `(i, j)` visit order as the TS nested loop.
- */
-export declare function cosineSimilarityPairs(vectors: Float64Array, count: number, dim: number, threshold: number): Uint32Array
 
 /**
  * Count tokens in `input`.
@@ -1884,348 +853,6 @@ export declare function decodeSixelToPng(bytes: Uint8Array): Uint8Array
  * blocking pool instead of the JS thread.
  */
 export declare function decodeSixelToPngAsync(bytes: Uint8Array): Promise<Uint8Array>
-
-export interface DesktopCapabilities {
-  backend: string
-  displayServer?: string
-  capture: boolean
-  input: boolean
-  ax: boolean
-  backgroundWindowInput: boolean
-  /**
-   * Whether window input accepts `takeover: true` (briefly activate the
-   * target and post real input).
-   */
-  takeover: boolean
-  applications: boolean
-  menus: boolean
-  heldInput: boolean
-  spaces: boolean
-  /**
-   * Native global Escape cancellation of takeover input (`takeover: true`,
-   * held control, desktop/display-level input, raises, activating launches).
-   * Without held control, background window input never watches the user's
-   * keys; it and Wayland stop only through the host interrupt. False on
-   * macOS while `secureInput` holds: the Escape monitor then sees no keys.
-   */
-  globalEscape: boolean
-  /**
-   * Secure Event Input is on (a focused password field, or a terminal's
-   * secure keyboard entry): macOS hides every key from event monitors, so
-   * the user's Escape and typing go unseen. Only macOS detects this.
-   */
-  secureInput: boolean
-  /** The app holding secure input, when macOS names its process. */
-  secureInputApp?: string
-  capturePermission: string
-  inputPermission: string
-  axPermission: string
-  /**
-   * Displays capture and coordinate input can use; absent while the backend
-   * cannot tell yet: Wayland learns its monitor from the first capture.
-   */
-  displayCount?: number
-  /**
-   * The session is locked, or on Windows disconnected or on a secure
-   * desktop. Linux reports `false`.
-   */
-  screenLocked: boolean
-  /**
-   * The display is asleep, so nothing can be captured until it wakes. Only
-   * macOS detects this; other backends report `false`.
-   */
-  displayAsleep: boolean
-}
-
-export interface DesktopCapture {
-  data: Uint8Array
-  width: number
-  height: number
-  /** Pre-scaling capture width in native pixels; equals `width` when unscaled. */
-  sourceWidth: number
-  /**
-   * Pre-scaling capture height in native pixels; equals `height` when
-   * unscaled.
-   */
-  sourceHeight: number
-  /** Dimensions of the full screenshot coordinate frame used by pointer input. */
-  coordinateWidth: number
-  coordinateHeight: number
-  /**
-   * Region in the full screenshot's coordinates; zoom pixels are not input
-   * coordinates.
-   */
-  region?: CaptureRegion
-  target: string
-  displays: Array<DesktopDisplay>
-  backend: string
-  displayServer?: string
-  /**
-   * The user session was unavailable when this frame was taken. On macOS,
-   * a display capture shows the lock screen and a window capture its last
-   * frame. Windows also detects disconnected sessions and secure desktops.
-   */
-  screenLocked: boolean
-  /**
-   * The target window appeared fully covered around this frame, and its app
-   * can stop drawing while covered (Chromium on Windows), so the frame may
-   * be stale.
-   */
-  covered: boolean
-}
-
-export interface DesktopControlState {
-  active: boolean
-}
-
-/**
- * Monitor geometry in both global logical desktop coordinates and composite
- * screenshot pixels.
- */
-export interface DesktopDisplay {
-  id: string
-  name: string
-  x: number
-  y: number
-  width: number
-  height: number
-  scale: number
-  pixelX: number
-  pixelY: number
-  pixelWidth: number
-  pixelHeight: number
-  isPrimary: boolean
-}
-
-/** What a drag call did: made a text selection, or posted input. */
-export interface DesktopDragResult {
-  /**
-   * The selection a macOS background left drag across the text of one
-   * native text element made through accessibility, read back; absent when
-   * the drag was posted as input.
-   */
-  selection?: AxTextSelection
-  /**
-   * Where focus ended when the drag ran in takeover; see
-   * [`DesktopFocusReturn`].
-   */
-  focusReturn?: DesktopFocusReturn
-  /**
-   * What the drag found about its outcome that it does not show by itself:
-   * on macOS, the value a web slider with no thumb position reads after the
-   * drag or after a press on its track at the path's end, and the
-   * straight-line value under the path's end when the two differ.
-   */
-  note?: string
-}
-
-/**
- * Physical-Escape stops counted under `key` by every desktop session created
- * with it, including closed ones, until the key is forgotten.
- */
-export declare function desktopEscapeStops(key: string): number
-
-/**
- * Where focus ended after a takeover input call.
- *
- * Input calls resolve to it on macOS and Windows when they took over, as
- * the window server reports it; other backends and background delivery
- * resolve to `null`.
- */
-export interface DesktopFocusReturn {
-  /** Whether the takeover handed the front back to the app front before it. */
-  handedBack: boolean
-  /** The process front before the takeover. */
-  previousPid?: number
-  /** The process front once the takeover ended; absent when unreadable. */
-  frontPid?: number
-  /**
-   * What a macOS takeover did with the user's keyboard; absent elsewhere and
-   * when it did not reach the hand-back.
-   */
-  keyboard?: DesktopKeyboardReturn
-}
-
-/**
- * What a macOS takeover did to give the user back their keyboard. Nothing
- * outside an app can see which of its windows is key, so these name what was
- * sent, not a key state that was observed.
- */
-export declare enum DesktopKeyboardReturn {
-  /** The window that was key when the takeover began was made key again. */
-  HandedBack = 'handedBack',
-  /**
-   * The user clicked, used a shortcut or switched during the takeover, so
-   * nothing was sent over their choice.
-   */
-  LeftAsChosen = 'leftAsChosen',
-  /**
-   * The user's app never left the front (the target was another of its
-   * windows) and still reported its key window, so nothing was sent.
-   */
-  Kept = 'kept',
-  /** The user's app showed no window: only its front status came back. */
-  FrontOnly = 'frontOnly',
-  /**
-   * macOS refused the hand-back or the user's last input was still being
-   * read, so their window was not made key.
-   */
-  NotSent = 'notSent',
-}
-
-/**
- * One immediate child of a native application menu. Paths contain the actual
- * native labels, including ellipses; selection accepts normalized labels.
- */
-export interface DesktopMenuItem {
-  title: string
-  path: Array<string>
-  enabled: boolean
-  checked: boolean
-  hasSubmenu: boolean
-  shortcut?: string
-}
-
-export interface DesktopObservation {
-  capture: DesktopCapture
-  accessibility: AxSnapshot
-}
-
-export interface DesktopPoint {
-  x: number
-  y: number
-}
-
-/**
- * One on-screen window from the unfiltered roster. Unlike
- * [`super::DesktopWindow`] it keeps popup menus, pickers and system panels,
- * which publish no title or sharing state and sit above layer 0.
- */
-export interface DesktopRosterWindow {
-  /** `kCGWindowNumber`, decimal; the same id `listWindows` reports. */
-  id: string
-  /** Owning process id. */
-  pid: number
-  /** Owning process name. */
-  app: string
-  /**
-   * Window title; empty without Screen Recording permission and for
-   * windows that publish none.
-   */
-  title: string
-  x: number
-  y: number
-  width: number
-  height: number
-  /**
-   * `kCGWindowLayer`: 0 for ordinary windows, 3 for floating panels, 101
-   * for popup menus, higher for system panels.
-   */
-  layer: number
-  /** `kCGWindowAlpha`; 0 is an invisible overlay. */
-  alpha: number
-  /**
-   * Whether `listWindows` reports this window, so `computer.window(id)`
-   * resolves it.
-   */
-  listed: boolean
-}
-
-/**
- * Lock and display-sleep state of the user session, read live per call.
- * macOS detects both; Windows detects lock state; Linux reports both false.
- */
-export interface DesktopScreenState {
-  screenLocked: boolean
-  displayAsleep: boolean
-}
-
-export interface DesktopSessionOptions {
-  display?: string
-  /**
-   * Sessions created with the same key share one physical-Escape stop
-   * count, which `desktopEscapeStops` reads after they close.
-   */
-  escapeStopKey?: string
-  /**
-   * The registry id of the agent this session acts for, named to other
-   * sessions that wait for its input/focus control.
-   */
-  agentId?: string
-}
-
-/** What a typing call did. */
-export interface DesktopTypeResult {
-  /**
-   * Why the text was sent but the target was not seen reading it before
-   * focus went back; absent when it was, or the backend does not wait for
-   * it (only Windows takeover typing does).
-   */
-  unconfirmed?: string
-  /**
-   * Where focus ended when typing ran in takeover; see
-   * [`DesktopFocusReturn`].
-   */
-  focusReturn?: DesktopFocusReturn
-}
-
-/** One capturable top-level window in global logical desktop coordinates. */
-export interface DesktopWindow {
-  /**
-   * Backend-defined opaque window id, valid as a capture target while the
-   * window lives. Numeric on X11/Win32/macOS; a composite AT-SPI string on
-   * Wayland (e.g. `atspi::1.31:/org/a11y/atspi/accessible/1`). Never parse
-   * it.
-   */
-  id: string
-  /** Window title; may be empty for untitled windows. */
-  title: string
-  /** Owning application name. */
-  app: string
-  /** Owning process id when the platform exposes it. */
-  pid?: number
-  x: number
-  y: number
-  width: number
-  height: number
-  /** Whether the window currently holds input focus. */
-  focused: boolean
-}
-
-/**
- * Samples every on-screen window, front to back, in one `WindowServer` pass,
- * with no desktop session and no permission prompt. Empty off macOS.
- */
-export declare function desktopWindowRoster(): Array<DesktopRosterWindow>
-
-/**
- * Detect macOS system appearance via CoreFoundation.
- * Returns `"dark"` or `"light"` on macOS, `null` on other platforms.
- */
-export declare function detectMacOSAppearance(): MacOSAppearance | null
-
-/**
- * Generate an Apple `DeviceCheck` attestation token.
- *
- * Resolves with the token (or the error reason) after at most a 1-second
- * wait, matching the upstream `devicecheck.node` addon contract.
- */
-export declare function deviceCheckGenerateToken(): Promise<DeviceCheckTokenResult>
-
-/** Outcome of a single `DCDevice.generateToken` request. */
-export interface DeviceCheckTokenResult {
-  /** Whether `DCDevice.isSupported` reported attestation support. */
-  supported: boolean
-  /**
-   * Base64-encoded `DeviceCheck` token; present only when generation
-   * succeeded.
-   */
-  tokenBase64?: string
-  /** Human-readable failure reason when no token was produced. */
-  error?: string
-  /** Wall-clock time spent in the native call, in milliseconds. */
-  latencyMs: number
-}
 
 /** One jsdiff change object: a run of added, removed, or common tokens. */
 export interface DiffChange {
@@ -2324,36 +951,6 @@ export interface DiffStreamResult {
  * post-pass dedupes whitespace across change boundaries.
  */
 export declare function diffWords(oldText: string, newText: string): Array<DiffChange>
-
-/** One change below the watched directory. */
-export interface DirectoryChange {
-  /** Path relative to the watched directory, with the platform's separators. */
-  path: string
-  action: DirectoryChangeAction
-  /**
-   * The entry is a directory. Always false for `modified`, which may also
-   * name a directory whose entries changed.
-   */
-  directory: boolean
-}
-
-/** What happened to an entry, as reported by the file system. */
-export declare enum DirectoryChangeAction {
-  Added = 'added',
-  Removed = 'removed',
-  Modified = 'modified',
-  /** The entry's old name in a rename. */
-  RenamedFrom = 'renamedFrom',
-  /** The entry's new name in a rename. */
-  RenamedTo = 'renamedTo',
-}
-
-/** Changes gathered by one read, in the order they happened. */
-export interface DirectoryChanges {
-  changes: Array<DirectoryChange>
-  /** Changes were lost (the change buffer overflowed); rescan the directory. */
-  overflow: boolean
-}
 
 /**
  * Whole-call apply outcome. `is_error` carries the model-facing failure in
@@ -2553,15 +1150,6 @@ export declare enum Ellipsis {
 }
 
 /**
- * Add `ENABLE_VIRTUAL_TERMINAL_INPUT` to the stdin console's mode.
- *
- * Call after entering raw mode, which clears it. Returns the mode found, for
- * `restoreConsoleInputMode`; `null` when stdin is not a console or the
- * console refuses VT input, and always off Windows.
- */
-export declare function enableConsoleVtInput(): number | null
-
-/**
  * Matching-bracket context for an arbitrary tree-sitter language.
  *
  * For each multi-line named node whose span crosses the visible window, return
@@ -2722,9 +1310,6 @@ export declare enum FileType {
   Symlink = 3,
 }
 
-/** Drops the stop count kept under `key` once no session will use it again. */
-export declare function forgetDesktopEscapeStops(key: string): void
-
 /** Fuzzy file path search for autocomplete. */
 export declare function fuzzyFind(options: FuzzyFindOptions): Promise<FuzzyFindResult>
 
@@ -2766,19 +1351,8 @@ export interface FuzzyFindResult {
   totalMatches: number
 }
 
-/** Get list of supported languages. */
-export declare function getSupportedLanguages(): Array<string>
-
 /** Get the existing Windows 8.3 spelling; preserve the input when unavailable. */
 export declare function getWindowsShortPath(path: string): string
-
-/**
- * Get work profile data from the last N seconds.
- *
- * Always-on profiling - no need to start/stop. Just call this to get
- * recent activity.
- */
-export declare function getWorkProfile(lastSeconds: number): WorkProfile
 
 /**
  * Find filesystem entries matching a glob pattern.
@@ -3085,67 +1659,6 @@ export interface HeldProcess {
   detached: boolean
 }
 
-/**
- * Highlight code and return ANSI-colored lines.
- *
- * # Arguments
- * * `code` - The source code to highlight
- * * `lang` - Language identifier (e.g., "rust", "typescript", "python")
- * * `colors` - Theme colors as ANSI escape sequences
- *
- * # Returns
- * Highlighted code with ANSI color codes, or the original code if highlighting
- * fails.
- */
-export declare function highlightCode(code: string, lang: string | undefined | null, colors: HighlightColors): string
-
-/**
- * Theme colors for syntax highlighting.
- * Each color is an ANSI escape sequence (e.g., "\x1b[38;2;255;0;0m").
- */
-export interface HighlightColors {
-  /** ANSI color for comments. */
-  comment: string
-  /** ANSI color for keywords. */
-  keyword: string
-  /** ANSI color for function names. */
-  function: string
-  /** ANSI color for variables and identifiers. */
-  variable: string
-  /** ANSI color for string literals. */
-  string: string
-  /** ANSI color for numeric literals. */
-  number: string
-  /** ANSI color for type identifiers. */
-  type: string
-  /** ANSI color for operators. */
-  operator: string
-  /** ANSI color for punctuation tokens. */
-  punctuation: string
-  /** ANSI color for diff inserted lines. */
-  inserted?: string
-  /** ANSI color for diff deleted lines. */
-  deleted?: string
-}
-
-export interface HoldOptions {
-  /** Duration in seconds, from zero through 100. */
-  duration: number
-  button?: string
-  keys?: Array<string>
-  takeover?: boolean
-  /**
-   * With `takeover`, hand focus back to the user's app even after their
-   * input during the hold; see `PointerOptions.returnFocus`.
-   */
-  returnFocus?: boolean
-  /**
-   * Refuse a background left hold that starts on a control that opens a
-   * menu; see `PointerOptions.refuseMenu`.
-   */
-  refuseMenu?: boolean
-}
-
 /** One stray sloppy payload region inside prose (UTF-16 offsets). */
 export interface InlineSloppyRegion {
   start: number
@@ -3161,44 +1674,6 @@ export interface InlineSloppyRegion {
  * uses them: `false` outside Linux, or when Bun's SQLite is not found.
  */
 export declare function installSqliteLockShim(): boolean
-
-/** Options for `IpcConnection.connect` / `IpcConnection.connectTcp`. */
-export interface IpcConnectOptions {
-  /**
-   * `lines`: UTF-8 text frames delimited by LF; `raw`: byte chunks as
-   * received.
-   */
-  framing: "lines" | "raw"
-  /** Connect deadline. Default 3000 ms. Expiry rejects with code ETIMEDOUT. */
-  timeoutMs?: number
-  /** Max bytes of one received line (lines framing). Default 64 MiB. */
-  maxFrameBytes?: number
-}
-
-/**
- * Platform endpoint for `name` scoped to directory `dir`.
- *
- * Unix: `<dir>/<stem>.sock`; when that path does not fit `sun_path` (104 bytes
- * on macOS/BSD, 108 on Linux, including NUL), `/tmp/omp-<euid>/<hash16>.sock`.
- * Windows: `\\.\pipe\omp-<stem>-<hash16(lowercase(resolve(dir)))>`.
- * `stem` is `name` with every char outside `[A-Za-z0-9._-]` replaced by "_".
- * Pure and deterministic: every process computes the same endpoint.
- */
-export declare function ipcEndpoint(dir: string, name: string): string
-
-/** Options for `IpcServer.listen` / `IpcServer.listenTcp`. */
-export interface IpcListenOptions {
-  /**
-   * `lines`: UTF-8 text frames delimited by LF; `raw`: byte chunks as
-   * received.
-   */
-  framing: "lines" | "raw"
-  /**
-   * Max bytes of one received line (lines framing). Default 64 MiB.
-   * Exceeding closes that connection with reason "EMSGSIZE: …".
-   */
-  maxFrameBytes?: number
-}
 
 /** Shared credential basename policy for host change tracking and jfind. */
 export declare function isCredentialFileName(name: string): boolean
@@ -3262,17 +1737,6 @@ export interface IsoFileChange {
 export declare function isoIsUnavailableError(message: string): boolean
 
 /**
- * Keep a stalled Windows console from blocking thread starts in this process.
- *
- * Stops `KernelBase`'s per-thread console call, which JSC's lazily started
- * helper threads would otherwise wait on. Process-wide and permanent; repeat
- * calls are no-ops. Returns false, leaving the process untouched, when
- * `KernelBase`'s loader entry does not have the expected shape; always false
- * off Windows.
- */
-export declare function isolateThreadStartsFromConsole(): boolean
-
-/**
  * Probe whether the requested backend can start on this host. Pass
  * `null`/omit `kind` to probe the platform-native backend.
  */
@@ -3320,16 +1784,6 @@ export declare function isoStart(kind: IsoBackendKind | undefined | null, lower:
 
 /** Tear down a previously started backend at `merged`. */
 export declare function isoStop(kind: IsoBackendKind | undefined | null, merged: string): Promise<void>
-
-/** Event types from Kitty keyboard protocol (flag 2). */
-export declare enum KeyEventType {
-  /** Key press event. */
-  Press = 1,
-  /** Key repeat event. */
-  Repeat = 2,
-  /** Key release event. */
-  Release = 3,
-}
 
 /**
  * SIGKILL every process of the family of `pids`; returns the number
@@ -3452,51 +1906,6 @@ export interface ListWorkspaceResult {
   unreadableDirectories: Array<WorkspaceDirectoryError>
 }
 
-/**
- * System UI appearance reported by native macOS APIs (`detectMacOSAppearance`
- * and observer).
- */
-export declare enum MacOSAppearance {
-  /** Dark color scheme. */
-  Dark = 'dark',
-  /** Light color scheme. */
-  Light = 'light',
-}
-
-/**
- * Return the autocorrection macOS chooses for one completed-word range.
- *
- * Returns `null` when no confident correction exists or the service is
- * unavailable.
- * On macOS, the lookup runs on the dedicated spelling thread.
- */
-export declare function macOSAutocorrectWord(text: string, start: number, length: number): Promise<string | null>
-
-/**
- * Find every misspelled word using the active macOS dictionaries.
- *
- * Returns an empty list when Apple's spelling service is unavailable.
- * On macOS, the check runs on the dedicated spelling thread.
- */
-export declare function macOSCheckSpelling(text: string): Promise<Array<SpellingRange>>
-
-/**
- * The app macOS `WindowServer` has in front. `null` off macOS and when the
- * front-process SPI is unavailable.
- */
-export declare function macOSFrontApp(): MacOSFrontApp | null
-
-/** Whether the host can use Apple's native spelling service. */
-export declare function macOSSpellCheckerAvailable(): boolean
-
-/**
- * Return macOS replacement guesses for one misspelled-word range.
- *
- * Returns an empty list when Apple's spelling service is unavailable.
- * On macOS, the lookup runs on the dedicated spelling thread.
- */
-export declare function macOSSpellingGuesses(text: string, start: number, length: number): Promise<Array<string>>
-
 /** A single match in the content. */
 export interface Match {
   /** 1-indexed line number. */
@@ -3514,58 +1923,6 @@ export interface Match {
    * starts; the truncated `line` shows a window around it.
    */
   column?: number
-}
-
-/**
- * Match input data against a key identifier string.
- *
- * Returns true when the bytes represent the specified key with modifiers.
- */
-export declare function matchesKey(data: string, keyId: string, kittyProtocolActive: boolean): boolean
-
-/**
- * Match Kitty protocol input against a codepoint and modifier mask.
- *
- * Returns true when the parsed sequence matches the expected codepoint (or
- * base layout key) and modifier bits.
- */
-export declare function matchesKittySequence(data: string, expectedCodepoint: number, expectedModifier: number): boolean
-
-/**
- * Check if input matches a legacy escape sequence for the given key name.
- *
- * Returns true only when the byte sequence maps to the exact key identifier.
- */
-export declare function matchesLegacySequence(data: string, keyName: string): boolean
-
-/**
- * Options for [`render_mermaid_ascii`]; every field defaults like the
- * TypeScript renderer (`useAscii: false`, paddings 5, border padding 1,
- * `colorMode: "auto"`).
- */
-export interface MermaidRenderOptions {
-  /** `+-|>` instead of Unicode box-drawing characters. */
-  useAscii?: boolean
-  paddingX?: number
-  paddingY?: number
-  boxBorderPadding?: number
-  /** Force the flowchart/state layout direction. */
-  direction?: 'TD' | 'TB' | 'LR' | 'BT' | 'RL'
-  /** `auto` (or omitted) detects from the terminal environment. */
-  colorMode?: 'none' | 'auto' | 'ansi16' | 'ansi256' | 'truecolor' | 'html'
-  theme?: MermaidTheme
-}
-
-/** Theme colors for [`render_mermaid_ascii`]; hex strings, all optional. */
-export interface MermaidTheme {
-  fg?: string
-  border?: string
-  line?: string
-  arrow?: string
-  accent?: string
-  bg?: string
-  corner?: string
-  junction?: string
 }
 
 /** Construction options for `MessageCounter`. */
@@ -3670,34 +2027,6 @@ export interface MinimizerResult {
 }
 
 /**
- * MMR selection over pre-sorted candidates using Jaccard word similarity.
- *
- * `contents[i]` and `scores[i]` describe candidate `i`, already sorted by
- * relevance exactly as the TS `mmrRerank` sorts them (the JS stable sort
- * stays on the TS side so its tie and NaN semantics are preserved).
- * Replicates the TS selection loop exactly: candidate `0` is always taken
- * first; each round picks the remaining candidate maximizing
- * `lambda * score - (1 - lambda) * maxSimilarity(selected)` with strict
- * `>` comparisons, so ties keep the earliest remaining candidate — and a
- * round where every score is `NaN` picks the first remaining candidate,
- * matching the TS `bestIdx = 0` initialisation. Returns the selected
- * indices into the input order.
- *
- * Word tokenization matches `text.toLowerCase().split(/\s+/)` (ECMA `\s`,
- * Unicode default full case conversion). Known divergence: unpaired
- * surrogates arrive here as U+FFFD, while JS keeps the lone surrogate; both
- * tokenize to a single non-whitespace word so Jaccard counts still agree
- * unless a text mixes U+FFFD words with lone-surrogate words.
- */
-export declare function mmrRerankIndices(contents: Array<string>, scores: Float64Array, lambdaParam: number, topK: number): Uint32Array
-
-/** Construction options for [`NativeOAuthCallback`]. */
-export interface NativeOAuthCallbackOptions {
-  /** Custom URL scheme to register. */
-  scheme: string
-}
-
-/**
  * Named-node chain containing `options.line`, innermost-first, excluding the
  * whole-file root.
  *
@@ -3717,65 +2046,11 @@ export interface NodeSpan {
   kind: string
 }
 
-/**
- * Truncate and clamp dimensions to the same limits used by PTY start and
- * resize.
- */
-export declare function normalizePtyDimensions(cols: number, rows: number): PtyDimensions
-
 /** Decode notebook JSON into the editable cell-marker text. */
 export declare function notebookToEditableText(json: string, displayPath: string): string
 
-/**
- * An opened application: its [`Application`] fields and the window it
- * shows. On macOS `window` is its frontmost window once one is on screen;
- * other platforms report none.
- */
-export interface OpenedApplication {
-  id: string
-  name: string
-  path: string
-  running: boolean
-  pid?: number
-  window?: DesktopWindow
-  /**
-   * On macOS, the application that was in front when an open without
-   * `activate` or `reveal` started, when the opened application is in
-   * front instead once the open returns; absent otherwise.
-   */
-  inFrontOf?: Application
-}
-
 /** Check syntax through the shared parse cache without constructing a summary. */
 export declare function parseCodeStatus(options: ParseStatusOptions): ParseStatus
-
-/** Parsed Kitty keyboard protocol sequence result for a Kitty input sequence. */
-export interface ParsedKittyResult {
-  /** Primary codepoint associated with the key. */
-  codepoint: number
-  /** Optional shifted key codepoint from the sequence. */
-  shiftedKey?: number
-  /** Optional base layout key codepoint from the sequence. */
-  baseLayoutKey?: number
-  /** Modifier bitmask (shift/alt/ctrl), excluding lock bits. */
-  modifier: number
-  /** Optional event type (1 = press, 2 = repeat, 3 = release). */
-  eventType?: KeyEventType
-}
-
-/**
- * Parse terminal input and return a normalized key identifier.
- *
- * Returns a key id like "escape" or "ctrl+c", or None if unrecognized.
- */
-export declare function parseKey(data: string, kittyProtocolActive: boolean): string | null
-
-/**
- * Parse a Kitty keyboard protocol sequence.
- *
- * Returns a structured parse result when the input is a valid Kitty sequence.
- */
-export declare function parseKittySequence(data: string): ParsedKittyResult | null
 
 export interface ParseStatus {
   /** Canonical language name only when parsing succeeded. */
@@ -3837,20 +2112,6 @@ export interface PdfMarkdownResult {
  */
 export declare function pdfToMarkdown(input: Uint8Array): Promise<PdfMarkdownResult>
 
-/** Request options for [`PhononTts::synthesize`]. */
-export interface PhononSpeechOptions {
-  /**
-   * Registered voice name (a `voices/<name>.safetensors` stem); omit for the
-   * checkpoint's default voice.
-   */
-  voice?: string
-  /**
-   * `duration_delta` conditioner: negative speaks faster, positive slower.
-   * Omit for the model's natural rate (0).
-   */
-  durationDelta?: number
-}
-
 /** Retained bytes of a stream, as stream offsets `start..end`. */
 export interface PipeStreamChunk {
   /**
@@ -3903,71 +2164,6 @@ export interface PipeStreamInfo {
   modified: number
 }
 
-export interface PointerOptions {
-  button?: string
-  count?: number
-  modifiers?: Array<string>
-  /** Arbitrary keys held for the duration of a drag. */
-  keys?: Array<string>
-  /**
-   * Briefly activate the target window and post real input instead of the
-   * default background delivery.
-   */
-  takeover?: boolean
-  /**
-   * With `takeover`, hand focus back to the user's app even if they typed
-   * or clicked during the action; only a third app they switched to keeps
-   * it. The host sets this when it reruns a refused background action.
-   */
-  returnFocus?: boolean
-  /**
-   * Item path to choose in the menu a click opens, matched like a menu-bar
-   * path, e.g. a context menu's `["Add to", "Fonts"]`; the call opens the
-   * menu, presses the item and returns with the menu closed.
-   */
-  menu?: Array<string>
-  /**
-   * Refuse a background left click that lands on a control that opens a
-   * menu (on macOS a menu button or popup button), or a drag that starts on
-   * one, with `BackgroundUnavailable` before anything is sent. The host sets
-   * this when the user refuses foreground takeover: an open menu takes their
-   * keyboard.
-   */
-  refuseMenu?: boolean
-}
-
-/**
- * Options for starting a power assertion.
- *
- * Each boolean maps to a `caffeinate(8)` flag and the closest corresponding
- * platform capability. Multiple flags can be combined; when set, one
- * assertion is taken per flag and all are released together when the
- * handle is stopped or dropped.
- *
- * If every flag is unset (or omitted), the handle behaves as if `idle`
- * were `true` — preserving the historical default of `caffeinate -i`.
- */
-export interface PowerAssertionOptions {
-  /** Human-readable reason shown in platform power diagnostics. */
-  reason?: string
-  /** `caffeinate -i`: prevent the system from idle-sleeping. */
-  idle?: boolean
-  /** `caffeinate -s`: prevent the system from sleeping (AC power only). */
-  system?: boolean
-  /** `caffeinate -u`: declare the user is active (wakes the display). */
-  user?: boolean
-  /** `caffeinate -d`: prevent the display from idle-sleeping. */
-  display?: boolean
-}
-
-/** Ghost text for the word being typed. */
-export interface PredictedWord {
-  /** Characters to paint after the typed prefix. */
-  suffix: string
-  /** Engine-calibrated probability that `suffix` is exactly right. */
-  confidence: number
-}
-
 /**
  * The record of each of `pids` that is alive (zombies and unknown pids
  * skipped), from one process-table scan. Empty on Windows.
@@ -4016,65 +2212,6 @@ export interface ProcessWaitOptions {
   timeoutMs?: number
   /** Abort signal for cancelling the wait. */
   signal?: unknown
-}
-
-/** Options for running an executable and argument vector in a PTY session. */
-export interface PtyArgvStartOptions {
-  /** Executable name or path. */
-  application: string
-  /** Arguments passed directly to the executable. */
-  args: Array<string>
-  /** Working directory for command execution. */
-  cwd?: string
-  /** Environment variables for this command. */
-  env?: Record<string, string>
-  /** Timeout in milliseconds before cancelling. */
-  timeoutMs?: number
-  /** Abort signal for cancelling the operation. */
-  signal?: unknown
-  /** PTY column count. */
-  cols?: number
-  /** PTY row count. */
-  rows?: number
-}
-
-/** Effective terminal dimensions shared by PTY sessions and screen emulators. */
-export interface PtyDimensions {
-  cols: number
-  rows: number
-}
-
-/** Result of a PTY command run. */
-export interface PtyRunResult {
-  /** Exit code when the command completes. */
-  exitCode?: number
-  /** Whether command was cancelled by signal/user kill. */
-  cancelled: boolean
-  /** Whether command timed out. */
-  timedOut: boolean
-}
-
-/** Options for running a command in a PTY session. */
-export interface PtyStartOptions {
-  /** Command string to execute. */
-  command: string
-  /** Working directory for command execution. */
-  cwd?: string
-  /** Environment variables for this command. */
-  env?: Record<string, string>
-  /** Timeout in milliseconds before cancelling. */
-  timeoutMs?: number
-  /** Abort signal for cancelling the operation. */
-  signal?: unknown
-  /** PTY column count. */
-  cols?: number
-  /** PTY row count. */
-  rows?: number
-  /**
-   * Shell binary to use (e.g. "sh", "bash", or an absolute path).
-   * Defaults to "sh" if not provided.
-   */
-  shell?: string
 }
 
 /**
@@ -4263,27 +2400,6 @@ export interface ReaderStep {
   output?: ReaderOutput
 }
 
-/**
- * Read an image from the system clipboard.
- *
- * Returns `Ok(None)` when no image data is available.
- *
- * # Errors
- * Returns an error if clipboard access fails or image encoding fails.
- */
-export declare function readImageFromClipboard(): Promise<ClipboardImage | undefined | null>
-
-/**
- * Read plain text from the system clipboard.
- *
- * Returns `Ok(None)` when the clipboard holds no text, so callers can tell
- * "empty" from "unreadable" without spawning a shell bridge.
- *
- * # Errors
- * Returns an error if clipboard access fails.
- */
-export declare function readTextFromClipboard(): Promise<string | undefined | null>
-
 /** waitpid for a direct child (also one inherited across execReplace). */
 export declare function reapChild(pid: number): Promise<RawExit>
 
@@ -4305,22 +2421,6 @@ export interface RenderHtmlOptions {
   /** Absolute URL used to resolve relative links. */
   baseUrl?: string
 }
-
-/**
- * Render Mermaid diagram text (flowchart, state, sequence, class, ER, or
- * xychart) to ASCII/Unicode art. Synchronous: callers render inside the
- * TUI compositor.
- *
- * # Errors
- * Unparseable flowchart source or an unknown `direction`/`colorMode` value.
- */
-export declare function renderMermaidAscii(text: string, options?: MermaidRenderOptions | undefined | null): string
-
-/**
- * Render pre-normalized text on a worker and return its indexed PNG as base64.
- * Height hugs used rows with a 64px floor. Overlong input clips to the grid.
- */
-export declare function renderSnapcompactPng(text: string, options: SnapcompactRenderOptions): Promise<string>
 
 /**
  * Repairs `\` continuations after here-document operators in `script`.
@@ -4351,21 +2451,6 @@ export interface ReplayPlan {
    */
   keepsAbandonedSignatures: boolean
 }
-
-/**
- * Select one installed face covering every supplied printable character.
- *
- * Runs on a worker: the first call reads every installed face's `cmap` and
- * parses covering faces' outlines. The caller supplies distinct scalars,
- * without synthetic markers or controls.
- */
-export declare function resolveSnapcompactFont(chars: string): Promise<number | null>
-
-/**
- * Put back a stdin console mode `enableConsoleVtInput` returned. False when
- * stdin is no longer a console or refuses the mode; always false off Windows.
- */
-export declare function restoreConsoleInputMode(mode: number): boolean
 
 /**
  * Run the shell engine as a process shell in this process (`omp zsh`,
@@ -5087,34 +3172,6 @@ export interface SliceResult {
  */
 export declare function sliceWithWidth(line: string, startCol: number, length: number, strict: boolean | undefined | null, tabWidth: number): SliceResult
 
-/** Shape options for one snapcompact frame. */
-export interface SnapcompactRenderOptions {
-  /**
-   * Frame width in pixels; also bounds grid rows before the 64px height
-   * floor.
-   */
-  size: number
-  /** Process-local face returned by `resolveSnapcompactFont`. */
-  fontId: number
-  /** Fixed cell advance and pitch in pixels. */
-  cellWidth: number
-  cellHeight: number
-  /** Use two cells for East Asian wide glyphs (default true). */
-  wideCells?: boolean
-  /**
-   * Ink variant: `"sent"` (default, six-hue sentence cycling) or `"bw"`
-   * (black).
-   */
-  variant?: string
-  /**
-   * Copies of each line; copies after the first have a highlight band
-   * (default 1).
-   */
-  lineRepeat?: number
-  /** `1` (default) row-major grid, `2` two columns of pre-wrapped lines. */
-  columns?: number
-}
-
 /**
  * Start a detached Windows process outside this process's job objects.
  *
@@ -5156,24 +3213,6 @@ export interface SpawnRawOptions {
    */
   ownProcessGroup?: boolean
 }
-
-/** A misspelled span measured in JavaScript/UTF-16 code units. */
-export interface SpellingRange {
-  /** Inclusive UTF-16 start offset. */
-  start: number
-  /** UTF-16 length of the misspelled span. */
-  length: number
-}
-
-/**
- * Start reading the stdin console's input in batches, `callback` hearing each.
- *
- * Call after `enableConsoleVtInput`: without VT input the console reports
- * keys without the sequences a terminal sends. `null` when stdin is not a
- * console, and always off Windows; stop the reader before anything else reads
- * stdin.
- */
-export declare function startConsoleInputReader(callback: (err: null | Error, chunk: ConsoleInputChunk) => void): ConsoleInputReader | null
 
 /**
  * Unified-diff hunks with jsdiff
@@ -5246,12 +3285,6 @@ export interface SummarySegment {
 }
 
 /**
- * Check if a language resolves to a grammar (by name, extension or alias),
- * i.e. whether `highlightCode` colors it rather than echoing it.
- */
-export declare function supportsLanguage(lang: string): boolean
-
-/**
  * Terminal cell size in device pixels, for [`rasterize_svg`] canvases a
  * terminal shows over whole cells.
  */
@@ -5283,18 +3316,6 @@ export interface TaggedProcess {
   envValue?: string
 }
 
-/** Options for [`TextPredictor::new`]. */
-export interface TextPredictorOptions {
-  /** Engine: `ngram`, `smollm`, or `apple`. */
-  method: string
-  /** Private directory for persisted learned state. */
-  stateDir: string
-  /** Directory holding downloaded model weights (`smollm` only). */
-  modelDir?: string
-  /** Show threshold override; omit for the engine's tuned default. */
-  showThreshold?: number
-}
-
 /** What a reader receives of one assistant turn's thinking blocks. */
 export declare enum ThinkingReplay {
   /**
@@ -5314,262 +3335,6 @@ export declare enum ThinkingReplay {
    */
   SignatureGated = 4,
 }
-
-/** A tool call with its result and the reasoning before it. */
-export interface TranscriptCall {
-  /** Index of the transcript in `files`. */
-  file: number
-  /** Session entry id of the assistant message holding the call. */
-  entry?: string
-  /** Unix milliseconds; 0 when the line carries no time. */
-  at: number
-  callId: string
-  tool: string
-  /**
-   * Arguments as a JSON object; strings longer than 4,003 characters keep
-   * their first and last 2,000.
-   */
-  args: string
-  /** Result text; longer than 1,003 characters keeps its first and last 500. */
-  result?: string
-  /** UTF-16 length of the whole result text. */
-  resultChars?: number
-  isError?: boolean
-  /** The last 4,000 characters of the thinking and reply before the call. */
-  reasoning?: string
-  model?: string
-  /** omp version that recorded the call. */
-  version?: string
-}
-
-/** Which tool calls count; omitted fields match every call. */
-export interface TranscriptCallFilter {
-  /** Tool names. */
-  tools?: Array<string>
-  /** Regex matching some string inside the arguments. */
-  args?: string
-  /** Regex matching the whole result text. */
-  result?: string
-  /**
-   * `true` keeps failed calls, `false` succeeded ones; a call without a
-   * result matches neither.
-   */
-  error?: boolean
-}
-
-/**
- * The newest `limit` tool calls of `files` matching the filter, with their
- * results and reasoning.
- *
- * # Errors
- * Rejects when cancelled; a regex that compiles in neither engine falls back
- * to literal text, as in the grep tool.
- */
-export declare function transcriptCalls(options: TranscriptCallsOptions): Promise<TranscriptCallsResult>
-
-/** Options for [`transcript_calls`]. */
-export interface TranscriptCallsOptions {
-  files: Array<TranscriptFile>
-  /** Unix milliseconds; calls made earlier are skipped. */
-  since?: number
-  /** Unix milliseconds; calls made at or after it are skipped. */
-  until?: number
-  filter: TranscriptCallFilter
-  flags?: TranscriptRegexFlags
-  /** Newest calls returned at most. */
-  limit: number
-  signal?: unknown
-}
-
-/** What [`transcript_calls`] found. */
-export interface TranscriptCallsResult {
-  /** Newest first. */
-  calls: Array<TranscriptCall>
-  /** Headers of the transcripts read. */
-  headers: Array<TranscriptHeader>
-}
-
-/** A transcript to scan. */
-export interface TranscriptFile {
-  /** JSONL file. */
-  path: string
-  /**
-   * Unix milliseconds of its newest activity (its mtime): capped scans read
-   * files newest first and skip those older than every hit they keep.
-   */
-  newest: number
-}
-
-/**
- * The newest `limit` matches of `pattern` in `sources` of `files`.
- *
- * # Errors
- * Rejects when cancelled.
- */
-export declare function transcriptGrep(options: TranscriptGrepOptions): Promise<TranscriptGrepResult>
-
-/** One place a grep pattern matched. */
-export interface TranscriptGrepHit {
-  file: number
-  entry?: string
-  at: number
-  source: TranscriptSource
-  /** Tool whose arguments or result matched. */
-  tool?: string
-  callId?: string
-  /** Snippet around the match, whitespace collapsed. */
-  text: string
-  /** The matched text. */
-  matched: string
-}
-
-/** Options for [`transcript_grep`]. */
-export interface TranscriptGrepOptions {
-  files: Array<TranscriptFile>
-  since?: number
-  until?: number
-  pattern: string
-  flags?: TranscriptRegexFlags
-  sources: Array<TranscriptSource>
-  /** Tools whose arguments and results are searched; all when omitted. */
-  tools?: Array<string>
-  limit: number
-  signal?: unknown
-}
-
-/** What [`transcript_grep`] found. */
-export interface TranscriptGrepResult {
-  /** Newest first. */
-  hits: Array<TranscriptGrepHit>
-  headers: Array<TranscriptHeader>
-}
-
-/** Session header of a scanned transcript. */
-export interface TranscriptHeader {
-  /** Index of the transcript in `files`. */
-  file: number
-  id: string
-  cwd: string
-}
-
-/**
- * The newest `limit` records of `kinds` in one transcript, whole, oldest
- * first.
- *
- * # Errors
- * Rejects when the file cannot be read or the scan is cancelled.
- */
-export declare function transcriptMessages(options: TranscriptMessagesOptions): Promise<Array<TranscriptRecord>>
-
-/** Options for [`transcript_messages`]. */
-export interface TranscriptMessagesOptions {
-  path: string
-  /** Kinds kept; all when omitted. */
-  kinds?: Array<TranscriptRecordKind>
-  since?: number
-  until?: number
-  /** Newest records returned at most. */
-  limit: number
-  signal?: unknown
-}
-
-/** One transcript record, whole. */
-export interface TranscriptRecord {
-  entry?: string
-  at: number
-  kind: TranscriptRecordKind
-  /** Message or result text; `null` for calls. */
-  text?: string
-  tool?: string
-  callId?: string
-  /** Arguments of a call as a JSON object. */
-  args?: string
-  isError?: boolean
-}
-
-/** Kind of a transcript record. */
-export declare enum TranscriptRecordKind {
-  User = 'user',
-  Assistant = 'assistant',
-  Thinking = 'thinking',
-  Call = 'call',
-  Result = 'result',
-}
-
-/**
- * Regex dialect of a scan: the grep tool's (Rust `regex`, PCRE2 for
- * look-around and back-references).
- */
-export interface TranscriptRegexFlags {
-  /** Case-insensitive matching. */
-  ignoreCase?: boolean
-  /** `.` matches newlines and matches may span lines. */
-  dotAll?: boolean
-}
-
-/** Text a grep searches. */
-export declare enum TranscriptSource {
-  User = 'user',
-  Assistant = 'assistant',
-  Thinking = 'thinking',
-  Args = 'args',
-  Result = 'result',
-}
-
-/** Calls of one transcript counted under one key. */
-export interface TranscriptStat {
-  file: number
-  /** `null` when the fact is unknown, and for `by: "none"`. */
-  key?: string
-  calls: number
-  errors: number
-}
-
-/**
- * Calls of `files` matching the filter, counted per transcript by `by`.
- *
- * # Errors
- * Rejects when cancelled.
- */
-export declare function transcriptStats(options: TranscriptStatsOptions): Promise<TranscriptStatsResult>
-
-/** Call fact [`transcript_stats`] counts by within each transcript. */
-export declare enum TranscriptStatsKey {
-  Tool = 'tool',
-  Model = 'model',
-  Version = 'version',
-  /** Local calendar day, `YYYY-MM-DD`. */
-  Day = 'day',
-  /** One count per transcript. */
-  PerTranscript = 'none',
-}
-
-/** Options for [`transcript_stats`]. */
-export interface TranscriptStatsOptions {
-  files: Array<TranscriptFile>
-  since?: number
-  until?: number
-  filter: TranscriptCallFilter
-  flags?: TranscriptRegexFlags
-  by: TranscriptStatsKey
-  signal?: unknown
-}
-
-/** What [`transcript_stats`] counted. */
-export interface TranscriptStatsResult {
-  stats: Array<TranscriptStat>
-  headers: Array<TranscriptHeader>
-}
-
-/**
- * Translate a kitty CSI-u Alt/Ctrl+Alt chord into the text `AltGr` produced
- * on the active keyboard layout; `null` when the sequence is not an `AltGr`
- * keystroke there, and always off Windows.
- *
- * Only meaningful on native Windows `ConPTY` hosts with the kitty protocol
- * active: other hosts report the produced text themselves.
- */
-export declare function translateWindowsAltGrSequence(data: string): string | null
 
 /**
  * UTF-16 code-unit length of the longest prefix of `input` within
@@ -5853,31 +3618,6 @@ export interface VcsWorktreeEntry {
 }
 
 /**
- * Score every row of a normalized `f32` matrix against `query` and return
- * the top `limit` rows.
- *
- * Mirrors the TS `searchExactVectorIndex` loop bit-exactly: the query is
- * normalized by the L2 norm of its *full* length, each row score sums
- * `matrix[row][col] * (query[col] / norm)` over
- * `min(query.len, dimensions)` columns in column order. Ranking matches the
- * TS stable sort: score descending, lower row index first on exact ties
- * (`-0.0` and `+0.0` compare equal). Callers are expected to enforce the TS
- * guards first (finite query with a positive norm, non-empty matrix).
- */
-export declare function vectorIndexTopK(matrix: Float32Array, dimensions: number, query: Float64Array, limit: number): VectorTopK
-
-/**
- * Top-k rows of a normalized vector matrix ranked by dot product with a
- * normalized query.
- */
-export interface VectorTopK {
-  /** Row indices of the selected hits, best score first. */
-  indices: Uint32Array
-  /** Scores aligned with `indices`. */
-  scores: Float64Array
-}
-
-/**
  * Calculate visible width of text, excluding ANSI escape sequences.
  *
  * Tabs count as a fixed-width cell.
@@ -5895,12 +3635,6 @@ export declare function visibleWidth(text: string, tabWidth: number): number
  * where a typical tree would not fit the cache's memory budget.
  */
 export declare function warmBlockParse(options: BlockParseOptions): Promise<undefined>
-
-/**
- * Warm syntax grammars, scope matchers, and the regexes of commonly
- * highlighted languages on the native worker pool.
- */
-export declare function warmHighlighter(): Promise<undefined>
 
 /**
  * Wasm grammar backing `lang` (alias) or the language of `path`; `null` for
@@ -5933,20 +3667,6 @@ export interface WasmGrammarQuery {
   lang?: string
   /** File whose extension selects the language. */
   path?: string
-}
-
-/** Profiling results returned to JavaScript. */
-export interface WorkProfile {
-  /** Folded stack format for flamegraph tools. */
-  folded: string
-  /** Markdown summary of profiling results. */
-  summary: string
-  /** SVG flamegraph (if generation succeeded). */
-  svg?: string
-  /** Total profiled duration in milliseconds. */
-  totalMs: number
-  /** Number of samples collected. */
-  sampleCount: number
 }
 
 /** A subdirectory the scan could not list. */

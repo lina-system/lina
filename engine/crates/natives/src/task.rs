@@ -42,10 +42,7 @@ use omp_vfs::{BlockingFs, Fs};
 use tokio::task::JoinHandle;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use crate::{
-	memory::{Settled, native_work},
-	prof::profile_region,
-};
+use crate::memory::{Settled, native_work};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cancellation
@@ -236,7 +233,6 @@ where
 	type Output = Settled<T>;
 
 	fn compute(&mut self) -> Result<Self::Output> {
-		let _guard = profile_region(self.tag);
 		let _work = native_work();
 		let work = self
 			.work
@@ -274,7 +270,6 @@ where
 	T: Send + 'static,
 {
 	let handle = tokio::task::spawn_blocking(move || {
-		let _guard = profile_region(tag);
 		let _work = native_work();
 		catch_worker_panic(tag, work)
 	});
@@ -357,7 +352,6 @@ where
 	type Output = Settled<T>;
 
 	fn compute(&mut self) -> Result<Self::Output> {
-		let _guard = profile_region(self.tag);
 		let _work = native_work();
 		let work = self
 			.work
@@ -589,7 +583,6 @@ where
 	let stop = omp_xfs::walk::Stop::new();
 	let _stop_on_exit = stop.clone().on_drop();
 	let spawned = FS_RUNTIME.spawn(async move {
-		let _guard = profile_region(tag);
 		let _work = native_work();
 		let mut work = pin!(stop.scope(work(fs)));
 		let scoped = future::poll_fn(|cx| {
@@ -638,7 +631,6 @@ where
 	T: Send + 'static,
 {
 	let spawned = FS_RUNTIME.spawn(async move {
-		let _guard = profile_region(tag);
 		let _work = native_work();
 		let mut work = pin!(work);
 		let scoped = future::poll_fn(|cx| {
@@ -673,7 +665,6 @@ where
 	let fs = fs.with_cancellation(cancellation.clone());
 	let worker_token = cancel_token.clone();
 	let mut worker = tokio::task::spawn_blocking(move || {
-		let _guard = profile_region(tag);
 		let _work = native_work();
 		catch_worker_panic(tag, move || work(fs, worker_token))?.map(Settled::new)
 	});
@@ -716,7 +707,7 @@ where
 /// ```
 pub fn future<'env, T, Fut>(
 	env: &'env Env,
-	tag: &'static str,
+	_tag: &'static str,
 	work: Fut,
 ) -> Result<PromiseRaw<'env, T>>
 where
@@ -724,7 +715,6 @@ where
 	T: ToNapiValue + Send + 'static,
 {
 	env.spawn_future(async move {
-		let _guard = profile_region(tag);
 		work.await
 	})
 }

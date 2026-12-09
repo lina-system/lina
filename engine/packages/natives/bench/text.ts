@@ -15,16 +15,11 @@ import { bench, do_not_optimize, run, summary } from "mitata";
 import sliceAnsi from "slice-ansi";
 import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
-// The TS-side width measurer every TUI render path actually calls. Backed by
-// Bun.stringWidth with a printable-ASCII fast path; the N-API `visibleWidth`
-// below is only the raw binding (its ~150 ns floor is per-call FFI overhead:
-// UTF-16 -> UTF-8 marshal + result box, not the width algorithm).
-import { visibleWidth as uiVisibleWidth } from "../../tui/src/text/width";
+// The native width measurer raw binding.
 import {
 	countTokens,
 	diffLines,
 	extractSegments,
-	highlightCode,
 	sliceWithWidth,
 	truncateToWidth,
 	visibleWidth,
@@ -231,8 +226,5 @@ summary(() => {
 
 bench("extractSegments: ansi overlay (native)", () =>
 	do_not_optimize(extractSegments(testCases.ansiStyled, 15, 25, 20, false, 3)));
-
-bench("highlightCode: rust snippet (native)", () =>
-	do_not_optimize(highlightCode('fn main() { println!("hello"); }', "rust", testCases.colors)));
 
 await run();
