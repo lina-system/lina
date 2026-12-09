@@ -12,12 +12,13 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
 /// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
-/// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
-/// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
-/// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
-/// count. A turn's notes, its skills note (crate::skills::note) and what the core's former hooks told the model (a
-/// `hook` row), are for the model only and stay out, as does the material that opens the turn of a goal's end
-/// (crate::goal_end).
+/// turn, which is a message that points. A turn's row sorts by its turn's `seq`, and so does the card of a call that
+/// asked the person, by the turn it names (`native.asked_in`): the engine's answer that carries the call is stored
+/// after the card. Any other row of no turn sorts after the reply stored last before it: turns of a conversation run
+/// one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while the
+/// owner's message of a waiting turn is stored early and does not count. A turn's notes, its skills note
+/// (crate::skills::note) and what the core's former hooks told the model (a `hook` row), are for the model only and
+/// stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
 /// The messages the history shows, and each question a call put to the person (`memory.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
@@ -35,10 +36,11 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
                 messages.native ->> 'answers' AS answers,
                 coalesce(messages.native ? 'note', false) AS note,
-                coalesce(turns.seq,
+                coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
             FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
+                LEFT JOIN memory.turns AS asked ON asked.turn_id::text = messages.native ->> 'asked_in'
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.native ?| array['skills', 'machines', 'hook', 'ended']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
