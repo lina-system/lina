@@ -364,6 +364,32 @@ async fn a_stop_the_engine_ignores_ends_the_session_and_kills_what_it_started() 
     .await;
 }
 
+/// A command the real engine runs is a session of its own, outside the engine's process group. An engine the core
+/// kills while it lives does not stop it, so the core does (lina#358).
+#[tokio::test]
+async fn an_engine_killed_while_it_lives_takes_a_command_in_a_session_of_its_own_with_it() {
+    bounded(async {
+        let dir = folder("apart");
+        let (handle, mut reports) = engine(&dir, "hello", |launch| {
+            launch.stop_time = Duration::from_millis(500);
+        });
+        event(&mut reports).await;
+        handle.say("ignore-stop-apart", When::Now, None);
+        assert_eq!(event(&mut reports).await, piece("started"));
+        handle.stop();
+        assert_eq!(end_of(&mut reports).await.name(), "unsettled");
+        let pids = fs::read_to_string(dir.join("pids")).unwrap();
+        let pids: Vec<i32> = pids.lines().map(|pid| pid.parse().unwrap()).collect();
+        assert_eq!(pids.len(), 2);
+        let by = Instant::now() + Duration::from_secs(5);
+        while !pids.iter().all(|&pid| gone(pid)) && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(pids.iter().all(|&pid| gone(pid)), "{pids:?} still run");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn each_way_to_break_the_contract_ends_the_session_with_its_name() {
     // (how the stand-in starts, what it is told, the end it must cause)

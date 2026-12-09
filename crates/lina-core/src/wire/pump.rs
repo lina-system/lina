@@ -481,6 +481,8 @@ impl Pump {
 
 /// Closes the engine's input and kills its whole process group, then reaps it. A session that ended normally lets the
 /// engine exit by itself first. The group is killed even after the engine exited, since what it started may not have.
+/// An engine killed while it lives had no chance to stop the commands it runs, each a session of its own outside the
+/// group, so they are killed with it (lina#358).
 async fn reap(
     mut child: Child,
     group: Option<Pid>,
@@ -488,14 +490,19 @@ async fn reap(
     end: &End,
     stop_time: Duration,
 ) {
-    if *end == End::Closed {
+    let exited = *end == End::Closed && {
         drop(writes);
-        let _ = time::timeout(stop_time, child.wait()).await;
-    }
+        time::timeout(stop_time, child.wait()).await.is_ok()
+    };
     // Any other end kills before the input closes: an engine that read the end of its input would start to exit
     // by itself and could write a line on the way.
     if let Some(group) = group {
-        let _ = kill_process_group(group, Signal::KILL);
+        if exited {
+            let _ = kill_process_group(group, Signal::KILL);
+        } else {
+            // It reads the process table, which blocks.
+            let _ = tokio::task::spawn_blocking(move || kill_trees(&[group])).await;
+        }
     }
     let _ = child.wait().await;
 }
