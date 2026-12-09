@@ -1039,6 +1039,22 @@ describe("a turn crosses the wire", () => {
 			error: { status: 429, retry_after_ms: 120_000 },
 		});
 	}, 120_000);
+
+	test("a failed model call rounds fractional retryDelay hints up to a non-negative integer", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script({
+			status: 429,
+			body: JSON.stringify({ error: { message: 'Quota exceeded. "retryDelay": "34.074824224s"' } }),
+		});
+		engine.send(say("hello"));
+		const settled = await engine.untilSettled(80_000);
+		expect(settled).toMatchObject({
+			outcome: "failed",
+			error: { status: 429, retry_after_ms: 34_075 },
+		});
+	}, 120_000);
 });
 
 /** The assistant messages of the session lines the engine sent, in order. */
