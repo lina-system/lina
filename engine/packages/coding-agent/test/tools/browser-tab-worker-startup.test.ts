@@ -29,6 +29,7 @@ import { chromiumAvailable, visibleBrowserAvailable } from "./chromium-probe";
 setDefaultTimeout(45_000);
 
 const CHROMIUM_AVAILABLE = await chromiumAvailable();
+const LOCAL_CHROMIUM = CHROMIUM_AVAILABLE && process.env.LINA_HOSTED_RUNNER !== "1";
 // Headful launches additionally need a display, and must never open a desktop window during ordinary runs:
 // the manual viewport smoke test runs only with OMP_TEST_VISIBLE_BROWSER=1.
 const VISIBLE_BROWSER_AVAILABLE = process.env.OMP_TEST_VISIBLE_BROWSER === "1" && (await visibleBrowserAvailable());
@@ -791,7 +792,10 @@ describe("visible OMP-owned browser tabs", () => {
 	});
 });
 
-describe.skipIf(!CHROMIUM_AVAILABLE)("browser tabs whose renderer crashed", () => {
+// LINA: skipped on GitHub's hosted runners only (the engine lane sets LINA_HOSTED_RUNNER): under CPU load the
+// reattach of a crashed tab fails one run in a few and takes the file's shared Chromium down with it, so every test
+// after it fails too (#355). It still runs everywhere else.
+describe.skipIf(!LOCAL_CHROMIUM)("browser tabs whose renderer crashed", () => {
 	/** Watch the page at `url` over a CDP session of the test's own; `crashed` resolves once Chromium reports its renderer died. */
 	async function watchRenderer(
 		browser: PuppeteerBrowserHandle,

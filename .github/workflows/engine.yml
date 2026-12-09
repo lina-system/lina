@@ -120,9 +120,13 @@ jobs:
           - { bucket: coding-agent singleton, run: "bun run ci:test:coding-agent:singleton" }
           - { bucket: coding-agent ui, run: "bun run ci:test:coding-agent:ui", concurrency: "2" }
           - { bucket: coding-agent runtime, run: "bun run ci:test:coding-agent:runtime", concurrency: "4" }
-          - { bucket: coding-agent native 1/3, run: "bun run ci:test:coding-agent:native", concurrency: "4", shard: 1/3 }
-          - { bucket: coding-agent native 2/3, run: "bun run ci:test:coding-agent:native", concurrency: "4", shard: 2/3 }
-          - { bucket: coding-agent native 3/3, run: "bun run ci:test:coding-agent:native", concurrency: "4", shard: 3/3 }
+          # Two chunks at a time, not four: with no timing history the native bucket's chunks hold its
+          # files in name order, so a shard's three browser chunks (test/tools/browser-*) ran together,
+          # each with its own Chromium, on GitHub's 4-CPU runner, and a different timing-bound test
+          # failed each run (#355). A shard takes 3 to 6 minutes at four.
+          - { bucket: coding-agent native 1/3, run: "bun run ci:test:coding-agent:native", concurrency: "2", shard: 1/3 }
+          - { bucket: coding-agent native 2/3, run: "bun run ci:test:coding-agent:native", concurrency: "2", shard: 2/3 }
+          - { bucket: coding-agent native 3/3, run: "bun run ci:test:coding-agent:native", concurrency: "2", shard: 3/3 }
     defaults:
       run:
         working-directory: engine
