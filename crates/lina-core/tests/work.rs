@@ -1348,3 +1348,141 @@ async fn a_new_goal_stays_not_started_while_judgement_to_dos_are_at_the_ceiling(
         (Reading::Running, lines(&["plan"]))
     );
 }
+
+#[tokio::test]
+async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
+    let record = Record::new("work_run_waits_reset", 2).await;
+    let see = async |name: &str, tool: &str, gpu_index: u32| {
+        let machine = record.machine(name).await;
+        let facts = work::Facts {
+            os: work::Os::Linux,
+            arch: "x86_64".to_owned(),
+            cpus: 32,
+            memory: 128_000,
+            gpus: vec![work::Gpu {
+                index: gpu_index,
+                memory: 24_000,
+            }],
+            permissions: work::Permissions::default(),
+            unconfined: Vec::new(),
+            user_setup: Vec::new(),
+            slots: 1,
+            gpu_slots: 1,
+            steady: true,
+            fast_link: true,
+        };
+        record
+            .shared(async |transaction| {
+                work::machine_seen(transaction, machine, &[tool.to_owned()], &facts).await
+            })
+            .await;
+        machine
+    };
+    let one = see("one", "claude", 0).await;
+    let two = see("two", "codex", 1).await;
+
+    let goal = record.goal("failover").await;
+    let mut untyped = task("untyped", &[]);
+    untyped.needs = work::TaskNeeds::own(work::Needs {
+        gpu_memory: Some(16_000),
+        ..Default::default()
+    });
+    let mut pinned_tool = task("explicit", &[]);
+    pinned_tool.tool = Some("claude".to_owned());
+    let tasks = record.add(goal, &[untyped, pinned_tool]).await;
+
+    let run = record.queue(tasks[0], None).await.unwrap();
+    let claimed = record
+        .shared(async |transaction| {
+            work::run_claim(transaction, one, &["claude".to_owned()], &[0], LEASE).await
+        })
+        .await
+        .expect("machine one claims untyped run");
+    assert_eq!(claimed.run, run);
+    assert_eq!(claimed.tool.as_deref(), Some("claude"));
+    assert_eq!(claimed.gpu, Some(0));
+
+    let until = SystemTime::now() + Duration::from_millis(150);
+    let waited = record
+        .shared(async |transaction| {
+            work::run_waits(transaction, run, claimed.claim, until, "usage limit").await
+        })
+        .await;
+    assert!(waited);
+
+    let item = serde_json::to_value(
+        record
+            .shared(async |transaction| work::item(transaction, tasks[0].0, LEASE).await)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(item["task"]["runs"][0]["state"], "queued");
+    assert_eq!(item["task"]["runs"][0]["machine"], Value::Null);
+    let row = record
+        .one(
+            "SELECT coalesce(tool, '<null>') || ' ' || coalesce(machine_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>')
+             FROM work.runs WHERE run_id = $1",
+            run.0,
+        )
+        .await;
+    assert_eq!(row, "<null> <null> <null>");
+
+    let too_early = record
+        .shared(async |transaction| {
+            work::run_claim(transaction, two, &["codex".to_owned()], &[1], LEASE).await
+        })
+        .await;
+    assert_eq!(too_early, None, "not_before has not passed yet");
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let failover = record
+        .shared(async |transaction| {
+            work::run_claim(transaction, two, &["codex".to_owned()], &[1], LEASE).await
+        })
+        .await
+        .expect("machine two claims untyped run after not_before");
+    assert_eq!(failover.run, run);
+    assert_eq!(failover.tool.as_deref(), Some("codex"));
+    assert_eq!(failover.gpu, Some(1));
+
+    // A task that names its own tool keeps it when run_waits requeues the run.
+    let explicit_run = record.queue(tasks[1], Some("claude")).await.unwrap();
+    let explicit_claim = record
+        .shared(async |transaction| {
+            work::run_claim(transaction, one, &["claude".to_owned()], &[0], LEASE).await
+        })
+        .await
+        .expect("machine one claims explicit-tool run");
+    assert_eq!(explicit_claim.run, explicit_run);
+    let waited = record
+        .shared(async |transaction| {
+            work::run_waits(
+                transaction,
+                explicit_run,
+                explicit_claim.claim,
+                SystemTime::now(),
+                "usage limit",
+            )
+            .await
+        })
+        .await;
+    assert!(waited);
+    let wrong_tool = record
+        .shared(async |transaction| {
+            work::run_claim(transaction, two, &["codex".to_owned()], &[1], LEASE).await
+        })
+        .await;
+    assert_eq!(
+        wrong_tool, None,
+        "explicit-tool run keeps its tool and rejects codex"
+    );
+    let resumed = record
+        .shared(async |transaction| {
+            work::run_claim(transaction, one, &["claude".to_owned()], &[0], LEASE).await
+        })
+        .await
+        .expect("machine one reclaims explicit-tool run");
+    assert_eq!(resumed.run, explicit_run);
+    assert_eq!(resumed.tool.as_deref(), Some("claude"));
+}

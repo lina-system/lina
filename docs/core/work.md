@@ -284,7 +284,7 @@ names no tool counts a machine only when one of its proven tools has a row with 
 
 The goal session (lina#1080, [goal.md](goal.md)) adds one function and changes one. `goal_resume` also sets `wakes` to
 0, so a resumed goal has a fresh budget of wakes. `run_waits` moves a `running` run back to `queued` under its claim,
-with no claim or lease, a `not_before` and a cause: the same row waits, and no new attempt is made. A run whose tool hit
+with no claim or lease, no machine or GPU, the task's own tool in place of the one the machine chose, a `not_before` and a cause: the same row waits, for any machine that can take it, and no new attempt is made. A run whose tool hit
 its usage limit waits for the limit's reset with cause `usage limit`. A run whose secrets the backend could not give,
 because secrets are off or the backend did not answer, waits 5 minutes with cause `secrets: ...`
 ([below](#a-tasks-secrets)).
