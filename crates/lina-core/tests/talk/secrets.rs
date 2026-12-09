@@ -348,9 +348,19 @@ async fn a_write_of_a_list_of_titles_or_of_a_file_outside_the_scratch_folder_is_
 
     post(&core, "alpha", "Archive everything.").await;
 
-    // The list reaches the tool as text, so it names no item (lina#341): refused, and nothing is archived.
-    let many = result(&magpie, "call_many")["error"].to_string();
-    assert!(many.contains("No item is titled"), "{many}");
+    // The engine holds the call to the tool's schema, and a list is not text (lina#341): the call is refused by the
+    // argument's name before it reaches the core, so no item is looked up and nothing is archived.
+    let (_, many) = sent(&magpie)
+        .into_iter()
+        .find(|(call, _)| call == "call_many")
+        .unwrap();
+    // The message also repeats the arguments it got, so the issue's own line is what names the argument.
+    assert!(
+        many.starts_with("Validation failed for tool \"secrets\"")
+            && many.contains("title: expected string, received array"),
+        "{many}"
+    );
+    assert!(!many.contains("No item is titled"), "{many}");
     let outside = result(&magpie, "call_outside")["error"].to_string();
     assert!(
         outside.contains("is not in this conversation's scratch folder"),

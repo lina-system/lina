@@ -216,6 +216,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   fit gets the engine's validation error as its result and never leaves. An argument the schema does not allow
   (`additionalProperties: false`), at any depth, is such a call, and the error names the argument: the engine's
   repair, which takes such an argument out and runs the call without it, is off for host tools (`refuseUnknownArgs`).
+  The same holds for an argument of the wrong container type: a list or an object where the schema wants text is
+  refused with an error that names the argument, and not turned into its JSON text for the core's tool to read. The
+  repairs that lose nothing stay: JSON text parsed where a container is expected, boolean spellings, a number written
+  where text is expected. Both hold outside a branch of a union (`anyOf`, `oneOf`), which no host tool's schema has:
+  the engine's repair of one branch is as it was.
 - The host tools of `open` are the engine's tools whose calls leave as `tool_call` frames. Before one of the engine's
   own tools runs, the entry sends `ask` and waits for the `verdict`. Host tools are not asked about: the core runs them.
   A host tool call waits, before it sends `tool_call`, for the earlier calls of its reply that a read of the engine
