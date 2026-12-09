@@ -473,6 +473,40 @@ async fn a_skipped_prompt_still_returns_the_skill_with_a_note() {
     assert!(on_person(&core).await.is_empty(), "the skip asked again");
 }
 
+/// A skipped variable does not keep the skill's next one from being asked for.
+#[tokio::test]
+async fn a_skipped_variable_does_not_keep_the_next_one_from_being_asked() {
+    const REGION: &str = "SKILL_TEST_REGION";
+    let database = support::database("engine_skills_skip_next");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        view("call_view", "ship"),
+        says("I asked."),
+        view("call_again", "ship"),
+        says("I asked for the next one."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    skill(
+        &core.home.join("skills/ship"),
+        &format!(
+            "name: ship\ndescription: Ships the site.\nrequired_environment_variables:\n  - name: {VARIABLE}\n  - name: {REGION}"
+        ),
+        "# Ship\n",
+    );
+
+    post(&core, "alpha", "Ship the site.").await;
+    carded(&magpie, "call_view");
+    answer_card(&database, &core, &magpie, json!({"option": "Skip"}), 4).await;
+
+    carded(&magpie, "call_again");
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1, "{todos:?}");
+    assert!(
+        todos[0]["title"].as_str().unwrap().contains(REGION),
+        "{todos:?}"
+    );
+}
+
 #[tokio::test]
 async fn skill_view_refuses_a_path_outside_the_folder_and_an_ambiguous_name() {
     let database = support::database("engine_skills_refused");

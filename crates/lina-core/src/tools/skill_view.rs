@@ -111,25 +111,23 @@ impl View {
         }
     }
 
-    /// The first variable the skill needs that the conversation's shell does not have.
+    /// The first variable the skill needs that the conversation's shell does not have and the person did not choose to
+    /// give no value.
     fn unset<'a>(&self, skill: &'a Skill) -> Option<&'a Required> {
-        skill
-            .required
-            .iter()
-            .find(|variable| !self.shells.has(self.conversation, &variable.name))
+        skill.required.iter().find(|variable| {
+            !self.shells.has(self.conversation, &variable.name)
+                && !self.shells.declined(self.conversation, &variable.name)
+        })
     }
 
     /// The question for the first unset variable of the skill a SKILL.md call names; one question per call. None once
-    /// the person chose to give that variable no value: the skill comes with its note.
+    /// each is set or the person chose to give it no value: the skill comes with its note.
     fn question(&self, args: &Value) -> Option<Question> {
         if file_path(args).is_some() {
             return None;
         }
         let skill = self.skill(name(args)).ok()?;
         let variable = self.unset(&skill)?;
-        if self.shells.declined(self.conversation, &variable.name) {
-            return None;
-        }
         let prompt = variable
             .prompt
             .as_deref()
