@@ -4,7 +4,6 @@
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -15,6 +14,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::process::{Child, ChildStdout, Command};
 use uuid::Uuid;
 
+use crate::beneath::{self, Dir};
 use crate::disk;
 use crate::fetch;
 use crate::protocol::{Given, Handed, Leak};
@@ -305,24 +305,22 @@ fn object(header: &[u8]) -> Option<(u64, String)> {
     Some((size, file))
 }
 
-/// Keeps `/<folder>/` of work/ out of git: work/large/, the links of fetched files, so a link to this machine's files/
-/// is never committed.
-fn exclude(work: &Path, folder: &str) -> io::Result<()> {
-    let line = format!("/{folder}/");
-    let exclude = work.join(".git/info/exclude");
-    let text = match fs::read_to_string(&exclude) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        text => text?,
-    };
-    if text.lines().any(|known| known == line) {
+/// Adds `line` to the clone's own exclude file, once.
+pub(crate) fn exclude(work: &Path, line: &str) -> io::Result<()> {
+    let info = Dir::open(work, ".git/info")?;
+    let mut text = info.read("exclude")?.unwrap_or_default();
+    if text
+        .split(|&byte| byte == b'\n')
+        .any(|known| known == line.as_bytes())
+    {
         return Ok(());
     }
-    fs::create_dir_all(work.join(".git/info"))?;
-    let mut file = OpenOptions::new().create(true).append(true).open(exclude)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        file.write_all(b"\n")?;
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
     }
-    file.write_all(format!("{line}\n").as_bytes())
+    text.extend_from_slice(line.as_bytes());
+    text.push(b'\n');
+    info.write("exclude", &text)
 }
 
 /// Writes the files of the tasks this one comes after into work/after/, each read-only. The folder is the runner's when
@@ -346,8 +344,9 @@ fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> 
     // The marker comes first, so a write cut off partway leaves a folder the next run removes. The folder ignores itself
     // in git, so a checkout's own after/, which is never the runner's, stays visible to git.
     fs::create_dir(&folder)?;
-    fs::write(folder.join(skills::MARKER), "")?;
-    fs::write(folder.join(".gitignore"), "*\n")?;
+    let after = Dir::open(work, relative)?;
+    after.write(skills::MARKER, b"")?;
+    after.write(".gitignore", b"*\n")?;
     for file in files {
         if !artifacts::valid(&file.name) {
             note(
@@ -359,12 +358,16 @@ fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> 
             );
             continue;
         }
-        let path = work.join(file.path());
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, &file.content)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        let path = file.path();
+        let path = Path::new(&path)
+            .strip_prefix(relative)
+            .map_err(io::Error::other)?;
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        after
+            .at(parent)?
+            .write_with(name, &file.content, beneath::READ_ONLY)?;
     }
     Ok(())
 }
@@ -459,8 +462,9 @@ impl Folder {
                         .await?;
                     fs::rename(&partial, &self.work)?;
                 }
-                // Also for a clone an older runner made, whose exclude file lacks the line.
-                exclude(&self.work, "large")?;
+                // Keeps work/large/, the links of fetched files, out of git, so a link to this machine's files/ is
+                // never committed. Also for a clone an older runner made, whose exclude file lacks the line.
+                exclude(&self.work, "/large/")?;
                 Some(checkout)
             }
         };
@@ -678,7 +682,7 @@ async fn merge_into(seal: &Path, work: &Path, log: &File, rev: &str) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
 
     use super::*;
@@ -703,12 +707,40 @@ mod tests {
         symlink("/elsewhere/files/clip", work.join("large/clip.mp4")).unwrap();
         assert!(git(&["status", "--porcelain"]).contains("large/"));
 
-        exclude(&work, "large").unwrap();
-        exclude(&work, "large").unwrap();
+        exclude(&work, "/large/").unwrap();
+        exclude(&work, "/large/").unwrap();
         assert_eq!(git(&["status", "--porcelain"]), "");
         let exclude = fs::read_to_string(work.join(".git/info/exclude")).unwrap();
         assert_eq!(exclude.matches("/large/").count(), 1);
         fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// The tool writes work/ and may leave a link in its git. The exclude line goes into work/ or nowhere.
+    #[test]
+    fn the_exclude_line_stays_in_the_work_folder() {
+        let root =
+            std::env::temp_dir().join(format!("lina-runner-exclude-link-{}", Uuid::new_v4()));
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("exclude"), "mine\n").unwrap();
+        let linked_folder = root.join("one");
+        fs::create_dir_all(linked_folder.join(".git")).unwrap();
+        symlink(&outside, linked_folder.join(".git/info")).unwrap();
+        let linked_file = root.join("two");
+        fs::create_dir_all(linked_file.join(".git/info")).unwrap();
+        symlink(
+            outside.join("exclude"),
+            linked_file.join(".git/info/exclude"),
+        )
+        .unwrap();
+
+        assert!(exclude(&linked_folder, "/large/").is_err());
+        assert!(exclude(&linked_file, "/large/").is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("exclude")).unwrap(),
+            "mine\n"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
