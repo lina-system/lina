@@ -132,10 +132,16 @@ async fn pushes(
 }
 
 /// The text of work/RESULT.md as the end report carries it: its first RESULT_MAX bytes, without the NUL characters the
-/// store's text cannot hold. A report the core cannot store would be tried again for ever.
-fn run_result(folder: &Folder) -> Option<String> {
-    let bytes = fs::read(folder.work.join("RESULT.md")).ok()?;
+/// store's text cannot hold, or a leak if any secret appears in the full file. A report the core cannot store would be
+/// tried again for ever.
+fn run_result(folder: &Folder, secrets: &[Handed]) -> Result<Option<String>, Leak> {
+    let Ok(bytes) = fs::read(folder.work.join("RESULT.md")) else {
+        return Ok(None);
+    };
     let mut result = String::from_utf8_lossy(&bytes).replace('\0', "");
+    if let Some(handed) = Search::new(secrets).feed(result.as_bytes()) {
+        return Err(leak(handed, "RESULT.md"));
+    }
     if result.len() > RESULT_MAX {
         note(
             &folder.log,
@@ -143,7 +149,7 @@ fn run_result(folder: &Folder) -> Option<String> {
         );
         result.truncate(result.floor_char_boundary(RESULT_MAX));
     }
-    Some(result)
+    Ok(Some(result))
 }
 
 /// The path of a file work/RESULT.md names, when it is a file inside work/. A name that is missing, or that leaves
@@ -294,16 +300,40 @@ fn last_line(text: &str) -> Option<String> {
     if line.is_empty() { None } else { Some(line) }
 }
 
-/// The last LOG_TAIL bytes of what log.txt got from `from` on; of a stream of events, only the plain lines in them.
-fn appended(folder: &Folder, from: u64, events: bool) -> io::Result<String> {
+/// The last LOG_TAIL bytes of what log.txt got from `from` on, masked across the cut boundary; of a stream of events,
+/// only the plain lines in them.
+fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io::Result<String> {
     let mut log = File::open(folder.log_path())?;
-    let start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
-    log.seek(SeekFrom::Start(start))?;
+    let tail_start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
+    // JSON escaping in secrets::mask can expand a secret up to 6x (`\u00xx`), so overlapping by that bound covers any
+    // value straddling `tail_start`.
+    let overlap = u64::try_from(
+        secrets
+            .iter()
+            .map(|handed| handed.value.len().saturating_mul(6))
+            .max()
+            .unwrap_or(0),
+    )
+    .unwrap_or(u64::MAX);
+    let read_start = from.max(tail_start.saturating_sub(overlap));
+    log.seek(SeekFrom::Start(read_start))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
+    let masked = if secrets.is_empty() {
+        bytes
+    } else {
+        let prefix_len = usize::try_from(tail_start - read_start)
+            .unwrap_or(bytes.len())
+            .min(bytes.len());
+        let mut mask = secrets::mask(secrets);
+        let _ = mask.push(&bytes[..prefix_len]);
+        let mut out = mask.push(&bytes[prefix_len..]);
+        out.extend(mask.end());
+        out
+    };
+    let text = String::from_utf8_lossy(&masked);
     Ok(if events {
-        notes::plain(&text, start > from)
+        notes::plain(&text, tail_start > from)
     } else {
         text.into_owned()
     })
@@ -442,7 +472,12 @@ async fn start(
 
 /// The report of how the tool ended, once its process group is gone, with no result and no head yet. None for a
 /// stop.
-async fn ended(folder: &Folder, mut tool: Process, ending: Ending) -> Option<Report> {
+async fn ended(
+    folder: &Folder,
+    mut tool: Process,
+    ending: Ending,
+    secrets: &[Handed],
+) -> Option<Report> {
     let mut report = Report {
         cause: Cause::Exit,
         exit_code: None,
@@ -457,7 +492,7 @@ async fn ended(folder: &Folder, mut tool: Process, ending: Ending) -> Option<Rep
             // What the tool left running ends with it, before the last push and the task's next run.
             tool.stop(&folder.log).await;
             // Read before the last push writes there: a tool that failed may say it hit its usage limit.
-            let added = appended(folder, tool.log_from, tool.events).ok();
+            let added = appended(folder, tool.log_from, tool.events, secrets).ok();
             report.limit_until = match exit_code {
                 Some(0) => None,
                 _ => added
@@ -470,7 +505,7 @@ async fn ended(folder: &Folder, mut tool: Process, ending: Ending) -> Option<Rep
         Ending::Wall => {
             tool.stop(&folder.log).await;
             // Before the note below, so the line is the tool's and not the runner's.
-            report.line = appended(folder, tool.log_from, tool.events)
+            report.line = appended(folder, tool.log_from, tool.events, secrets)
                 .ok()
                 .as_deref()
                 .and_then(last_line);
@@ -512,7 +547,7 @@ async fn watch(
         _ = &mut *stop => Ending::Stop,
         leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
     };
-    let mut report = ended(folder, tool, ending).await?;
+    let mut report = ended(folder, tool, ending, secrets).await?;
     report.line = report.line.map(|line| secrets::masked(secrets, &line));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
@@ -528,12 +563,10 @@ async fn watch(
             .filter(|pushed| Some(pushed) != before.as_ref());
     }
     if report.leak.is_none() {
-        report.result = run_result(folder);
-        report.leak = report.result.as_deref().and_then(|text| {
-            Search::new(secrets)
-                .feed(text.as_bytes())
-                .map(|handed| leak(handed, "RESULT.md"))
-        });
+        match run_result(folder, secrets) {
+            Ok(result) => report.result = result,
+            Err(found) => report.leak = Some(found),
+        }
     }
     if report.leak.is_some() {
         report.result = None;
@@ -619,5 +652,121 @@ pub async fn drive(
             note(&folder.log, format_args!("the set-up failed: {error}"));
             Some(failed(Cause::Exit))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+
+    struct TempFolder {
+        root: PathBuf,
+        folder: Folder,
+    }
+
+    impl TempFolder {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "lina-runner-drive-{name}-{}-{}",
+                std::process::id(),
+                Uuid::new_v4()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let folder = Folder::open(&root, Uuid::new_v4()).unwrap();
+            fs::create_dir_all(&folder.work).unwrap();
+            Self { root, folder }
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn handed(env: &str, value: &[u8]) -> Handed {
+        Handed {
+            item: "api".to_owned(),
+            env: env.to_owned(),
+            file: false,
+            value: value.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_secret_straddling_result_max_is_caught_as_a_leak() {
+        let temp = TempFolder::new("result-straddle");
+        let secret = b"sk-test-secret-straddle-value";
+        let secrets = [handed("API_KEY", secret)];
+
+        let mut content = vec![b'a'; RESULT_MAX - 5];
+        content.extend_from_slice(secret);
+        fs::write(temp.folder.work.join("RESULT.md"), content).unwrap();
+
+        let err = run_result(&temp.folder, &secrets).unwrap_err();
+        assert_eq!(err.item, "api");
+        assert_eq!(err.file, "RESULT.md");
+
+        // A secret split by NUL or placed entirely past RESULT_MAX is also caught before truncation.
+        let mut nul_split = vec![b'a'; RESULT_MAX - 5];
+        nul_split.extend_from_slice(&secret[..5]);
+        nul_split.push(0);
+        nul_split.extend_from_slice(&secret[5..]);
+        fs::write(temp.folder.work.join("RESULT.md"), nul_split).unwrap();
+        assert!(run_result(&temp.folder, &secrets).is_err());
+
+        let mut after_limit = vec![b'a'; RESULT_MAX + 64];
+        after_limit.extend_from_slice(secret);
+        fs::write(temp.folder.work.join("RESULT.md"), after_limit).unwrap();
+        assert!(run_result(&temp.folder, &secrets).is_err());
+
+        // A clean RESULT.md longer than RESULT_MAX still truncates cleanly without error.
+        fs::write(
+            temp.folder.work.join("RESULT.md"),
+            vec![b'a'; RESULT_MAX + 64],
+        )
+        .unwrap();
+        let Ok(Some(clean)) = run_result(&temp.folder, &secrets) else {
+            panic!("expected clean result");
+        };
+        assert_eq!(clean.len(), RESULT_MAX);
+    }
+
+    #[test]
+    fn a_secret_straddling_log_tail_is_masked() {
+        let temp = TempFolder::new("log-tail-straddle");
+        let secret = b"sk-test-secret-straddle-value";
+        let secrets = [handed("API_KEY", secret)];
+
+        // Put `secret` across the `LOG_TAIL` cut boundary on the last line of log.txt.
+        let mut content = vec![b'x'; 200];
+        content.extend_from_slice(secret);
+        content.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
+        fs::write(temp.folder.log_path(), content).unwrap();
+
+        let added = appended(&temp.folder, 0, false, &secrets).unwrap();
+        let line = last_line(&added)
+            .map(|line| secrets::masked(&secrets, &line))
+            .unwrap();
+        assert!(
+            !line.contains("secret-straddle-value"),
+            "partial secret leaked in line: {line}"
+        );
+        assert!(
+            line.contains("[secret API_KEY]"),
+            "expected masked marker in line: {line}"
+        );
+
+        // With `events == true`, a secret straddling `LOG_TAIL` is also masked before plain lines are extracted.
+        let mut events = vec![b'x'; 200];
+        events.extend_from_slice(secret);
+        events.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
+        events.extend_from_slice(b"\n{\"type\":\"assistant\",\"text\":\"ok\"}\nfinal line\n");
+        fs::write(temp.folder.log_path(), events).unwrap();
+        let added = appended(&temp.folder, 0, true, &secrets).unwrap();
+        assert!(!added.contains("secret-straddle-value"));
+        assert_eq!(added, "final line");
     }
 }
