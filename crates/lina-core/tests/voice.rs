@@ -71,8 +71,8 @@ const QUESTION_SHOWN: &str = "Which door, Keeper, aye?\nNorth\nSouth";
 /// What the model says once its card is up: on the engine the card is the call's result, and the turn ends with the
 /// model's next reply.
 const ENDED: &str = "The card is up, Keeper.";
-const APPROVAL_COMMAND: &str = "git reset --hard";
-const APPROVAL_SHOWN: &str = "git reset --hard (destroys uncommitted changes)";
+const APPROVAL_COMMAND: &str = "git push --force";
+const APPROVAL_SHOWN: &str = "git force push (rewrites remote history)";
 
 const KEY: &str = "synthetic-magpie-key";
 

@@ -198,7 +198,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
         <div class="report-sizes" role="radiogroup" aria-label={REPORT_WORD.textSize}>
           {(["s", "m", "l"] as const).map((each) => (
             <button key={each} type="button" role="radio" aria-checked={size === each} class="report-size" data-size={each} onClick={() => choose(each)} aria-label={REPORT_WORD.sizes[each]}>
-              가
+              {REPORT_WORD.sizeSample}
             </button>
           ))}
         </div>

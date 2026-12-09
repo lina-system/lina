@@ -257,7 +257,7 @@ async fn a_message_typed_while_a_question_is_open_is_its_answer() {
 #[tokio::test]
 async fn a_message_typed_while_an_approval_is_open_keeps_the_call_from_running() {
     // A command the danger rules ask about. Run, it would say so in `ran`, in its scratch folder.
-    let command = r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/ran""#;
+    let command = r#"chmod 777 no-such-file; echo run >> "$TMPDIR/ran""#;
     let call = || {
         (
             "call_send".to_owned(),

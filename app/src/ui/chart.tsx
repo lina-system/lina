@@ -55,7 +55,7 @@ function niceMax(value: number): number {
 }
 
 function describe(data: ChartData): string {
-  const kind = { bar: "막대", line: "선", donut: "비율", stacked: "비율 막대" }[data.kind];
+  const kind = REPORT_WORD.chartKinds[data.kind];
   const values = data.labels.map((label, index) => `${label} ${data.series.map((series) => chartNumber(series.values[index] ?? 0)).join("/")}`);
   return [data.title, `${kind} ${REPORT_WORD.chart}`, values.join(", ")].filter(Boolean).join(": ");
 }
