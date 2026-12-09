@@ -645,6 +645,7 @@ async fn launch(
         effort,
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
+        tool_limit: services.tool_limit.as_secs(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -969,7 +970,7 @@ impl<'a> Conversing<'a, '_> {
                     // The lines are stored before they are reported.
                     Some(Report::Event(Event::Line(line))) => {
                         self.stream.line(&line, &host.tools);
-                        self.keep_reads(&line).await;
+                        self.keep_reads(host, &line).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
@@ -1009,7 +1010,7 @@ impl<'a> Conversing<'a, '_> {
                     // A tool result's line can come in a rewrite instead.
                     Some(Report::Event(Event::Rewrite { lines, .. })) => {
                         for line in &lines {
-                            self.keep_reads(line).await;
+                            self.keep_reads(host, line).await;
                         }
                     }
                     Some(Report::Event(Event::Read(read))) => {
@@ -1180,10 +1181,17 @@ impl<'a> Conversing<'a, '_> {
 
     /// Keeps what the call of a tool result's stored `line` read as the turn's sources, linked to that row. A read
     /// whose line never comes goes with the turn. A row that cannot be written is reported and never fails the turn.
-    async fn keep_reads(&mut self, line: &str) {
+    async fn keep_reads(&mut self, host: &Host<'_>, line: &str) {
         if self.reads.is_empty() {
             return;
         }
+        // What an MCP server answered may hold a value of the server's own sign-in.
+        let mut secrets: Vec<String> = host
+            .servers
+            .values()
+            .flat_map(|access| access.secrets.iter().cloned())
+            .collect();
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         for row in lines::derive(line, None) {
             let Derived::Tool { call_id, .. } = row else {
                 continue;
@@ -1193,8 +1201,9 @@ impl<'a> Conversing<'a, '_> {
             };
             let turn = self.turn;
             for read in reads {
+                let secrets = secrets.clone();
                 // Masking a large file's text is not work for the thread that serves the turn's stream.
-                let original = tokio::task::spawn_blocking(move || original(read))
+                let original = tokio::task::spawn_blocking(move || original(read, &secrets))
                     .await
                     .expect("masking a text does not panic");
                 let written = self
@@ -1245,22 +1254,28 @@ impl<'a> Conversing<'a, '_> {
 }
 
 /// A `read` as the original kept of it: the path or address and the text masked as the core's own file read masks them,
-/// so no secret reaches the store as it is.
-fn original(read: frame::Read) -> Original {
+/// and each of `secrets`, the values of the turn's MCP servers, masked too, so no secret reaches the store as it is.
+fn original(read: frame::Read, secrets: &[String]) -> Original {
     let (origin, secret) = match read.kind {
         sources::Kind::WebPage => (redact::url_credentials(&read.source), false),
-        _ => (
+        // The tool's name, which names no file.
+        sources::Kind::ToolResult => (read.source.clone(), false),
+        sources::Kind::File => (
             read.source.clone(),
             policy::read::is_secret_file(Path::new(&read.source)),
         ),
     };
     let held = match read.body {
-        Body::Text { text } => Held::text(redact::file_content(&redact::key_blocks(&text), secret)),
+        Body::Text { text } => Held::text(redact::file_content(
+            &redact::key_blocks(&redact::exact(secrets, &text)),
+            secret,
+        )),
         Body::Digest { sha256, bytes } => Held::Reference { sha256, bytes },
     };
     Original {
         kind: read.kind,
-        origin: redact::file_content(&origin, false),
+        // A fetched address may carry a value of the server's own sign-in too.
+        origin: redact::file_content(&redact::exact(secrets, &origin), false),
         held,
     }
 }

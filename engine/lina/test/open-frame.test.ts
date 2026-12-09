@@ -1,4 +1,4 @@
-/** What the engine takes and refuses in `open`'s `mcp_servers` (docs/core/engine.md). */
+/** What the engine takes and refuses in `open`'s `mcp_servers` and `tool_limit` (docs/core/engine.md). */
 import { expect, test } from "bun:test";
 import * as path from "node:path";
 import { type OpenFrame, parseCoreFrame } from "../frames";
@@ -49,4 +49,20 @@ test("the example open line of the protocol document is accepted", async () => {
 	const doc = await Bun.file(path.join(import.meta.dir, "..", "..", "..", "docs", "core", "engine.md")).text();
 	const line = doc.split("\n").find(text => text.startsWith('{"type":"open"'))!;
 	expect((parseCoreFrame(line) as OpenFrame).mcp_servers.map(server => server.name)).toEqual(["notes", "tracker"]);
+});
+
+test("the tool limit is read in whole seconds, and none is 0", () => {
+	const limited = { ...JSON.parse(open()), tool_limit: 60 };
+	expect((parseCoreFrame(JSON.stringify(limited)) as OpenFrame).tool_limit).toBe(60);
+	expect((parseCoreFrame(open()) as OpenFrame).tool_limit).toBe(0);
+});
+
+test.each([
+	["a negative limit", -1],
+	["a part of a second", 1.5],
+	["a limit that is no number", "60"],
+])("%s is malformed", (_name, tool_limit) => {
+	expect(() => parseCoreFrame(JSON.stringify({ ...JSON.parse(open()), tool_limit }))).toThrow(
+		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"tool_limit"') }),
+	);
 });

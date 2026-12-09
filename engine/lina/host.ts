@@ -29,6 +29,7 @@ import {
 	type Effort,
 	type MaskedFrame,
 	type OpenFrame,
+	type ReadFrame,
 	type RetryFrame,
 	type SayFrame,
 	sendFrame,
@@ -42,9 +43,10 @@ import {
 	createMaskExtension,
 	createScratchNoteExtension,
 	createSearchGate,
+	createToolLimitExtension,
 	Replies,
 } from "./host-tools";
-import { connectMcp, endMcp } from "./mcp";
+import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
 
 /** The level the engine runs a session at for each effort the core names. */
@@ -257,6 +259,7 @@ export class Engine {
 				extensions: [
 					createAskExtension(hostToolNames, verdicts),
 					createScratchNoteExtension(),
+					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks),
 				],
 				sessionManager,
@@ -452,7 +455,9 @@ export class Engine {
 				if (event.message.role === "assistant") this.#answered(event.message);
 				return;
 			case "tool_execution_end":
-				if (event.toolName === "read" && !event.isError) this.#read(event.toolName, event.toolCallId, event.result);
+				if (event.isError) return;
+				if (event.toolName === "read") this.#read(event.toolName, event.toolCallId, event.result);
+				else this.#mcpRead(event.toolName, event.toolCallId, event.result);
 				return;
 		}
 	}
@@ -499,19 +504,31 @@ export class Engine {
 		const details = result?.details;
 		for (const { kind, source, text } of details?.[kReadOriginals] ?? []) {
 			// An empty file, and a page that could not be fetched, have no passage to keep.
-			if (text === "") continue;
-			// As the core stores a text, so a digest taken here is the one the core would take.
-			const stored = text.replaceAll("\0", "\ufffd");
-			const bytes = Buffer.byteLength(stored);
-			// A page may be larger than a frame can carry.
-			const body =
-				bytes > WHOLE_LIMIT
-					? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
-					: { text: stored };
-			this.#send({ type: "read", tool, call, kind, source, ...body });
+			if (text !== "") this.#sendRead(tool, call, kind, source, text);
 		}
 		// The session holds these details for as long as it runs, and the text is sent.
 		delete details?.[kReadOriginals];
+	}
+
+	/** What an MCP server answered the call, when the tool is one of an MCP server's, as one frame. */
+	#mcpRead(tool: string, call: string, result: { details?: WithMcpOriginal } | undefined): void {
+		const original = result?.details?.[kMcpOriginal];
+		if (!original) return;
+		this.#sendRead(tool, call, original.kind, original.source, original.text);
+		// The session holds these details for as long as it runs, and the text is sent.
+		delete result?.details?.[kMcpOriginal];
+	}
+
+	#sendRead(tool: string, call: string, kind: ReadFrame["kind"], source: string, text: string): void {
+		// As the core stores a text, so a digest taken here is the one the core would take.
+		const stored = text.replaceAll("\0", "\ufffd");
+		const bytes = Buffer.byteLength(stored);
+		// A page may be larger than a frame can carry.
+		const body =
+			bytes > WHOLE_LIMIT
+				? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
+				: { text: stored };
+		this.#send({ type: "read", tool, call, kind, source, ...body });
 	}
 
 	/** The watcher saw the session go quiet: that ends the open turn, if its own run has begun. */

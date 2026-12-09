@@ -60,6 +60,8 @@ export interface OpenFrame {
 	/** What the session belongs to, which every model request names to the gateway as `session-id`. */
 	session: string;
 	mcp_servers: McpServerSpec[];
+	/** The longest a command may run, in seconds: the core's tool limit. 0, or absent, sets none. */
+	tool_limit: number;
 }
 
 export interface SayFrame {
@@ -170,12 +172,15 @@ export interface SettledError {
 	images?: true;
 }
 
-/** One file or page a call read. `call` is the model's id of that call. */
+/**
+ * One file or page a call read, or what an MCP server's tool answered. `call` is the model's id of that call; `source`
+ * is the path, the addresses, or for a `tool_result` the tool's name.
+ */
 export type ReadFrame = {
 	type: "read";
 	tool: string;
 	call: string;
-	kind: "file" | "web_page";
+	kind: "file" | "web_page" | "tool_result";
 	source: string;
 } & ({ text: string } | { sha256: string; bytes: number });
 
@@ -286,6 +291,13 @@ function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	});
 }
 
+function parseToolLimit(open: JsonObject): number {
+	if (open.tool_limit === undefined) return 0;
+	const limit = numberField(open, "tool_limit");
+	if (!Number.isInteger(limit) || limit < 0) throw malformed("open", `"tool_limit" must be a whole number of seconds`);
+	return limit;
+}
+
 function parseOpen(frame: JsonObject): OpenFrame {
 	const version = numberField(frame, "version");
 	if (version !== PROTOCOL_VERSION) {
@@ -323,6 +335,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		effort: effort as Effort,
 		session: stringField(frame, "session"),
 		mcp_servers: parseMcpServers(frame),
+		tool_limit: parseToolLimit(frame),
 	};
 }
 

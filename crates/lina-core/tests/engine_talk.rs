@@ -29,6 +29,8 @@ mod engine_images;
 mod engine_left_running;
 #[path = "talk/engine_masks.rs"]
 mod engine_masks;
+#[path = "talk/engine_mcp_sources.rs"]
+mod engine_mcp_sources;
 #[path = "talk/engine_mentions.rs"]
 mod engine_mentions;
 #[path = "talk/engine_scratch.rs"]
@@ -41,6 +43,8 @@ mod engine_skills;
 mod engine_sources;
 #[path = "talk/engine_todo.rs"]
 mod engine_todo;
+#[path = "talk/engine_tool_limit.rs"]
+mod engine_tool_limit;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/external.rs"]
