@@ -17,6 +17,9 @@ numeric identifiers compare as numbers and a longer list of equal identifiers so
 - A word after a hyphen (`0.0.1-alpha.1-hotfix.1`): `1-hotfix` compares as text and sorts above `alpha.2`.
 - Build metadata as the counter (`0.0.1-alpha.1+1`): Semantic Versioning ignores build metadata when it orders.
 
+The Release workflow fails a tag `v0.0.1-alpha.N` while the milestone whose title starts with `MN ` is missing or has
+open issues (`scripts/release/milestone_closed.py`).
+
 The owner decides when the alpha ends and what version follows it.
 
 ## Builds that are not releases
