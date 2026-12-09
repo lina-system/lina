@@ -65,7 +65,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
                     "note": {"type": "string", "description": "Why: the facts you verified by, kept with the run"},
                     "brief": {"type": "string", "description": "For retry: the new brief, with what the last run missed; left out, the task's own brief"},
-                    "line": {"type": "string", "description": "Your one sentence on where the goal stands now"}
+                    "line": {"type": "string", "description": "One sentence on where the goal stands now, in the person's terms and language; name no tool, machine, path or command"}
                 },
                 "required": ["task", "verdict", "note"]
             }),

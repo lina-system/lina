@@ -431,6 +431,38 @@ fn newest(magpie: &Magpie) -> String {
     system(requests.last().unwrap()).to_owned()
 }
 
+/// A pause of half an hour is inside the cache life: the gateway keeps a cached start for an hour, so a briefing changed
+/// meanwhile stays out of the next request and its system message is the one the last request cached.
+#[tokio::test]
+async fn half_an_hour_after_a_turn_the_next_request_keeps_the_cached_system_message() {
+    let database = support::database("talk_briefing_half_hour");
+    alpha(&database);
+    let owner = owner(&database).await;
+    page(
+        &owner,
+        FILE,
+        "*",
+        Some("people/rowan-vale.md"),
+        "Rowan Vale keeps bees on the roof.",
+    )
+    .await;
+    let magpie = Magpie::start(vec![said("Noted."), said("Noted.")]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "hi").await;
+    let first = newest(&magpie);
+    file_says(&owner, "Rowan Vale keeps hens now.").await;
+    owner
+        .execute(
+            "UPDATE memory.turns SET ended_at = ended_at - interval '30 minutes' WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    post(&core, "alpha", "back again").await;
+    assert_eq!(newest(&magpie), first);
+}
+
 /// A marked file changed inside the cache life is not in the next turn's request; after a pause it is, with no
 /// compression and the summary block as it was. A file changed during a pause is in the next turn's request.
 #[tokio::test]
