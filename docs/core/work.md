@@ -241,7 +241,7 @@ writer. The person renames through `POST /work/items/{id}/title`
 ([`work-client.yaml`](../api/work-client.yaml)). When the new title differs, it inserts the old title as the next
 `n`, sets the goal's title, and appends one `goal` event. The same title again writes nothing.
 
-An open goal's `area` names the repository its files live in. Null means the inbox. `goal_area` sets that area or
+An open goal's `area` names the repository its files live in. Null means the inbox. An area is one repository name: not empty, not `inbox` or `brain`, with no `.` or `-` at its start and no `/`, `\`, `?`, `#`, `:`, space or control character; any other name is refused (`400 invalid_area`) and is never kept in `work.area_repos`. `goal_area` sets that area or
 changes the one the goal already has, and the core then moves the goal's files from the repository they are in to the
 new area's repository ([verify.md](verify.md#files)). The person sets it with `POST /work/items/{id}/area`
 ([`work-client.yaml`](../api/work-client.yaml)) and may name an area no goal has yet. The names `inbox` and
