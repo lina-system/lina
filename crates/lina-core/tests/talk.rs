@@ -10,16 +10,10 @@ mod support;
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
 #[path = "talk/briefing.rs"]
 mod briefing;
-#[path = "talk/checklist.rs"]
-mod checklist;
 #[path = "talk/compress.rs"]
 mod compress;
 #[path = "talk/compress_order.rs"]
 mod compress_order;
-#[path = "talk/desk_inbox.rs"]
-mod desk_inbox;
-#[path = "talk/ended.rs"]
-mod ended;
 #[path = "talk/hooks.rs"]
 mod hooks;
 #[path = "talk/hooks_turn.rs"]
@@ -42,26 +36,10 @@ mod not_on_engine;
 mod not_on_engine_stop;
 #[path = "talk/parts.rs"]
 mod parts;
-#[path = "talk/patch.rs"]
-mod patch;
-#[path = "talk/read_file.rs"]
-mod read_file;
 #[path = "talk/refine.rs"]
 mod refine;
-#[path = "talk/round.rs"]
-mod round;
-#[path = "talk/search_files.rs"]
-mod search_files;
-#[path = "talk/sources.rs"]
-mod sources;
-#[path = "talk/terminal.rs"]
-mod terminal;
-#[path = "talk/terminal_secrets.rs"]
-mod terminal_secrets;
 #[path = "talk/web.rs"]
 mod web;
-#[path = "talk/write_file.rs"]
-mod write_file;
 
 // What both talk targets share. A target uses the helpers its modules need.
 #[allow(

@@ -211,17 +211,18 @@ async fn an_original_too_large_to_keep_whole_is_kept_by_its_digest_and_size() {
     post(&core, "alpha", "Read the blob.").await;
 
     let text = "\u{fffd}".repeat(3 << 20);
-    let kept: Vec<(Option<String>, String, i64)> = owner(&database)
+    let kept: Vec<(String, Option<String>, String, i64)> = owner(&database)
         .await
-        .query("SELECT body, sha256, bytes FROM memory.sources", &[])
+        .query("SELECT kind, body, sha256, bytes FROM memory.sources", &[])
         .await
         .unwrap()
         .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
         .collect();
     assert_eq!(
         kept,
         [(
+            "file".to_owned(),
             None,
             format!("{:x}", Sha256::digest(&text)),
             text.len() as i64

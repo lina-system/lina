@@ -1,11 +1,12 @@
-//! The checklist tool on the talk route.
+//! The checklist tool of the core's own loop, whose list lasts one turn. The engine's `todo` list lasts the
+//! conversation and is held by `talk/engine_todo.rs`.
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
 use crate::support;
 use serde_json::{Value, json};
 
-use super::{alpha, call, events, held, hold, owner, post, results, states, stored};
+use crate::{alpha, call, events, held, hold, owner, post, results, states, stored};
 
 /// Three items, as a write sends them and as a result returns them.
 fn three() -> Value {
@@ -38,6 +39,7 @@ fn items(body: &Value, call: &str) -> Value {
     serde_json::from_str::<Value>(&content).unwrap()["items"].clone()
 }
 
+/// lina#348: each call is stored before it runs. The list itself is held on the engine by `talk/engine_todo.rs`.
 #[tokio::test]
 async fn a_checklist_is_written_then_read_then_answered() {
     let database = support::database("talk_checklist_round");
@@ -114,6 +116,8 @@ fn stored_items(messages: &[(String, String, Option<i32>, Option<String>)], call
     serde_json::from_str::<Value>(content).unwrap()["items"].clone()
 }
 
+/// lina#106: the engine's list is read back on the next turn (`talk/engine_todo.rs`); the test goes with the core's
+/// own loop.
 #[tokio::test]
 async fn a_checklist_written_in_one_turn_is_empty_on_the_next() {
     let database = support::database("talk_checklist_next_turn");
@@ -135,6 +139,8 @@ async fn a_checklist_written_in_one_turn_is_empty_on_the_next() {
     assert_eq!(stored_items(&messages, "call_write"), three());
 }
 
+/// lina#106: the engine's list is read back after a restart (`talk/engine_todo.rs`); the test goes with the core's
+/// own loop.
 #[tokio::test]
 async fn a_restart_does_not_bring_a_checklist_back() {
     let database = support::database("talk_checklist_restart");

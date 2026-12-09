@@ -1,6 +1,4 @@
-//! terminal uses a vault item for one command (lina#1668, docs/design/secrets.md "A conversation"): the value is set
-//! for that command only, the model never reads it, each use is recorded, a refused read runs nothing, and the upload
-//! guard leaves out the call's own names. The vault is the stand-in, read from a file the test writes.
+//! On the core's own loop only: a command that uses a vault item for one run.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,8 +9,8 @@ use crate::support;
 use serde_json::{Value, json};
 
 use super::terminal::{answers, calls, result};
-use super::{alpha, client, events, owner, post, read, send};
-use super::{core_at, home, in_scratch};
+use crate::{alpha, client, events, owner, post, read, send};
+use crate::{core_at, home, in_scratch};
 
 /// A value the generic redaction leaves as it is, so only the exact mask can hide it.
 const VALUE: &str = "plum-harbor-cobalt-ninety";
@@ -60,6 +58,7 @@ async fn rows(database: &support::Database) -> Vec<(Value, bool)> {
         .collect()
 }
 
+/// lina#106: a command of a turn on the engine is given no vault item (docs/core/engine.md); the test goes with the core's own loop.
 #[tokio::test]
 async fn a_command_uses_an_item_and_neither_the_model_nor_the_next_command_sees_it() {
     let name = "terminal_secrets_use";
@@ -118,6 +117,7 @@ async fn a_command_uses_an_item_and_neither_the_model_nor_the_next_command_sees_
 /// The command each refused call would run, had it run.
 const WRITES: &str = r#"echo ran > "$TMPDIR/ran""#;
 
+/// lina#106: a command of a turn on the engine is given no vault item (docs/core/engine.md); the test goes with the core's own loop.
 #[tokio::test]
 async fn a_read_that_fails_runs_nothing_and_records_nothing() {
     let name = "terminal_secrets_refused";
@@ -168,6 +168,7 @@ async fn a_read_that_fails_runs_nothing_and_records_nothing() {
     assert_eq!(rows(&database).await, []);
 }
 
+/// lina#106: a command of a turn on the engine is given no vault item (docs/core/engine.md); the test goes with the core's own loop.
 #[tokio::test]
 async fn an_upload_of_the_declared_variable_runs_without_asking() {
     let name = "terminal_secrets_guard";
@@ -213,6 +214,7 @@ async fn an_upload_of_the_declared_variable_runs_without_asking() {
     assert_eq!(listed["approvals"][0]["code"], "secret_upload");
 }
 
+/// lina#106: a command of a turn on the engine is given no vault item (docs/core/engine.md); the test goes with the core's own loop.
 #[tokio::test]
 async fn the_connections_show_which_items_read_and_which_did_not_and_never_a_value() {
     let name = "terminal_secrets_connections";

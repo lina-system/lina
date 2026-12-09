@@ -19,6 +19,8 @@ mod channels;
 mod clarify;
 #[path = "talk/compact.rs"]
 mod compact;
+#[path = "talk/desk_inbox.rs"]
+mod desk_inbox;
 #[path = "talk/engine_folder_gone.rs"]
 mod engine_folder_gone;
 #[path = "talk/engine_images.rs"]
@@ -59,18 +61,26 @@ mod model_calls;
 mod nightly;
 #[path = "talk/pages.rs"]
 mod pages;
+#[path = "talk/patch.rs"]
+mod patch;
 #[path = "talk/point.rs"]
 mod point;
 #[path = "talk/question_limit.rs"]
 mod question_limit;
 #[path = "talk/queue.rs"]
 mod queue;
+#[path = "talk/read_file.rs"]
+mod read_file;
 #[path = "talk/references.rs"]
 mod references;
 #[path = "talk/remember.rs"]
 mod remember;
 #[path = "talk/roles.rs"]
 mod roles;
+#[path = "talk/round.rs"]
+mod round;
+#[path = "talk/search_files.rs"]
+mod search_files;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/secrets_file.rs"]
@@ -87,6 +97,8 @@ mod stop;
 mod stop_cards;
 #[path = "talk/telegram.rs"]
 mod telegram;
+#[path = "talk/terminal.rs"]
+mod terminal;
 #[path = "talk/todo_close.rs"]
 mod todo_close;
 #[path = "talk/todo_own.rs"]
@@ -99,6 +111,8 @@ mod vectors;
 mod work_list;
 #[path = "talk/work_search.rs"]
 mod work_search;
+#[path = "talk/write_file.rs"]
+mod write_file;
 
 // What both talk targets share. A target uses the helpers its modules need.
 #[allow(
