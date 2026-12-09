@@ -144,7 +144,8 @@ describe("settings over a waiting prompt in inline mode", () => {
 		try {
 			await h.mode.shell.nextFrame();
 			h.term.press("escape");
-			await h.term.settle();
+			// LINA: wait for the form to be drawn back, not for 40 ms of quiet, which a late render outlasts (#355).
+			await h.term.waitFor(screen => h.term.engine.isMainScreen && screen.some(row => row.includes("SQLite")));
 			expect({
 				mainScreen: h.term.engine.isMainScreen,
 				settingsVisible: h.term.screen().some(row => row.includes("Settings")),
