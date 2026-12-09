@@ -26,7 +26,7 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::{App, Refusal, query, talk};
 use crate::ask::grant;
-use crate::ask::todo::{APPROVE, KEEP, Key, Kind};
+use crate::ask::todo::{APPROVE, KEEP, Key, Kind, Setting};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Opener;
 use crate::work::{
@@ -506,11 +506,25 @@ async fn answer_todo(
         .store
         .scoped(keeper, async |transaction| {
             let row = crate::talk::agent(transaction, keeper).await?;
+            if let Answer::Text(words) = answer
+                && let Some(told) = work::todo_told(transaction, todo).await?
+                && let Some(once_key) = told.once_key.as_deref()
+                && Setting::of(once_key, words).is_some_and(|setting| !setting.long_enough())
+            {
+                return Ok(Err(bad_request(
+                    "secret_too_short",
+                    &format!(
+                        "a value for a skill's variable needs at least {} characters, so that it can be masked \
+                         wherever a command shows it; the card stays open",
+                        crate::work::secrets::SHORTEST
+                    ),
+                )));
+            }
             let todos = match work::todo_answer(transaction, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let (mut turns, mut grant) = (Vec::new(), None);
+            let (mut turns, mut grant, mut settings) = (Vec::new(), None, Vec::new());
             for &ended in &todos {
                 let Some(told) = work::todo_told(transaction, ended).await? else {
                     continue;
@@ -536,6 +550,7 @@ async fn answer_todo(
                         kind: Kind::Approval,
                         conversation,
                         content_version,
+                        ..
                     }),
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
@@ -558,9 +573,31 @@ async fn answer_todo(
                         crate::talk::app_conversation(transaction, keeper, row).await?
                     }
                 };
+                // A secret answer goes only to the conversation's shell, so the turn it starts does not quote it. An
+                // option of its card, Skip, gives no value, and the skill is not asked for it again.
+                let setting = match (told.once_key.as_deref(), answer) {
+                    (Some(once_key), Answer::Text(value)) => Setting::of(once_key, value),
+                    (Some(once_key), Answer::Option(_)) => Setting::declined(once_key),
+                    _ => None,
+                };
+                let said = match (setting, answer) {
+                    (Some(setting), Answer::Option(option)) => {
+                        settings.push(setting);
+                        option.to_owned()
+                    }
+                    (Some(setting), _) => {
+                        let said = format!(
+                            "given. {} is set for this conversation's commands; its value is not shown",
+                            setting.variable
+                        );
+                        settings.push(setting);
+                        said
+                    }
+                    (None, _) => told.answer.clone(),
+                };
                 let words = format!(
-                    "My answer to \"{}\": {}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
-                    told.what, told.answer
+                    "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
+                    told.what
                 );
                 turns.push(
                     crate::talk::queue(
@@ -581,11 +618,15 @@ async fn answer_todo(
                 ended(transaction, todos, app.hold).await?,
                 turns,
                 grant,
+                settings,
             )))
         })
         .await
         .map_err(Refusal::store)?;
-    let (items, turns, grant) = answered?;
+    let (items, turns, grant, settings) = answered?;
+    for setting in settings {
+        setting.set(&app.services.shells);
+    }
     if let Some((conversation, content_version, what)) = grant {
         app.services
             .questions

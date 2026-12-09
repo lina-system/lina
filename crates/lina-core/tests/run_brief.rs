@@ -6,6 +6,7 @@
 //! stops so reaches the session too.
 
 use lina_mock_magpie as magpie;
+mod opening;
 #[expect(
     dead_code,
     reason = "this test starts its core with a LINA_HOME or with nothing set"
@@ -63,10 +64,7 @@ fn asked(magpie: &Magpie, of: &str) -> Vec<Request> {
 /// The first message of the goal session's first request after its system prompt: the digest of its wake.
 fn digest(magpie: &Magpie, wake: usize) -> String {
     let request = &asked(magpie, "goal")[wake];
-    request.body["messages"][1]["content"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
+    opening::digest(&request.body["messages"][1])
 }
 
 /// One call of the tool, under an id no other call of the test binary has.

@@ -11,6 +11,7 @@ import { ModelRegistry } from "../packages/coding-agent/src/config/model-registr
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
 import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-executor";
+import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/modes/settings";
@@ -48,6 +49,9 @@ import {
 } from "./host-tools";
 import { connectMcp, endMcp, kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import { FrameSessionStorage } from "./session-lines";
+
+/** What a secret's value becomes, as the core writes it (`redact::SECRET`). */
+const SECRET_MASK = "«redacted-secret»";
 
 /** The level the engine runs a session at for each effort the core names. */
 const THINKING: Record<Effort, ThinkingLevel> = {
@@ -245,6 +249,10 @@ export class Engine {
 			// The title slot and header leave now, so each later entry leaves as its own line when it is made.
 			await sessionManager.ensureOnDisk();
 		}
+		// The commands `bash` runs get these and nothing else of the engine does: not this process's environment,
+		// so neither an MCP server nor anything the engine starts on its own sees them. A long output is saved to a
+		// file as the command runs, before the core masks the result, so the tool masks these itself.
+		setHostCommandEnv(open.env, SECRET_MASK);
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
 		try {
@@ -262,7 +270,7 @@ export class Engine {
 					createAskExtension(hostToolNames, verdicts),
 					createScratchNoteExtension(),
 					createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,

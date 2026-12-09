@@ -12,6 +12,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+mod opening;
 mod server;
 mod support;
 
@@ -40,8 +41,8 @@ fn messages(request: &Request) -> Vec<Value> {
     request.body["messages"].as_array().unwrap()[1..].to_vec()
 }
 
-fn content(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or_default()
+fn content(message: &Value) -> String {
+    opening::text(message)
 }
 
 fn text(words: &str) -> Reply {

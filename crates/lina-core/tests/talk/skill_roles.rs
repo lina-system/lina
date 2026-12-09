@@ -1,4 +1,5 @@
-//! On the core's own loop only: skills by role through skills_list and skill_view.
+//! Skills by role through skills_list and skill_view on a turn on the engine (lina#298, lina#306): an agent lists and
+//! views the skills its role may start, and no other.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -9,7 +10,7 @@ use crate::server::Core;
 use crate::support::{self, Database};
 use serde_json::{Value, json};
 
-use crate::{post, results};
+use super::{post, results};
 
 /// Each fixture skill with the `roles` line of its frontmatter.
 const SKILLS: [(&str, &str); 7] = [
@@ -100,25 +101,8 @@ fn listed(result: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The names the "- name: description" lines of a request's "[LINA skills]" notes hold.
-fn noted(request: &Value) -> BTreeSet<&str> {
-    request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .filter_map(|message| message["content"].as_str())
-        .filter(|content| content.starts_with("[LINA skills]"))
-        .flat_map(str::lines)
-        .filter_map(|line| line.strip_prefix("- ")?.split_once(':'))
-        .map(|(name, _)| name)
-        .collect()
-}
-
-/// lina#298: skills_list and skill_view. On the engine a skill is a file, and that an agent reads and searches only
-/// its role's skills is held by engine_talk's engine_skills.
 #[tokio::test]
-async fn each_role_is_listed_and_told_exactly_its_skills() {
+async fn each_role_is_listed_exactly_its_skills() {
     let database = support::database("talk_roles_listed");
     let magpie = Magpie::start(
         OFFERED
@@ -134,18 +118,13 @@ async fn each_role_is_listed_and_told_exactly_its_skills() {
     let core = start(&database, &magpie);
 
     for (role, agent, offered) in OFFERED {
-        let before = magpie.requests().len();
-
         post(&core, agent, "What can you do?").await;
 
         let offered: BTreeSet<&str> = offered.iter().copied().collect();
         assert_eq!(listed(&result(&magpie, "call_list")), offered, "{role}");
-        assert_eq!(noted(&magpie.requests()[before].body), offered, "{role}");
     }
 }
 
-/// lina#298: skills_list and skill_view. On the engine a skill is a file, and that an agent reads and searches only
-/// its role's skills is held by engine_talk's engine_skills.
 #[tokio::test]
 async fn each_role_views_its_skills_and_no_other() {
     let database = support::database("talk_roles_viewed");
@@ -185,8 +164,6 @@ async fn each_role_views_its_skills_and_no_other() {
     }
 }
 
-/// lina#298: skills_list and skill_view. On the engine a skill is a file, and that an agent reads and searches only
-/// its role's skills is held by engine_talk's engine_skills.
 #[tokio::test]
 async fn arguments_cannot_ask_for_another_roles_skills() {
     let database = support::database("talk_roles_arguments");

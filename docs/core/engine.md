@@ -95,7 +95,7 @@ One invented example of each:
 | Type | Fields | Meaning |
 |---|---|---|
 | `line` | `line` (string) | One stored line of a session that is opened again. The core sends the session's lines in order after `hello` and before `open`; a new session has none. A `line` after `open` is `malformed`. |
-| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`, `images`), `model` (string), `effort` (string), `session` (string), `mcp_servers` (list of `name`, then `command`, `args` (optional), `env` (optional), or `url`, `headers` (optional); and `timeout_ms` (optional)) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. A model's `images` says whether its requests carry image parts. For one that takes none the session keeps each image, and the request carries a line of text in its place. The core says `false` of a model that refused them since the core started. `session` is what the session belongs to, the conversation of a turn or the run of a subagent: every model request of the session, a retried one and a subagent's included, names it to the gateway in the header `session-id`, as the core's own requests do. The gateway keeps a conversation on one account by it, counts it against its caps and logs it, and reads `x-session-id` before it, so the engine sends no `x-session-id`. `mcp_servers` are the MCP servers the session may use, each under a `name` of its own: one with a `command` is a program spoken to over stdio, one with a `url` is reached over Streamable HTTP, and each has exactly one of the two. `timeout_ms`, a positive number of milliseconds, bounds connecting to the server and each request to it. Without it, connecting and listing may take 30000, and a tool call 600000, counted again from each progress report up to 3600000 in all. A call whose own arguments ask for a longer wait gets that wait and 30000 more ([mcp.md](mcp.md#time-limits)). An empty list is a session without MCP. `tool_limit` is the core's tool limit in whole seconds (`--tool-limit`), the longest a command of the session may run ([The `lina` entry](#the-lina-entry)). 0, or no field, sets none. |
+| `open` | `version` (number), `system_prompt` (string), `tools` (list of `name`, `description`, `parameters`), `models` (list of `id`, `api`, `base_url`, `api_key` (optional), `context_window`, `max_output`, `reasoning`, `images`), `model` (string), `effort` (string), `session` (string), `mcp_servers` (list of `name`, then `command`, `args` (optional), `env` (optional), or `url`, `headers` (optional); and `timeout_ms` (optional)), `env` (optional, an object of strings) | Opens the session. The core's first frame after `hello` and the stored lines. `system_prompt` is the whole system prompt: the engine sends the model exactly this text. `tools` are the host tools, each with a JSON Schema for its arguments. `models` is the table of models the session may use, each reached at `base_url`, and `model` is the `id` the session starts on. `effort` is how hard the model reasons, one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`: the turn's own level, which the engine runs the session at. `none` turns reasoning off: the request carries it as the level, as the core's own requests do. A model's `reasoning` says only whether it takes a level at all, and the core says so of every model of its gateway. A model's `images` says whether its requests carry image parts. For one that takes none the session keeps each image, and the request carries a line of text in its place. The core says `false` of a model that refused them since the core started. `session` is what the session belongs to, the conversation of a turn or the run of a subagent: every model request of the session, a retried one and a subagent's included, names it to the gateway in the header `session-id`, as the core's own requests do. The gateway keeps a conversation on one account by it, counts it against its caps and logs it, and reads `x-session-id` before it, so the engine sends no `x-session-id`. `mcp_servers` are the MCP servers the session may use, each under a `name` of its own: one with a `command` is a program spoken to over stdio, one with a `url` is reached over Streamable HTTP, and each has exactly one of the two. `timeout_ms`, a positive number of milliseconds, bounds connecting to the server and each request to it. Without it, connecting and listing may take 30000, and a tool call 600000, counted again from each progress report up to 3600000 in all. A call whose own arguments ask for a longer wait gets that wait and 30000 more ([mcp.md](mcp.md#time-limits)). An empty list is a session without MCP. `tool_limit` is the core's tool limit in whole seconds (`--tool-limit`), the longest a command of the session may run ([The `lina` entry](#the-lina-entry)). 0, or no field, sets none. `env` names variables and their values that each command `bash` runs gets in its environment, and nothing else of the engine: not the engine's own environment, a model request, an MCP server or a session line. The core fills it with the values the person gave the conversation for a skill's variables (`docs/core/questions.md`); without them it sends none. |
 | `say` | `text` (string), `images` (list of strings, optional), `when` (`now` or `after`), `notes` (string, optional) | What the person said. With no turn running, either value starts a turn. During a turn, `now` steers it and `after` is taken up when it would have settled. With `notes`, the user message the engine makes is `notes`, a blank line, then `text`; without, it is `text`. The core sends `notes` only on the `say` that opens its turn. `images` are the images sent with the message, each a data URL (`data:<mime type>;base64,<data>`), in order; they follow the text in the user message. The engine sends an image of 200 to 1568 pixels a side as it is when it is at most 125 KiB, a quarter of the 500 KiB it allows an image. It scales any other into those sides and encodes it again to fit 500 KiB; one it cannot decode goes as it came. The session's lines hold each image's bytes. |
 | `stop` | none | Ends the running turn and drops every `say` the engine read before the `stop` and has not run yet. The engine answers with `settled` and the outcome `stopped`. With no turn running it does nothing. A `say` read after the `stop` starts a new turn. |
 | `hold` | none | During a turn: before the next model request of the session's own agent, the engine writes `held` and waits, sending no request. A subagent's request is not held. While a process that one of the session's commands left running with `&` or `nohup` still lives, it does not hold at that request and tries again at the next. With no turn running it does nothing, and a hold the turn did not reach is dropped when the turn settles. A `stop` ends a held turn as any other. |
@@ -108,7 +108,7 @@ One invented example of each:
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
-{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60}
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"env":{"DEPLOY_TOKEN":"invented-token"}}
 {"type":"say","text":"Is the build green?","images":["data:image/png;base64,aGVsbG8="],"when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
 {"type":"hold"}
@@ -157,7 +157,24 @@ scratch folder, `scratch/<conversation>` in the LINA home, which the core makes 
 the engine runs writes there, where the [`secrets`](tools/secrets.md) tool's `file` source reads, and what the engine
 itself keeps in its temporary folder, such as its shell snapshot, stays with the conversation. The core removes the
 folder 30 days after its last write. `LINA_ENGINE_HOME` names the folder the engine keeps its own state in, and
-`PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home folder. The engine's environment holds no database address and no vault credential.
+`PI_NATIVES_DIR` puts the copy of the engine's native add-on in that folder's `natives/`, not in the user's home
+folder. The engine's environment holds no database address and no vault credential.
+
+A command the engine's `bash` runs gets that environment and, on top of it, the variables of `open`'s `env`, and nothing
+else. Only one kind of value enters `env`: a value the person gave for a skill's variable by answering the card
+`skill_view` opened ([questions.md](questions.md#a-secret-answer)), and only for the commands of that conversation.
+Words typed into the conversation never set one. A variable a command, the shell or the engine depends on (`PATH`,
+`HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `BASH_ENV`, `ENV`, `IFS`, `SHELL`, `PWD`, and names that start `LD_`,
+`LINA_` or `PI_`) is never asked for, and neither is a name that is not a shell variable name. The core keeps such a
+value in its memory alone (`crate::shells`), so a restart forgets it. It never enters the engine process's own
+environment, so neither an MCP server nor anything else the engine starts sees it, and the core never writes it to the
+store, a session line, a file of its own or a model request. A command that prints it shows the model a mask: the core's
+answer to `mask` masks each value of `env`, also the start of one that a line cut at the column cap ends with, and each
+string of the details of a `bash` result, which its session line keeps, goes through the same mask. A file a command
+writes it into is that command's; when a tool reads such a file, the text the core keeps of it as a source is masked the
+same way. A file too large to keep whole is kept by its digest and size alone, which hold no value. An output too long to
+show whole is saved by the engine to a file of the session as the command runs, before the core masks the result, so
+`bash` itself puts the mask in place of each value of `env` in what a command prints, before it is shown or saved.
 
 In a turn of an app conversation a command the engine's `bash` runs writes only in that scratch folder and to
 `/dev/null`, as the core's former terminal held it. On Linux with Landlock the operating system holds it there. The
@@ -427,10 +444,8 @@ stored before the conversation's next turn reads the lines or a compaction repla
   in `images` (the `[image]` lines of the row's content stand for them and are not sent), and as `notes`
   today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
   the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
-  one turn to the next. The engine has no `skill_view`, so its skills note says to load a skill by reading its
-  `SKILL.md` with `read`, and each line ends with that file's absolute path; the core's read rules judge that read. A
-  skill is told on the engine once its line with the path has been told: a skill the old loop's note told by name
-  only is told once more, with its path. The old loop's note tells a skill that a line of either form told.
+  one turn to the next. The skills note is the old loop's: it says to load a skill with `skill_view`, which a turn of
+  an app conversation is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
   that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn.
@@ -564,14 +579,16 @@ goal's session. It differs from an app conversation's turn in this:
 
 ### What the core answers
 
-In an app conversation the host tools are its record tools and nothing else: `clarify`, `goal_open`, `goal_tell`,
-`open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `todo_close`, `todo_open` and `work_list`
-(`Tools::host`). A voice check's turn (`lina-core voice check`) is offered the question card, the tools that open a
-goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every `ask` is blocked
-([voice.md](voice.md#on-the-engine)). A goal's turn has the table of [A goal's turn](#a-goals-turn), and a subagent run
-the one tool of [A subagent run on the engine](#a-subagent-run-on-the-engine). A
-`tool_call` runs its tool once; the `tool_result` text is the result object as JSON, and `is_error`
-is whether it has a top-level `error`. A name the table does not hold gets the refusal the core's own loop gives it.
+In an app conversation the host tools are its record tools and the skill tools: `clarify`, `goal_open`, `goal_tell`,
+`open`, `remember`, `report`, `routine_set`, `search`, `secrets`, `skill_view`, `skills_list`, `todo_close`, `todo_open`
+and `work_list` (`Tools::host`). A variable a skill needs that the person has not given the conversation is asked as a
+card, and the person's value reaches the conversation's commands through `env` ([The engine's
+environment](#the-engines-environment)). A voice check's turn (`lina-core voice check`) is offered the question card,
+the tools that open a goal or a to-do and `remember`, `search` and `open`, and `secrets` only with a vault, and every
+`ask` is blocked ([voice.md](voice.md#on-the-engine)). A goal's turn has the table of [A goal's turn](#a-goals-turn),
+and a subagent run the one tool of [A subagent run on the engine](#a-subagent-run-on-the-engine). A `tool_call` runs its
+tool once; the `tool_result` text is the result object as JSON, and `is_error` is whether it has a top-level `error`. A
+name the table does not hold gets the refusal the core's own loop gives it.
 
 An `ask` is answered by a table (`policy::rule`) on what the engine's tool reports the call touches, its `tier` and
 `targets`, never on what the call means. The table reads no argument but the command of `bash`, and parses no path

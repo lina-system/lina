@@ -2,6 +2,7 @@
 //! task and goes on when it is done, and each agent works only in its own conversations.
 
 use lina_mock_magpie as magpie;
+mod opening;
 #[expect(dead_code, reason = "these tests start their core with no arguments")]
 mod server;
 mod support;
@@ -48,8 +49,8 @@ fn asked(magpie: &Magpie, of: &str) -> Vec<Request> {
         .collect()
 }
 
-fn content(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or_default()
+fn content(message: &Value) -> String {
+    opening::text(message)
 }
 
 /// The results of the tool calls a request carries, in call order.
@@ -59,7 +60,7 @@ fn results(request: &Request) -> Vec<Value> {
         .unwrap()
         .iter()
         .filter(|message| message["role"] == "tool")
-        .map(|message| serde_json::from_str(content(message)).unwrap())
+        .map(|message| serde_json::from_str(&content(message)).unwrap())
         .collect()
 }
 
@@ -366,7 +367,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     assert_eq!(conversations(&store, "beta").await, part);
     // Every answer on alpha's talk path is alpha's; the rest there are the two goals' cards.
     let app = history(&core, "/agents/alpha/talk").await;
-    let answers: Vec<&str> = app
+    let answers: Vec<String> = app
         .iter()
         .filter(|message| message["role"] == "assistant" && !content(message).is_empty())
         .map(content)

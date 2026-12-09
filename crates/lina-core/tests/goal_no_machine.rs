@@ -1,6 +1,7 @@
 //! A goal digest names each queued run that no joined machine can take, and drops that once one can.
 
 use lina_mock_magpie as magpie;
+mod opening;
 mod server;
 mod support;
 
@@ -45,8 +46,8 @@ fn messages(request: &Request) -> Vec<Value> {
     request.body["messages"].as_array().unwrap()[1..].to_vec()
 }
 
-fn content(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or_default()
+fn content(message: &Value) -> String {
+    opening::text(message)
 }
 
 fn calling(name: &str, arguments: Value) -> (String, String, Value) {

@@ -192,24 +192,70 @@ const NOT_MASKED = "The result of this call is not shown: the core did not redac
  * Every result of the engine's own tools reaches the model as the core redacted it, a subagent's too. A host
  * tool's result is the core's own text. A result the core did not redact is replaced whole.
  */
-export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>): ExtensionFactory {
+export function createMaskExtension(
+	hostToolNames: ReadonlySet<string>,
+	masks: Replies<MaskedFrame>,
+	given: boolean,
+): ExtensionFactory {
 	return pi => {
 		pi.on("tool_result", async event => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) return undefined;
+			// A tool's details stay in the session's lines, which the core stores: a command's trace can hold what it
+			// printed, and a read's what the file held, a value the session's commands were `given` among it. So each
+			// string in them is masked with the texts, as a text of its own: in the JSON of the details a value would
+			// be escaped and no longer match. Without given values only a command's details are, as before.
+			const details = event.toolName === "bash" || given ? event.details : undefined;
+			const leaves = details === undefined ? [] : strings(details);
+			const sent = [...texts, ...leaves];
 			try {
-				const answer = await masks.request(id => ({ type: "mask", id, texts }), AbortSignal.timeout(MASK_WAIT_MS));
-				if (answer.texts.length !== texts.length) throw new Error("masked does not answer every text");
+				const answer = await masks.request(
+					id => ({ type: "mask", id, texts: sent }),
+					AbortSignal.timeout(MASK_WAIT_MS),
+				);
+				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
 				let next = 0;
+				const masked = () => answer.texts[next++]!;
 				return {
-					content: event.content.map(part => (part.type === "text" ? { ...part, text: answer.texts[next++]! } : part)),
+					content: event.content.map(part => (part.type === "text" ? { ...part, text: masked() } : part)),
+					...(details !== undefined && { details: withStrings(details, masked) }),
 				};
 			} catch {
-				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
+				return {
+					content: [{ type: "text", text: NOT_MASKED }],
+					...(details !== undefined && { details: {} }),
+					isError: true,
+				};
 			}
 		});
 	};
+}
+
+/** Each string `value` holds under a string key, depth first: the order {@link withStrings} puts them back in. */
+function strings(value: unknown, found: string[] = []): string[] {
+	if (typeof value === "string") found.push(value);
+	else if (Array.isArray(value)) for (const item of value) strings(item, found);
+	else if (value !== null && typeof value === "object") for (const item of Object.values(value)) strings(item, found);
+	return found;
+}
+
+/**
+ * `value` with each of its strings under a string key replaced by the next of `next`, in the order {@link strings}
+ * takes them. What an object holds under a symbol, as a read's originals for its `read` frame, which never reaches a
+ * session line, stays as it is.
+ */
+function withStrings(value: unknown, next: () => string): unknown {
+	if (typeof value === "string") return next();
+	if (Array.isArray(value)) return value.map(item => withStrings(item, next));
+	if (value !== null && typeof value === "object") {
+		const replaced: Record<string | symbol, unknown> = Object.fromEntries(
+			Object.entries(value).map(([key, item]) => [key, withStrings(item, next)]),
+		);
+		for (const key of Object.getOwnPropertySymbols(value)) replaced[key] = (value as Record<symbol, unknown>)[key];
+		return replaced;
+	}
+	return value;
 }
 
 /** What the model reads when the core's tool limit ended a command, as a call the limit ends on the core's own loop. */

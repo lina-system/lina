@@ -159,6 +159,27 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// The core's tool limit in seconds (`--tool-limit`): the longest a command of the engine's may run. 0 sets none.
     pub tool_limit: u64,
+    /// What each command `bash` runs gets in its environment on top of the engine's cleared one, and nothing else of
+    /// the engine does: the values the person gave the conversation for a skill's variables.
+    #[serde(skip_serializing_if = "CommandEnv::is_empty")]
+    pub env: CommandEnv,
+}
+
+/// Variable names and values for the commands of a session. The values are secrets, so no log of a frame prints them.
+#[derive(Clone, Default, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct CommandEnv(pub BTreeMap<String, String>);
+
+impl CommandEnv {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for CommandEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
 }
 
 /// The answer to an `ask`. A block always says why.
@@ -516,5 +537,20 @@ mod tests {
             serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"}})
         );
         assert!(!format!("{server:?}").contains("invented-key"));
+    }
+
+    #[test]
+    fn the_env_of_commands_goes_out_as_a_map_and_prints_only_its_names() {
+        let env = CommandEnv(BTreeMap::from([(
+            "DEPLOY_TOKEN".to_owned(),
+            "invented-token".to_owned(),
+        )]));
+        assert_eq!(
+            serde_json::to_value(&env).unwrap(),
+            serde_json::json!({"DEPLOY_TOKEN": "invented-token"})
+        );
+        let printed = format!("{env:?}");
+        assert!(printed.contains("DEPLOY_TOKEN"), "{printed}");
+        assert!(!printed.contains("invented-token"), "{printed}");
     }
 }

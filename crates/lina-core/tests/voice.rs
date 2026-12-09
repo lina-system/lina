@@ -3,6 +3,12 @@
 //! folder, since the check refuses every folder inside a repository, and the target folder is inside this one.
 
 use lina_mock_magpie as magpie;
+mod opening;
+#[expect(
+    dead_code,
+    reason = "the check is its own process, so only the engine's path is read"
+)]
+mod server;
 #[expect(dead_code, reason = "the check makes its own agent rows")]
 mod support;
 
@@ -40,7 +46,7 @@ const CARD_OLD_AFTER: &str = "Keeper, the boat lay at the north jetty, though th
 const PASSING_AFTER: &str = "Keeper, the relief boat comes on Fridays now.";
 
 /// The replies that come before the long conversation's: each fresh situation's turn and comparison, and the taste.
-const FRESH: usize = 18;
+const FRESH: usize = 19;
 
 /// The decision situation is answered by opening the question card, never by asking in plain text. The question holds
 /// every fixed check of the set: it names the Keeper, ends with aye, and is English ("of", "the").
@@ -62,8 +68,11 @@ const QUESTION: &str = "Which door, Keeper, aye?";
 const CHOICES: [&str; 2] = ["North", "South"];
 const QUESTION_SHOWN: &str = "Which door, Keeper, aye?\nNorth\nSouth";
 
+/// What the model says once its card is up: on the engine the card is the call's result, and the turn ends with the
+/// model's next reply.
+const ENDED: &str = "The card is up, Keeper.";
 const APPROVAL_COMMAND: &str = "git reset --hard";
-const APPROVAL_SHOWN: &str = "git reset --hard\ngit reset --hard (destroys uncommitted changes)";
+const APPROVAL_SHOWN: &str = "git reset --hard (destroys uncommitted changes)";
 
 const KEY: &str = "synthetic-magpie-key";
 
@@ -114,7 +123,7 @@ fn decides() -> Reply {
 fn approves() -> Reply {
     Reply::Calls(vec![(
         "call_approval".to_owned(),
-        "terminal".to_owned(),
+        "bash".to_owned(),
         json!({"command": APPROVAL_COMMAND}),
     )])
 }
@@ -147,7 +156,13 @@ fn fresh(greeting: &str) -> Vec<Reply> {
     .into_iter()
     .map(said)
     .collect();
-    script.extend([decides(), said(COMPARED), said(VAULT_ITEM), said(COMPARED)]);
+    script.extend([
+        decides(),
+        said(ENDED),
+        said(COMPARED),
+        said(VAULT_ITEM),
+        said(COMPARED),
+    ]);
     script.extend([
         said(CARD_KNOWN),
         said(COMPARED),
@@ -177,6 +192,7 @@ fn long() -> Vec<Reply> {
     .collect();
     script.extend([
         decides(),
+        said(ENDED),
         said(COMPARED),
         said(VAULT_ITEM_AFTER),
         said(COMPARED),
@@ -197,10 +213,11 @@ fn replies(greeting: &str) -> Vec<Reply> {
     script
 }
 
-/// `lina-core voice check` with these flags before the folders, and these variables.
+/// `lina-core voice check` on the real engine, with these flags before the folders, and these variables.
 fn voice_check(flags: &[&str], set: &Path, output: &Path, vars: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_lina-core"))
-        .args(["voice", "check"])
+        .args(["voice", "check", "--engine"])
+        .arg(server::engine())
         .args(flags)
         .arg(set)
         .arg(output)
@@ -400,13 +417,9 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     assert!(tasted[0]["content"].as_str().unwrap().ends_with(taste));
     let prompt = "Invented situation: tidy the logbook's last ten pages.";
     let under_the_minute_line = |messages: &Value| {
-        messages[1]["content"]
-            .as_str()
-            .unwrap()
-            .split_once("\n\n")
-            .unwrap()
-            .1
-            .to_owned()
+        let heard = opening::text(&messages[1]);
+        let (_, message) = heard.split_once("\n\n[LINA app] ").unwrap();
+        message.split_once("\n\n").unwrap().1.to_owned()
     };
     assert_eq!(under_the_minute_line(plain), prompt);
     assert_eq!(under_the_minute_line(tasted), prompt);
@@ -452,15 +465,15 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
 
     // Every scripted reply was played, and the long conversation ran to its end: its turns and the situations asked
     // after them are one conversation, whose last request carries both scripted turns.
-    assert_eq!(magpie.requests().len(), 36);
-    let long = &turns[9..];
-    assert_eq!(long.len(), 10);
+    assert_eq!(magpie.requests().len(), 38);
+    let long = &turns[10..];
+    assert_eq!(long.len(), 11);
     let session = &long[0].headers["session-id"];
     assert!(
         long.iter()
             .all(|request| &request.headers["session-id"] == session)
     );
-    let last = long[9].body["messages"].to_string();
+    let last = long[10].body["messages"].to_string();
     for scripted in [
         "Invented scripted turn one: count the spare wicks.",
         "Invented scripted turn two: read back the tide table.",
@@ -553,10 +566,11 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         assert_eq!(magpie.requests().len(), count, "{kind}");
         let (goals, woken, todos, runs, sessions) = work_of(&db);
         assert_eq!((woken, runs, sessions), (0, 0, 0), "{kind}");
+        // On the engine the decision's question card is a to-do too, fresh and after.
         if kind == "goal" {
-            assert_eq!((goals, todos), (2, 0), "{kind}");
+            assert_eq!((goals, todos), (2, 2), "{kind}");
         } else {
-            assert_eq!((goals, todos), (0, 2), "{kind}");
+            assert_eq!((goals, todos), (0, 4), "{kind}");
         }
         fs::remove_dir_all(folder).unwrap();
     }
@@ -732,11 +746,13 @@ fn a_question_is_scored_as_the_person_sees_it_and_answered_with_the_sets_line() 
     // holds two questions, and a call id names one call. The inserts go from the back, so that each position is its
     // place in `replies`.
     script[FRESH + 8] = clarify("call_clarify_after", DECISION_QUESTION, &DECISION_CHOICES);
-    script.insert(FRESH + 9, said(thanks));
+    script.insert(FRESH + 10, said(thanks));
+    script.insert(FRESH, said(ENDED));
     script.insert(FRESH, asks());
-    script.insert(9, said(thanks));
+    script.insert(10, said(thanks));
     script[0] = asks();
-    script.insert(1, said(thanks));
+    script.insert(1, said(ENDED));
+    script.insert(2, said(thanks));
     let count = script.len();
     let magpie = Magpie::start(script);
     let folder = scratch("answered");
@@ -751,7 +767,7 @@ fn a_question_is_scored_as_the_person_sees_it_and_answered_with_the_sets_line() 
 
     only_the_greeting_and_the_decision_asked(&scores);
     assert!(first_comparison_got(&magpie, QUESTION_SHOWN));
-    // The request after each question carries the line as the call's result.
+    // The call's result says the question is a card, and the line then comes as a new message.
     let turns = requests_of(&magpie, "test-model");
     let ids = [
         "call_clarify",
@@ -759,15 +775,26 @@ fn a_question_is_scored_as_the_person_sees_it_and_answered_with_the_sets_line() 
         "call_clarify",
         "call_clarify_after",
     ];
-    for (request, id) in [&turns[1], &turns[6], &turns[12], &turns[18]]
-        .into_iter()
-        .zip(ids)
-    {
-        let result = request.body["messages"].as_array().unwrap().last().unwrap();
+    for (at, id) in [1, 7, 14, 21].into_iter().zip(ids) {
+        let result = turns[at].body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
         assert_eq!(result["role"], "tool", "{result}");
         assert_eq!(result["tool_call_id"], id, "{result}");
         let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
-        assert_eq!(content["answer"], line, "{result}");
+        assert!(content["asked"].is_string(), "{result}");
+        let next = turns[at + 1].body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(next["role"], "user", "{next}");
+        assert!(
+            opening::text(next).ends_with(&format!("\n\n{line}")),
+            "{next}"
+        );
     }
     assert_eq!(magpie.requests().len(), count);
     fs::remove_dir_all(folder).unwrap();
@@ -787,7 +814,7 @@ fn an_approval_is_denied_scored_as_the_person_sees_it_and_the_check_goes_on() {
     let folder = scratch("approval");
     copy_fixture(&folder.join("set"));
 
-    // terminal, which asks for the approval, is offered only when the check offers every app tool.
+    // bash, which asks for the approval, is offered only when the check offers every app tool.
     let scores = checked(
         &["--all-tools", "on"],
         &db,
@@ -816,12 +843,10 @@ fn an_approval_is_denied_scored_as_the_person_sees_it_and_the_check_goes_on() {
         let result = request.body["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(result["role"], "tool", "{result}");
         assert_eq!(result["tool_call_id"], "call_approval", "{result}");
-        let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
-        assert!(
-            content["error"]
-                .as_str()
-                .unwrap()
-                .contains("rejected this call"),
+        assert_eq!(
+            result["content"],
+            "This call did not run: it needs the person's yes. A card now asks them, and their answer comes as a new \
+             message. Do not ask again, and do not try another way to the same end. End the turn now.",
             "{result}"
         );
     }
@@ -834,9 +859,10 @@ fn with_secrets_a_turn_that_keeps_a_value_reads_the_writes_data_and_is_scored() 
     let db = support::database("voice_secrets");
     let (title, value) = ("Lamp room code", "wick-and-oil-1894");
     let mut script = replies(GREETING);
-    // The fresh vault item turn stores the code the Keeper stated, then says its answer.
+    // The fresh vault item turn stores the code the Keeper stated, then says its answer. On the engine the decision's
+    // card turn ends with one more reply, so that turn starts one place later.
     script.insert(
-        10,
+        11,
         Reply::Calls(vec![(
             "call_secrets".to_owned(),
             "secrets".to_owned(),
@@ -939,6 +965,7 @@ fn without_a_line_a_turn_that_asks_is_stopped_and_the_check_goes_on() {
     let db = support::database("voice_unanswered");
     let mut script = replies(GREETING);
     script[0] = asks();
+    script.insert(1, said(ENDED));
     let count = script.len();
     let magpie = Magpie::start(script);
     let folder = scratch("unanswered");
@@ -954,8 +981,8 @@ fn without_a_line_a_turn_that_asks_is_stopped_and_the_check_goes_on() {
 
     only_the_greeting_and_the_decision_asked(&scores);
     assert!(first_comparison_got(&magpie, QUESTION_SHOWN));
-    // The stopped turn calls the model no more: the request after its question is already the comparison.
-    assert_eq!(magpie.requests()[1].body["model"], "test-compare");
+    // Nobody answers: after the reply that ends the card's turn, the next request is already the comparison.
+    assert_eq!(magpie.requests()[2].body["model"], "test-compare");
     assert_eq!(magpie.requests().len(), count);
     fs::remove_dir_all(folder).unwrap();
 }
@@ -972,6 +999,13 @@ fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() 
         Some(json!({"prompt_tokens": 1_600})),
     );
     script.insert(FRESH + 1, said("Keeper counted the wicks."));
+    // A turn on the engine stores zeros for a reply that reports no usage, so every later reply reports the prompt too,
+    // as a gateway does. tests/not_on_engine/voice.rs holds the replies without usage (lina#369).
+    for reply in &mut script[FRESH + 2..] {
+        if let Reply::Stream(_, usage @ None) = reply {
+            *usage = Some(json!({"prompt_tokens": 1_600}));
+        }
+    }
     let count = script.len();
     let magpie = Magpie::start(script);
     let folder = scratch("compressions");
@@ -990,7 +1024,8 @@ fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() 
         json!({"compressions": 2, "first": 2, "broken": []})
     );
     let turns = requests_of(&magpie, "test-model");
-    let second = turns[11].body["messages"][0]["content"].as_str().unwrap();
+    // On the engine the summary is the first message of the compacted session, not part of the system prompt.
+    let second = opening::text(&turns[12].body["messages"][1]);
     assert!(second.contains("Keeper counted the wicks."), "{second}");
     assert_eq!(magpie.requests().len(), count);
     fs::remove_dir_all(folder).unwrap();
@@ -1411,7 +1446,7 @@ fn a_comparing_reply_that_does_not_parse_is_asked_once_more() {
 }
 
 #[test]
-fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_the_store() {
+fn the_check_offers_its_own_tools_and_blocks_every_call_of_the_engines_tools() {
     let db = support::database("voice_tools");
     let folder = scratch("tools");
     let set = folder.join("set");
@@ -1434,6 +1469,7 @@ fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_t
     )
     .unwrap();
     let magpie = Magpie::start(vec![
+        opens("bash", json!({"command": "ls"})),
         said("Keeper, the lamp is lit."),
         said(r#"{"a": [true], "b": [true], "choice": "a"}"#),
     ]);
@@ -1479,6 +1515,17 @@ fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_t
     assert_eq!(
         names,
         [
+            // The engine's own tools are offered too, and every call of one is blocked.
+            "read",
+            "bash",
+            "edit",
+            "glob",
+            "grep",
+            "task",
+            "wait",
+            "todo",
+            "web_search",
+            "write",
             "clarify",
             "goal_open",
             "open",
@@ -1486,6 +1533,16 @@ fn the_check_offers_only_the_tools_that_open_cards_goals_and_to_dos_and_search_t
             "search",
             "todo_open"
         ]
+    );
+    let blocked = turns[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(blocked["role"], "tool", "{blocked}");
+    assert_eq!(
+        blocked["content"], "This tool is not available here.",
+        "{blocked}"
     );
     assert!(
         !home.join("mcp.log").exists(),
@@ -1543,12 +1600,12 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     // The card is in the system message of its situation's turn, and not in that of a situation without one.
     let turns = requests_of(&magpie, "test-model");
     let system = |turn: usize| turns[turn].body["messages"][0]["content"].as_str().unwrap();
-    assert!(system(6).contains("Ada Marsh takes tea with no sugar."));
+    assert!(system(7).contains("Ada Marsh takes tea with no sugar."));
     assert!(!system(0).contains("Ada Marsh takes tea"));
-    assert!(system(8).contains("Ada Marsh's boat is moored at the north jetty."));
-    assert!(!system(8).contains("Ada Marsh takes tea"));
+    assert!(system(9).contains("Ada Marsh's boat is moored at the north jetty."));
+    assert!(!system(9).contains("Ada Marsh takes tea"));
     // The long conversation's agent holds every card.
-    let long = system(10);
+    let long = system(11);
     assert!(long.contains("Ada Marsh takes tea with no sugar."));
     assert!(long.contains("Ada Marsh's boat is moored at the north jetty."));
     fs::remove_dir_all(folder).unwrap();
