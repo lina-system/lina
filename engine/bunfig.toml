@@ -25,16 +25,9 @@ pathIgnorePatterns = [
   "**/.git/**",
   "**/target/**",
   "**/dist/**",
-  "python/**",
-  "sdk/**",
-  "docs/**",
   "runs/**",
-  "packages/metaharness/adapters/scope/tasks/**",
-  "python/robomp/data/**",
   ".wt/**",
   ".worktrees/**",
-  "bazel-*/**",
-  "**/bazel-out/**",
 ]
 
 [run]
