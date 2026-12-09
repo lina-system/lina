@@ -75,16 +75,7 @@ pub struct Core {
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
-        // A test core never reaches the internet, so no home of a test gets the default web servers.
-        .args([
-            "serve",
-            "--listen",
-            "127.0.0.1:0",
-            "--web-seed",
-            "off",
-            "--goal-driver",
-            "off",
-        ])
+        .args(["serve", "--listen", "127.0.0.1:0", "--goal-driver", "off"])
         .env("LINA_HOME", home())
         .env("LINA_STORE_DSN", database.app_dsn())
         .env("LINA_STORE_OWNER_DSN", database.owner_dsn())

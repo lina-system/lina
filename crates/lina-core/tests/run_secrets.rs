@@ -52,8 +52,6 @@ async fn core(name: &str, database: &Database, magpie: &Magpie) -> String {
     vault.add("mail", fields.into()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    let servers = lina_core::mcp::Servers::start(&home).await;
-    let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
         engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
@@ -61,7 +59,6 @@ async fn core(name: &str, database: &Database, magpie: &Magpie) -> String {
         goal_driver: false,
         hold: Duration::from_secs(1800),
         home,
-        hooks,
         large_files: None,
         lease: Duration::from_secs(2),
         model,
@@ -78,7 +75,6 @@ async fn core(name: &str, database: &Database, magpie: &Magpie) -> String {
         .await
         .unwrap(),
         secrets: Some(Arc::new(vault)),
-        servers,
         spool: None,
         store,
         ticket_life: Duration::from_secs(30),

@@ -57,14 +57,12 @@ A `url` server with `"auth": "oauth"` is sent `Authorization: Bearer <access tok
 is not a letter, a digit, `_` or `-` made `_`. The token is not refreshed. A server with no stored token is logged and
 left out.
 
-## The seeded web entries
+## Web search
 
-`lina-core serve` writes an `mcp.json` with `exa` (`https://mcp.exa.ai/mcp`) and `parallel`
-(`https://search.parallel.ai/mcp`) into a home that has none (`--web-seed off` writes none). On the engine web search is
-the engine's own `web_search`, so an entry with one of these names and that address is not sent to the engine, and the
-core logs one line. The file is not changed.
+Web search is the engine's own `web_search`, and the engine's `read` reads a page. `lina-core serve` writes no
+`mcp.json`: a home has one only when the operator writes it. An earlier core wrote `exa` (`https://mcp.exa.ai/mcp`) and
+`parallel` (`https://search.parallel.ai/mcp`) into a home that had none. An entry with one of these names and that
+address is not sent to the engine, and the core logs one line. The file is not changed.
 
-## The core's own client
-
-The core's own MCP client still compiles and `lina-core serve` still starts the configured servers when it boots, but
-no turn uses it. [#115](https://github.com/lina-system/lina/issues/115) deletes it.
+The core has no MCP client of its own ([#115](https://github.com/lina-system/lina/issues/115)): it neither starts nor
+calls a server. Every server runs in the engine, for the turn that was given it.

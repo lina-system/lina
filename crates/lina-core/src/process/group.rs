@@ -5,38 +5,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
-use tokio::process::Child;
 
 /// How long the group has to end on SIGTERM before SIGKILL.
 const GRACE: Duration = Duration::from_secs(1);
-/// How long the shell is waited for after SIGKILL, in steps.
-const REAP_STEPS: u32 = 100;
+/// How often the group is checked while it ends.
 const REAP_STEP: Duration = Duration::from_millis(20);
 
 /// A process: its pid, its parent's, and when it started, which tells a reused pid apart.
 type Process = (i32, i32, String);
-
-/// Ends the shell `child`, the leader of its own group, with everything it started; it blocks, so it runs on a thread
-/// of its own. The shell is reaped only after the last signal to the group: until then its pid, which is the group's
-/// id, cannot be reused, so the signals never reach a stranger's group.
-pub fn end(mut child: Child) {
-    let Some(shell) = child.id().and_then(|id| i32::try_from(id).ok()) else {
-        return;
-    };
-    let Some(group) = Pid::from_raw(shell) else {
-        return;
-    };
-    // Once the shell dies its children move to another parent, so they are found before the first signal.
-    let descendants = descendants(shell, &processes());
-    end_group(group);
-    kill_same(&descendants);
-    for _ in 0..REAP_STEPS {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        thread::sleep(REAP_STEP);
-    }
-}
 
 /// Kills each of `listed` that still runs: the same pid with the same start time.
 fn kill_same(listed: &[Process]) {
@@ -70,7 +46,7 @@ pub fn kill_trees(groups: &[Pid]) {
 /// Ends the group `group`: SIGTERM, then SIGKILL when it has not emptied within GRACE. It blocks. Called for a shell
 /// that exited, the group's id stays its own while any process is left in the group, and a check every REAP_STEP stops
 /// the signals once none is.
-pub fn end_group(group: Pid) {
+fn end_group(group: Pid) {
     // An empty group answers ESRCH, and macOS answers EPERM for a group of zombies: both mean nothing is left to end.
     if kill_process_group(group, Signal::TERM).is_err() {
         return;
@@ -86,13 +62,13 @@ pub fn end_group(group: Pid) {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn started(pid: i32) -> Option<String> {
+fn started(pid: i32) -> Option<String> {
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     parsed_stat(&stat).map(|(_, started)| started)
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn started(pid: i32) -> Option<String> {
+fn started(pid: i32) -> Option<String> {
     let listed = std::process::Command::new("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "lstart="])
         .output()
@@ -124,27 +100,6 @@ fn end_if_same(group: i32, started_at: &str) {
     if let Some(pid) = Pid::from_raw(group) {
         end_group(pid);
     }
-}
-
-/// Asks, in the shell between fork and exec, for SIGKILL when the core dies, so a crash leaves no shell behind. The
-/// request is tied to the thread that forked, a runtime worker that lives as long as the core; a core that died before
-/// it was made is seen as a new parent. Processes the shell starts do not inherit it.
-#[cfg(target_os = "linux")]
-pub fn die_with(core: u32) -> std::io::Result<()> {
-    // SAFETY: plain syscalls on integers, safe after fork.
-    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if u32::try_from(unsafe { libc::getppid() }) != Ok(core) {
-        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-    }
-    Ok(())
-}
-
-/// macOS has no parent-death signal; the core's shutdown still ends the groups.
-#[cfg(not(target_os = "linux"))]
-pub fn die_with(_: u32) -> std::io::Result<()> {
-    Ok(())
 }
 
 /// Every process below `root` in `processes`.

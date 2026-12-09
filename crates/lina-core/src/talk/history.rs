@@ -15,8 +15,9 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 /// turn, which is a message that points. A turn's row sorts by its turn's `seq`. A row of no turn sorts after the reply
 /// stored last before it: turns of a conversation run one at a time and their replies are stored while they run, so
 /// replies are in `seq` order by `message_id`, while the owner's message of a waiting turn is stored early and does not
-/// count. A turn's notes, its skills note (crate::skills::note) and what its hooks told the model (hook_note), are for
-/// the model only and stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
+/// count. A turn's notes, its skills note (crate::skills::note) and what the core's former hooks told the model (a
+/// `hook` row), are for the model only and stay out, as does the material that opens the turn of a goal's end
+/// (crate::goal_end).
 /// The messages the history shows, and each question a call put to the person (`memory.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message

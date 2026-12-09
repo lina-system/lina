@@ -19,8 +19,6 @@ use tokio::sync::Notify;
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
-use crate::hooks::Hooks;
-use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::services::{AppTools, Services};
 use crate::shells::Shells;
@@ -51,7 +49,7 @@ pub struct Run {
     pub model: Magpie,
     /// The engine program the turns run on, as `serve`'s `--engine` names it.
     pub engine: PathBuf,
-    /// The LINA home. With [`Run::all_tools`], its MCP servers are started; no turn calls their tools.
+    /// The LINA home.
     pub home: PathBuf,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
@@ -117,10 +115,6 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     } else {
         AppTools::Cards
     };
-    let servers = match app_tools {
-        AppTools::All => Servers::start(&run.home).await,
-        AppTools::Cards => Servers::none(&run.home),
-    };
     // As in `serve`: the engine runs in its home when the agent has no working folder.
     let engine_home = run.home.join("engine");
     fs::create_dir_all(&engine_home)?;
@@ -131,9 +125,6 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let services = Services {
         app_tools,
         embed: run.model.embedding(),
-        servers,
-        // The home's hooks fire as in `serve`, so the check hears the agent as its home runs it.
-        hooks: Hooks::read(&run.home, false),
         // A voice check has no forge.
         forge: None,
         home: run.home,

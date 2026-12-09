@@ -7,8 +7,6 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::forge::Git;
-use crate::hooks::Hooks;
-use crate::mcp::Servers;
 use crate::model::{Embedding, Magpie};
 use crate::shells::Shells;
 use crate::store::Store;
@@ -37,18 +35,12 @@ pub struct Services {
     pub forge: Option<Arc<Git>>,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
-    /// The shell hooks of the home. No engine turn fires them.
-    #[allow(dead_code, reason = "issue #115 removes hooks")]
-    pub hooks: Hooks,
     pub model: Magpie,
     /// Wakes the refine loop (crate::refine) when a turn ends; nothing waits for what it does.
     pub refine: Notify,
     /// The install's vault: a task reaches it through the plan tool
     /// and the claim, and the `secrets` tool lists and writes. None answers `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The MCP servers of the home. No engine turn offers their tools.
-    #[allow(dead_code, reason = "issue #115 removes MCP")]
-    pub servers: Servers,
     /// What the person gave each conversation for its commands. This process's memory, so a restart forgets it.
     pub shells: Shells,
     /// The messages the person sent while a turn of their conversation ran. This process's memory.

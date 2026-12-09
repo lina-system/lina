@@ -39,8 +39,6 @@ async fn core(
     fs::create_dir_all(&home).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    let servers = lina_core::mcp::Servers::start(&home).await;
-    let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
         engine: server::engine(),
@@ -48,7 +46,6 @@ async fn core(
         goal_driver: goals,
         hold: Duration::from_secs(1800),
         home,
-        hooks,
         large_files: None,
         lease: Duration::from_secs(90),
         model,
@@ -65,7 +62,6 @@ async fn core(
         .await
         .unwrap(),
         secrets: vault,
-        servers,
         spool: None,
         store,
         ticket_life: Duration::from_secs(30),

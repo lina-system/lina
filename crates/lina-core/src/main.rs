@@ -22,9 +22,7 @@ use std::{env, iter};
 use deadpool_postgres::ClientWrapper;
 use lina_core::agent;
 use lina_core::forge::Git;
-use lina_core::hooks::Hooks;
 use lina_core::large_files::{Address, LargeFiles};
-use lina_core::mcp::Servers;
 use lina_core::model::Magpie;
 use lina_core::routine::RoutineError;
 use lina_core::serve::{Core, Origin, Owner};
@@ -64,8 +62,8 @@ const USAGE: &str = "usage: lina-core migrate
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
                        [--owner-devices <a,b>] [--owner-login <login>]
-                       [--safe-mode on|off] [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
-                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]
+                       [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>]
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
@@ -228,16 +226,12 @@ struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
     owner: Owner,
-    /// Whether the core runs no shell hook and sends no webhook.
-    safe_mode: bool,
     /// The install's one vault.
     secrets: Option<&'a str>,
     /// The collectors' spool the keep job reads.
     spool: Option<&'a str>,
     ticket_life: Duration,
     tool_limit: Duration,
-    /// Whether a home without an mcp.json is given the default web servers.
-    web_seed: bool,
 }
 
 /// The device names of a comma-separated list, lower-cased as whois's are.
@@ -274,12 +268,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         login: String::new(),
         tailscale: "tailscale".to_owned(),
     };
-    let mut safe_mode = false;
     let mut secrets = None;
     let mut spool = None;
     let mut ticket_life = DEFAULT_TICKET_LIFE;
     let mut tool_limit = DEFAULT_TOOL_LIMIT;
-    let mut web_seed = true;
     for pair in flags.chunks(2) {
         let &[flag, value] = pair else {
             return Err(Error::Usage);
@@ -310,7 +302,6 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--owner-agents" => owner.agents = names(value),
             "--owner-devices" => owner.devices = names(value),
             "--owner-login" => value.clone_into(&mut owner.login),
-            "--safe-mode" => safe_mode = switch(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--tailscale" => value.clone_into(&mut owner.tailscale),
@@ -322,7 +313,6 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
                 let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
                 tool_limit = Duration::from_secs(seconds);
             }
-            "--web-seed" => web_seed = switch(value)?,
             _ => return Err(Error::Usage),
         }
     }
@@ -338,12 +328,10 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
-        safe_mode,
         secrets,
         spool,
         ticket_life,
         tool_limit,
-        web_seed,
     })
 }
 
@@ -381,17 +369,13 @@ fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
         }))
 }
 
-/// A shut-down core ends every hook with its process group: they are its children, and a default SIGTERM or SIGINT
-/// would leave a hook and what it started running with nobody to stop them. The same holds for each engine and the
-/// commands it runs.
-async fn end_terminals() -> Result<(), Error> {
-    // The calls block while the groups end, so they keep a thread of their own.
-    tokio::task::spawn_blocking(|| {
-        lina_core::serve::end_engines();
-        lina_core::serve::end_terminals();
-    })
-    .await
-    .map_err(std::io::Error::other)?;
+/// A shut-down core ends each engine with the commands it runs: they are its children, and a default SIGTERM or SIGINT
+/// would leave them running with nobody to stop them.
+async fn end_engines() -> Result<(), Error> {
+    // The call blocks while the groups end, so it keeps a thread of its own.
+    tokio::task::spawn_blocking(lina_core::serve::end_engines)
+        .await
+        .map_err(std::io::Error::other)?;
     Ok(())
 }
 
@@ -430,14 +414,9 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let lock = CoreLock::take(&dsn).await?;
     let store = Store::connect(&dsn, POOL_SIZE).await?;
     let owner_store = OwnerStore::connect(owner_config()?, OWNER_POOL_SIZE).await?;
-    if flags.web_seed {
-        lina_core::web::seed(&home)?;
-    }
-    let servers = Servers::start(&home).await;
-    let hooks = Hooks::read(&home, flags.safe_mode);
     let listener = TcpListener::bind(flags.listen).await?;
     // Both streams exist before the listening line, so a signal sent once the line is read never meets the default
-    // action, which would leave a running hook behind.
+    // action, which would leave a running engine behind.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
@@ -449,14 +428,12 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         goal_driver: flags.goal_driver,
         hold: flags.hold,
         home,
-        hooks,
         large_files,
         lease: flags.lease,
         model,
         owner: flags.owner,
         owner_store,
         secrets,
-        servers,
         spool: flags.spool.map(PathBuf::from),
         store,
         ticket_life: flags.ticket_life,
@@ -466,8 +443,8 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     tokio::select! {
         served = lina_core::serve::serve(listener, core) => Ok(served?),
         lost = lock.lost() => Err(lost.into()),
-        _ = terminate.recv() => end_terminals().await,
-        _ = interrupt.recv() => end_terminals().await,
+        _ = terminate.recv() => end_engines().await,
+        _ = interrupt.recv() => end_engines().await,
     }
 }
 
