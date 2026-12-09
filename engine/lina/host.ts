@@ -473,6 +473,7 @@ export class Engine {
 			case "tool_execution_end":
 				if (event.isError) return;
 				if (event.toolName === "read") this.#read(event.toolName, event.toolCallId, event.result);
+				else if (event.toolName === "web_search") this.#searched(event.toolName, event.toolCallId, event.result);
 				else this.#mcpRead(event.toolName, event.toolCallId, event.result);
 				return;
 		}
@@ -533,6 +534,21 @@ export class Engine {
 		this.#sendRead(tool, call, original.kind, original.source, original.text);
 		// The session holds these details for as long as it runs, and the text is sent.
 		delete result?.details?.[kMcpOriginal];
+	}
+
+	/**
+	 * What a search found, as the text the model reads, under the tool's name. A search whose every service failed
+	 * answers with an error in its details and keeps nothing.
+	 */
+	#searched(
+		tool: string,
+		call: string,
+		result: { content?: { type: string; text?: string }[]; details?: { error?: string } } | undefined,
+	): void {
+		if (result?.details?.error !== undefined) return;
+		const texts = (result?.content ?? []).flatMap(part => (part.type === "text" && part.text ? [part.text] : []));
+		const text = texts.join("\n");
+		if (text !== "") this.#sendRead(tool, call, "tool_result", tool, text);
 	}
 
 	#sendRead(tool: string, call: string, kind: ReadFrame["kind"], source: string, text: string): void {
