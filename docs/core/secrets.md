@@ -17,7 +17,7 @@ The trait has two backends:
 With both, `serve` holds the vault as `Vault` (`crates/lina-core/src/work/secrets.rs`): the `op` backend, run with the
 core's `PATH` and `HOME`, or the stand-in in the integration tests, which a build with the `test-tools` feature reaches
 only when `LINA_CORE_STAND_IN` names a file of items. Its `use` refuses a value shorter than 8 characters, whatever the
-backend. `terminal` reads an item through it for one command ([terminal.md](tools/terminal.md)). The `plan` tool lists
+backend. The `plan` tool lists
 each title a task names, and the claim reads each entry with `use` ([work.md](work.md#a-tasks-secrets)). The
 [`secrets`](tools/secrets.md) tool lists, writes, deletes and shares through it. Its `delete` and `share` ask the
 person first.

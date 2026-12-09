@@ -38,9 +38,9 @@ test("reads each route on the core's path under /api/lina with the session token
 test("tells an unreachable core from a failed route, a refused token and a missing record", async () => {
   const offline = new HttpSource({ fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch });
   expect(await offline.read("items")).toMatchObject({ kind: "failed", offline: true });
-  const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/agents") ? 500 : url.endsWith("/approvals") ? 401 : 404 })) as typeof fetch });
+  const failing = new HttpSource({ fetch: (async (url: string) => new Response("{}", { status: url.endsWith("/agents") ? 500 : url.endsWith("/notices") ? 401 : 404 })) as typeof fetch });
   expect(await failing.read("agents")).toMatchObject({ kind: "failed", offline: false });
-  expect(await failing.read("approvals")).toMatchObject({ kind: "failed", denied: true });
+  expect(await failing.read("notices")).toMatchObject({ kind: "failed", denied: true });
   expect(await failing.read("item", "gone")).toMatchObject({ kind: "missing" });
 });
 

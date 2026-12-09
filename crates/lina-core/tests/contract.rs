@@ -1,7 +1,7 @@
 //! The client contract the core serves (lina#1365, design on lina#1099): the real `lina-core serve`, each turn on the
 //! real engine, against a test store and a mock magpie. These tests drive the item read's boxes and the reads, and
-//! check each answer against the operation the `docs/api/*-client.yaml` files declare. The one test that holds every
-//! operation of those files runs on the core's own loop, in tests/not_on_engine/contract.rs.
+//! check each answer against the operation the `docs/api/*-client.yaml` files declare. The one test that held every
+//! operation of those files went with the core's own loop (lina#314).
 
 #[path = "contract/local.rs"]
 mod local;
@@ -48,11 +48,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 7] = [
-    (
-        "approval",
-        include_str!("../../../docs/api/approval-client.yaml"),
-    ),
+const FILES: [(&str, &str); 6] = [
     ("board", include_str!("../../../docs/api/board-client.yaml")),
     ("desk", include_str!("../../../docs/api/desk-client.yaml")),
     ("push", include_str!("../../../docs/api/push-client.yaml")),

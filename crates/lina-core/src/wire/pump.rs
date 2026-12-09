@@ -24,8 +24,8 @@ use tokio::time::{self, Instant};
 
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
+use crate::process::kill_trees;
 use crate::redact;
-use crate::tools::terminal::kill_trees;
 
 /// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
 /// ever, so its end cannot be waited for.

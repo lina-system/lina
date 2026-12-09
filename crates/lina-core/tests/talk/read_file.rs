@@ -1,5 +1,5 @@
 //! The paths of the engine's `read` the core's read rules refuse, and what the core masks in a file it reads (lina#117).
-//! A range of lines from inside a private key block stays held in not_on_engine (lina#297).
+//! A range of lines from inside a private key block is lina#297.
 
 use std::fs;
 use std::path::Path;

@@ -1,6 +1,6 @@
 # The voice check
 
-`lina-core voice check [--transcripts] [--secrets <vault>] [--engine <lina-engine>] <set folder> <output folder>
+`lina-core voice check [--transcripts] [--secrets <vault>] --engine <lina-engine> <set folder> <output folder>
 [--all-tools on|off]` scores
 one agent's answers against its persona (lina#1464). The score has two parts: fixed checks that the set names, and a
 blind comparison by a second model, the comparing model, that answers the set's rubric and chooses between the new
@@ -186,15 +186,8 @@ list of those messages. The model calls come one at a time, in this order:
    conversation, and is not scored. Then each situation's prompt is asked in that same conversation, in file order,
    and each answer is compared. These are the `after` scores.
 
-A turn whose model asks for tools makes one more call for each round, and a compression one more for each summary. A
-comparison whose reply does not parse is asked once more before the next call.
-
-When a turn's agent asks the person a clarify question ([questions.md](questions.md)), the scored text is the question
-as the person sees it: its sentence, then each choice, one per line. With `answer_to_questions` each question is
-answered at once with that line and the turn goes on. Without it the turn is stopped, which is not an error.
-
-When a turn's agent asks the person for an approval, the check denies it. The scored text is the request as the
-person sees it: the target, then the summary, one per line. The turn goes on and the model reads the refusal.
+A turn makes one call for each reply of its model, so one more after each reply that called tools, and a compression
+one more for each summary. A comparison whose reply does not parse is asked once more before the next call.
 
 Only the first question or approval of a turn is the scored text. The score record then has `asked: true`. The check
 goes on, and in the long conversation the conversation continues.
@@ -213,16 +206,17 @@ situation's score or its failed mark. The error names no text of a situation.
 
 ### On the engine
 
-With `--engine <lina-engine>` each turn runs on the engine ([engine.md](engine.md)), by `talk::run::run`, as
-`serve --engine` runs it. The engine's home is `<LINA_HOME>/engine`. Without `--all-tools on` the engine is offered the
+Each turn runs on the engine of `--engine <lina-engine>` ([engine.md](engine.md)), by `talk::run::run`, as
+`serve` runs it. The engine's home is `<LINA_HOME>/engine`. Without `--all-tools on` the engine is offered the
 same host tools as above and every call of its own tools is blocked. With it, the turn is offered what an app turn of
-`serve --engine` is.
+`serve` is.
 
 A question or an approval does not wait there: it becomes the person's to-do and the turn ends. The scored text is the
-first one as its card shows it, which for an approval is the summary alone. With `answer_to_questions`, that line is
-sent as a new message of the conversation, which closes the to-do, at most 8 times for one prompt. An approval is left
-unanswered, so its call never runs. A long conversation is compacted when a turn starts
-([engine.md](engine.md#a-turn-on-the-engine)), which moves the cut, so `long.compressions` counts as on the core's own loop.
+first one as its card shows it: for a question its sentence, then each choice, one per line, and for an approval the
+summary alone. With `answer_to_questions`, that line is sent as a new message of the conversation, which closes the
+to-do, at most 8 times for one prompt. An approval is left unanswered, so its call never runs. A long conversation is
+compacted when a turn starts
+([engine.md](engine.md#a-turn-on-the-engine)), which moves the cut, so `long.compressions` counts it.
 
 ## The output
 

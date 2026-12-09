@@ -1,6 +1,5 @@
 //! What the engine's `edit` changes, and what the core's write rules refuse it (lina#117). The model reads a file
-//! first: an edit names the snapshot tag its read showed. That a call is stored before it runs stays held in
-//! not_on_engine (lina#348).
+//! first: an edit names the snapshot tag its read showed. That a call is stored before it runs is lina#348.
 
 use std::fs;
 

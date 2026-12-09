@@ -60,20 +60,11 @@ left out.
 ## The seeded web entries
 
 `lina-core serve` writes an `mcp.json` with `exa` (`https://mcp.exa.ai/mcp`) and `parallel`
-(`https://search.parallel.ai/mcp`) into a home that has none, for its own loop (below). On the engine web search is
+(`https://search.parallel.ai/mcp`) into a home that has none (`--web-seed off` writes none). On the engine web search is
 the engine's own `web_search`, so an entry with one of these names and that address is not sent to the engine, and the
 core logs one line. The file is not changed.
 
 ## The core's own client
 
-This section is about turns on the core's own loop, which run without `serve --engine`, and goes away with that loop.
-`lina-core serve` still starts every server of `mcp.json` before it listens and offers all their tools to every agent,
-whatever the agent is named for. A missing file is first written with the two web entries above, which are connected on
-the first turn (`--web-seed off` writes none), and a fetch call of theirs whose arguments hold a credential is
-refused. A tool is named `mcp__<server>__<tool>`. A call of an untrusted server asks unless the tool is marked
-read-only. `tool_costs`, `spend_limit` and `cost_unit` ask before a conversation passes a spend limit,
-`connect_timeout` (default 60) bounds a server's start, `timeout` defaults to 120, and a stored OAuth token is
-refreshed when the server refuses it. A server's form (`elicitation/create`) becomes clarify questions, one for each
-property, whose wait counts against the round's limit ([tools.md](tools.md#the-tool-round)) but not against the call's
-`timeout`; a form nobody can answer is declined. The values of `env` and `headers` are masked in logs and results. A
-server that changes its tool list is listed again for the next new conversation.
+The core's own MCP client still compiles and `lina-core serve` still starts the configured servers when it boots, but
+no turn uses it. [#115](https://github.com/lina-system/lina/issues/115) deletes it.

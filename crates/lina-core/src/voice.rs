@@ -19,15 +19,14 @@ use tokio::sync::Notify;
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
-use crate::ask::Questions;
 use crate::hooks::Hooks;
 use crate::mcp::Servers;
 use crate::model::Magpie;
+use crate::services::{AppTools, Services};
 use crate::shells::Shells;
-use crate::steer::Steers;
 use crate::store::{AgentId, CoreLock, Store, StoreError};
 use crate::talk::run::Engine;
-use crate::turn::{AppTools, Running, Services};
+use crate::talk::steer::Steers;
 use crate::work::secrets::Vault;
 use checks::Check;
 use compare::Compare;
@@ -50,15 +49,14 @@ pub struct Run {
     /// The owner's connection, the only writer of `memory.agents`.
     pub owner: Config,
     pub model: Magpie,
-    /// The engine program the turns run on, as `serve`'s `--engine` names it; None runs them on the core's own loop.
-    pub engine: Option<PathBuf>,
-    /// The LINA home. With [`Run::all_tools`], the turns offer its MCP servers.
+    /// The engine program the turns run on, as `serve`'s `--engine` names it.
+    pub engine: PathBuf,
+    /// The LINA home. With [`Run::all_tools`], its MCP servers are started; no turn calls their tools.
     pub home: PathBuf,
-    /// The longest a question waits; the check answers a question at once or stops its turn, so no wait reaches it.
-    pub question_limit: Duration,
     /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
-    /// When set, an app turn offers every tool `serve` offers, including the terminal, file writes and MCP servers.
+    /// When set, an app turn is offered what one of `serve` is, and the engine's own tools may run; without it every
+    /// call of those is blocked.
     pub all_tools: bool,
     /// The vault a situation's writes reach, as `serve`'s `--secrets` names it; None answers every secrets operation
     /// `secrets_off`.
@@ -124,13 +122,11 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         AppTools::Cards => Servers::none(&run.home),
     };
     // As in `serve`: the engine runs in its home when the agent has no working folder.
-    let engine = match run.engine {
-        Some(program) => {
-            let home = run.home.join("engine");
-            fs::create_dir_all(&home)?;
-            Some(Engine { program, home })
-        }
-        None => None,
+    let engine_home = run.home.join("engine");
+    fs::create_dir_all(&engine_home)?;
+    let engine = Engine {
+        program: run.engine,
+        home: engine_home,
     };
     let services = Services {
         app_tools,
@@ -142,11 +138,9 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         forge: None,
         home: run.home,
         model: run.model.recording(store.clone()),
-        questions: Arc::new(Questions::new(run.question_limit)),
         // Nothing listens: a refiner's model call beside the turns would come at no fixed place in the order. A
         // compression runs the summary refiner itself.
         refine: Notify::new(),
-        running: Running::default(),
         secrets: run.secrets.map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
@@ -155,7 +149,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     };
     let mut transcript = Transcript::new(run.transcripts);
     let scored = tokio::select! {
-        scored = score(&services, engine.as_ref(), &owner, &persona, &set, &mut transcript) => scored,
+        scored = score(&services, &engine, &owner, &persona, &set, &mut transcript) => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
     let agent = set.agent.id.as_str();
@@ -182,13 +176,13 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 /// order, which the test's mock plays its replies in: for each situation in file order, its turn, its comparison and,
 /// with a taste, the turn with the taste and the completeness comparison; then each scripted turn of the long
 /// conversation; then each situation again in that conversation, its turn and its comparison. A comparison whose reply
-/// does not parse is asked once more before the next call. A turn whose model asks for tools makes one call more for
-/// each round, and a compression one more for each summary. A turn that ends in an error skips its comparison and its
+/// does not parse is asked once more before the next call. A turn makes one call more after
+/// each reply that called tools, and a compression one more for each summary. A turn that ends in an error skips its comparison and its
 /// taste, and the check scores the next situation. Before a turn that has a card, its agent's page about the person is
 /// written; that costs no model call.
 async fn score<'a>(
     services: &Services,
-    engine: Option<&Engine>,
+    engine: &Engine,
     owner: &Client,
     persona: &str,
     set: &'a Set,

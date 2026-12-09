@@ -130,15 +130,9 @@ mod work_search;
 #[path = "talk/write_file.rs"]
 mod write_file;
 
-// What both talk targets share. A target uses the helpers its modules need.
-#[allow(
-    dead_code,
-    reason = "each talk target uses the helpers its own modules need"
-)]
+// What the modules share.
+#[allow(dead_code, reason = "the modules use the helpers they need")]
 #[path = "talk/harness.rs"]
 mod harness;
-#[allow(
-    unused_imports,
-    reason = "each talk target uses the helpers its own modules need"
-)]
+#[allow(unused_imports, reason = "the modules use the helpers they need")]
 use harness::*;

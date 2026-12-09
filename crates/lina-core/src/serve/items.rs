@@ -524,7 +524,7 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 refusal => return Ok(Err(refused(refusal))),
             };
-            let (mut turns, mut grant, mut settings) = (Vec::new(), None, Vec::new());
+            let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
                 let Some(told) = work::todo_told(transaction, ended).await? else {
                     continue;
@@ -555,16 +555,11 @@ async fn answer_todo(
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
                 {
-                    // The engine's turns read the stored grant, the old loop the one in memory. The keeper is the agent of
+                    // The turns read the stored grant. The keeper is the agent of
                     // the key's conversation, as the grant's foreign key needs: only Todo::open writes a question's key,
                     // with a turn's agent and conversation, and memory.turns ties the two.
                     grant::grant(transaction, keeper, *conversation, content_version, &told.what)
                         .await?;
-                    grant = Some((
-                        *conversation,
-                        content_version.clone(),
-                        told.what.clone(),
-                    ));
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
@@ -617,20 +612,14 @@ async fn answer_todo(
             Ok(Ok((
                 ended(transaction, todos, app.hold).await?,
                 turns,
-                grant,
                 settings,
             )))
         })
         .await
         .map_err(Refusal::store)?;
-    let (items, turns, grant, settings) = answered?;
+    let (items, turns, settings) = answered?;
     for setting in settings {
         setting.set(&app.services.shells);
-    }
-    if let Some((conversation, content_version, what)) = grant {
-        app.services
-            .questions
-            .grant(conversation, content_version, what);
     }
     for turn in turns {
         // An answer has no client to read the turn's frames.

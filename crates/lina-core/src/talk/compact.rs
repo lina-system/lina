@@ -1,18 +1,17 @@
 //! Compaction of an app conversation on the engine (docs/core/engine.md): the core, not the engine, shortens a long
 //! session. The summary refiner covers the older turns, then one transaction places the summary block, the cut and a
-//! fresh prompt, as crate::compress does for the old loop, and makes the session's lines the engine's image of that
-//! shortened history, followed in a turn that runs by what its engine wrote. An engine opens from those lines. A turn
-//! that starts does this when its conversation is over the trigger; crate::talk::run does it while a turn runs, with
-//! no engine alive.
+//! fresh prompt, and makes the session's lines the engine's image of that shortened history, followed in a turn that
+//! runs by what its engine wrote. An engine opens from those lines. A turn that starts does this when its conversation
+//! is over the trigger; crate::talk::run does it while a turn runs, with no engine alive.
 
 use std::fmt::Write as _;
 
 use serde_json::Value;
 
 use crate::refine::{self, summary::Summary};
+use crate::services::Services;
 use crate::store::{StoreError, Transaction};
 use crate::talk::{self, Turn};
-use crate::turn::Services;
 use crate::wire::before::{self, Image};
 use crate::wire::lines::{self, Conversation};
 
@@ -20,7 +19,7 @@ use crate::wire::lines::{self, Conversation};
 const HEAD: usize = 2;
 
 /// The agent's window, whether the block lost what it stands for, and the prompt tokens of the
-/// conversation's newest earlier turn that stored usage, as crate::turn's REQUEST reads them.
+/// conversation's newest earlier turn that stored usage.
 const TRIGGER: &str = "SELECT agents.context_window, conversations.stale,
         (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint FROM memory.turns AS last
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq

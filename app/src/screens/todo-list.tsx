@@ -1,8 +1,7 @@
 import { useState } from "preact/hooks";
-import type { Approval, Item } from "../api/client";
+import type { Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
 import type { Card } from "../model/card";
-import { approvalTitle } from "../model/todos";
 import { reopenable, type FinishedRow, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
@@ -41,10 +40,7 @@ export function TodoListScreen() {
   const [opened, setOpened] = useState<string | null>(null);
   const cardFor = useCards();
   const { agents, finished } = model.todoList;
-  // A pending approval is an open question with no date: it stands under today, which it opens when no to-do does.
-  const approvals = store.approvals();
-  const listed = model.todoList.groups;
-  const groups: readonly TodoGroup[] = approvals.length && !listed.some((group) => group.id === "today") ? [{ id: "today", rows: [] }, ...listed] : listed;
+  const groups: readonly TodoGroup[] = model.todoList.groups;
   if (store.version === 0 || store.unread()) return <Empty />;
   return (
     <div class="list" data-testid="screen-todos">
@@ -59,7 +55,6 @@ export function TodoListScreen() {
             <span>{GROUP_WORD[group.id]}</span>
           </h2>
           <ul class="rows" aria-label={GROUP_WORD[group.id]}>
-            {group.id === "today" ? approvals.map((approval) => <ApprovalRowView key={approval.request_id} approval={approval} />) : null}
             {group.rows.map((row) => (
               <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />
             ))}
@@ -126,22 +121,6 @@ function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; 
   );
 }
 
-/** A pending approval's row: a question's, opening its agent's chat at its card. */
-function ApprovalRowView({ approval }: { approval: Approval }) {
-  return (
-    <li class="row todo-row" data-testid="todo-row" data-id={approval.request_id}>
-      <div class="todo-line">
-        <span class="item-card-mark is-question" aria-hidden="true" />
-        <button type="button" class="row-button" onClick={() => openChat(approval.agent, approval.request_id)}>
-          <span class="lines">
-            <span class="title wrap-line">{approvalTitle(approval)}</span>
-          </span>
-          <AgentMark id={approval.agent} />
-        </button>
-      </div>
-    </li>
-  );
-}
 
 /** An agent's goal: its card's ring (empty before its plan), its title and its status; it opens the goal's detail. */
 function GoalRowView({ goal, card }: { goal: GoalLine; card: Card }) {

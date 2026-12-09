@@ -1,10 +1,9 @@
 import { useEffect } from "preact/hooks";
-import type { Approval, ApprovalDecision, Item } from "../api/client";
+import type { Item } from "../api/client";
 import { cardOf, type Card } from "../model/card";
-import { approvalData, approvalLabel, approvalTitle } from "../model/todos";
 import { SEP, W } from "../words";
 import { useActions } from "./actions";
-import { AgentMark, agentName, ErrorLine, useApp } from "./parts";
+import { AgentMark, ErrorLine, useApp } from "./parts";
 import { useOpen } from "./side-nav";
 
 /** Each row's card (lina-app#293): its mark and status are the ones the same item's card in the chat draws. */
@@ -107,40 +106,6 @@ export function ItemCard({ id }: { id: string }) {
         </button>
       ) : null}
       <ErrorLine line={actions.cardError(id)} />
-    </div>
-  );
-}
-
-/**
- * A pending approval as a question's card (lina-app#334): the command whole, under its rule's label when there is one,
- * and two options, declining first, neither recommended. The decision goes to the chat (`onDecide`), which folds the card
- * at once and sends it (lina-app#409).
- */
-export function ApprovalCard({ approval, onDecide }: { approval: Approval; onDecide: (decision: ApprovalDecision["decision"]) => void }) {
-  const { model } = useApp();
-  const label = approvalLabel(approval);
-  const data = approvalData(approval);
-  return (
-    <div class="item-card is-question is-approval" data-testid="approval-card" data-item={approval.request_id}>
-      <div class="item-card-row">
-        <span class="item-card-mark is-question" aria-hidden="true" />
-        <span class="item-card-text">
-          <span class="item-card-title">{label ?? approval.target}</span>
-          {label ? <span class="item-card-command">{data.title ?? approval.target}</span> : null}
-          <span class="item-card-status">
-            <AgentMark id={approval.agent} />
-            <span class={data.beside.length ? undefined : "one-line"}>{[agentName(model, approval.agent) || approval.agent, ...data.beside].join(SEP)}</span>
-          </span>
-        </span>
-      </div>
-      <div class="item-card-tiles" role="group" aria-label={approvalTitle(approval)}>
-        <button type="button" class="item-card-tile" onClick={() => onDecide("reject")}>
-          {W.approvalReject}
-        </button>
-        <button type="button" class="item-card-tile" onClick={() => onDecide("approve")}>
-          {W.approvalApprove}
-        </button>
-      </div>
     </div>
   );
 }

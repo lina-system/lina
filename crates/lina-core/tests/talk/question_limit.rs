@@ -169,8 +169,12 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
     // No route of an open stream takes an answer for it.
     let late = client()
         .post(format!("{}/clarify/call_clarify", api(&core)))
-        .json(&json!({"answer": "Friday"}));
-    assert_eq!(exchange(late).await.0, 404);
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"answer": "Friday"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), 404);
     // The model was told the question is a card, and nothing asks it again until the person answers.
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);

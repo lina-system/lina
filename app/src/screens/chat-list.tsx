@@ -128,7 +128,7 @@ function SearchPalette({ onClose }: { onClose: () => void }) {
  * sidebar is open (wide). It shows a mark while one of its goals runs and, when it waits on the person, a dot.
  */
 export function AppSidebar({ current }: { current?: Route }) {
-  const { model, store, wide } = useApp();
+  const { model, wide } = useApp();
   const side = useSideNav();
   const [searching, setSearching] = useState(false);
   // Heard from the moment the list is drawn: an effect would attach it only after the first paint.
@@ -169,7 +169,7 @@ export function AppSidebar({ current }: { current?: Route }) {
           {agents.map((agent) => (
             <NavRow key={agent.id} to={target(agent)} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
               <span class="lines nav-lines">
-                <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id) || store.approvals(agent.id).length > 0} running={model.running.has(agent.id)} />
+                <TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id)} running={model.running.has(agent.id)} />
                 <TalkPreview agent={agent.id} unseen={model.unseen.has(agent.id)} />
               </span>
             </NavRow>

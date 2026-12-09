@@ -91,19 +91,43 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
         .env("MAGPIE_BASE_URL", magpie.base_url());
-    // A target built with the `engine` feature runs every turn of its cores on the real engine.
+    // A core does not start without an engine. A target built with the `engine` feature runs every turn of its cores
+    // on the real engine. A target built without it builds no real one, so its cores get the stand-in, which is
+    // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins.
     #[cfg(feature = "engine")]
     command.arg("--engine").arg(engine());
+    #[cfg(not(feature = "engine"))]
+    command.arg("--engine").arg(stand_in());
     command
 }
 
 /// The `lina-engine` built from `engine/`, which `LINA_ENGINE` names. With the `engine` feature every test core is
-/// served on it ([`command`]); a later `--engine` among a test's own arguments wins.
+/// served on it ([`command`]).
 #[cfg(feature = "engine")]
 pub fn engine() -> PathBuf {
     std::env::var_os("LINA_ENGINE")
         .expect("LINA_ENGINE names the lina-engine binary built from engine/")
         .into()
+}
+
+/// The stand-in engine (tests/fixtures/engine_stand_in.rs) as `--engine` names it: a script that starts it with the
+/// arguments it reads, whatever the core passes. Without the `engine` feature every test core is served on it
+/// ([`command`]).
+#[cfg(not(feature = "engine"))]
+fn stand_in() -> PathBuf {
+    let dir = home();
+    let script = dir.join("engine");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' '{d}/env' '{d}/pids' hello '{d}/record'\n",
+            env!("CARGO_BIN_EXE_engine-stand-in"),
+            d = dir.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
 }
 
 /// A home [`home`] made. Removing it removes nothing the engine extracted through `engine/natives`:

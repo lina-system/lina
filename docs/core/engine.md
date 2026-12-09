@@ -226,7 +226,7 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   holds. The `ask` carries the arguments the model wrote, and the call's line the `timeout` it ran with. A command the
   limit ends is ended with what it started, and its result carries what it printed, the engine's
   `timed out after N s`, and a sentence that the limit ended it and that long work is handed on
-  (`engine/lina/past-the-limit.md`), as on the core's own loop. A process a command leaves running with `&` or `nohup` after it returns is not bounded. The
+  (`engine/lina/past-the-limit.md`). A process a command leaves running with `&` or `nohup` after it returns is not bounded. The
   other tools keep the engine's own deadlines: the fetch of a `read` of an address, `browser`, `lsp`, the search
   tools, an MCP call, and a `task` call as a whole, whose commands each keep the limit. A host tool runs in the core,
   under the core's own limit.
@@ -389,8 +389,7 @@ call is not run again and the model is not called until the next `say`, or a `re
 
 **Conversations from before the engine.** A conversation the core held before the engine has message rows and no
 lines. `lina-core data lines` writes, in one transaction for each conversation that has no line, the lines the engine
-would open it from (`wire::before`): the engine's image of the request the core builds for the conversation's next
-turn.
+would open it from (`wire::before`): the engine's image of the request the core builds from those rows.
 
 - The title slot, as the engine writes it for a new session with no title, and the header: version 3, the
   conversation's id, its creation time, and an empty folder, so the engine stays in the folder it was started in.
@@ -405,10 +404,9 @@ turn.
 
 These lines are written with `lines::seed`, which derives no message row: the rows are already there, and a row
 derived again would be a second copy under a new uid. A conversation that has a line is not touched, so a second run
-writes nothing. For the same reason the command runs with the core stopped, after the last turn the core builds itself
-and before the first turn of the engine: a turn the core adds afterwards is not in the lines, and no later run adds it.
-A user row's images are carried as image blocks after its text. A tool result's images are not carried, only its
-text.
+writes nothing. For the same reason the command runs with the core stopped, before the first turn of the engine
+([Cut over a database](#cut-over-a-database)). A user row's images are carried as image blocks after its text. A tool
+result's images are not carried, only its text.
 
 `lina-core data read-back --engine <lina-engine>` writes nothing. For each served agent with an app
 conversation, it finds the oldest and the newest message by search as that agent, checks that the stored entries form
@@ -424,28 +422,40 @@ middle of a turn and opens the session again. `crates/lina-core/tests/session_ba
 conversations from before the engine; `engine_contract.rs` reads them back through the real engine and runs a whole
 turn on one.
 
+## Cut over a database
+
+Run these steps once on a database that holds conversations with message rows and no session lines. On a live instance,
+wait for the owner's yes before you start. There is no way back: the core has no turn loop of its own.
+
+1. Stop the core.
+2. Record the data: `lina-core data report before.json`.
+3. Write the lines: `lina-core data lines`.
+4. Compare: `lina-core data report after.json --before before.json`. The report must show only additions.
+5. Check the conversations: `lina-core data read-back --engine <lina-engine>`. It exits with 1 when a check fails.
+6. Start the core: `lina-core serve --listen <addr> --engine <lina-engine>`.
+
 ## A turn on the engine
 
-`lina-core serve --engine <lina-engine>` runs each turn of a conversation on the engine (`talk::run`), a routine's
-fire and a goal's turn among them; every turn of a core started without the flag runs on the core's own loop. The flag
-is temporary: it goes when that loop is deleted. The engine's home is `LINA_HOME/engine`, and it runs in the agent's working folder, or in
-its home when the agent has none or its folder is gone: the turn still runs, and a file its message names is refused.
+`lina-core serve --listen <addr> --engine <lina-engine>` runs every turn on the engine (`talk::run`), a routine's
+fire and a goal's turn among them. `--engine` is required. The engine's home is `LINA_HOME/engine`, and it runs in the
+agent's working folder, or in its home when the agent has none or its folder is gone: the turn still runs, and a file
+its message names is refused.
 
 One engine process runs one turn of the core. For an app conversation the core starts it on the conversation's stored
 lines; for a goal's it starts empty ([A goal's turn](#a-goals-turn)). It opens it with the conversation's stored
-prompt, kept as the old loop keeps it, the host tools, and the turn's model at the core's model gateway. It answers the
+prompt, kept as [talk.md](talk.md#how-a-turn-is-stored) says, the host tools, and the turn's model at the core's model gateway. It answers the
 engine's requests and closes the engine's input when the session is idle. The turn ends only after the engine's
 session has: the engine writes a last line when its input closes, and a line it writes before its session ends is
 stored before the conversation's next turn reads the lines or a compaction replaces them.
 
-- **Notes.** When the turn starts the core stores its notes as the old loop does, in the same transaction: the skills
+- **Notes.** When the turn starts the core stores its notes in one transaction: the skills
   the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
   The opening `say` carries the text of the turn's opening message as the stored user row holds it, its images apart
   in `images` (the `[image]` lines of the row's content stand for them and are not sent), and as `notes`
   today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
   the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
-  one turn to the next. The skills note is the old loop's: it says to load a skill with `skill_view`, which a turn of
-  an app conversation is offered, and tells each skill once.
+  one turn to the next. The skills note says to load a skill with `skill_view`, which a turn of an app conversation
+  is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
   `say` with `now` and no notes, and its own stream ends with `done` after `talk.started` names it steered. A message
   that arrives after the last `settled` opens the next turn. A message sent "after this" is a queued turn.
@@ -454,8 +464,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   has no line at all. Once the last engine of an app turn is gone, a stopped or failed turn adds a line for each of
   its says the session holds no user line of (the opening one with its notes, and each steer as stored), and a
   stopped one adds the text of the answer the stop cut, as a finished answer with that answer's own time. Those lines
-  derive no row: the rows are already there. So the next turn's request carries what the history shows, as the core's
-  own loop does.
+  derive no row: the rows are already there. So the next turn's request carries what the history shows.
 - **The end.** The core counts the `say` frames it sent and the ones each `settled` counts. The turn ends on the
   `settled` that leaves none uncounted, with its outcome. A `settled` with a `say` still uncounted is passed over: a
   steer crossed it, and its run is part of the turn, whatever outcome the passed `settled` had: a call that failed
@@ -476,7 +485,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   `input` + `cache_read` + `cache_write`, `completion_tokens` is `output`, `total_tokens` their sum,
   `prompt_tokens_details.cached_tokens` is `cache_read`, and `cost` is there when the frame has one. A frame that
   counts no token at all, as for a reply whose gateway reported no usage or a call that failed before any, has no
-  `usage` object: the row's is null, as on the old loop, so the compaction trigger never reads a prompt of 0 tokens.
+  `usage` object: the row's is null, so the compaction trigger never reads a prompt of 0 tokens.
   The last one is the turn's `usage` and goes on `run.completed`.
 - **The stream.** The talk stream carries `run.started`, then the answer as it is written: the pieces of each answer
   go through the splitter, each bubble starts with `message.started` under the uid its row gets, and its text follows
@@ -488,7 +497,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   tool's step and preview are the host table's; the engine's own tools are named by one table in `talk::run`: `bash`
   is running a command and shows the command, `read`, `ls`, `grep`, `glob` and `find` are reading a file and `edit`
   and `write` writing one, each showing its path or pattern; any other tool is `other` with no preview.
-- **Retry.** The core retries a failed model call by the rules of its own loop. A call that settled `failed` with the
+- **Retry.** The core retries a failed model call by these rules. A call that settled `failed` with the
   status 429, 408 or 5xx, or with none (no answer from the gateway, or an empty one), is sent `retry`, up to three
   attempts in all: after 2 s, then 4 s, or after the wait the gateway named when that is at most 4 s. A longer named
   wait fails the turn at once, and so does any other status, but for one case: a 4xx other than 408 and 429, and not a
@@ -497,8 +506,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   stops. A call that had written text is not retried, and a steer
   takes the retry's place. A `stop` during the wait ends the turn as interrupted. Each attempt is its own row of
   `memory.model_calls`. A subagent's run on the engine retries the same way.
-- **The `todo` list.** The engine's `todo` list lives for the conversation, not for one turn as the old loop's
-  `checklist` did. Each turn's engine rebuilds it from the stored lines, the last result of a `todo` call that changed
+- **The `todo` list.** The engine's `todo` list lives for the conversation, not for one turn. Each turn's engine rebuilds it from the stored lines, the last result of a `todo` call that changed
   it, so the next turn and a turn after the core restarts have it. The model sees it only where it saw it before: in
   its earlier `todo` calls and their results in the history, and in the result of a `todo` call it makes now. No
   prompt, note or message of the engine's own carries it. Until a compaction, what the history shows of the list is
@@ -510,8 +518,9 @@ stored before the conversation's next turn reads the lines or a compaction repla
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
   the engine`, followed by the engine's last standard error ([The boundary](#the-boundary)).
 - **Compaction.** The engine's own compaction stays off: the core shortens a long app conversation's session, when
-  a turn starts and before its engine does, and while the turn runs (`talk::compact`). The trigger is the old loop's ([compress.md](compress.md#the-trigger)): the
-  conversation is `stale`, or the newest earlier turn that stored usage had `prompt_tokens` of at least three quarters
+  a turn starts and before its engine does, and while the turn runs (`talk::compact`). The trigger is the one in
+  [compress.md](compress.md#the-trigger): the conversation is `stale`, or the newest earlier turn that stored usage had
+  `prompt_tokens` of at least three quarters
   of the agent's `context_window`. Over it, the summary refiner covers the older turns, and one transaction places the
   block, the cut and a freshly rendered prompt as a compression does, and replaces the session's lines with the image of
   the shortened history: the lines `lina-core data lines` would write ("Conversations from before the engine" under [The
@@ -549,32 +558,31 @@ An app conversation's turn lists the agent's MCP servers in `open`, and the core
 
 The engine opens a conversation from its stored lines alone. A conversation that has message rows and no lines, one
 from before the engine, gets its lines from `lina-core data lines` before its first turn on the engine
-([Conversations from before the engine](#conversations-from-before-the-engine)); without them the engine starts it as
-a new session and its history is not in the request. A turn the old loop adds after that is a message row and not a
-line, so the engine never sees it. The flag is not for switching one database back and forth between the two loops.
+("Conversations from before the engine" under [The session's lines](#the-sessions-lines)); without them
+the engine starts it as a new session and its history is not in the request.
 
 ### A goal's turn
 
-A goal's turn stands alone, as on the core's own loop. Each one is a new engine session, opened with no stored line,
+A goal's turn stands alone. Each one is a new engine session, opened with no stored line,
 and its lines are not stored: the core keeps only the message rows they say, with the turn's id. Nothing reopens a
 goal's session. It differs from an app conversation's turn in this:
 
 - **What it hears.** The opening `say` is the turn's user rows as they were admitted, joined by a blank line: the digest,
   and after it the person's message when they opened the turn.
 - **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
-  stored prompt is rendered again only when its fixed rules changed, as on the old loop.
+  stored prompt is rendered again only when its fixed rules changed.
 - **Words during the turn.** What the person says about the goal elsewhere while its turn runs reaches the model at
-  the turn's next step, as on the old loop. Each time a tool call or an `ask` of the turn has its answer, the core
+  the turn's next step. Each time a tool call or an `ask` of the turn has its answer, the core
   reads those words; when there are new ones it stores them as a note row of the turn, marks them told by it, and
   sends the note as a `say` with `when` `now` before that answer. The engine takes it in as it does a steer
   (**Steers** under [A turn on the engine](#a-turn-on-the-engine)): the model reads it after the results of the
   round. Words that come after the turn's last answer wake the goal, as before.
 - **Skills.** A goal loads no skill: it names them on a task. Its skills note, written on every turn since the session
-  is new, is the list `skills_list` returns for a goal ([tools/skills_list.md](tools/skills_list.md)): each library skill
+  is new, lists each library skill
   a worker of the agent's role is given, as its folder name and one line, or that there is none. The note says these are
-  the names a task in `plan` may carry and that it stands in for `skills_list`, which the stored rules name.
+  the names a task in `plan` may carry.
 - **Tools.** The goal's host tools: `goal_set`, `notice`, `open`, `plan`, `report`, `run_note`, `search`, `secrets`,
-  `todo_close`, `todo_open`, `verify` and `work_list`. `skills_list` is not offered. A goal session never does the work
+  `todo_close`, `todo_open`, `verify` and `work_list`. A goal session never does the work
   itself, so an `ask` above the tier `read` is blocked; a read goes through the table below.
 - **Usage and rows.** Each `usage` row has the purpose `goal_turn`, and an answer is not cut at blank lines.
 - **No compaction.** A goal's turn has no stored line to shorten.
@@ -590,7 +598,7 @@ the tools that open a goal or a to-do and `remember`, `search` and `open`, and `
 `ask` is blocked ([voice.md](voice.md#on-the-engine)). A goal's turn has the table of [A goal's turn](#a-goals-turn),
 and a subagent run the one tool of [A subagent run on the engine](#a-subagent-run-on-the-engine). A `tool_call` runs its
 tool once; the `tool_result` text is the result object as JSON, and `is_error` is whether it has a top-level `error`. A
-name the table does not hold gets the refusal the core's own loop gives it.
+name the table does not hold gets a refusal.
 
 An `ask` is answered by a table (`policy::rule`) on what the engine's tool reports the call touches, its `tier` and
 `targets`, never on what the call means. The table reads no argument but the command of `bash`, and parses no path
@@ -620,13 +628,13 @@ does. A search with no gate set, which is the engine outside `lina`, shows what 
 
 ### The card
 
-A call that needs the person never waits. Its question becomes the person's to-do at once, as a question nobody
-answered does ([questions.md](questions.md#when-nobody-answers)): the same call asked twice in a conversation is one
-open to-do. An approval's to-do carries what is approved as the item's `todo.approval`
-([questions.md](questions.md#when-nobody-answers)), which the app's card words. An approval, of a host tool or of an
-`ask`, is answered with one sentence: the call did not run because it needs the person's yes, a card now asks them,
-their answer comes as a new message, and the model is not to ask again or try another way to the same end, but to end
-the turn. A `clarify` call gets a result that says the question is a card and its answer comes as a new message.
+A call that needs the person never waits. Its question becomes the person's to-do at once
+([questions.md](questions.md#the-card)): the same call asked twice in a conversation is one open to-do. An approval's
+to-do carries what is approved as the item's `todo.approval` ([questions.md](questions.md#the-card)), which the app's
+card words. An approval, of a host tool or of an `ask`, is answered with one sentence: the call did not run because it
+needs the person's yes, a card now asks them, their answer comes as a new message, and the model is not to ask again or
+try another way to the same end, but to end the turn. A `clarify` call gets a result that says the question is a card
+and its answer comes as a new message.
 
 `approve` on an approval's to-do writes a row of `memory.call_grants` (migration `0199_call_grants.sql`) in the same
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
@@ -661,7 +669,7 @@ shows its card and no entry.
 
 ## A subagent run on the engine
 
-With `serve --engine`, a claimed run of the plain subagent is one engine session and not the core's own loop
+A claimed run of the plain subagent is one engine session
 (`subagent`). It has no conversation: the session starts with no stored lines, and its lines are not stored and make no
 message row. The core opens it with the subagent's system prompt, the goal agent's model and effort, and one host tool,
 `artifact`, then sends the run's brief as one `say`.
@@ -672,7 +680,7 @@ message row. The core opens it with the subagent's system prompt, the goal agent
 - **The end.** When the session settles completed, the run ends with the text of its last answer as its result. A
   `settled` that failed or stopped, or a session that ends first, ends the run with no result.
 - **The cap.** A run may use 8 replies, counted from the `usage` frames of calls that did not fail. An answer of
-  the eighth is the run's result. A tool call of the eighth runs, as on the core's own loop, and gets no result: the
+  the eighth is the run's result. A tool call of the eighth runs and gets no result: the
   core sends `stop` in its place, since a result would only ask the model a ninth time, and the run ends with no
   result.
 - **The lease.** The core renews it every third of its length while the session runs, and ends the session when the
@@ -739,7 +747,7 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs the test targets of `lina-core` that need the `engine` feature ([ci.md](../ci.md) names them).
 `crates/lina-core/tests/engine_talk.rs` holds the talk route's tests of a turn (`tests/talk/`),
-carried from the core's own loop: with the `engine` feature every test core is served on the real engine
+carried from the core's former loop: with the `engine` feature every test core is served on the real engine
 (`server::engine` in `tests/server/mod.rs`), and each test reads the stream, the history, the rows and the requests the
 scripted model received. The targets carried whole, such as `tests/questions.rs`, work the same way. A file a test's
 `bash` command leaves for the test is written under `$TMPDIR`, the scratch folder, as a command of a turn writes nowhere

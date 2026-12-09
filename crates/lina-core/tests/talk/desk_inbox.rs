@@ -1,5 +1,5 @@
 //! The Desk's inbox is visible to the agents (lina#1422): a file the person puts there through the core is read by the
-//! engine's `read` at the inbox folder. Naming that folder to the model stays held in not_on_engine.
+//! engine's `read` at the inbox folder. Naming that folder to the model is lina#321.
 
 use std::fs;
 use std::path::Path;

@@ -21,5 +21,5 @@ to-do's card in the agent's app conversation. No task gets a card, and nothing e
 [`report` tool](tools/report.md) calls `report_save`: the core writes no report of its own. A tool's pointing message
 in the turn's own conversation streams once its commit is done, as one more `message.started` with `ref` and its
 `assistant.completed` with no delta. The `message.started` of a report also carries `call_id` beside `message`, the
-id of the `report` call, the same id as the `report.card` frames that previewed it. A to-do card that `todo_open`
+id of the `report` call. No turn sends the `report.card` frames that preview a report by that id yet ([#257](https://github.com/lina-system/lina/issues/257)). A to-do card that `todo_open`
 writes from a goal's turn lands in the app conversation, not the turn's, and arrives there by its `talk` event.

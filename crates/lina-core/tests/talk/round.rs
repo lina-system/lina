@@ -1,5 +1,6 @@
 //! The tool round of a turn on the engine (lina#117): calls run, answered and stored in their order, and what the
-//! person is told of an answer that carries calls. What the old loop's round guards stays held in not_on_engine.
+//! person is told of an answer that carries calls. The round guards of the core's former loop are lina#259, lina#319,
+//! lina#320 and lina#348.
 
 use std::fs;
 

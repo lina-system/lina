@@ -1,5 +1,4 @@
-//! The stop path, and what a stop or a kill of the core ends and keeps, on a turn on the engine. What the core's own
-//! loop does beyond this is held there, in tests/talk/not_on_engine_stop.rs, each test with its issue.
+//! The stop path, and what a stop or a kill of the core ends and keeps, on a turn on the engine.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};

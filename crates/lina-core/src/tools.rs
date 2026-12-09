@@ -1,37 +1,25 @@
-//! The tools the core runs itself: one table from a tool's name to what the round needs of it.
+//! The tools the core runs itself: one table from a tool's name to what a call of it needs.
 
 mod budget;
-mod checklist;
-mod checkpoint;
 mod clarify;
-mod fuzzy;
 mod goal_open;
 mod goal_set;
 mod goal_tell;
-pub mod guard;
 mod notice;
 mod open;
-mod patch;
 mod plan;
-#[cfg(feature = "test-tools")]
-mod probe;
-mod read_file;
 mod remember;
 mod report;
 mod routine_set;
 mod run_note;
 mod search;
-mod search_files;
 pub(crate) mod secrets;
 mod skill_view;
 mod skills_list;
-pub(crate) mod terminal;
 mod todo_close;
 mod todo_open;
-mod v4a;
 mod verify;
 mod work_list;
-mod write_file;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -44,40 +32,26 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-pub use terminal::{end_recorded, end_terminals};
-
 use crate::ask::Question;
 use crate::frames::{Frame, Step};
+use crate::services::{AppTools, Services};
 use crate::store::AgentId;
 use crate::talk::{Kind, Turn};
-use crate::turn::{AppTools, Services};
-use checkpoint::Checkpoint;
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
 /// where it leaves what it has so far, and the call's id, to the result object. It never fails: a refusal is an
-/// object with an "error" string. A result's `images` member, a list of data URLs, is not part of its text: the
-/// round stores each as an image part.
+/// object with an "error" string. A result's `images` member, a list of data URLs, is what an MCP tool leaves, which
+/// no turn calls (issue #115).
 pub type Body =
     Box<dyn Fn(Value, Option<String>, Sofar, String) -> BoxFuture<'static, Value> + Send + Sync>;
 
-/// What a call has when the round ends it at the limit: a body with something to keep leaves here how to read it, and
+/// What a call has when the limit ends it: a body with something to keep leaves here how to read it, and
 /// the timed-out result carries that object's members.
 pub type Sofar = Arc<Mutex<Option<Box<dyn FnOnce() -> Value + Send>>>>;
 
 /// The result of a call that was not started because the person steered the turn.
 const NOT_RUN: &str = "Not run: the person sent a message while this reply's calls were running, so this call was not \
                        started. Read their message first, then call the tool again if it is still needed.";
-
-/// The sentence read_file and search_files end their descriptions with when the core has a forge. The folder is fixed
-/// for a core, so the definitions stay the same on every request of a conversation.
-fn desk_inbox(services: &Services) -> String {
-    services.forge.as_ref().map_or_else(String::new, |forge| {
-        format!(
-            " The Desk's inbox, where the person leaves files for the agents, is the folder {}.",
-            forge.inbox.display()
-        )
-    })
-}
 
 /// The question a call puts to the person before it runs, from its parsed argument object.
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -109,10 +83,7 @@ pub struct Entry {
 /// Where a call of a reply is.
 pub enum Progress {
     Started,
-    /// `failed` when its result has a top-level "error".
-    Ended {
-        failed: bool,
-    },
+    Ended,
 }
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
@@ -120,7 +91,7 @@ pub struct Needs<'a> {
     pub agent: &'a AgentId,
     /// The conversation the turn is in, whose MCP tools stay as it was first offered them.
     pub conversation: Uuid,
-    /// The turn's frames, where an MCP call asks the person a server's questions.
+    /// The turn's frames, where a tool puts the card it opens.
     pub frames: &'a UnboundedSender<Frame>,
     /// The kind of the turn's conversation, which decides the table.
     pub kind: Kind,
@@ -128,7 +99,6 @@ pub struct Needs<'a> {
     pub role: &'a str,
     pub services: &'a Services,
     pub turn: &'a Turn,
-    pub workdir: Option<PathBuf>,
 }
 
 /// The tools of one turn.
@@ -152,62 +122,8 @@ impl Tools {
         }
     }
 
-    /// The table a turn offers, by the kind of its conversation. Each tool registers from its own file; a new tool adds
-    /// its file and one line here, in name order. A goal session never does the work itself, so it gets no file,
-    /// terminal, routine or server tool, and no `skill_view`. It does get `search` and `open`, over the same rows a
-    /// conversation turn of its agent may read, `skills_list`, the library skills a worker of its role is given, by
-    /// folder name, `secrets`, whose writes become the goal's decisions, and `notice`, a line to the person that is no
-    /// to-do; an app conversation has none, since its reply is the agent's word to the person.
-    pub async fn offered(needs: &Needs<'_>) -> Self {
-        let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        match needs.kind {
-            Kind::App => match needs.services.app_tools {
-                // A voice check scores a persona on this machine. It offers the question card, the tools that open a
-                // goal or a to-do and its card, and the tools that search the store and open a hit. No terminal,
-                // file write, or MCP server. It offers secrets only when the check was given a vault and its token,
-                // since `--secrets <vault>` is the switch that names one for it to write to.
-                AppTools::Cards => tools.cards(needs),
-                AppTools::All => {
-                    // patch and write_file share one checkpoint: it is taken before the first write of the turn, by either.
-                    let checkpoint = Arc::new(Checkpoint::new(
-                        needs.workdir.clone(),
-                        needs.services.home.clone(),
-                    ));
-                    checklist::register(&mut tools);
-                    clarify::register(&mut tools);
-                    goal_open::register(&mut tools, needs);
-                    goal_tell::register(&mut tools, needs);
-                    open::register(&mut tools, needs);
-                    patch::register(&mut tools, needs, &checkpoint);
-                    #[cfg(feature = "test-tools")]
-                    probe::register(&mut tools);
-                    read_file::register(&mut tools, needs);
-                    remember::register(&mut tools, needs);
-                    report::register(&mut tools, needs);
-                    routine_set::register(&mut tools, needs);
-                    search::register(&mut tools, needs);
-                    search_files::register(&mut tools, needs);
-                    secrets::register(&mut tools, needs);
-                    skill_view::register(&mut tools, needs);
-                    skills_list::register(&mut tools, needs);
-                    terminal::register(&mut tools, needs);
-                    todo_close::register(&mut tools, needs);
-                    todo_open::register(&mut tools, needs);
-                    work_list::register(&mut tools, needs);
-                    write_file::register(&mut tools, needs, checkpoint);
-                    // The servers' tools go in after the core's own.
-                    needs.services.servers.register(&mut tools, needs).await;
-                }
-            },
-            Kind::Goal => {
-                tools.goal(needs);
-                skills_list::register(&mut tools, needs);
-            }
-        }
-        tools
-    }
-
-    /// The voice check's table, on either loop (see [`Tools::offered`]).
+    /// The voice check's table: the question card, the tools that open a goal or a to-do and its card, `remember`, the
+    /// tools that search the store and open a hit, and `secrets` only when the check was given a vault.
     fn cards(&mut self, needs: &Needs<'_>) {
         clarify::register(self);
         goal_open::register(self, needs);
@@ -220,7 +136,10 @@ impl Tools {
         todo_open::register(self, needs);
     }
 
-    /// A goal turn's table on either loop; the core's own adds `skills_list`.
+    /// A goal turn's table. A goal session never does the work itself, so it gets no routine tool. It does get `search`
+    /// and `open`, over the same rows a conversation turn of its agent may read, `secrets`, whose writes become the
+    /// goal's decisions, and `notice`, a line to the person that is no to-do; an app conversation has none, since its
+    /// reply is the agent's word to the person.
     fn goal(&mut self, needs: &Needs<'_>) {
         goal_set::register(self, needs);
         notice::register(self, needs);
@@ -236,11 +155,12 @@ impl Tools {
         work_list::register(self, needs);
     }
 
-    /// The host tools of a turn on the engine, by the same kind and [`AppTools`] as [`Tools::offered`]. An app
-    /// conversation gets the record tools and the skill tools: the engine runs its own file, terminal and search tools,
-    /// and asks before each call (crate::policy::rule). skill_view asks for a skill's variable as a card, and the
-    /// person's answer reaches the engine's commands (crate::shells). No checklist or MCP tool is offered there yet. A
-    /// goal's turn gets no skill tool: its note lists the library skills (crate::skills::library_note).
+    /// The host tools of a turn, by the kind of its conversation and [`AppTools`]. Each tool registers from its own
+    /// file; a new tool adds its file and one line here, in name order. An app conversation gets the record tools and
+    /// the skill tools: the engine runs its own file, terminal and search tools, and asks before each call
+    /// (crate::policy::rule). skill_view asks for a skill's variable as a card, and the person's answer reaches the
+    /// engine's commands (crate::shells). No MCP tool of the core's is offered there (issue #115). A goal's turn gets
+    /// no skill tool: its note lists the library skills (crate::skills::library_note).
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match (needs.kind, needs.services.app_tools) {
@@ -268,16 +188,6 @@ impl Tools {
 
     pub fn register(&mut self, name: impl Into<String>, entry: Entry) {
         self.entries.insert(name.into(), entry);
-    }
-
-    /// The function definitions offered on every request, `{name, description, parameters}` in name order.
-    pub fn definitions(&self) -> Vec<Value> {
-        self.entries
-            .iter()
-            .map(|(name, entry)| {
-                json!({"name": name, "description": entry.description, "parameters": entry.parameters})
-            })
-            .collect()
     }
 
     /// The table as the engine's `open` frame offers it, in name order.
@@ -361,8 +271,7 @@ impl Tools {
                     progress(index, Progress::Started);
                     let ended = tokio::time::timeout(self.limit, call).await;
                     let result = ended.unwrap_or_else(|_| self.late(&sofar));
-                    let failed = result.get("error").is_some();
-                    progress(index, Progress::Ended { failed });
+                    progress(index, Progress::Ended);
                     result
                 }
             });
@@ -383,18 +292,6 @@ impl Tools {
         result
     }
 
-    /// The paths a call touches; none for a call the table refuses.
-    pub fn paths(&self, name: &str, arguments: &Value) -> Vec<PathBuf> {
-        self.check(name, arguments)
-            .map_or_else(|_| Vec::new(), |entry| (entry.sharing)(arguments).paths)
-    }
-
-    /// Whether a call may have had an effect once it started; a call the table refuses never runs.
-    pub fn writes(&self, name: &str, arguments: &Value) -> bool {
-        self.check(name, arguments)
-            .is_ok_and(|entry| (entry.sharing)(arguments).writes)
-    }
-
     /// The call's entry, or the refusal the model reads instead of a result.
     fn check(&self, name: &str, arguments: &Value) -> Result<&Entry, Value> {
         let Some(entry) = self.entries.get(name) else {
@@ -410,8 +307,8 @@ impl Tools {
         Ok(entry)
     }
 
-    /// What the model reads of one round's results, given in reply order with their tool names: a result over its
-    /// tool's budget is saved and shortened, then the largest are until the round fits its own.
+    /// What the model reads of results given together, in reply order with their tool names: a result over its tool's
+    /// budget is saved and shortened, then the largest are until all of them fit.
     pub fn fit(&self, results: Vec<(&str, String)>) -> Vec<String> {
         let budgeted = results
             .into_iter()
@@ -567,7 +464,7 @@ mod tests {
                 "<persisted-output>\nThis tool result was too large (2100 characters)."
             )
         );
-        assert!(fitted[0].contains("Use the read_file tool with offset and limit"));
+        assert!(fitted[0].contains("Read that file to see specific sections"));
         assert!(fitted[0].chars().count() < 2_000);
         assert_eq!(saved(&fitted[0]), text);
     }
@@ -578,12 +475,7 @@ mod tests {
         let sizes = [60_000, 120_000, 50_000];
         let texts: Vec<String> = sizes.iter().map(|size| "x".repeat(*size)).collect();
 
-        let fitted = tools.fit(
-            texts
-                .iter()
-                .map(|text| ("read_file", text.clone()))
-                .collect(),
-        );
+        let fitted = tools.fit(texts.iter().map(|text| ("search", text.clone())).collect());
 
         assert!(
             fitted
@@ -619,13 +511,11 @@ mod tests {
             home: home.to_owned(),
             hooks: crate::hooks::Hooks::read(home, true),
             model: crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap(),
-            questions: Arc::new(crate::ask::Questions::new(Duration::from_secs(1))),
             refine: tokio::sync::Notify::new(),
-            running: crate::turn::Running::default(),
             secrets: None,
             servers: crate::mcp::Servers::none(home),
             shells: Shells::default(),
-            steers: crate::steer::Steers::default(),
+            steers: crate::talk::steer::Steers::default(),
             store: crate::store::Store::unconnected(),
             tool_limit: LIMIT,
         }
@@ -646,17 +536,16 @@ mod tests {
             role: "",
             services,
             turn,
-            workdir: None,
         };
-        let tools = Tools::offered(&needs).await;
+        let tools = Tools::host(&needs);
         if kind == Kind::App {
             assert_eq!(tools.step("not_a_tool"), Step::Other);
         }
         tools
-            .definitions()
+            .engine_tools()
             .into_iter()
-            .map(|definition| {
-                let name = definition["name"].as_str().unwrap().to_owned();
+            .map(|tool| {
+                let name = tool.name;
                 let step = tools.step(&name).as_str().to_owned();
                 (name, step)
             })
@@ -715,41 +604,30 @@ mod tests {
             .map(|step| (*step).as_str().to_owned())
             .collect();
         assert_eq!(contract, coded);
-        let mut expect: BTreeMap<_, _> = [
-            ("checklist", "other"),
+        let expect: BTreeMap<_, _> = [
             ("clarify", "asking_the_person"),
             ("goal_open", "goal"),
             ("goal_set", "goal"),
             ("goal_tell", "goal"),
             ("notice", "other"),
             ("open", "memory"),
-            ("patch", "writing_a_file"),
             ("plan", "goal"),
-            ("read_file", "reading_a_file"),
             ("remember", "memory"),
             ("report", "report"),
             ("routine_set", "other"),
             ("run_note", "goal"),
             ("search", "memory"),
-            ("search_files", "reading_a_file"),
             ("secrets", "other"),
             ("skill_view", "reading_a_file"),
             ("skills_list", "other"),
-            ("terminal", "running_a_command"),
             ("todo_close", "todo_list"),
             ("todo_open", "todo_list"),
             ("verify", "goal"),
             ("work_list", "other"),
-            ("write_file", "writing_a_file"),
         ]
         .into_iter()
         .map(|(name, step)| (name.to_owned(), step.to_owned()))
         .collect();
-        // The probe is offered only when a test asks for it. It is other.
-        if let Some(step) = found.get("probe") {
-            assert_eq!(step, "other");
-            expect.insert("probe".to_owned(), step.clone());
-        }
         assert_eq!(found, expect);
         let todo_list: Vec<_> = found
             .iter()

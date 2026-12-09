@@ -126,7 +126,7 @@ impl CoreLock {
             .iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        tokio::task::spawn_blocking(move || crate::tools::end_recorded(&groups))
+        tokio::task::spawn_blocking(move || crate::process::end_recorded(&groups))
             .await
             .expect("ending the process groups a crash left");
         client.execute("SELECT memory.recover_turns()", &[]).await?;

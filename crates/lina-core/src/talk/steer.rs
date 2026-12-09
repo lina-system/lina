@@ -13,9 +13,9 @@ use uuid::Uuid;
 use crate::failure::Failure;
 use crate::frames::Frame;
 use crate::model;
+use crate::services::Services;
 use crate::store::AgentId;
 use crate::talk::{Opener, Target, Turn, insert_message, opening, pointing, send};
-use crate::turn::Services;
 use crate::wire::frame::Words;
 
 /// A message that waits for a step of its conversation's turn.
@@ -62,10 +62,6 @@ impl Steers {
     /// Changes on every push, to any conversation.
     pub fn pushes(&self) -> watch::Receiver<u64> {
         self.pushed.subscribe()
-    }
-
-    pub fn waits(&self, conversation: Uuid) -> bool {
-        self.waiting().contains_key(&conversation)
     }
 
     /// The first steer of the conversation, for its task when no turn is left to take it.

@@ -20,7 +20,6 @@ mod magpie;
 mod notices;
 mod pairings;
 mod push;
-mod questions;
 mod reports;
 mod runner;
 mod settings;
@@ -46,7 +45,6 @@ use tokio::sync::{Mutex, Notify, broadcast};
 use tokio::time::Instant;
 use url::form_urlencoded;
 
-use crate::ask::Questions;
 use crate::forge::Git;
 use crate::hooks::Hooks;
 use crate::large_files::LargeFiles;
@@ -55,14 +53,14 @@ use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
 use crate::shells::Shells;
-use crate::steer::Steers;
 use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
+use crate::talk::steer::Steers;
 use crate::work;
 
+/// Ends every running hook with its process group; `main` calls it as the core shuts down.
+pub use crate::process::end_terminals;
+use crate::services::{AppTools, Services};
 use crate::talk::run::Engine;
-/// Ends every running terminal command with its group; `main` calls it as the core shuts down.
-pub use crate::tools::end_terminals;
-use crate::turn::{AppTools, Running, Services};
 use crate::work::secrets::Vault;
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
@@ -78,9 +76,8 @@ pub struct Core {
     /// Where a proven run's files are committed and the brain's page files are read; None keeps the files staged in the
     /// home and indexes no page.
     pub forge: Option<Git>,
-    /// The engine program every turn and subagent run runs on; None runs them on the core's own loop. Temporary: it goes
-    /// when that loop is deleted (docs/core/engine.md).
-    pub engine: Option<PathBuf>,
+    /// The engine program every turn and subagent run runs on (docs/core/engine.md).
+    pub engine: PathBuf,
     /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     /// How long a silent machine's run waits for it before another machine may take it.
@@ -98,11 +95,9 @@ pub struct Core {
     pub owner: Owner,
     /// The owner's connection, for the writes `lina_app` cannot make.
     pub owner_store: OwnerStore,
-    /// The longest a question to the person holds a turn; then it becomes their to-do.
-    pub question_limit: Duration,
     /// The install's vault; None answers every secrets operation `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The MCP servers of the home; every turn offers their tools.
+    /// The MCP servers of the home.
     pub servers: Servers,
     /// The collectors' spool the keep job reads; None stores nothing.
     pub spool: Option<PathBuf>,
@@ -115,8 +110,8 @@ pub struct Core {
 }
 
 struct App {
-    /// The engine every turn and subagent run runs on; None runs them on the core's own loop.
-    engine: Option<Engine>,
+    /// The engine every turn and subagent run runs on.
+    engine: Engine,
     hold: Duration,
     large_files: Option<LargeFiles>,
     lease: Duration,
@@ -201,13 +196,11 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let goal_driver = core.goal_driver;
     let vapid = push::Vapid::from_env();
     // The engine runs in its home when the agent has no working folder, so the folder is there before a turn.
-    let engine = match core.engine {
-        Some(program) => {
-            let home = core.home.join("engine");
-            std::fs::create_dir_all(&home)?;
-            Some(Engine { program, home })
-        }
-        None => None,
+    let home = core.home.join("engine");
+    std::fs::create_dir_all(&home)?;
+    let engine = Engine {
+        program: core.engine,
+        home,
     };
     let app = Arc::new(App {
         engine,
@@ -225,9 +218,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             home: core.home,
             hooks: core.hooks,
             model: core.model.recording(core.store.clone()),
-            questions: Arc::new(Questions::new(core.question_limit)),
             refine: Notify::new(),
-            running: Running::default(),
             secrets: core.secrets,
             servers: core.servers,
             shells: Shells::default(),
@@ -257,7 +248,6 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .merge(notices::routes())
         .merge(pairings::routes())
         .merge(push::routes())
-        .merge(questions::routes())
         .merge(connections::routes())
         .merge(reports::routes())
         .merge(settings::routes())

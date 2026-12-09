@@ -61,8 +61,6 @@ INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_
 - `POST /api/lina/agents/{agent}/talk/stop` of [`docs/api/talk-client.yaml`](../api/talk-client.yaml)
 - `GET /api/lina/work/items/{item_id}/talk` and `POST /api/lina/work/items/{item_id}/talk` of
   [`docs/api/talk-client.yaml`](../api/talk-client.yaml) ([goal.md](goal.md))
-- `GET /api/lina/approvals`, `POST /api/lina/approvals/{request_id}` and `POST /api/lina/clarify/{request_id}`
-  ([questions.md](questions.md))
 - `POST /api/lina/events/ticket` ([events.md](events.md))
 - the events socket ([events.md](events.md))
 - `POST /api/lina/devices/{name}/restart` of [`docs/api/board-client.yaml`](../api/board-client.yaml) ([devices.md](devices.md))
@@ -125,9 +123,8 @@ started without one of the two flags says so in one line on standard error:
 `lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`. `--hold <seconds>`
 (1,800 by default) sets the shortest hold for a silent work machine's run ([runner.md](runner.md)).
 `--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
-`--engine <lina-engine>` runs each turn of an app conversation on the engine, with its home in `LINA_HOME/engine`
-([engine.md](engine.md#a-turn-on-the-engine)); without it every turn runs on the core's own loop. The flag is
-temporary: it goes when that loop is deleted.
+`--engine <lina-engine>` is required. Every turn runs on that engine, with its home in `LINA_HOME/engine`
+([engine.md](engine.md#a-turn-on-the-engine)).
 `--spool <spool file>` names the collectors' spool that the keep job reads every 5 minutes ([keep.md](keep.md)). The
 job connects with `LINA_STORE_OWNER_DSN`, so a core with `--spool` needs it in its environment; the core starts
 without it, and each run of the job then fails. Without `--spool` the job stores nothing, and the core says so in one
@@ -187,6 +184,6 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [storage.md](storage.md): `lina-core storage backup` and `lina-core storage check` after a restore
 - [talk.md](talk.md): the talk route, how a turn is stored, and the stop path
 - [telegram.md](telegram.md): `lina-telegram`, the thin Telegram test client of the talk route
-- [tools.md](tools.md): the tool round, and the links to each tool's file
+- [tools.md](tools.md): the host tools, and the links to each tool's file
 - [voice.md](voice.md): `lina-core voice check`, which scores an agent's answers against its persona
 - [work.md](work.md): the work record: its tables, functions, views, and the item read

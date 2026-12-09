@@ -1,6 +1,5 @@
 //! Images sent with a message, on the engine (lina#248): the model of the turn gets them, with the opening message and
-//! with a steer, and a model that refuses them gets a line of text in their place. The old loop's cases are in
-//! images.rs and parts.rs.
+//! with a steer, and a model that refuses them gets a line of text in their place.
 
 use std::fs;
 use std::sync::mpsc;

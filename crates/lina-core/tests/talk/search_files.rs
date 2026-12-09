@@ -1,5 +1,5 @@
 //! The engine's `grep` in a turn (lina#1088, lina#117): its round, and the core's read rules on the paths it names.
-//! What the old loop's search leaves out of a tree it searches stays held in not_on_engine.
+//! What a search leaves out of a tree it searches is lina#316 and lina#318.
 
 use std::fs;
 use std::path::Path;

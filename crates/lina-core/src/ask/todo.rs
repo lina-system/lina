@@ -16,7 +16,6 @@ use super::{Asked, Question};
 use crate::point;
 use crate::shells::Shells;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::tools::guard::canonical;
 use crate::work::{self, EndedBy, NewTodo, OpenedBy};
 
 /// The option that approves an approval's to-do.
@@ -209,7 +208,7 @@ fn decision_id(suffix: &str) -> Option<i64> {
 
 impl Todo {
     /// The to-do of a call's question: a Clarify's question, choices, recommendation and judgement mark, or an
-    /// approval's summary masked as its approval.request shows it, with the options approve and reject.
+    /// approval's summary, masked, with the options approve and reject.
     pub fn new(conversation: Uuid, name: &str, arguments: &Value, question: &Question) -> Self {
         let Asked {
             kind,
@@ -362,4 +361,25 @@ pub async fn withdrawn(
         note.push_str(row.get(0));
     }
     Ok(Some(note))
+}
+
+/// The JSON text of a value with every object's keys sorted, so two arguments that differ only in key order are one.
+fn canonical(value: &Value) -> String {
+    sorted(value).to_string()
+}
+
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|key| (key.clone(), sorted(&map[key])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
 }

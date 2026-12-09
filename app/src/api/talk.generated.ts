@@ -83,7 +83,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @description One frame of the owner's window on an agent, as {event, data}. Each `message.started` opens one message and a turn can carry several; `assistant.delta` and `assistant.completed` name their message by `message_id`. The `assistant.completed` frames come after the turn is stored, and `run.completed` names the last message. */
-        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ClarifyRequestEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
+        AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["RelayToolEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
             messages: {
@@ -94,11 +94,14 @@ export interface components {
                  * @enum {string}
                  */
                 cause?: "refused" | "unreachable" | "limit" | "ended_early" | "store";
-                /** @description On an `approval` entry, the code of the terminal danger rule that asked, or `secret_delete` or `secret_share`. The codes are the `code` enum of `Approval` in `docs/api/approval-client.yaml`. Absent on an approval with no code, on every other role, and on an approval kept before this field was stored. */
-                code?: string;
-                /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, masked as the app was shown it. */
+                /**
+                 * @description On an `approval` entry, the code of the terminal danger rule that asked, or `secret_delete` or `secret_share`. Absent on an approval with no code, on every other role, and on an approval kept before this field was stored.
+                 * @enum {string}
+                 */
+                code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "secret_delete" | "secret_share";
+                /** @description As stored; the owner's turns start with the app's first line. Empty for a card. On `clarify`, the question's words. On `approval`, its `action_summary`, with secrets masked. */
                 content: string;
-                /** @description On an `approval` entry whose `code` is `secret_delete` or `secret_share`, the named values the open approval carried (`data` of `Approval` in `docs/api/approval-client.yaml`). Absent on every other entry. */
+                /** @description On an `approval` entry whose `code` is `secret_delete` or `secret_share`, named values kept with the question: `title` and `vault`, and for a share also `addresses`, `expires_in` in seconds and `once`. It never holds a field's label or a value. Absent on every other entry. */
                 data?: {
                     [key: string]: unknown;
                 };
@@ -138,7 +141,7 @@ export interface components {
                  * @enum {string}
                  */
                 state?: "queued" | "running" | "complete" | "failed" | "interrupted";
-                /** @description On an `approval` entry, the call's target, masked as the open approval showed it. Absent on every other role, and on an approval kept before this field was stored. */
+                /** @description On an `approval` entry, the call's target, with secrets masked. Absent on every other role, and on an approval kept before this field was stored. */
                 target?: string;
                 /** @description On `clarify` and `approval`, the Unix time the person was asked. */
                 timestamp: number | null;
@@ -157,10 +160,10 @@ export interface components {
             data: {
                 agent: string;
                 /**
-                 * @description The core only, for a message sent while a turn of the conversation runs. `steered`: the running turn takes it at its next step, or it opens the next turn when no step is left. `queued`: it was sent with `after_this` and waits for the turns before it. `answered`: it is the answer to the question open in the conversation, the result of the call that asked, so there is no `message_id`. Absent when the message's turn starts at once, and always from the relay.
+                 * @description The core only, for a message sent while a turn of the conversation runs. `steered`: the running turn takes it at its next step, or it opens the next turn when no step is left. `queued`: it was sent with `after_this` and waits for the turns before it. Absent when the message's turn starts at once, and always from the relay.
                  * @enum {string}
                  */
-                delivery?: "steered" | "queued" | "answered";
+                delivery?: "steered" | "queued";
                 message_id?: components["schemas"]["SentMessageId"];
                 /** @description The agent's app conversation (the core's conversation id, the relay's gateway session). */
                 session_id: string;
@@ -184,19 +187,6 @@ export interface components {
             };
             /** @enum {string} */
             event: "assistant.delta";
-        };
-        /** @description The core only. A tool asks the owner a question; the turn waits up to the question limit, then ends and the question becomes the owner's to-do on the work view. The answer goes to `POST /clarify/{request_id}` of `docs/api/approval-client.yaml` and becomes the tool's result. The owner may answer in their own words whatever choices are offered. It comes before the `tool.started` of the call that asked. */
-        ClarifyRequestEvent: {
-            data: components["schemas"]["GatewayFrame"] & {
-                /** @description The offered answers; empty for a free-form question. */
-                choices: string[];
-                question: string;
-                /** @description One of `choices`, when the call names one. The app shows that choice first and filled in. Absent when the call leaves it out. */
-                recommend?: string;
-                request_id: string;
-            };
-            /** @enum {string} */
-            event: "clarify.request";
         };
         DoneEvent: {
             data: components["schemas"]["GatewayFrame"];
@@ -237,7 +227,7 @@ export interface components {
         };
         MessageStartedEvent: {
             data: components["schemas"]["GatewayFrame"] & {
-                /** @description The core only, and only on the pointing message a finished `report` call just stored. It is the `call_id` of the `report.card` frames that previewed this report. Absent on every other message. */
+                /** @description The core only, and only on the pointing message a finished `report` call just stored. It is the `call_id` of the `report` call, which `report.card` names too; no turn sends that frame yet (lina#257). Absent on every other message. */
                 call_id?: string;
                 message: {
                     id: string;
@@ -249,11 +239,11 @@ export interface components {
             /** @enum {string} */
             event: "message.started";
         };
-        /** @description Commentary progress and approval prompts, as the gateway sends them. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. When a tool call needs the owner's approval, the core sends `approval.request` whose data is the envelope plus the fields of `Approval` in `docs/api/approval-client.yaml`: `agent`, `request_id`, `target`, `action_summary`, `code`, `data`, `content_version`, `expires_at` and `state`. `code` is present when a terminal danger rule matched and on the two approvals of the `secrets` tool, and `data` on those two only. The frame comes before the `tool.started` of the call that asked. A rejected call sends no tool frame. */
+        /** @description Commentary progress, as the gateway sends it. The core's tool frame is a `ToolEvent`. The relay's tool frame is a `RelayToolEvent`. */
         ProgressEvent: {
             data: components["schemas"]["GatewayFrame"];
             /** @enum {string} */
-            event: "tool.progress" | "assistant.commentary" | "approval.request";
+            event: "tool.progress" | "assistant.commentary";
         };
         /** @description The Python relay sends `tool.started`, `tool.completed` or `tool.failed` with `message_id`, `tool_name`, `preview` and `args`, and no `step`. The core's tool frame is a `ToolEvent`. */
         RelayToolEvent: {
@@ -266,7 +256,7 @@ export interface components {
             /** @enum {string} */
             event: "tool.started" | "tool.completed" | "tool.failed";
         };
-        /** @description The core only. While a `report` call's arguments are still arriving, the core sends `report.card` for that call. The first frame is sent once the call's id and name are known, before `tool.started`, even when `title` and `line` are empty. A later frame with the same `call_id` replaces `title` and `line` with the decoded text so far. Empty means that field has not begun. The body and the summary are not on this frame. Nothing is stored. The frame is not a message, it is absent from the history and from `reply`, and GET /reports does not show it. The app draws one card per `call_id` from the latest frame and does not GET a report yet, because there is no report id. A `message.started` whose `call_id` equals that card and whose `message.ref.kind` is `report` replaces the card. `message.ref.id` is the report id, and the `assistant.completed` of that message is the finished line. The title and the summary then come from GET /reports/{id}, as for any stored report. A `tool.failed` for that `call_id` drops the card. The core sends that frame when it discards the call and asks again, before `tool.started`, when a duplicate `report` call is not run, when a hook blocks the call, when the core answers the call without running it, and when a steer keeps the call from starting. A turn that ends with `error` or `run.cancelled` drops every card that was not replaced. A failed or stopped turn stores no report. */
+        /** @description The core only. No turn sends this frame yet (lina#257). Its contract: while a `report` call's arguments are still arriving, the core sends `report.card` for that call. The first frame is sent once the call's id and name are known, before `tool.started`, even when `title` and `line` are empty. A later frame with the same `call_id` replaces `title` and `line` with the decoded text so far. Empty means that field has not begun. The body and the summary are not on this frame. Nothing is stored. The frame is not a message, it is absent from the history and from `reply`, and GET /reports does not show it. The app draws one card per `call_id` from the latest frame and does not GET a report yet, because there is no report id. A `message.started` whose `call_id` equals that card and whose `message.ref.kind` is `report` replaces the card. `message.ref.id` is the report id, and the `assistant.completed` of that message is the finished line. The title and the summary then come from GET /reports/{id}, as for any stored report. A `tool.failed` for that `call_id` drops the card. The core sends that frame when it discards the call and asks again, before `tool.started`, when a duplicate `report` call is not run, when a hook blocks the call, when the core answers the call without running it, and when a steer keeps the call from starting. A turn that ends with `error` or `run.cancelled` drops every card that was not replaced. A failed or stopped turn stores no report. */
         ReportCardEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 call_id: string;
@@ -437,7 +427,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. While a question to the person is open in the conversation, a message without images is the answer to that question, and its frames are `talk.started`, then `done`. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. While a `report` call's arguments arrive, the core sends `report.card` (`call_id`, the title so far, the line so far) before `tool.started`. The card is not stored. The pointing `message.started` of a finished report carries the same `call_id` and replaces it. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
+            /** @description The turn's events, one SSE frame each, as for a to-do; `talk.started` carries no item and there is no `talk.carried`. `talk.started` comes first, then `run.started`. From the core, a message sent while a turn of the conversation runs steers that turn, and the `delivery` of its `talk.started` says so: `talk.started` comes at once, then `done` alone once the running turn took the message at its next step, or `run.started` and a whole turn when no step was left to take it. Sent with `after_this`, the message waits after `talk.started`, and `run.started` follows when the turns before it have ended. The `run_id` of a `done` that follows `talk.started` alone names no turn. Each `message.started` opens one message of the reply, and a turn can carry several; `assistant.delta` names its message by `message_id`. For each tool call the core runs, `tool.started` then `tool.completed`, or `tool.failed` when the tool refused or failed, with `call_id`, `tool_name`, `preview` and `step`, all before the messages of the final answer. Once the turn is stored, one `assistant.completed` per message follows in order, then `run.completed` naming the last message, then `done`; a failed turn ends with `error`, which names its cause, and `done`. A turn the owner stopped (`/agents/{agent}/talk/stop`) ends with `run.cancelled` and `done`, and one that was stopped while it waited, or while its references were still being fetched, has no `run.started`. No turn sends `report.card` yet (lina#257). The pointing `message.started` of a finished report carries the `call_id` that frame names. A message the core writes during the turn that points at an item or a report is one more `message.started`, with `ref`, and its `assistant.completed` follows at once with no delta: it is stored when it is written, so it stays when the turn fails or is stopped. */
             200: {
                 headers: {
                     [name: string]: unknown;

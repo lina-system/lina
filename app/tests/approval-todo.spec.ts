@@ -32,7 +32,6 @@ async function serveCore(page: Page): Promise<void> {
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === EVENTS_TICKET_PATH) return route.fulfill({ json: { ticket: "one-use", expires_in: 30 } });
-    if (url.pathname === routePath("approvals")) return route.fulfill({ json: { approvals: [], biometric: false } });
     if (url.pathname.startsWith("/api/lina/agents/")) return route.fulfill({ json: { agent: "ag-1", session_id: "s", messages } });
     const body = bodies.get(`${url.pathname}${url.search}`) ?? bodies.get(url.pathname);
     return body === undefined ? route.fulfill({ status: 404, json: { detail: "not found" } }) : route.fulfill({ json: body });

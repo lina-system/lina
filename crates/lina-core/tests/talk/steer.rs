@@ -1,6 +1,5 @@
 //! A message the person sends while a turn on the engine runs (lina#1393): it steers that turn at its next step, also
-//! while the final answer streams, and a message typed while a card is open is taken as words, never as a yes. What
-//! the core's own loop does beyond this is held there, in tests/talk/not_on_engine.rs, each test with its issue.
+//! while the final answer streams, and a message typed while a card is open is taken as words, never as a yes.
 
 use std::fs;
 use std::sync::mpsc;

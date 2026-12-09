@@ -1,12 +1,12 @@
-//! The agents a check makes and the turns it asks them. A turn goes the real path, `talk::admit` then `turn::run`, or
-//! `talk::run::run` with an engine, so its request is built from the stored conversation as every turn's is, and a
+//! The agents a check makes and the turns it asks them. A turn goes the real path, `talk::admit` then
+//! `talk::run::run`, so its request is built from the stored conversation as every turn's is, and a
 //! change there reaches the check.
 
 use std::collections::HashMap;
-use std::iter;
+use std::{future, iter};
 
 use serde::Serialize;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -14,10 +14,10 @@ use super::set::{Agent, CardLine};
 use crate::ask::todo;
 use crate::frames::Frame;
 use crate::point::{Pointer, PointerKind};
+use crate::services::Services;
 use crate::store::{self, AgentId};
 use crate::talk::run::Engine;
 use crate::talk::{self, Admission, Target};
-use crate::turn::{self, Services};
 
 const AGENT: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
@@ -36,11 +36,11 @@ const CUT: &str =
 
 const ITEM: &str = "SELECT kind, title, line FROM work.items WHERE item_id = $1";
 
-/// The questions a turn on the engine left open: it asks by a to-do and no frame (crate::host).
+/// The questions a turn left open: it asks by a to-do and no frame (crate::host).
 const RAISED: &str = "SELECT what, options, once_key FROM work.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
-/// The most times one message's questions are answered on the engine, so a model that always asks again ends.
+/// The most times one message's questions are answered, so a model that always asks again ends.
 const ANSWERS: usize = 8;
 
 /// A card the turn opened. The score names it and nothing else of the item.
@@ -117,17 +117,13 @@ pub async fn know(
     Ok(())
 }
 
-/// What one turn of `agent` said to `words`. Err is an error of the core or of the model. A question to the person is
-/// answered at once with `answer`, and without one it stops the turn: it would wait its limit and become a to-do
-/// nobody answers. An approval is denied, and the turn goes on so the model reads the refusal. A to-do or a goal the
-/// turn opens stays in the store and the turn goes on. This check starts no session, run or wake for it.
-///
-/// On the engine a question never waits: the turn ends with it as the person's to-do. `answer` then comes as a new
-/// message, which closes the to-do, and the turn it starts is part of this one. An approval stays unanswered, so its
-/// call never runs.
+/// What one turn of `agent` said to `words`. Err is an error of the core or of the model. A question never waits: the
+/// turn ends with it as the person's to-do. `answer` then comes as a new message, which closes the to-do, and the turn
+/// it starts is part of this one. An approval stays unanswered, so its call never runs. A to-do or a goal the turn
+/// opens stays in the store and the turn goes on. This check starts no session, run or wake for it.
 pub async fn ask(
     services: &Services,
-    engine: Option<&Engine>,
+    engine: &Engine,
     agent: &AgentId,
     words: &str,
     answer: Option<&str>,
@@ -156,17 +152,9 @@ pub async fn ask(
         };
         let conversation = admitted.conversation;
         let (frames, mut received) = mpsc::unbounded_channel();
-        let asked = Notify::new();
-        // A clarify call on the engine: its to-do is read after the turn, and no tool after it is a look-up.
+        // A clarify call: its to-do is read after the turn, and no tool after it is a look-up.
         let mut asking = false;
-        let run = async {
-            match engine {
-                Some(engine) => {
-                    talk::run::run(services, engine, admitted, frames, asked.notified()).await
-                }
-                None => turn::run(services, admitted, frames, asked.notified()).await,
-            }
-        };
+        let run = talk::run::run(services, engine, admitted, frames, future::pending());
         // The turn drops its sender when it ends, which ends the loop.
         tokio::join!(run, async {
             while let Some(frame) = received.recv().await {
@@ -181,18 +169,10 @@ pub async fn ask(
                     },
                     Frame::AssistantDelta { delta, .. } => spoke |= !delta.trim().is_empty(),
                     Frame::ToolStarted(call) => {
-                        asking |= engine.is_some() && call.tool_name == "clarify";
+                        asking |= call.tool_name == "clarify";
                         looked_up_first |= !spoke && !asking && asked_text.is_none();
                     }
                     Frame::Error(failure) => ended = Err(failure.text),
-                    Frame::ApprovalRequest(approval) => {
-                        asked_text.get_or_insert_with(|| approval.seen());
-                        let _ = services.questions.decide(
-                            approval.request_id(),
-                            approval.content_version(),
-                            false,
-                        );
-                    }
                     Frame::MessageStarted {
                         id,
                         pointer:
@@ -209,32 +189,10 @@ pub async fn ask(
                         Ok(None) => {}
                         Err(why) => ended = Err(why),
                     },
-                    Frame::ClarifyRequest {
-                        request_id,
-                        question: sentence,
-                        choices,
-                        ..
-                    } => {
-                        asked_text.get_or_insert_with(|| {
-                            iter::once(sentence)
-                                .chain(choices)
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        });
-                        match answer {
-                            Some(line) => {
-                                services.questions.answer(&request_id, line.to_owned());
-                            }
-                            None => asked.notify_one(),
-                        }
-                    }
                     _ => {}
                 }
             }
         });
-        if engine.is_none() {
-            break;
-        }
         let raised = raised(services, conversation).await?;
         if let Some(first) = raised.first() {
             asked_text.get_or_insert_with(|| first.text.clone());

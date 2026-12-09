@@ -1,5 +1,5 @@
 //! The one place a hook runs: its command split into words without a shell, in a process group of its own with the
-//! environment the terminal gives a command, sent its payload on stdin and followed as the terminal follows a command,
+//! environment crate::process gives a command, sent its payload on stdin and followed as crate::process follows one,
 //! all within its timeout. However the run ends (the hook exited, it ran out of time, or a stop dropped the turn) its
 //! whole group is ended with it, so nothing a hook starts outlives the call that fired it.
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::tools::terminal::{Running, env, follow, group};
+use crate::process::{Running, env, follow, group};
 
 /// How one run of a hook ended.
 pub enum Ran {

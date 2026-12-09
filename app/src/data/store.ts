@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { FINAL_LIMIT, finalItems, noticesBefore, type Approval, type ApprovalDecision, type ApprovalResolved, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
+import { FINAL_LIMIT, finalItems, noticesBefore, type ItemDetail, type RouteName, type Routes, type WorkCardDetail } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import type { ModelInput } from "../model";
 import { itemDetail, recordView, workCardDetail, type RecordView } from "../model/items";
@@ -87,8 +87,6 @@ export class Store {
   denied = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
-  /** Approvals the talk stream asked for that no read of the list begun since has answered. */
-  private readonly asked = new Map<string, Approval>();
   private wanted: Want = [];
   /** Routes a screen read once with ensure (a stopped card comments): read again with every read of the lists, so a resync leaves them current. */
   private ensured: Want = [];
@@ -222,11 +220,7 @@ export class Store {
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
     const key = this.key(name, id);
-    // A read of the approvals that begins now speaks for what the stream has asked up to here.
-    const asked = name === "approvals" ? [...this.asked.keys()] : [];
     const result = await this.source.read(name, id);
-    let superseded = false;
-    if (result.kind === "data" || result.kind === "unchanged") for (const requestId of asked) superseded = this.asked.delete(requestId) || superseded;
     // What the store holds when the answer lands: another read of the route may have landed meanwhile.
     const before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") {
@@ -247,7 +241,7 @@ export class Store {
         this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" });
         return true;
       case "unchanged":
-        if (before?.status === "ok") return superseded;
+        if (before?.status === "ok") return false;
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
         return before?.data !== undefined;
       case "missing":
@@ -263,33 +257,6 @@ export class Store {
     this.version += 1;
     this.shown = this.read();
     this.notify();
-  }
-
-  /** The pending approvals, of one agent or of all: the core's list, then what the stream asked since. */
-  approvals(agent?: string): readonly Approval[] {
-    const listed = this.get("approvals")?.approvals ?? [];
-    const all = [...listed, ...[...this.asked.values()].filter((each) => !listed.some((other) => other.request_id === each.request_id))];
-    return agent === undefined ? all : all.filter((each) => each.agent === agent);
-  }
-
-  /** The talk stream asked for an approval (`approval.request`). */
-  approvalAsked(approval: Approval): void {
-    this.asked.set(approval.request_id, approval);
-    this.notify();
-  }
-
-  /** Sends the person's decision on the content they saw, then reads the list again, taken or refused. */
-  async resolveApproval(approval: Approval, decision: ApprovalDecision["decision"]): Promise<WriteResult<ApprovalResolved>> {
-    const result = await this.source.resolveApproval(approval.request_id, { content_version: approval.content_version, decision });
-    if (result.ok) {
-      this.asked.delete(approval.request_id);
-      const entry = this.entries.get("approvals");
-      const data = entry?.data as Routes["approvals"] | undefined;
-      if (data) this.entries.set("approvals", { ...entry!, data: { ...data, approvals: data.approvals.filter((each) => each.request_id !== approval.request_id) } });
-      this.changed();
-    }
-    await this.invalidate([["approvals"]]);
-    return result;
   }
 
   /** The count of changes to an agent's app conversation: a screen that shows it reads it again when this moves. */
@@ -424,7 +391,7 @@ export class Store {
    */
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return [...this.lists(), ["approvals"] as const, ["notices"] as const].some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
+    return [...this.lists(), ["notices"] as const].some(([name, id]) => this.entries.get(this.key(name, id))?.status === "failed") || this.ensuredFailed();
   }
 
   /** A route read once with ensure (a stopped card's comments) whose last read failed: nothing else reads it again (lina-app#209). */
@@ -494,7 +461,7 @@ export class Store {
     const slow = this.slowDue();
     const reading = ([name, id]: Want[number]) => this.entries.get(this.key(name, id))?.status === "pending";
     const drawn = ([name, id]: Want[number]) => this.wanted.some(([wanted, wantedId]) => wanted === name && wantedId === id);
-    const withLists: Want = WORK_ONLY ? [["approvals"], ["notices"]] : [["settings"], ["approvals"], ["notices"]];
+    const withLists: Want = WORK_ONLY ? [["notices"]] : [["settings"], ["notices"]];
     const firstWave = await Promise.all([...this.lists().map(([name, id]) => this.load(name, id)), ...withLists.map(([name, id]) => this.load(name, id)), ...slow.filter((route) => drawn(route) && !reading(route)).map(([name, id]) => this.load(name, id))]);
     const listed = firstWave.some(Boolean) || this.version === 0;
     if (listed) this.changed();

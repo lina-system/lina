@@ -1,6 +1,5 @@
 //! What the tests of the talk route share: a posted message and its stream, each frame valid against the contract,
-//! the history, and the rows a turn leaves. tests/talk.rs runs on the core alone; tests/engine_talk.rs runs each turn
-//! on the real engine.
+//! the history, and the rows a turn leaves. tests/engine_talk.rs runs each turn on the real engine.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -606,27 +605,6 @@ pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
 /// The core's app paths, `http://<address>/api/lina`.
 pub fn api(core: &Core) -> String {
     core.agents.strip_suffix("/agents").unwrap().to_owned()
-}
-
-/// Reads the stream until its whole approval.request frame, and returns that frame's data.
-pub async fn asked(stream: &mut reqwest::Response, body: &mut String) -> Value {
-    read(stream, body, Some("event: approval.request\n")).await;
-    while !body.ends_with("\n\n") {
-        read(stream, body, Some("\n\n")).await;
-    }
-    data(&frames(body), "approval.request")[0].clone()
-}
-
-pub async fn decide(api: &str, request: &Value, decision: &str) {
-    let id = request["request_id"].as_str().unwrap();
-    let response = client()
-        .post(format!("{api}/approvals/{id}"))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"decision": decision, "content_version": request["content_version"]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
 }
 
 /// That file once a command wrote it as `"$TMPDIR/<name>"`, within 30 seconds. A command of a turn on the engine writes

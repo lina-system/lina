@@ -511,7 +511,7 @@ async fn an_approvals_card_outlives_the_question_limit() {
     let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
-        engine: Some(server::engine()),
+        engine: server::engine(),
         forge: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
@@ -532,7 +532,6 @@ async fn an_approvals_card_outlives_the_question_limit() {
         )
         .await
         .unwrap(),
-        question_limit: Duration::from_secs(600),
         secrets: None,
         servers,
         spool: None,

@@ -59,17 +59,17 @@ const USAGE: &str = "usage: lina-core migrate
        lina-core machine invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
        lina-core turn failure <turn-id>
-       lina-core serve --listen <addr> [--cors-origin <origin>] [--engine <lina-engine>]
+       lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
                        [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-agents <a,b>]
-                       [--owner-devices <a,b>] [--owner-login <login>] [--question-limit <seconds>]
+                       [--owner-devices <a,b>] [--owner-login <login>]
                        [--safe-mode on|off] [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--web-seed on|off]
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check [--transcripts] [--secrets <vault>] [--engine <lina-engine>] <set folder> <output folder> [--all-tools on|off]";
+       lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
 const POOL_SIZE: usize = 8;
@@ -77,7 +77,6 @@ const OWNER_POOL_SIZE: usize = 2;
 const DEFAULT_HOLD: Duration = Duration::from_secs(1800);
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_LEASE: Duration = Duration::from_secs(90);
-const DEFAULT_QUESTION_LIMIT: Duration = Duration::from_secs(600);
 const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -212,8 +211,8 @@ fn home() -> Result<PathBuf, Error> {
 struct ServeFlags<'a> {
     /// The one origin CORS answers for.
     cors: Option<Origin>,
-    /// The engine program every turn and subagent run runs on. Temporary: it goes when the core's own loop is deleted.
-    engine: Option<&'a str>,
+    /// The engine program every turn and subagent run runs on.
+    engine: &'a str,
     /// The git URL of each area's repository, with `{repo}` for its name.
     forge: Option<&'a str>,
     /// Whether the core drives the goals (crate::drive).
@@ -229,7 +228,6 @@ struct ServeFlags<'a> {
     lease: Duration,
     listen: &'a str,
     owner: Owner,
-    question_limit: Duration,
     /// Whether the core runs no shell hook and sends no webhook.
     safe_mode: bool,
     /// The install's one vault.
@@ -276,7 +274,6 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         login: String::new(),
         tailscale: "tailscale".to_owned(),
     };
-    let mut question_limit = DEFAULT_QUESTION_LIMIT;
     let mut safe_mode = false;
     let mut secrets = None;
     let mut spool = None;
@@ -313,10 +310,6 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--owner-agents" => owner.agents = names(value),
             "--owner-devices" => owner.devices = names(value),
             "--owner-login" => value.clone_into(&mut owner.login),
-            "--question-limit" => {
-                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
-                question_limit = Duration::from_secs(seconds);
-            }
             "--safe-mode" => safe_mode = switch(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
@@ -335,7 +328,7 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
     }
     Ok(ServeFlags {
         cors,
-        engine,
+        engine: engine.ok_or(Error::Usage)?,
         forge,
         goal_driver,
         hold,
@@ -345,7 +338,6 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
         lease,
         listen: listen.ok_or(Error::Usage)?,
         owner,
-        question_limit,
         safe_mode,
         secrets,
         spool,
@@ -389,9 +381,9 @@ fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
         }))
 }
 
-/// A shut-down core ends every terminal command with its process group: they are its children, and a default
-/// SIGTERM or SIGINT would leave a shell and what it started running with nobody to stop them. The same holds for
-/// each engine and the commands it runs.
+/// A shut-down core ends every hook with its process group: they are its children, and a default SIGTERM or SIGINT
+/// would leave a hook and what it started running with nobody to stop them. The same holds for each engine and the
+/// commands it runs.
 async fn end_terminals() -> Result<(), Error> {
     // The calls block while the groups end, so they keep a thread of their own.
     tokio::task::spawn_blocking(|| {
@@ -445,14 +437,14 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let hooks = Hooks::read(&home, flags.safe_mode);
     let listener = TcpListener::bind(flags.listen).await?;
     // Both streams exist before the listening line, so a signal sent once the line is read never meets the default
-    // action, which would leave the commands of the terminal running.
+    // action, which would leave a running hook behind.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
     let forge = flags.forge.map(|url| Git::new(url, &home));
     let core = Core {
         cors: flags.cors,
-        engine: flags.engine.map(PathBuf::from),
+        engine: PathBuf::from(flags.engine),
         forge,
         goal_driver: flags.goal_driver,
         hold: flags.hold,
@@ -463,7 +455,6 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
         model,
         owner: flags.owner,
         owner_store,
-        question_limit: flags.question_limit,
         secrets,
         servers,
         spool: flags.spool.map(PathBuf::from),
@@ -486,7 +477,7 @@ struct VoiceFlags<'a> {
     transcripts: bool,
     all_tools: bool,
     vault: Option<&'a str>,
-    engine: Option<&'a str>,
+    engine: &'a str,
 }
 
 fn voice_args<'a>(args: &'a [&'a str]) -> Result<VoiceFlags<'a>, Error> {
@@ -512,7 +503,7 @@ fn voice_args<'a>(args: &'a [&'a str]) -> Result<VoiceFlags<'a>, Error> {
             transcripts,
             all_tools,
             vault,
-            engine,
+            engine: engine.ok_or(Error::Usage)?,
         }),
         _ => Err(Error::Usage),
     }
@@ -540,9 +531,8 @@ async fn voice_check(flags: VoiceFlags<'_>) -> Result<(), Error> {
         dsn: required("LINA_STORE_DSN")?,
         owner: owner_config()?,
         model: magpie()?,
-        engine: engine.map(PathBuf::from),
+        engine: PathBuf::from(engine),
         home: home()?,
-        question_limit: DEFAULT_QUESTION_LIMIT,
         tool_limit: DEFAULT_TOOL_LIMIT,
         all_tools,
         secrets,

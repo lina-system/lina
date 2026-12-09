@@ -103,7 +103,7 @@ Who is told of the person's answer, by the kind of to-do:
 | To-do | How the record tells it | Told |
 |---|---|---|
 | a goal's, opened by its agent or raised by the core | a goal | the goal's session, which the driver wakes ([goal.md](goal.md)) |
-| a question nobody answered within the question limit | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#when-nobody-answers)) |
+| a question's card | `once_key` starts with `question:` | the keeper: in the same commit, a turn of the person's in the conversation that asked, behind any turn of it, with `My answer to "<question>": <answer>` and `The to-do is done. Say nothing about the to-do itself; act on the answer.`, marked `native.answers` ([questions.md](questions.md#the-answer)) |
 | one an agent opened with `todo_open` outside a goal | no goal, no `once_key`, `opened_by` agent | the keeper, when the answer is an option or words: the same turn, in the keeper's conversation with the person |
 | one the person added | `opened_by` person | nobody |
 
@@ -118,8 +118,8 @@ answer. A tick of one an agent opened outside a goal starts no turn.
 A to-do an agent opened with `todo_open` ends by no message because of where it comes (lina#1790). The person ends
 it in the to-do view or by their answer on its card, or the agent that keeps it ends it with `todo_close` and source
 `this_turn` when the person's message answers it, and the stored answer is then the person's words. Only a question
-that nobody answered within the question limit ends by the person's next message in its conversation
-([questions.md](questions.md#when-nobody-answers)).
+on a card ends by the person's next message in its conversation
+([questions.md](questions.md#the-answer)).
 
 An agent's `todo_close` says in `source` where the answer came from (lina#1756): `this_turn`, the person's message of
 this turn answers this to-do; `earlier`, something the person said or chose before; `evidence`, settled with no word of
@@ -219,7 +219,7 @@ person ([secrets.md](../design/secrets.md#writes)). The item read gives `data` b
 Migration `0094_todo_judgement.sql` adds `work.todos.judgement` (lina#1537), false for the rows that were there. A
 judgement is a decision on the person's ground: money, people outside, anything that cannot be undone, and what a thing
 is. The agent says so when it opens the to-do with `todo_open`, or when it asks a `clarify` question that becomes one
-([questions.md](questions.md#when-nobody-answers)). An approval's to-do is always a judgement: it asks for what
+([questions.md](questions.md#the-card)). An approval's to-do is always a judgement: it asks for what
 cannot be undone or reaches outside (lina#1610). A to-do the core raises on its own is no judgement, except the one
 a goal's end opens for an agent's tier-3 decision. One the person adds is no judgement. The item read shows it as
 `todo.judgement`, and the decision row `todo_close` writes for a judgement has tier 3. The daily ceiling on new
@@ -348,11 +348,10 @@ and insert; a row never changes.
 
 `secret_use` is the one writer. It takes the agent from the run's goal, or from the call's row, so a call's transaction
 is bound to the call's agent; an unknown run or call is an error, and a use that has no row hands no value. It writes no
-event and takes no lock, since no screen reads the table. It has three callers. `terminal` and the claim each write
-their `use` rows before the values are handed over. `terminal` calls it for each entry of a call's `secrets`
-([terminal.md](tools/terminal.md)). The claim calls it for each entry of the task's `secrets`, with the run. It reads
-the values with `use` after the claim's commit, then writes the rows under the claim ([runner.md](runner.md)). A refused
-read writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
+event and takes no lock, since no screen reads the table. It has two callers, the claim and the `secrets` tool. The
+claim calls it for each entry of the task's `secrets`, with the run. It reads the values with `use` after the claim's
+commit, then writes the rows under the claim ([runner.md](runner.md)), before the values are handed over. A refused read
+writes none. The `secrets` tool calls it for `add`, `change`, `archive`, `delete` and `share`, after the backend
 answered: one row for each field of an `add`, one for the field of a `change`, one for an `archive`, and one for a
-`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id
-the backend returned and the call.
+`delete` or a `share` after the person's yes, a share's with its addresses in `shared_with`, each with the item's id the
+backend returned and the call.

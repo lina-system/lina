@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { approvalLabel } from "./todos";
 
-// lina-app#369. The codes the core's terminal danger rules send: the `code` enum of `Approval` in lina's
-// docs/api/approval-client.yaml, the last field of each rule in crates/lina-core/src/policy/command/patterns.rs.
+// lina-app#369. The codes the core's terminal danger rules send: the `code` enum of a history entry in lina's
+// docs/api/talk-client.yaml, the last field of each rule in crates/lina-core/src/policy/command/patterns.rs.
 const CORE_CODES = [
   "delete_in_root",
   "recursive_delete",
@@ -49,7 +49,7 @@ const CORE_CODES = [
   "package_uninstall",
 ];
 
-const approval = (code: string) => ({ agent: "ag-1", request_id: "ap-1", target: "x", action_summary: "x", content_version: "v1", expires_at: 1, state: "pending" as const, code });
+const approval = (code: string) => ({ target: "x", code });
 
 test("every code the core's danger rules send has a label", () => {
   expect(CORE_CODES.filter((code) => !approvalLabel(approval(code)))).toEqual([]);

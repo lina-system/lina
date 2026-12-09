@@ -1,5 +1,8 @@
 # Sources
 
+No turn writes `memory.sources` yet: [#258](https://github.com/lina-system/lina/issues/258) keeps the originals a turn
+reads on the engine, and [#115](https://github.com/lina-system/lina/issues/115) covers MCP tools.
+
 A source is an original an agent read outside the conversation: a web page, a file, a tool's result. The store keeps
 it whole, used in the answer or not, so a later answer can cite it, a figure can be checked against it, and a changed
 extraction rule can run again over it. A line of the brain can cite an exact passage of a source, a span, and the
@@ -8,17 +11,13 @@ store checks that passage by digest each time it is read. Migration `0192_source
 
 ## What a turn keeps
 
-A tool that read an outside original leaves it beside its result, and the round ([talk.md](talk.md)) keeps it in
-the transaction that stores the call's tool row, with that row as its `message_id`. The model, the hooks and the
-stored tool row read the result as before: the original is never part of it. The code is
-`crates/lina-core/src/sources.rs`.
+No turn keeps an original. `crates/lina-core/src/sources.rs` says what one is: a tool that read it leaves it beside
+its result, never as part of the result the model reads. The rules for keeping one are these.
 
 | Tool | `kind` | `origin` | What is kept |
 | --- | --- | --- | --- |
-| [`read_file`](tools/read_file.md) | `file` | the path the file was found at | the whole text its pages are cut from, with no line numbers, masked as a page is. A UTF-16 file and a notebook are kept as the text their pages show |
 | a fetch tool of an MCP server (`web_fetch_exa`, `web_fetch`) | `web_page` | the addresses of its `urls` or `url` argument, joined by a space | the text the server answered |
 | any other MCP tool | `tool_result` | the tool's name as the model calls it | the text the server answered, or its structured content when it has no text |
-| [`terminal`](tools/terminal.md), [`search_files`](tools/search_files.md) | `tool_result` | the tool's name | the result as the model would read it with no budget |
 
 - A long result is shortened for the model ([tools.md](tools.md)); the source holds it whole. A page of a file is
   2,000 lines; the source holds the file.

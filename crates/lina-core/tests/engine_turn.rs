@@ -1111,8 +1111,7 @@ fn skill(home: &Path, name: &str, description: &str) {
 }
 
 #[tokio::test]
-async fn the_skills_note_on_the_engine_names_skill_view_and_tells_each_skill_once_whichever_loop_told_it()
- {
+async fn the_skills_note_names_skill_view_and_tells_each_skill_once() {
     let database = support::database("engine_turn_skills_note");
     alpha(&database);
     let magpie = Magpie::answering(|_| magpie::Reply::Stream(vec!["Hi.".to_owned()], None));
@@ -1123,8 +1122,8 @@ async fn the_skills_note_on_the_engine_names_skill_view_and_tells_each_skill_onc
     let lina_home = [("LINA_HOME", home.to_str().unwrap())];
     let engine_args = ["--engine", engine.script.to_str().unwrap()];
     skill(&home, "tidy", "Tidies the notes.");
-    let mut core = Core::launch(&database, &magpie, &lina_home, &[]);
-    post(&core, "First.").await;
+    let mut core = Core::launch(&database, &magpie, &lina_home, &engine_args);
+    post(&core, &awaiting(&json!([]))).await;
     core.terminate();
     skill(&home, "sort", "Sorts the notes.");
 
@@ -1134,24 +1133,22 @@ async fn the_skills_note_on_the_engine_names_skill_view_and_tells_each_skill_onc
     core.terminate();
 
     let says = engine.says();
-    let notes = says[0]["notes"]
+    let first = says[0]["notes"]
         .as_str()
         .expect("the opening say has notes");
-    assert!(notes.contains("with skill_view(name)"), "{notes}");
-    // The old loop's note told tidy, which skill_view loads by the same name.
-    assert!(!notes.contains("tidy"), "{notes}");
-    assert!(notes.contains("- sort: Sorts the notes."), "{notes}");
-    let again = says[1]["notes"].as_str().unwrap_or_default();
+    assert!(first.contains("with skill_view(name)"), "{first}");
+    assert!(first.contains("- tidy: Tidies the notes."), "{first}");
+    // A skill told once is not told again, by the core that told it or by the next.
+    let second = says[1]["notes"]
+        .as_str()
+        .expect("the say after a new skill has notes");
+    assert!(!second.contains("tidy"), "{second}");
+    assert!(second.contains("- sort: Sorts the notes."), "{second}");
+    let again = says[2]["notes"].as_str().unwrap_or_default();
     assert!(
         !again.contains("tidy") && !again.contains("sort"),
-        "the engine's note told them: {again}"
+        "the note told them again: {again}"
     );
-    let core = Core::launch(&database, &magpie, &lina_home, &[]);
-    post(&core, "Third.").await;
-    let last = magpie.requests().pop().unwrap().body.to_string();
-    for line in ["- tidy: Tidies the notes.", "- sort: Sorts the notes."] {
-        assert_eq!(last.matches(line).count(), 1, "{line} told once: {last}");
-    }
 }
 
 #[tokio::test]

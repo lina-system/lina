@@ -23,8 +23,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, mpsc};
 
 use crate::model::{Message, Model, ModelError, Purpose, Request};
+use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
-use crate::turn::Services;
 
 const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
 

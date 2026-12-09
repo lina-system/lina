@@ -1,16 +1,16 @@
 //! The stored side of a conversation: its rows, its queue of turns with the messages that open them and the replies
-//! they store, the states a turn goes through, and its history. The loops that run a turn are crate::turn and run.
+//! they store, the states a turn goes through, and its history. The loop that runs a turn is [`run`].
 
 mod compact;
 pub mod history;
 pub mod run;
+pub mod steer;
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_postgres::Row;
-use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::ask::todo;
@@ -19,10 +19,9 @@ use crate::events;
 use crate::failure::Failure;
 use crate::frames::Frame;
 use crate::goal;
-use crate::model::{self, Call, with_images};
+use crate::model::{self, with_images};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
-use crate::round;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::work::{self, EndedBy};
 
@@ -58,12 +57,6 @@ const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, 
     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(),
             $7)";
 
-const ASSISTANT_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
-                                 role, scope, content, content_sha256, ts, tool_calls)
-    VALUES ($1, 'agent', $2, $3, $3, $4, 'assistant', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(),
-            $6)
-    ON CONFLICT (uid) DO NOTHING";
-
 /// The stored prompt of the conversation `$1` when none of its turns ended within the cache life of `$2` seconds. A
 /// turn ends right after its last answer, so its end bounds the conversation's last model request.
 const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
@@ -73,14 +66,16 @@ const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
 const RENDERED: &str =
     "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
 
+/// A call still staged when its turn fails has no recorded result.
+const UNKNOWN: &str =
+    "UPDATE memory.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+
 /// The conversation's task starts a turn when every earlier one has ended.
 const START_TURN: &str =
     "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 
 const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
     WHERE turn_id = $1 AND state = 'running'";
-
-const STATE: &str = "SELECT state FROM memory.turns WHERE turn_id = $1";
 
 /// Also from `queued`: a turn whose start failed never became `running`.
 const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, cause = $3, resets_at = $4, ended_at = now()
@@ -125,20 +120,6 @@ pub struct Turn {
     /// The owner's message: its uid and its stored content.
     pub message: String,
     pub content: String,
-}
-
-/// One message of the reply, with the uid it got when its first text arrived.
-#[derive(Clone)]
-pub(crate) struct Said {
-    pub(crate) uid: String,
-    pub(crate) content: String,
-}
-
-/// One reply of the model: the messages it said, the tool calls it ended with, and its usage.
-pub struct Reply {
-    pub(crate) messages: Vec<Said>,
-    pub calls: Vec<Call>,
-    pub(crate) usage: Option<Value>,
 }
 
 pub fn uid(agent: &AgentId) -> String {
@@ -523,13 +504,6 @@ pub(crate) async fn complete(
     Ok(transaction.execute(COMPLETE, &[&turn.id, usage]).await? == 1)
 }
 
-pub(crate) async fn state(
-    transaction: &Transaction<'_>,
-    turn: &Turn,
-) -> Result<String, StoreError> {
-    Ok(transaction.query_one(STATE, &[&turn.id]).await?.get(0))
-}
-
 /// Ends a queued or running turn as interrupted; false when it had already ended.
 pub(crate) async fn interrupted(
     transaction: &Transaction<'_>,
@@ -553,7 +527,7 @@ pub(crate) async fn last(
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
     let failed = store
         .scoped(&turn.agent, async |transaction| {
-            transaction.execute(round::UNKNOWN, &[&turn.id]).await?;
+            transaction.execute(UNKNOWN, &[&turn.id]).await?;
             // A turn that already ended gets no second event.
             let ended = transaction
                 .execute(
@@ -604,42 +578,4 @@ pub async fn workspace(
             }))
         })
         .await
-}
-
-/// Stores the reply's messages as assistant rows; its calls ride on the last, and a reply with calls that said nothing
-/// gets one empty row to carry them.
-pub async fn insert_reply(
-    transaction: &Transaction<'_>,
-    turn: &Turn,
-    reply: &Reply,
-) -> Result<(), StoreError> {
-    let carrier;
-    let messages = if reply.messages.is_empty() && !reply.calls.is_empty() {
-        carrier = [Said {
-            uid: uid(&turn.agent),
-            content: String::new(),
-        }];
-        &carrier[..]
-    } else {
-        &reply.messages[..]
-    };
-    let conversation = turn.conversation.to_string();
-    for (index, said) in messages.iter().enumerate() {
-        let calls =
-            (index + 1 == messages.len() && !reply.calls.is_empty()).then_some(Json(&reply.calls));
-        transaction
-            .execute(
-                ASSISTANT_MESSAGE,
-                &[
-                    &said.uid,
-                    &turn.agent.as_str(),
-                    &conversation,
-                    &turn.id,
-                    &said.content,
-                    &calls,
-                ],
-            )
-            .await?;
-    }
-    Ok(())
 }

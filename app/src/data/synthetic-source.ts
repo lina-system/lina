@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type ApprovalDecision, type ApprovalResolved, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -21,8 +21,6 @@ function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
 
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   switch (name) {
-    case "approvals":
-      return { approvals: [], biometric: false };
     case "items":
       return itemsBody(scene.rows, id);
     case "item":
@@ -763,7 +761,7 @@ export class SyntheticSource implements Source {
     if (message.length > 4000) return { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" };
     if (this.talkRefusal === "busy" || this.talkRefusal === "down") return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
     const question = this.cardsDemo && !body.images?.length ? this.openQuestion(agent) : null;
-    if (question) return { ok: true, events: await this.answeredInTalk(agent, question, message) };
+    if (question) await this.answer(question.id, { text: message });
     const ahead = talkLanesOf(this.scene).get(agent);
     if (ahead) return { ok: true, events: this.followAgent(agent, message, ahead, body.after_this, signal) };
     const at = nowSeconds();
@@ -773,25 +771,11 @@ export class SyntheticSource implements Source {
     return { ok: true, events: this.ownTurn(agent, frames, lane, signal, (frame) => this.keepReply(agent, userId, message, at, frame)) };
   }
 
-  /** The newest open question whose card stands in the agent's window, or null. */
+  /** The newest open question whose card stands in the agent's window, or null: a message sent there ends it with those words. */
   private openQuestion(agent: string): TodoItem | null {
     const carded = new Set(this.agentHistory(agent).flatMap((message) => (message.ref?.kind === "item" ? [message.ref.id] : [])));
     const open = this.scene.rows.filter((row): row is TodoItem => row.kind === "todo" && row.state === "waiting" && row.todo.options.length > 0 && carded.has(row.id));
     return open.sort((a, b) => b.since - a.since)[0] ?? null;
-  }
-
-  /**
-   * A message sent while a question is open in the window is its free-text answer (talk-client.yaml, delivery
-   * answered): the question is answered with a work event, and the frames are `talk.started` then `done`.
-   */
-  private async answeredInTalk(agent: string, question: TodoItem, message: string): Promise<AsyncGenerator<AgentTalkEvent>> {
-    await this.answer(question.id, { text: message });
-    const at = nowSeconds();
-    const session = `app-${agent}`;
-    return (async function* () {
-      yield { event: "talk.started", data: { agent, session_id: session, delivery: "answered" } };
-      yield { event: "done", data: { session_id: session, run_id: `answer-${question.id}-${at}`, seq: 1, ts: at } };
-    })();
   }
 
   async reopen(id: string): Promise<WriteResult<Item>> {
@@ -855,17 +839,6 @@ export class SyntheticSource implements Source {
   noticeArrives(notice: Omit<Notice, "read">): void {
     this.scene.notices.unshift({ ...notice, read: false });
     this.changed(work("notice", notice.id));
-  }
-
-  answerClarify(requestId: string, answer: string): Promise<WriteResult<{ readonly request_id: string; readonly resolved: 1 }>> {
-    void answer;
-    return Promise.resolve({ ok: true, data: { request_id: requestId, resolved: 1 } });
-  }
-
-  /** The scene holds no pending approval. */
-  resolveApproval(requestId: string, body: ApprovalDecision): Promise<WriteResult<ApprovalResolved>> {
-    void body;
-    return Promise.resolve(fail(404, `no approval ${requestId}`));
   }
 
   /** 204 either way. The live turn's stream ends with `run.cancelled`. */

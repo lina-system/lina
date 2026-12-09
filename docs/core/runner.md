@@ -115,7 +115,7 @@ The core's skills folder is `<LINA home>/skills`, at any depth, one folder per s
 `SKILL.md`; the skills it calls are the list `metadata.hermes.related_skills` of that file's frontmatter. The claim's
 answer carries the files of the task's skills and of the skills those call, with one version of the whole folder. A run
 is given a skill only when the goal's agent's role may start it, by the same rule as the skills index
-([skills_list.md](tools/skills_list.md)): no `roles` is every role, and `disable-model-invocation: true` is none. The
+(`crates/lina-core/src/skills.rs`): no `roles` is every role, and `disable-model-invocation: true` is none. The
 mark is read on the skill in this folder, the one the run is given. The role is `memory.agents.role` of the goal's
 agent ([agents.md](agents.md)). When a named or called skill is not there,
 or the role may not start it, the run ends `unverified` with cause `skills: ...` and waits for the goal's agent. The cause

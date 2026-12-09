@@ -15,9 +15,9 @@ use crate::goal::{self, Goal};
 use crate::goal_end;
 use crate::model::{self, Model};
 use crate::point;
+use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Turn};
-use crate::turn;
 use crate::verify;
 use crate::work::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
 
@@ -611,7 +611,7 @@ impl Sentence<'_> {
     /// The reply, kept only when it is one line and one sentence and [`crate::voice::checks::keeps`] says it is in
     /// the reference's language, the same reading as a reply's language check. None for an agent the core does not
     /// serve, a failed request or any other reply.
-    async fn ask(self, services: &turn::Services) -> Option<String> {
+    async fn ask(self, services: &Services) -> Option<String> {
         let loaded = services
             .store
             .scoped(self.agent, async |transaction| {
@@ -686,7 +686,7 @@ impl Sentence<'_> {
 /// One request, in the goal's agent's voice, for the sentence of a to-do [`pass`] just opened, in the language of the
 /// goal's title. Anything but a kept sentence leaves the line empty. The caller does not ask again: the to-do's key is
 /// already held.
-pub(crate) async fn phrase(services: &turn::Services, say: Say) {
+pub(crate) async fn phrase(services: &Services, say: Say) {
     let asked = Sentence {
         agent: &say.agent,
         what: "to-do",
@@ -752,7 +752,7 @@ pub(crate) async fn owed(store: &Store) -> Vec<work::NoticeOwed> {
 /// core's own prompt and only what the person can use. Any other notice is asked in the agent's voice, its message the
 /// reference, the kind and the data. Anything but a kept sentence leaves the stored sentence empty. The read of a
 /// tool or channel notice then builds one.
-pub(crate) async fn tell(services: &turn::Services, owed: work::NoticeOwed) {
+pub(crate) async fn tell(services: &Services, owed: work::NoticeOwed) {
     let (label, reference) = match &owed.reference {
         work::Reference::Title(title) => ("goal", title.as_str()),
         work::Reference::Words(words) => ("the person's last words", words.as_str()),

@@ -53,7 +53,7 @@ _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", "scripts/engine-upstream-pr.sh",
 DEV_RED_FIX_LABEL = "dev-red-fix"
 
 # Of .github/, only what the macOS job reads: its workflow and the actions it uses.
-_MACOS_PREFIXES = ("helper/", "crates/lina-turn-host/", ".github/workflows/ci.yml", ".github/actions/",
+_MACOS_PREFIXES = ("helper/", ".github/workflows/ci.yml", ".github/actions/",
                    "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 

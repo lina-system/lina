@@ -21,12 +21,11 @@ The system prompt does not list skills, so it stays as the conversation was crea
 one user row (`native` `{"skills": true}`) that lists, as `- name: description` with the description on one line and cut
 to 60 characters, every skill the agent's role may start that no earlier such row of the conversation listed; the first
 turn lists them all, and a skill added mid-conversation is told once, on the next turn. Every later request carries the
-row as stored, and the history leaves it out. A goal turn stands alone and is offered `skills_list` so it can name
-skills on a task, not `skill_view`, so it gets no such row ([goal.md](../goal.md)). A goal turn's list is not that
-index. It is the library `LINA_HOME/skills` only, each skill named by its folder, the name the claim looks up, with
-the description collapsed to one line. A profile skill is not in it, and a frontmatter `name` that differs from the
-folder is not the name it shows. A subagent task cannot name skills, because that worker does not load them. On the
-engine a goal turn is not offered `skills_list`; its note holds the same list ([engine.md](../engine.md#a-goals-turn)).
+row as stored, and the history leaves it out. A goal turn stands alone and is not offered `skills_list` or `skill_view`:
+its note holds the list of library skills (`LINA_HOME/skills` only), each named by its folder, the name the claim looks
+up, with the description collapsed to one line ([engine.md](../engine.md#a-goals-turn)). A profile skill is not in it,
+and a frontmatter `name` that differs from the folder is not the name it shows. A subagent task cannot name skills,
+because that worker does not load them.
 
 A turn the person opened stores no note of tools that fail their proof. Nothing is added beside the message the person
 wrote. The keeper learns of a failing tool in the goal session's digest, when a planned task names that tool

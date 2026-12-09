@@ -1,14 +1,13 @@
 //! The write rules of the core's file tools: where a path the model gave may be written, which writes always ask the
-//! person, and the write itself.
+//! person.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::read::{Identity, is_device, normalize, resolve};
+use super::read::{is_device, normalize, resolve};
 use crate::redact;
 
 /// Credentials and keys under the person's own home. A directory denies everything under it. `.ssh/config` alone is
@@ -77,20 +76,9 @@ const INSTRUCTION_FILES: &[&str] = &[
 /// Folders whose content a person should always see change: a repository's own data and the SSH keys.
 const ASKING_FOLDERS: &[&str] = &[".git", ".ssh"];
 
-/// A write the policy allowed: the canonical path, the path as the model may see it, and the file as it was checked.
-pub struct Target {
-    pub resolved: PathBuf,
-    pub display: String,
-    /// None when the file does not exist yet.
-    pub before: Option<Identity>,
-    /// The permission bits the written file gets: the existing file's, or those of a file moved here. None leaves a
-    /// new file the process default.
-    pub mode: Option<u32>,
-}
-
 /// Decides whether `raw`, the path the model gave, may be written. A refusal is the tool result itself, before any
 /// byte is written.
-pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Target, Value> {
+pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), Value> {
     let display = redact::file_content(raw, false);
     let refuse = |message: String| Err(json!({ "error": message }));
     let Some(path) = resolve(raw, workdir) else {
@@ -118,31 +106,23 @@ pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Targe
         ));
     }
     // Refused before any read: a FIFO would wait for a writer and a device may never end.
-    let (before, mode) = match fs::symlink_metadata(&resolved) {
-        Ok(metadata) if metadata.is_file() => (
-            Some(Identity::of(&metadata)),
-            Some(metadata.mode() & 0o7777),
-        ),
+    match fs::symlink_metadata(&resolved) {
+        Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
             return refuse(format!(
                 "Cannot write '{display}': not a regular file (directory, FIFO, socket, or device)."
             ));
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => (None, None),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return refuse(format!("Cannot write '{display}': {error}")),
-    };
+    }
     // Some /proc files stat as empty regular files and never end.
     if is_device(&resolved) {
         return refuse(format!(
             "Cannot write '{display}': this is a device file that would block or produce infinite output."
         ));
     }
-    Ok(Target {
-        resolved,
-        display,
-        before,
-        mode,
-    })
+    Ok(())
 }
 
 /// Whether a write to this path always asks the person, even where the rest would go through: an instruction file
@@ -162,57 +142,6 @@ pub fn asks(raw: &str, workdir: Option<&Path>) -> bool {
             INSTRUCTION_FILES.contains(&name.to_string_lossy().to_lowercase().as_str())
         })
     })
-}
-
-/// Writes `content` through a temporary file in the same folder and a rename, so a reader sees the old file or the
-/// new one. Missing folders are made and the file gets the target's mode. The rename happens only while the file is
-/// still the one `authorize` saw; otherwise the target is left as it is.
-pub fn commit(target: &Target, content: &str) -> Result<(), Value> {
-    let fail = |error: &dyn std::fmt::Display| json!({ "error": format!("Cannot write '{}': {error}", target.display) });
-    let parent = target.resolved.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| fail(&e))?;
-    let temporary = parent.join(format!(".lina-tmp.{}", uuid::Uuid::new_v4().simple()));
-    let written = write_temporary(&temporary, content, target.mode).and_then(|()| {
-        if still_checked(target) {
-            fs::rename(&temporary, &target.resolved).map_err(|e| fail(&e))
-        } else {
-            Err(json!({
-                "error": format!(
-                    "'{}' changed since it was checked, so nothing was written. Read it again and redo the edit.",
-                    target.display
-                )
-            }))
-        }
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
-}
-
-/// The temporary file holds its final mode before the first byte lands: an existing file's new content is never
-/// readable through a wider one. A new file gets the process default.
-fn write_temporary(path: &Path, content: &str, mode: Option<u32>) -> Result<(), Value> {
-    let create = |error: io::Error| json!({ "error": format!("Cannot write '{}': {error}", path.display()) });
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if mode.is_some() { 0o600 } else { 0o666 })
-        .open(path)
-        .map_err(create)?;
-    if let Some(mode) = mode {
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(create)?;
-    }
-    file.write_all(content.as_bytes()).map_err(create)
-}
-
-/// Whether the file is still what `authorize` saw.
-fn still_checked(target: &Target) -> bool {
-    match fs::symlink_metadata(&target.resolved) {
-        Ok(metadata) => target.before.as_ref() == Some(&Identity::of(&metadata)),
-        Err(error) => error.kind() == ErrorKind::NotFound && target.before.is_none(),
-    }
 }
 
 /// The path as the system would walk it, for a file that need not exist yet: a symlink is followed before a later
@@ -286,8 +215,8 @@ mod tests {
         folder
     }
 
-    fn refused(result: Result<Target, Value>) -> String {
-        result.err().expect("the write was refused")["error"]
+    fn refused(result: Result<(), Value>) -> String {
+        result.expect_err("the write was refused")["error"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -371,8 +300,7 @@ mod tests {
                 "{raw}: {message}"
             );
         }
-        commit(&authorize("a/../b.txt", Some(&work), &home).unwrap(), "b").unwrap();
-        assert_eq!(fs::read_to_string(work.join("b.txt")).unwrap(), "b");
+        assert!(authorize("a/../b.txt", Some(&work), &home).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -422,56 +350,6 @@ mod tests {
         }
         assert!(!asks("notes.txt", Some(&root)));
         assert!(!asks("notes.txt", None));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_write_makes_missing_folders_and_keeps_the_mode_of_an_existing_file() {
-        let root = folder();
-        let home = root.join("home");
-        let new = authorize("a/b/new.txt", Some(&root), &home).unwrap();
-        commit(&new, "new").unwrap();
-        assert_eq!(fs::read_to_string(root.join("a/b/new.txt")).unwrap(), "new");
-
-        let old = root.join("old.sh");
-        fs::write(&old, "old").unwrap();
-        fs::set_permissions(&old, fs::Permissions::from_mode(0o750)).unwrap();
-        commit(&authorize("old.sh", Some(&root), &home).unwrap(), "changed").unwrap();
-        assert_eq!(fs::read_to_string(&old).unwrap(), "changed");
-        assert_eq!(fs::metadata(&old).unwrap().mode() & 0o7777, 0o750);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_file_changed_between_the_check_and_the_write_is_left_as_it_is() {
-        let root = folder();
-        let home = root.join("home");
-        let file = root.join("f.txt");
-        fs::write(&file, "one").unwrap();
-        let target = authorize("f.txt", Some(&root), &home).unwrap();
-        fs::write(&file, "changed by someone else").unwrap();
-        let error = commit(&target, "mine").unwrap_err();
-        assert!(
-            error["error"]
-                .as_str()
-                .unwrap()
-                .contains("changed since it was checked")
-        );
-        assert_eq!(
-            fs::read_to_string(&file).unwrap(),
-            "changed by someone else"
-        );
-
-        let absent = authorize("g.txt", Some(&root), &home).unwrap();
-        fs::write(root.join("g.txt"), "appeared").unwrap();
-        assert!(commit(&absent, "mine").is_err());
-        assert_eq!(fs::read_to_string(root.join("g.txt")).unwrap(), "appeared");
-        let left: Vec<_> = fs::read_dir(&root)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".lina-tmp"))
-            .collect();
-        assert!(left.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

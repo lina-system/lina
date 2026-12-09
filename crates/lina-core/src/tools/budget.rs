@@ -1,5 +1,5 @@
 //! Result budgets: a result too large to read whole is saved under the home and the model reads a preview and the
-//! path, which read_file pages through.
+//! path, which the engine's read tool pages through.
 
 use std::borrow::Cow;
 use std::fs;
@@ -12,7 +12,7 @@ use uuid::Uuid;
 const ROUND: usize = 200_000;
 const PREVIEW: usize = 1_500;
 
-/// Each result shortened when it is over its own budget, then the largest left whole until the round fits.
+/// Each result shortened when it is over its own budget, then the largest left whole until they fit together.
 pub fn fit(home: &Path, results: Vec<(Option<usize>, String)>) -> Vec<String> {
     let mut shortened = Vec::with_capacity(results.len());
     let mut texts: Vec<String> = results
@@ -50,7 +50,7 @@ fn shorten(home: &Path, text: &str) -> String {
     let chars = text.chars().count();
     let place = match saved {
         Ok(()) => format!(
-            "Full output saved to: {}\nUse the read_file tool with offset and limit to access specific sections of this output.",
+            "Full output saved to: {}\nRead that file to see specific sections of this output.",
             path.display()
         ),
         Err(_) => "The full output could not be saved.".to_owned(),
@@ -63,8 +63,8 @@ fn shorten(home: &Path, text: &str) -> String {
     )
 }
 
-/// The text in lines read_file can page: a result's strings keep their own newlines, where its JSON text has them
-/// escaped on one line that read_file would cut.
+/// The text in lines a reader can page: a result's strings keep their own newlines, where its JSON text has them
+/// escaped on one line that the engine's `read` would cut.
 fn pageable(text: &str) -> Cow<'_, str> {
     match serde_json::from_str(text) {
         Ok(Value::String(string)) => string.into(),

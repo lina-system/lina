@@ -28,12 +28,11 @@ use crate::drive;
 use crate::failure::{Cause, Failure};
 use crate::frames::{Delivery, Envelope, Frame};
 use crate::references::{self, Scope, TooLarge};
-use crate::steer::Steer;
 use crate::store::AgentId;
 use crate::talk::history::History;
+use crate::talk::steer::Steer;
 use crate::talk::{self, Admission, Target, Turn};
 use crate::tick;
-use crate::turn;
 use crate::work::Job;
 
 const MAX_CHARS: usize = 4000;
@@ -174,14 +173,9 @@ async fn item_history(
 ) -> Result<Json<History>, Refusal> {
     let (_, agent, conversation) = item_place(&app, &id).await?;
     let store = &app.services.store;
-    let running = &app.services.running;
     let history = match conversation {
-        Some(conversation) => {
-            Some(talk::history::history_of(store, &agent, conversation, running).await)
-        }
-        None => talk::history::history(store, &agent, running)
-            .await
-            .transpose(),
+        Some(conversation) => Some(talk::history::history_of(store, &agent, conversation).await),
+        None => talk::history::history(store, &agent).await.transpose(),
     };
     match history {
         Some(history) => Ok(Json(history.map_err(Refusal::store)?)),
@@ -321,13 +315,6 @@ async fn enqueue(
         delivery,
     };
     let (frames, receiver) = mpsc::unbounded_channel();
-    if !after_this && images.is_empty() && app.services.questions.say(conversation, words) {
-        // The answer is the call's result, not a message, so the stream names no message and no turn.
-        talk::send(&frames, started(None, Some(Delivery::Answered)));
-        talk::send(&frames, Frame::Done);
-        let envelope = Envelope::new(session_id.clone(), Uuid::new_v4().to_string());
-        return Ok((receiver, envelope));
-    }
     let alive = waiting.contains_key(&conversation);
     if !after_this && alive {
         let steer = Steer {
@@ -494,10 +481,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         drop(waiting);
         let (turn, frames, stops) = next;
         let stop = stopped(stops, turn.agent.clone());
-        match &app.engine {
-            Some(engine) => talk::run::run(&app.services, engine, turn, frames, stop).await,
-            None => turn::run(&app.services, turn, frames, stop).await,
-        }
+        talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
         // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
         app.services.refine.notify_one();
     }
@@ -543,7 +527,7 @@ async fn history(
     Path(agent): Path<String>,
 ) -> Result<Json<History>, Refusal> {
     let agent = AgentId::new(agent);
-    match talk::history::history(&app.services.store, &agent, &app.services.running)
+    match talk::history::history(&app.services.store, &agent)
         .await
         .map_err(Refusal::store)?
     {
