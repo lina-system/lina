@@ -149,7 +149,7 @@ async fn left_unanswered(core: &Core) -> (Vec<super::Frame>, Value) {
 
 #[tokio::test]
 async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo() {
-    let database = support::database("question_limit_ends");
+    let database = support::database("unanswered_card_ends");
     alpha(&database);
     let magpie = clarifies();
     let core = Core::start(&database, &magpie);
@@ -186,7 +186,7 @@ async fn a_question_left_unanswered_ends_its_turn_and_stays_as_the_persons_todo(
 
 #[tokio::test]
 async fn a_judgement_question_left_unanswered_becomes_a_todo_that_is_a_judgement() {
-    let database = support::database("question_limit_judgement");
+    let database = support::database("unanswered_card_judgement");
     alpha(&database);
     let magpie = Magpie::start(vec![
         Reply::Calls(vec![(
@@ -212,7 +212,7 @@ fn answered_words(what: &str, said: &str) -> String {
 
 #[tokio::test]
 async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recommendation() {
-    let database = support::database("question_limit_answer");
+    let database = support::database("unanswered_card_answer");
     alpha(&database);
     let magpie = clarifies();
     let core = Core::start(&database, &magpie);
@@ -235,8 +235,8 @@ async fn answering_the_todo_as_recommended_starts_a_turn_that_carries_the_recomm
 }
 
 #[tokio::test]
-async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
-    let database = support::database("question_limit_typed");
+async fn a_message_typed_later_answers_the_todo_and_opens_the_turn() {
+    let database = support::database("unanswered_card_typed");
     alpha(&database);
     let magpie = clarifies();
     let core = Core::start(&database, &magpie);
@@ -257,7 +257,7 @@ async fn a_message_typed_after_the_limit_answers_the_todo_and_opens_the_turn() {
 
 #[tokio::test]
 async fn an_approval_given_on_its_todo_lets_the_repeated_call_run_unasked() {
-    let database = support::database("question_limit_approval");
+    let database = support::database("unanswered_card_approval");
     alpha(&database);
     let command = asking();
     let magpie = Magpie::start(vec![
@@ -306,7 +306,7 @@ async fn opened(core: &Core) -> Value {
 /// makes the call leaves it for the call's next repeat.
 #[tokio::test]
 async fn a_yes_is_kept_while_the_turn_it_opened_does_not_make_the_call() {
-    let database = support::database("question_limit_kept");
+    let database = support::database("unanswered_card_kept");
     alpha(&database);
     let command = asking();
     let magpie = Magpie::start(vec![
@@ -348,9 +348,9 @@ async fn a_yes_is_kept_while_the_turn_it_opened_does_not_make_the_call() {
 
 #[tokio::test]
 async fn an_approval_given_on_its_todo_is_for_the_summary_the_person_saw() {
-    let database = support::database("question_limit_summary");
+    let database = support::database("unanswered_card_summary");
     alpha(&database);
-    let folder = workdir(&database, "question_limit_summary");
+    let folder = workdir(&database, "unanswered_card_summary");
     let file = folder.join("AGENTS.md");
     let _ = fs::remove_file(&file);
     let write = |id: &str| {

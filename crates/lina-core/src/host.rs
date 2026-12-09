@@ -269,7 +269,7 @@ impl Host<'_> {
         question: &Question,
     ) -> Result<(), StoreError> {
         Todo::new(self.conversation, name, arguments, question)
-            .open(transaction, self.agent)
+            .open(transaction, self.agent, self.turn)
             .await?;
         let mut asked = json!(question.asked());
         asked["version"] = json!(content_version(name, arguments));

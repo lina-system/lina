@@ -36,7 +36,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
     hash: "#/settings",
     open: async (page) => {
       await page.getByTestId("screen-settings").getByRole("switch", { name: "model-a 켜기" }).click();
-      await expect(page.getByTestId("write-error")).toHaveText("worker.default_runner: runner 'omo' is off");
+      await expect(page.getByTestId("write-error")).toHaveText("worker.default_runner: runner 'claude' is off");
     },
   },
   {

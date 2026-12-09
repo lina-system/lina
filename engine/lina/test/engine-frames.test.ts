@@ -652,6 +652,56 @@ describe("a turn crosses the wire", () => {
 		expect(JSON.stringify(recorder.chatBodies)).not.toContain("RAW-");
 	});
 
+	test("a saved output a result names is masked, and another file of the session it names stays as it is", async () => {
+		// What the core would observe if it broke: a plan of the session rewritten, or replaced by the notice, because a
+		// command's output held its name.
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		const turn = async (command: string) => {
+			recorder.script({ toolCall: { name: "bash", arguments: { command } } }, { text: "Done." });
+			engine.send(say("count"));
+			for (;;) {
+				const frame = await engine.next();
+				if (frame.type === "settled") break;
+				if (frame.type === "ask") engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+			}
+		};
+		const saved = async (name: string) => {
+			const found = (await listTree(layout.engineHome)).filter(file => file.endsWith(path.join("local", name)));
+			expect(found).toHaveLength(1);
+			return path.join(layout.engineHome, found[0]!);
+		};
+		const masked: string[] = [];
+		engine.masks = texts => {
+			masked.push(...texts);
+			return texts.map(text => text.replace(/RAW/g, "MASKED"));
+		};
+		// The first long output makes the folder the session's files are in.
+		await turn("seq 1 400000");
+		const plan = path.join(path.dirname(await saved("0.log")), "plan.md");
+		await Bun.write(plan, "RAW-PLAN-TEXT\n");
+		// Printed in two parts, so the call's own text does not hold the marker.
+		const long = "printf RA; echo W-LONG-OUTPUT; seq 1 400000; echo see local://plan.md";
+
+		await turn(long);
+		const named = JSON.stringify(recorder.chatBodies.at(-1)!.messages.at(-1));
+		expect(named).toContain("local://1.log");
+		expect(named).toContain("local://plan.md");
+		const first = await Bun.file(await saved("1.log")).text();
+		expect(first).toContain("MASKED-LONG-OUTPUT");
+		expect(first).not.toContain("RAW-");
+		expect(first).toContain("\n399999\n");
+		expect(await Bun.file(plan).text()).toBe("RAW-PLAN-TEXT\n");
+		expect(masked.join("\n")).not.toContain("PLAN-TEXT");
+
+		// A core that does not answer: the saved output keeps the notice and not what the command printed.
+		engine.masks = undefined;
+		await turn(long);
+		expect(await Bun.file(await saved("2.log")).text()).toBe("This output is not kept: the core did not redact it.\n");
+		expect(await Bun.file(plan).text()).toBe("RAW-PLAN-TEXT\n");
+	}, 120_000);
+
 	test("a read of a missing path answers not found, never another file than the one the core judged", async () => {
 		// What the core would observe if it broke: the text of `sub/notes.md` in the answer to a read of `notes.md`.
 		const layout = await makeLayout();

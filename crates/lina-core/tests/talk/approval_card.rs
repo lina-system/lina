@@ -9,7 +9,7 @@ use crate::server::{Core, TOKEN};
 use crate::support;
 use serde_json::{Value, json};
 
-use super::{alpha, client, events, post};
+use super::{alpha, client, events, history, post};
 
 const VAULT: &str = "test-vault";
 
@@ -90,6 +90,56 @@ async fn a_dangerous_commands_card_carries_the_rules_code_and_the_command_masked
     assert!(
         !item.to_string().contains(TOKEN_IN_COMMAND),
         "the card holds the token"
+    );
+}
+
+/// The history lists a command's card where the conversation had it (lina#312): after the message of the person
+/// whose turn made the call and before the call's own entry and what that turn said next, with the turn before it
+/// above them.
+#[tokio::test]
+async fn the_history_lists_a_commands_card_after_the_message_that_led_to_it() {
+    let database = support::database("engine_approval_card_order");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["Hello.".into()], None),
+        calls(
+            "call_find",
+            "bash",
+            json!({"command": "chmod 777 no-such-file"}),
+        ),
+        Reply::Stream(vec!["I asked.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "alpha", "Hi.").await;
+    post(&core, "alpha", "Clean up the folder.").await;
+
+    let history = history(&core, "alpha").await;
+    let listed: Vec<String> = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| {
+            if message["ref"]["kind"] == "item" {
+                "card".to_owned()
+            } else {
+                let content = message["content"].as_str().unwrap();
+                let said = content.rsplit("\n\n").next().unwrap();
+                format!("{}: {said}", message["role"].as_str().unwrap())
+            }
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "user: Hi.",
+            "assistant: Hello.",
+            "user: Clean up the folder.",
+            "card",
+            "approval: world/other-writable permissions",
+            "assistant: I asked.",
+        ],
+        "{history}"
     );
 }
 

@@ -37,3 +37,21 @@ test("a person's text message about an item does not stand for its card: the ans
   expect(cards).toEqual(["todo-1"]);
   expect(lines.find((line) => line.id === "m_u1")?.text).toBe("이 할 일 봐줘");
 });
+
+test("a reload during a turn whose reply has no text yet still draws the answering line", () => {
+  const messages = [
+    { role: "user", content: "정리해줘", timestamp: 100, id: "m_u1", state: "running" },
+  ] as Message[];
+  const lines = keptLines({ ...history(messages), reply: [] } as unknown as AgentTalkHistory);
+  expect(lines.map((line) => [line.mine, line.state])).toEqual([[true, "kept"], [false, "streaming"]]);
+  expect(lines[1].text).toBe("");
+});
+
+test("a read taken before the first text, returned after the local reply finished, keeps the finished answer in the outbox", () => {
+  const messages = [{ role: "user", content: "정리해줘", timestamp: 100, id: "m_u1", state: "running" }] as Message[];
+  const stale = keptLines({ ...history(messages), reply: [] } as unknown as AgentTalkHistory);
+  const done: Sent = { key: "t1", message: "정리해줘", bubbles: [{ id: null, text: "정리했어요.", open: false }], state: "done", id: "m_u1", after: null, prior: null, base: 0, from: 1, at: 100, replyAt: 101, told: true };
+  const shown = withTurns(stale, 1, [done]);
+  expect(shown.confirmed).toEqual([]);
+  expect(shown.lines.map((line) => [line.mine, line.text])).toEqual([[true, "정리해줘"], [false, "정리했어요."]]);
+});
