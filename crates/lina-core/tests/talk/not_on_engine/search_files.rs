@@ -139,9 +139,9 @@ async fn a_search_files_call_is_stored_then_searched_then_answered() {
     );
 }
 
-/// A search of a folder leaves out the files the read rules refuse (lina#294), and masks the values of a
-/// secret-bearing file (lina#297). The refusals of a path hold on the engine: engine_talk's
-/// search_files::a_grep_that_names_a_denied_path_is_refused_with_the_read_rules_reason.
+/// lina#297: a search masks the values of a secret-bearing file. The rest holds on the engine: the files the read
+/// rules refuse are left out (engine_talk's engine_search), and a denied path is refused (engine_talk's
+/// search_files::a_grep_that_names_a_denied_path_is_refused_with_the_read_rules_reason).
 #[tokio::test]
 async fn search_files_keeps_to_the_read_rules() {
     let database = support::database("talk_search_refusals");
