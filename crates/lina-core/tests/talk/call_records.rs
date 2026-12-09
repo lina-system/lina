@@ -11,7 +11,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
 
-use super::{alpha, client, history, owner, post, read, results, send, stop, turns};
+use super::{alpha, client, events, history, owner, post, read, results, send, stop, turns};
 
 const VAULT: &str = "test-vault";
 
@@ -490,4 +490,68 @@ async fn a_call_cut_off_by_a_stop_or_a_dead_core_is_unknown_and_has_one_result()
         .unwrap()
         .get(0);
     assert_eq!(stored, 1);
+}
+
+/// A repeated id is a new call (docs/core/engine.md). In one turn the engine renames it, so the core stores a row for
+/// it; in a later turn the core gets the id as sent, runs the tool, and the id keeps its first row.
+#[tokio::test]
+async fn a_host_call_with_a_repeated_id_runs_again_and_the_id_keeps_its_first_row() {
+    let database = support::database("engine_records_repeat");
+    alpha(&database);
+    let list = || calls("call_list", "work_list", json!({}));
+    let magpie = Magpie::start(vec![
+        list(),
+        list(),
+        says("Listed."),
+        list(),
+        says("Again."),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    let frames = post(&core, "alpha", "List my work.").await;
+    let started: Vec<&Value> = frames
+        .iter()
+        .filter(|frame| frame.event == "tool.started")
+        .map(|frame| &frame.data["call_id"])
+        .collect();
+    assert_eq!(started, [&json!("call_list"), &json!("call_list_dup1")]);
+    let ids = |request: usize| -> Vec<String> {
+        results(&magpie.requests()[request].body)
+            .into_iter()
+            .map(|(call, _)| call)
+            .collect()
+    };
+    assert_eq!(ids(2), ["call_list", "call_list_dup1"]);
+    assert_eq!(
+        rows(&database).await,
+        [
+            row("call_list", "work_list", 0, false, None),
+            row("call_list_dup1", "work_list", 0, false, None),
+        ]
+    );
+
+    let frames = post(&core, "alpha", "List it again.").await;
+    let started: Vec<&Value> = frames
+        .iter()
+        .filter(|frame| frame.event == "tool.started")
+        .map(|frame| &frame.data["call_id"])
+        .collect();
+    // The tool ran again, and the core got the id as the model sent it, so the row of the first call stays as it was.
+    assert_eq!(started, [&json!("call_list")]);
+    assert_eq!(
+        events(&frames)
+            .iter()
+            .filter(|event| **event == "tool.completed")
+            .count(),
+        1
+    );
+    // The model reads the repeat under a renamed id once the conversation is replayed to it.
+    assert_eq!(ids(4), ["call_list", "call_list_dup1", "call_list_dup2"]);
+    assert_eq!(
+        rows(&database).await,
+        [
+            row("call_list", "work_list", 0, false, None),
+            row("call_list_dup1", "work_list", 0, false, None),
+        ]
+    );
 }

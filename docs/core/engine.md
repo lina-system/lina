@@ -684,6 +684,23 @@ call did not run. A call the turn leaves with no result, stopped or failed, is `
 `writes`, so the recovery of a core that died adds no tool row: the reopened session closes the call with a line of its
 own. A call id the conversation has already keeps its first row.
 
+The row is the core's record of a tool it runs, and no more. The core's own turn loop stored every call before it ran it
+and four behaviours rested on that row. The engine path decides each:
+
+- **A call of the engine's own tools** (`read`, `grep`, `edit`, `bash`, the to-do list) runs inside the engine and has no
+  row unless it became a card. Its record is the session's lines, which the core stores.
+- **A call id the conversation already has** is not answered from a stored result. The engine takes it as a new call,
+  renames it (`<id>_dup1`) within the run and runs it: a provider or gateway may reuse an id for a call that must run
+  (a read after an edit, a command run twice on purpose), and the engine never sends one reply's calls twice, so a
+  repeated id is the model asking again. A model that asks again without progress is a guard of the tool round's to
+  stop, not the id's. For a host tool the renamed call has a row of its own and runs. In a later turn the engine, which starts with no memory of
+  the earlier ids, runs it under the id the model sent: the core runs the tool and the id keeps its first row, while the
+  model reads the repeat under a renamed id once the conversation is replayed to it.
+- **A call a stop or a dead core left unfinished** is not run again. A host call's row goes `unknown`; an engine tool's
+  call has no row. The reopened session closes either with a line that tells the model the outcome is unknown.
+- **A command's process group** is held by no row. The core ends the engine's group and the commands it finds in the
+  process table when the turn ends, is stopped or dies, and what a command left running ends with it.
+
 A card's question is kept on the row, with the content version its to-do is keyed by. The history shows it after the
 message that made the call ([questions.md](questions.md)), `unanswered` once the turn has ended. When the person
 answers, on the card or in words in the conversation, every call that asked it while that to-do was open gets the
