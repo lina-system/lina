@@ -8,11 +8,13 @@ import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
+import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
 import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-registry";
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
+import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import {
 	type AskFrame,
 	type EngineFrame,
@@ -22,6 +24,7 @@ import {
 	type ToolResultFrame,
 	type VerdictFrame,
 } from "./frames";
+import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
 
@@ -205,6 +208,43 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			} catch {
 				return { content: [{ type: "text", text: NOT_MASKED }], isError: true };
 			}
+		});
+	};
+}
+
+/** What the model reads when the core's tool limit ended a command, as a call the limit ends on the core's own loop. */
+const PAST_THE_LIMIT = pastTheLimit.trim();
+
+/**
+ * The `timeout` a `bash` call runs with under the tool limit, or `undefined` to run it as asked: one above the limit,
+ * or 0 (no deadline), becomes the limit, and so does none when the engine's own default is longer. A shorter one
+ * stays the model's.
+ */
+export function limitedTimeout(asked: unknown, limit: number): number | undefined {
+	if (asked === undefined) return TOOL_TIMEOUTS.bash.default > limit ? limit : undefined;
+	if (typeof asked !== "number") return undefined;
+	return asked === 0 || asked > limit ? limit : undefined;
+}
+
+/**
+ * The core's tool limit (`open.tool_limit`) bounds every `bash` command of the session and of its subagents, and
+ * nothing else. The call runs with the bounded `timeout`; every `tool_call` handler sees the model's own arguments,
+ * so the `ask` the core judges shows what the model asked. A command the limit ended says only that it timed out:
+ * its result also says that the limit ended it and where long work goes.
+ */
+export function createToolLimitExtension(limit: number): ExtensionFactory {
+	return pi => {
+		if (limit === 0) return;
+		pi.on("tool_call", event => {
+			if (event.toolName !== "bash") return undefined;
+			const timeout = limitedTimeout(event.input.timeout, limit);
+			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };
+		});
+		pi.on("tool_result", event => {
+			if (event.toolName !== "bash") return undefined;
+			const { details } = event as BashToolResultEvent;
+			if (!details?.timedOut || details.timeoutSeconds !== limit) return undefined;
+			return { content: [...event.content, { type: "text", text: PAST_THE_LIMIT }] };
 		});
 	};
 }

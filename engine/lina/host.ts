@@ -42,6 +42,7 @@ import {
 	createMaskExtension,
 	createScratchNoteExtension,
 	createSearchGate,
+	createToolLimitExtension,
 	Replies,
 } from "./host-tools";
 import { connectMcp, endMcp } from "./mcp";
@@ -257,6 +258,7 @@ export class Engine {
 				extensions: [
 					createAskExtension(hostToolNames, verdicts),
 					createScratchNoteExtension(),
+					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks),
 				],
 				sessionManager,

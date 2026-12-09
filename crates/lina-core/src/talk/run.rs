@@ -645,6 +645,7 @@ async fn launch(
         effort,
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
+        tool_limit: services.tool_limit.as_secs(),
     };
     let mut launch = Launch::new(
         engine.program.clone(),

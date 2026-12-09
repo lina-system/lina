@@ -157,6 +157,8 @@ pub struct Open {
     /// `session-id`, as the core's own requests do.
     pub session: String,
     pub mcp_servers: Vec<McpServer>,
+    /// The core's tool limit in seconds (`--tool-limit`): the longest a command of the engine's may run. 0 sets none.
+    pub tool_limit: u64,
 }
 
 /// The answer to an `ask`. A block always says why.

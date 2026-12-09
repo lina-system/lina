@@ -60,6 +60,8 @@ export interface OpenFrame {
 	/** What the session belongs to, which every model request names to the gateway as `session-id`. */
 	session: string;
 	mcp_servers: McpServerSpec[];
+	/** The longest a command may run, in seconds: the core's tool limit. 0, or absent, sets none. */
+	tool_limit: number;
 }
 
 export interface SayFrame {
@@ -286,6 +288,13 @@ function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	});
 }
 
+function parseToolLimit(open: JsonObject): number {
+	if (open.tool_limit === undefined) return 0;
+	const limit = numberField(open, "tool_limit");
+	if (!Number.isInteger(limit) || limit < 0) throw malformed("open", `"tool_limit" must be a whole number of seconds`);
+	return limit;
+}
+
 function parseOpen(frame: JsonObject): OpenFrame {
 	const version = numberField(frame, "version");
 	if (version !== PROTOCOL_VERSION) {
@@ -323,6 +332,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		effort: effort as Effort,
 		session: stringField(frame, "session"),
 		mcp_servers: parseMcpServers(frame),
+		tool_limit: parseToolLimit(frame),
 	};
 }
 
