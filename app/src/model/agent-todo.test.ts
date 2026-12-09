@@ -32,6 +32,8 @@ const own = todo("own", "우유 사기", { opened_by: "person", endable: true })
 const agents = todo("agent", "서명한 신청서 보내기", { reason: "은행이 기다립니다", recommend: "오늘 보내기", endable: true });
 /** As a clarify left unanswered past its limit becomes: the question's words and choices, no reason. */
 const lapsed = todo("lapsed", "어느 색으로 할까요?", { options: ["빨강", "초록"] });
+/** The same to-do after the person answered it: no longer their move. */
+const answeredTodo: TodoItem = { ...lapsed, id: "answered", state: "done", on_person: false, todo: { ...lapsed.todo, answer: "빨강", answered_by: "person" } };
 /** As a question with no choices becomes when it lapsed with no recommendation (lina-app#444): the core says it needs an answer. */
 const bare = todo("bare", "서류 확인");
 
@@ -78,20 +80,31 @@ test("an answered question is one closed card, the to-do's card is not drawn bes
   const messages = [
     { role: "user", content: "색 정해줘", timestamp: 100, id: "m_u1", state: "complete" },
     { role: "clarify", content: lapsed.title, timestamp: 101, id: "call_1", question },
-    { role: "assistant", content: "", timestamp: 103, id: "m_c1", ref: { kind: "item", id: lapsed.id } },
+    { role: "assistant", content: "", timestamp: 103, id: "m_c1", ref: { kind: "item", id: answeredTodo.id } },
   ] as Message[];
-  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [lapsed].find((item) => item.id === id));
+  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [answeredTodo].find((item) => item.id === id));
   const parts = threadOf([...lines], 200).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? [`asked:${part.asked.answer}`] : part.kind === "group" ? part.lines.map((line) => line.text) : []));
   expect(parts).toEqual(["색 정해줘", "asked:빨강"]);
 });
 
 test("a question asked again after it was answered keeps its answerable card (lina#390)", () => {
   const ask = (n: number, state: string) => ({ role: "clarify", content: lapsed.title, timestamp: 100 + n, id: `call_${n}`, question: { options: ["빨강", "초록"], recommend: null, state, answer: state === "answered" ? "빨강" : null, answered_by: null, answered_at: null } });
-  const card = (n: number) => ({ role: "assistant", content: "", timestamp: 100 + n, id: `m_c${n}`, ref: { kind: "item", id: lapsed.id } });
-  const messages = [ask(1, "answered"), card(2), ask(3, "answered"), ask(4, "unanswered"), card(5)];
-  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [lapsed].find((item) => item.id === id));
+  const card = (n: number, id: string) => ({ role: "assistant", content: "", timestamp: 100 + n, id: `m_c${n}`, ref: { kind: "item", id } });
+  const messages = [ask(1, "answered"), card(2, answeredTodo.id), ask(3, "answered"), ask(4, "unanswered"), card(5, lapsed.id)];
+  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [lapsed, answeredTodo].find((item) => item.id === id));
   const parts = threadOf([...lines], 300).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? [`asked:${part.asked.state}`] : []));
   expect(parts).toEqual(["asked:answered", "asked:answered", `card:${lapsed.id}`]);
+});
+
+test("an answered question does not take the card of an independent to-do still waiting with the same title (lina#390)", () => {
+  const question = { options: ["빨강", "초록"], recommend: null, state: "answered", answer: "빨강", answered_by: "person", answered_at: 102 };
+  const messages = [
+    { role: "clarify", content: lapsed.title, timestamp: 101, id: "call_1", question },
+    { role: "assistant", content: "", timestamp: 103, id: "m_c1", ref: { kind: "item", id: lapsed.id } },
+  ] as Message[];
+  const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => [lapsed].find((item) => item.id === id));
+  const parts = threadOf([...lines], 200).flatMap((part) => (part.kind === "card" ? [`card:${part.line.ref.id}`] : part.kind === "asked" ? [`asked:${part.asked.state}`] : []));
+  expect(parts).toEqual(["asked:answered", `card:${lapsed.id}`]);
 });
 
 test("two questions with the same words are each the card of their own to-do; one with no to-do of its own stays", () => {
