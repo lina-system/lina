@@ -478,6 +478,7 @@ pub async fn run(
                     let folder = secrets::scratch(&services.home, turn.conversation);
                     fs::canonicalize(&folder).unwrap_or(folder)
                 }),
+                role: setup.role.clone(),
             };
             let mut conversing = Conversing {
                 services,
