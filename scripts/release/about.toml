@@ -2,6 +2,8 @@
 # Cargo.lock in the release workflow. Dev-dependencies never ship.
 ignore-dev-dependencies = true
 ignore-build-dependencies = false
+# This repository's own crates (publish = false) are under LICENSE, which the archive carries.
+private = { ignore = true }
 
 # The targets the release builds the core for.
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
