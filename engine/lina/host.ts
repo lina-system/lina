@@ -152,8 +152,9 @@ export class Engine {
 			// Each of these would send a request the core did not ask for or change the session by the
 			// engine's own decision: the engine's own summary of a long session, the pruning of
 			// stale reads, a stream interrupted to inject a rule and sent again, an answer that repeats itself
-			// cut and asked again (a second repeat fails the turn), a model describing an image, and notices
-			// added to what the person said.
+			// cut and asked again (a second repeat fails the turn), a model describing an image, notices
+			// added to what the person said, and the reminder about open todo items, which at the end of a turn
+			// asks the model again and in a long turn adds a message (`todo.midRunNudges` reads this one too).
 			"compaction.enabled": false,
 			"compaction.supersedeReads": false,
 			"compaction.dropUseless": false,
@@ -161,6 +162,9 @@ export class Engine {
 			"model.loopGuard.enabled": false,
 			"images.describeForTextModels": false,
 			"magicKeywords.enabled": false,
+			"todo.reminders": false,
+			// A new todo list would have a model name the session again, in two requests, though `autoTitle` is off.
+			"title.refreshOnReplan": false,
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
 		});

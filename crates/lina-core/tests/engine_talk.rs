@@ -27,6 +27,8 @@ mod engine_mentions;
 mod engine_scratch;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_todo.rs"]
+mod engine_todo;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
 #[path = "talk/failure.rs"]
@@ -45,6 +47,8 @@ mod secrets_file;
 mod steer;
 #[path = "talk/stop.rs"]
 mod stop;
+#[path = "talk/stop_cards.rs"]
+mod stop_cards;
 #[path = "talk/turn.rs"]
 mod turn;
 

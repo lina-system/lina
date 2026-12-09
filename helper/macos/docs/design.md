@@ -131,7 +131,7 @@ Typed text, file contents and screenshot pixels are never logged; only their len
 
 ## 8. Absorbing Hermes Unlock
 
-hermes-macos-unlock (imported under `unlock/`, source `thisisjun786/hermes-macos-unlock@e5a3204`) has four parts: an AuthorizationPlugin loaded by SecurityAgentHelper, a root helper `hermes-unlockctl`, a per-user GUI agent app that holds Accessibility and runs the keychain probes, and a transactional installer. Absorption (v1) replaces only the GUI agent:
+hermes-macos-unlock (imported under `unlock/` at upstream commit `e5a3204`) has four parts: an AuthorizationPlugin loaded by SecurityAgentHelper, a root helper `hermes-unlockctl`, a per-user GUI agent app that holds Accessibility and runs the keychain probes, and a transactional installer. Absorption (v1) replaces only the GUI agent:
 
 - LINA Helper serves the agent's root-only socket protocol (`HU_WIRE_MAGIC`, status/trigger/probe) on a second socket under `/var/run/lina-helper/gui-<uid>/`. The root helper keeps verifying that the peer is the installed agent executable by audit-token code hash, now pointing at `/Applications/LINA Helper.app/Contents/MacOS/lina-helper`.
 - The Data Protection keychain probe needs `keychain-access-groups` and `com.apple.application-identifier`, which are restricted entitlements: LINA Helper then needs a Developer ID provisioning profile for App ID `<TEAMID>.app.lina-os.helper` (person task, see §11). v0 has no restricted entitlement and no profile.

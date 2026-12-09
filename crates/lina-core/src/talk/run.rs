@@ -751,6 +751,10 @@ async fn setup(
             .iter()
             .map(|row| row.get::<_, String>(0)),
     );
+    if kind == Kind::App {
+        // A goal's turn starts with no history, so it holds no call of a stopped one.
+        notes.extend(crate::ask::todo::withdrawn(transaction, turn.id).await?);
+    }
     Ok(Setup {
         kind,
         said: Words {
@@ -1352,6 +1356,9 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let interrupted = services
         .store
         .scoped(&turn.agent, async |transaction| {
+            // The cards the turn's calls opened end with it. Before the turn's row: a work change takes the events
+            // lock first.
+            crate::ask::todo::withdraw(transaction, turn.id).await?;
             if super::interrupted(transaction, turn).await? {
                 events::append(transaction, &turn.agent).await?;
             }
