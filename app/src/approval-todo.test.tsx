@@ -14,6 +14,8 @@ const DELETE: Approval = { code: "secret_delete", target: "mail", data: { title:
 const FIND: Approval = { code: "find_delete", target: COMMAND };
 const OVER_SSH = "ssh build-host 'rm -rf ~/work/tmp/x'";
 const LASTING: Approval = { code: "recursive_delete", target: OVER_SSH, data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete"] } };
+const OVER_SSH_BOTH = "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'";
+const BOTH: Approval = { code: "recursive_delete", target: OVER_SSH_BOTH, data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete", "system_service"] } };
 const SHARE: Approval = { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } };
 
 function todo(id: string, title: string, approval: Approval): TodoItem {
@@ -49,6 +51,7 @@ test.each([
   ["a dangerous command", todo("ap-find", "find -delete", FIND), "찾은 파일 삭제", COMMAND, /^[^·]+$/],
   // lina#428: a yes covers the same kind of command on that machine for the rest of the conversation.
   ["a command over ssh", todo("ap-ssh", "recursive delete", LASTING), "폴더째 삭제", OVER_SSH, / · build-host · 이 대화 동안$/],
+  ["a command over ssh that two rules ask about", todo("ap-ssh2", "recursive delete", BOTH), "폴더째 삭제", OVER_SSH_BOTH, / · 서비스 중지 · build-host · 이 대화 동안$/],
 ])("%s's to-do card reads in words, and a tap sends the code", async (_name, row, label, line, status) => {
   const { source, card } = await openCard(row);
   const answer = vi.spyOn(source, "answer");

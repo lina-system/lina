@@ -94,6 +94,14 @@ pub fn ssh_host(command: &str) -> Option<String> {
         .map(|call| call["host"].to_owned())
 }
 
+/// What the danger rule `code` asks about, in its own words; the first row of that code.
+pub fn why(code: &str) -> Option<&'static str> {
+    DANGEROUS_RULES
+        .iter()
+        .find(|rule| rule.code == Some(code))
+        .map(|rule| rule.why)
+}
+
 /// The code of every danger rule that asks about `command`, each once, in the order the rules first hit.
 pub fn asked_codes(command: &str) -> Vec<&'static str> {
     let mut codes = Vec::new();

@@ -31,11 +31,16 @@ export function approvalTitle(approval: { readonly code?: string; readonly targe
  * the addresses, how long the link opens and whether it opens once; for a command sent over ssh (lina#428) the machine
  * and that a yes covers it until the conversation ends. Only these keys are read, so no other value is drawn.
  */
-export function approvalData(approval: { readonly data?: Record<string, unknown> }): { readonly title: string | null; readonly beside: readonly string[] } {
+export function approvalData(approval: { readonly code?: string; readonly data?: Record<string, unknown> }): { readonly title: string | null; readonly beside: readonly string[] } {
   const data = approval.data ?? {};
+  // A yes over ssh grants every rule in `codes`; the title names the first, so the others are named here.
+  const alsoGranted = Array.isArray(data.codes)
+    ? data.codes.filter((code): code is string => typeof code === "string" && code !== approval.code).map((code) => approvalLabel({ code }) ?? code)
+    : [];
   const text = (value: unknown) => (typeof value === "string" && value ? value : null);
   const addresses = Array.isArray(data.addresses) ? data.addresses.filter((address): address is string => typeof address === "string") : [];
   const beside = [
+    ...alsoGranted,
     text(data.vault),
     addresses.length ? addresses.join(", ") : null,
     typeof data.expires_in === "number" && data.expires_in > 0 ? W.linkFor(span(data.expires_in)) : null,

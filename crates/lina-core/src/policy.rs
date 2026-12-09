@@ -177,7 +177,15 @@ pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -
     match host {
         Some(host) => Question::Approval {
             target: command.to_owned(),
-            summary: format!("{} on {host}, until this conversation ends", hit.why),
+            // A yes grants every rule in `codes`, so the card names each of them.
+            summary: format!(
+                "{} on {host}, until this conversation ends",
+                codes
+                    .iter()
+                    .map(|code| command::why(code).unwrap_or(code))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             code: Some(hit.code),
             data: Some(
                 serde_json::json!({ "host": host, "lasts": "conversation", "codes": codes }),
@@ -800,6 +808,16 @@ mod tests {
             Some("lasting:system_service@build-host")
         );
         assert_eq!(lasting(restart, Lasting::FileChanges), None);
+        // The card of a yes that grants two rules names both.
+        let both = "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'";
+        let command::Verdict::Asks(hit) = command::verdict(both, &[]) else {
+            panic!("asks");
+        };
+        let what = command_card(both, hit, Lasting::EveryRule).asked().what;
+        assert!(
+            what.contains("recursive delete") && what.contains("stop/restart system service"),
+            "{what}"
+        );
         // Two rules in one ssh call: the card names both, and a later call needs a yes to each of its own.
         assert_eq!(
             lasting(
