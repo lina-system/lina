@@ -1208,7 +1208,8 @@ fn original(read: frame::Read, secrets: &[String]) -> Original {
     };
     Original {
         kind: read.kind,
-        origin: redact::file_content(&origin, false),
+        // A fetched address may carry a value of the server's own sign-in too.
+        origin: redact::file_content(&redact::exact(secrets, &origin), false),
         held,
     }
 }

@@ -66,11 +66,18 @@ function fetched(listed: string, params: unknown): string | undefined {
 	return addresses.length > 0 ? addresses.join(" ") : undefined;
 }
 
-/** The server's text parts, or its structured content when it has no text; undefined for an empty answer. */
+/** The server's text parts and resource links, or its structured content when it has no text; undefined for an empty answer. */
 function answered(details: MCPToolDetails): string | undefined {
-	const texts = (details.rawContent ?? []).flatMap(part =>
-		part.type === "text" ? [part.text] : part.type === "resource" && part.resource.text ? [part.resource.text] : [],
-	);
+	const texts = (details.rawContent ?? []).flatMap(part => {
+		if (part.type === "text") return [part.text];
+		if (part.type === "resource") return part.resource.text ? [part.resource.text] : [];
+		// A link is all a tool that made a file may answer; the model reads it as the engine writes it.
+		if (part.type === "resource_link") {
+			const header = part.mimeType ? `[Resource: ${part.uri} (${part.mimeType})]` : `[Resource: ${part.uri}]`;
+			return [[header, part.title ?? part.name, part.description].filter(Boolean).join("\n")];
+		}
+		return [];
+	});
 	const text = texts.join("\n");
 	if (text !== "") return text;
 	return details.structuredContent === undefined ? undefined : JSON.stringify(details.structuredContent);

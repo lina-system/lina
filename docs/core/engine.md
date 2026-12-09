@@ -419,8 +419,8 @@ stored before the conversation's next turn reads the lines or a compaction repla
   row names the call's tool row, so the core holds a `read` until it has stored the line of the call's result, appended
   or in a `rewrite`; one whose line never comes is dropped with the turn. Before it is kept, the text is masked as the
   core's own file read masks it (private key blocks, known token forms, secret-named fields, and every assigned value in
-  a file that holds secrets), with every secret value of the turn's MCP servers masked first, and the origin has known
-  token forms and the credentials of a page's address masked. A `tool_result`'s origin is a tool's name, never read as
+  a file that holds secrets), with every secret value of the turn's MCP servers masked first, and the origin has those
+  values, known token forms and the credentials of a page's address masked. A `tool_result`'s origin is a tool's name, never read as
   a path. A key block is masked only when its END line is there, so above the 4 MiB a private key block that the shown lines cut
   through is not masked. A turn keeps an original once however often it reads it. A row that cannot be written is logged and the turn
   goes on. What a subagent reads is not kept.

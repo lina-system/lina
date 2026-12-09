@@ -29,7 +29,8 @@ stored tool row read the result as before: the original is never part of it. The
 - On a turn on the engine ([engine.md](engine.md#a-turn-on-the-engine)), the engine's `read` keeps each file and page
   it read, and an MCP server's tool keeps what the server answered by the rules of the two MCP rows above, both through
   the engine's `read` frame. The text is masked as a file's is, and every secret value of the turn's MCP servers
-  (their env and header values and stored sign-in) is masked too.
+  (their env and header values and stored sign-in) is masked too, in the text and in the origin. An answer that is only
+  links to what the tool made keeps those links as the model reads them.
 - `search`, `open` and the other tools read LINA's own store or write, so they keep nothing. A reference in a
   message (`@file:`, `@url:`) and the person's own words are stored whole in the message itself and are not kept a
   second time. Nothing writes the kinds `pasted_text` and `channel_message` yet.

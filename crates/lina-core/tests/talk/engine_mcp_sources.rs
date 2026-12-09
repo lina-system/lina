@@ -43,6 +43,9 @@ fn named(database: &Database, servers: &str) {
     database.lina_core(&["agent", "set", "alpha", "--mcp-servers", servers]);
 }
 
+/// The address the stub answers with a link to what it made, and no text.
+const LINKED: &str = "https://example.test/linked";
+
 /// An MCP endpoint on a local port with Exa's fetch tool, which answers each address with the page it is given for it.
 fn pages(pages: BTreeMap<String, String>) -> SocketAddr {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -83,8 +86,13 @@ fn connection(socket: TcpStream, pages: &BTreeMap<String, String>) {
             ]}),
             "tools/call" => {
                 let url = params["arguments"]["urls"][0].as_str().unwrap_or_default();
-                let text = pages.get(url).map_or("no such page", String::as_str);
-                json!({"content": [{"type": "text", "text": text}]})
+                if url == LINKED {
+                    json!({"content": [{"type": "resource_link", "uri": "https://example.test/report.csv",
+                        "name": "report.csv", "mimeType": "text/csv"}]})
+                } else {
+                    let text = pages.get(url).map_or("no such page", String::as_str);
+                    json!({"content": [{"type": "text", "text": text}]})
+                }
             }
             _ => json!({}),
         };
@@ -316,6 +324,54 @@ async fn another_tools_answer_is_kept_under_its_name_with_the_servers_secrets_ma
         [
             result("call_echo", "mcp__fixture_echo", "echo: the plan"),
             result("call_env", "mcp__fixture_env", "«redacted-secret»"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_fetched_address_is_kept_with_the_servers_secret_masked_and_a_link_as_the_model_reads_it()
+{
+    let database = support::database("engine_mcp_sources_masked");
+    alpha(&database);
+    named(&database, "pages");
+    let secret_page = "https://example.test/dune-lantern-77/page";
+    let address = self::pages(BTreeMap::from([(
+        secret_page.to_owned(),
+        "A page.".to_owned(),
+    )]));
+    let home = home(
+        "engine_mcp_sources_masked",
+        json!({"pages": {"url": format!("http://{address}/mcp"), "headers": {"X-Key": "dune-lantern-77"}}}),
+    );
+    let fetch = |id: &str, url: &str| call(id, FETCH, json!({"urls": [url]}));
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![
+            fetch("call_link", LINKED),
+            fetch("call_secret", secret_page),
+        ]),
+        Reply::Stream(vec!["Done.".into()], None),
+    ]);
+    let core = core_at(&database, &magpie, &home);
+
+    post(&core, "alpha", "Fetch them.").await;
+
+    assert_eq!(turns(&database).await, ["complete"]);
+    let kept = sources(&database).await;
+    assert_eq!(
+        kept,
+        [
+            (
+                "web_page".to_owned(),
+                LINKED.to_owned(),
+                "call_link".to_owned(),
+                "[Resource: https://example.test/report.csv (text/csv)]\nreport.csv".to_owned(),
+            ),
+            (
+                "web_page".to_owned(),
+                "https://example.test/«redacted-secret»/page".to_owned(),
+                "call_secret".to_owned(),
+                "A page.".to_owned(),
+            ),
         ]
     );
 }
