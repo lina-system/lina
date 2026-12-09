@@ -69,17 +69,11 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 
 ### Known issues
 
-- A work run can act outside its folder based on brief text without an approval card (#388).
 - App settings still treat the removed `omo` runner as built-in, showing default and job models as "none" and rejecting selections (#395).
 - An answered question card is shown twice in a conversation, including after reload (#390).
-- The search panel stays blank when nothing matches instead of showing an empty state (#392).
 - Small app UI defects remain in Desk empty folder labels, reload addresses, answering bubbles, and header names (#396).
-- The app's lens history and picture cache can go stale while the app stays open (#105).
 - Saving into a Desk goal folder whose area has no forge repository yet fails as an unreachable forge (#183).
-- A finished job card can attach a file from an earlier failed run instead of the summarized run (#389).
-- `RESULT.md` can be attached raw as a run artifact, and goal status lines can expose internal tool or machine details (#391).
 - Copied `--input` files for worker tasks are not removed from the worker node after the task settles (#39).
-- The person refiner may restate facts that an agent already saved during a turn (#131).
 - Large tool results on one gateway route can be truncated to a file pointer instead of reaching the model whole (#133).
 - A question that became a to-do is not always ended by the person's next message (#134).
 - An external brain line received through a channel cannot be confirmed by a second room (#145).
@@ -88,20 +82,15 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - Stopping an engine turn can lag in proportion to how much output the turn has already produced (#286).
 - Engine result masking inspects text without knowing the source file path, missing path-based redaction cases (#297).
 - Conversation history can list an approval card before the message that triggered it (#312).
-- Engine search silently skips unreadable folders instead of reporting them (#316).
-- Searching the home folder on macOS can trigger OS permission prompts for protected folders such as Desktop, Documents, and Downloads (#318).
 - A model tool call with invalid JSON arguments is not retried automatically on the engine (#319).
-- Tool results from a single round on the engine are not capped by a shared round budget (#320).
-- Engine turns are not told the path of the Desk inbox folder (#321).
-- Long tool results from earlier ended turns are not trimmed in later requests, consuming extra context (#322).
 - Image files under `<engine_home>/blobs/` are never cleaned up (#334).
-- A `secrets` call reading a file can run alongside a command in the same reply instead of waiting for it (#340).
-- Killing an engine session can leave background commands it started running (#358).
-- `web_search` results on engine turns are not saved as turn sources (#359).
-- A skipped skill variable cannot be given until `lina-core` restarts, and cut or subagent values may lose masking (#362).
 - Long command output saved to a session file by the engine does not receive pattern masking (#377).
 - An embedding model that the gateway answers but does not list verbatim in `/models` disables embeddings (#385).
-- Answers based on a fetched web page do not always include a link to that page (#394).
+- Search results with equal scores can come back in a different order on two installs, because the order follows the database's collation (#146).
+- A fresh install needs the Desk's two Git repositories (`inbox` and `brain`) made by hand; the README's Install says how (#446).
+- A `task` call on the engine makes an extra model request of its own to pick a subagent's thinking level (#456).
+- A subagent's model requests are not counted in the usage records (#458).
+- A subagent's answer is kept in a file under the core's home before the core masks it, so a secret value it repeated can stay unmasked there (#459).
 
 ## Before 0.0.1
 
