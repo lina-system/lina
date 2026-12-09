@@ -964,11 +964,18 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
  * A running turn's reply so far (lina-app#368). `messages` hides it until the turn is stored. It is drawn under the
  * message that opened the turn. A page that is streaming that turn draws its stream instead (`withTurns`).
  */
+const RUNNING_KEY = "r-running";
+
 function withRunningReply(lines: ThreadLine[], history: AgentTalkHistory): ThreadLine[] {
   const seen = new Set(lines.flatMap((line) => (line.id === undefined ? [] : [line.id])));
-  const pending = (history.reply ?? []).filter((item) => item.content !== "" && !seen.has(item.id));
-  if (!pending.length) return lines;
-  const extra = pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }));
+  const reply = history.reply ?? [];
+  const pending = reply.filter((item) => item.content !== "" && !seen.has(item.id));
+  // A reload during a turn reads a reply with no text yet: the typing dots stand for it.
+  const waiting = historyFlight(history).streaming && reply.every((item) => item.content === "");
+  if (!pending.length && !waiting) return lines;
+  const extra = pending.length
+    ? pending.map((item): ThreadLine => ({ key: `r-${item.id}`, mine: false, text: item.content, at: null, state: "streaming", id: item.id }))
+    : [{ key: RUNNING_KEY, mine: false, text: "", at: null, state: "streaming" } satisfies ThreadLine];
   const at = runningEnd(lines, history);
   return [...lines.slice(0, at), ...extra, ...lines.slice(at)];
 }
@@ -1282,7 +1289,9 @@ export function withTurns(kept: readonly ThreadLine[], read: number, turns: read
     const held = holdOf(kept, read, turn, used);
     if (!held) continue;
     for (const index of held) used.add(index);
-    const assistants = held.slice(1).filter((index) => !kept[index].asked).length;
+    // The typing line of a running turn stands for no reply: it never confirms a turn, and the page's own lines replace it.
+    const assistants = held.slice(1).filter((index) => !kept[index].asked && kept[index].key !== RUNNING_KEY).length;
+    for (const index of held) if (kept[index].key === RUNNING_KEY) left.add(index);
     const settled = turn.state !== "sending" && turn.state !== "streaming" && turn.state !== "queued" && turn.state !== "stopped";
     // A taken steer leaves the running turn with no bubble of its own. The history holds that message and nothing after it.
     // A steer whose reply this page did not stream, after a reload, is drawn from the history's reply (lina-app#371).
@@ -1368,7 +1377,7 @@ export function TalkHead({ agent }: { agent: string }) {
   );
   if (!known || side.agent !== agent) return <div class="talk-head">{parts}</div>;
   return (
-    <button type="button" class="talk-head talk-head-open" onClick={() => side.open(agent, { kind: "agent" }, "chat")} data-testid="talk-head-open">
+    <button type="button" class="talk-head talk-head-open" aria-label={agentName(model, agent)} onClick={() => side.open(agent, { kind: "agent" }, "chat")} data-testid="talk-head-open">
       {parts}
     </button>
   );
