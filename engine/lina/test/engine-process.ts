@@ -75,7 +75,12 @@ export class EngineProcess {
 	#stderr = "";
 
 	/** `env` entries override the defaults; an `undefined` value removes one. */
-	constructor(layout: Layout, recorder: Recorder, env: Record<string, string | undefined> = {}) {
+	constructor(
+		layout: Layout,
+		recorder: Recorder,
+		env: Record<string, string | undefined> = {},
+		options: { preload?: string } = {},
+	) {
 		const merged: Record<string, string | undefined> = {
 			PATH: process.env.PATH,
 			HOME: layout.home,
@@ -87,7 +92,7 @@ export class EngineProcess {
 			...outboundAtRecorder(recorder),
 			...env,
 		};
-		const child = Bun.spawn(["bun", CLI, "lina"], {
+		const child = Bun.spawn(["bun", ...(options.preload ? ["--preload", options.preload] : []), CLI, "lina"], {
 			cwd: layout.project,
 			env: Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== undefined)) as Record<
 				string,
