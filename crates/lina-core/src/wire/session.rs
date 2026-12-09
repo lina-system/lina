@@ -2,14 +2,15 @@
 //! the end of the engine's output and of the two deadlines, and answers each with what to do: a frame to send, an event
 //! for the caller, a deadline to run, or the end. It does no I/O and reads no clock, so the pump is a loop around it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use crate::redact;
 
 use super::frame::{
-    Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
-    When, Words,
+    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION,
+    Verdict, When, Words,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -162,11 +163,44 @@ impl Unsettled {
     }
 }
 
-/// What the model reads of a result of the engine's own tools: the text as the core's own read of a file shows it. A
-/// result can be a range of lines or the head and tail of a long output, so a private key block it cuts at either end
-/// is masked too.
-fn masked(text: &str) -> String {
-    redact::file_content(&redact::cut_key_blocks(text), false)
+/// What the model reads of a result of the engine's own tools: each value the session's commands were given masked, as
+/// the core's own terminal masks them, then the text as the core's own read of a file shows it. A result can be a range
+/// of lines or the head and tail of a long output, so a private key block it cuts at either end is masked too.
+fn masked(given: &[String], text: &str) -> String {
+    let whole = redact::exact(given, text);
+    redact::file_content(&redact::cut_key_blocks(&cut_given(given, whole)), false)
+}
+
+/// What the engine marks the end of a line it cut at its column cap with: the bytes after it are dropped.
+const COLUMN_CUT: &str = "\u{2026}";
+
+/// `text` with the start of a given value that a line cut at the engine's column cap ends with masked too: the cap
+/// keeps the line's first bytes, so a value that crossed it shows only its start, which the exact mask does not match. A
+/// start counts where it begins a word, so the end of another word that a value starts the same way stays.
+fn cut_given(given: &[String], mut text: String) -> String {
+    for value in given {
+        let ends: Vec<usize> = value.char_indices().skip(1).map(|(end, _)| end).collect();
+        // Longest first, so a shorter start that the longer one holds does not leave its rest.
+        for start in ends.iter().rev().map(|&end| &value[..end]) {
+            let cut = format!("{start}{COLUMN_CUT}");
+            let mut kept = String::with_capacity(text.len());
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(&cut) {
+                let before = rest[..at].chars().next_back();
+                kept.push_str(&rest[..at]);
+                if before.is_some_and(char::is_alphanumeric) {
+                    kept.push_str(&cut);
+                } else {
+                    kept.push_str(redact::SECRET);
+                    kept.push_str(COLUMN_CUT);
+                }
+                rest = &rest[at + cut.len()..];
+            }
+            kept.push_str(rest);
+            text = kept;
+        }
+    }
+    text
 }
 
 pub struct Session {
@@ -175,11 +209,15 @@ pub struct Session {
     /// The ids of the `tool_call` and `ask` frames that have no answer yet: nothing else is ever answered.
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
+    /// The values of `open`'s env, longest first, so a value that holds another is masked whole.
+    given: Vec<String>,
 }
 
 impl Session {
     /// `lines` are the stored lines of a session that is reopened, in order; a new session has none.
     pub fn start(open: Open, lines: Vec<String>) -> (Self, Vec<Act>) {
+        let mut given: Vec<String> = open.env.0.values().cloned().collect();
+        given.sort_by_key(|value| Reverse(value.len()));
         let session = Self {
             phase: Phase::Starting {
                 open: Box::new(open),
@@ -189,6 +227,7 @@ impl Session {
             unsettled: Unsettled::default(),
             calls: BTreeSet::new(),
             asks: BTreeSet::new(),
+            given,
         };
         (session, vec![Act::Arm(Timer::Start)])
     }
@@ -214,7 +253,14 @@ impl Session {
             }
             FromEngine::Piece { answer, text } => vec![Act::Emit(Event::Piece { answer, text })],
             FromEngine::Usage(usage) => vec![Act::Emit(Event::Usage(usage))],
-            FromEngine::Read(read) => vec![Act::Emit(Event::Read(read))],
+            FromEngine::Read(mut read) => {
+                // What a tool read is kept as a source: a file a command wrote a given value into holds it.
+                read.source = redact::exact(&self.given, &read.source);
+                if let Body::Text { text } = &mut read.body {
+                    *text = redact::exact(&self.given, text);
+                }
+                vec![Act::Emit(Event::Read(read))]
+            }
             FromEngine::Held => vec![Act::Emit(Event::Held)],
             FromEngine::ToolCall(call) => {
                 self.calls.insert(call.id.clone());
@@ -227,7 +273,7 @@ impl Session {
             // Answered here and not by the caller, so no session of the engine runs without the redaction.
             FromEngine::Mask { id, texts } => vec![Act::Send(ToEngine::Masked {
                 id,
-                texts: texts.iter().map(|text| masked(text)).collect(),
+                texts: texts.iter().map(|text| masked(&self.given, text)).collect(),
             })],
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
@@ -404,7 +450,7 @@ fn say(Words { text, images }: Words, when: When, notes: Option<String>) -> ToEn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::frame::Effort;
+    use crate::wire::frame::{CommandEnv, Effort};
 
     fn open() -> Open {
         Open {
@@ -416,6 +462,7 @@ mod tests {
             session: "conversation".to_owned(),
             mcp_servers: Vec::new(),
             tool_limit: 0,
+            env: CommandEnv::default(),
         }
     }
 
@@ -565,6 +612,35 @@ mod tests {
                     "db postgres://reader:***@db.example/app".to_owned()
                 ],
             })]
+        );
+    }
+
+    #[test]
+    fn a_mask_hides_each_value_the_sessions_commands_were_given() {
+        let mut opened = open();
+        opened.env =
+            CommandEnv([("DEPLOY_TOKEN".to_owned(), "invented-token-77".to_owned())].into());
+        let (mut session, _) = Session::start(opened, Vec::new());
+        session.frame(FromEngine::Hello { version: VERSION });
+        let acts = session.frame(FromEngine::Mask {
+            id: "m1".to_owned(),
+            texts: vec!["token invented-token-77 set".to_owned()],
+        });
+        assert_eq!(
+            acts,
+            vec![Act::Send(ToEngine::Masked {
+                id: "m1".to_owned(),
+                texts: vec![format!("token {} set", redact::SECRET)],
+            })]
+        );
+    }
+
+    #[test]
+    fn the_start_of_a_given_value_a_line_cut_at_the_column_cap_shows_is_masked() {
+        let given = ["invented-token-77".to_owned()];
+        assert_eq!(
+            masked(&given, "x=invented-to\u{2026}\nplain\u{2026}"),
+            format!("x={}\u{2026}\nplain\u{2026}", redact::SECRET)
         );
     }
 

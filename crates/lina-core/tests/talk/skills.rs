@@ -1,5 +1,5 @@
-//! Skills in a turn on the engine (lina#1216): each conversation is told its skills once, each with the path of its
-//! SKILL.md, and the model loads one with `read`.
+//! Skills in a turn on the engine (lina#1216): each conversation is told its skills once, and the model loads one with
+//! skill_view (lina#298).
 
 use std::fs;
 use std::path::Path;
@@ -52,14 +52,13 @@ fn notes(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The note's line of this skill: its name, its description and the absolute path of its SKILL.md.
-fn line(name: &str, description: &str, folder: &Path) -> String {
-    let file = fs::canonicalize(folder).unwrap().join("SKILL.md");
-    format!("- {name}: {description} ({})", file.display())
+/// The note's line of this skill: its name and its description.
+fn line(name: &str, description: &str) -> String {
+    format!("- {name}: {description}")
 }
 
 #[tokio::test]
-async fn the_model_reads_the_skill_its_note_names() {
+async fn the_model_views_the_skill_its_note_names() {
     let database = support::database("talk_skills_read");
     alpha(&database);
     let home = home("talk_skills_read");
@@ -69,9 +68,8 @@ async fn the_model_reads_the_skill_its_note_names() {
         "name: meeting-notes\ndescription: Writes meeting notes.",
         "# Meeting notes\n\nFill in the template.\n",
     );
-    let file = fs::canonicalize(&folder).unwrap().join("SKILL.md");
     let magpie = Magpie::start(vec![
-        calls(&[("call_read", "read", json!({"path": file}))]),
+        calls(&[("call_view", "skill_view", json!({"name": "meeting-notes"}))]),
         answers("Notes are ready."),
     ]);
     let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
@@ -83,12 +81,12 @@ async fn the_model_reads_the_skill_its_note_names() {
     let sent = magpie.requests();
     assert_eq!(sent.len(), 2);
     let told = notes(sent[0].body["messages"].as_array().unwrap());
-    let said = line("meeting-notes", "Writes meeting notes.", &folder);
+    let said = line("meeting-notes", "Writes meeting notes.");
     assert!(told[0].lines().any(|line| line == said), "{told:?}");
-    let read = results(&sent[1].body);
+    let viewed = results(&sent[1].body);
     assert!(
-        matches!(&read[..], [(call, text)] if call == "call_read" && text.contains("Fill in the template.")),
-        "{read:?}"
+        matches!(&viewed[..], [(call, text)] if call == "call_view" && text.contains("Fill in the template.")),
+        "{viewed:?}"
     );
 }
 
@@ -109,16 +107,8 @@ async fn the_first_request_lists_the_skills_and_a_skill_added_later_is_told_once
         "# Standup\n",
     );
     let first_lines = [
-        line(
-            "release-notes",
-            "Drafts release notes.",
-            &core.home.join("skills/writing/release-notes"),
-        ),
-        line(
-            "standup",
-            "Runs the daily standup.",
-            &core.home.join("profiles/alpha/skills/standup"),
-        ),
+        line("release-notes", "Drafts release notes."),
+        line("standup", "Runs the daily standup."),
     ];
 
     post(&core, "alpha", "Hello.").await;
@@ -127,11 +117,7 @@ async fn the_first_request_lists_the_skills_and_a_skill_added_later_is_told_once
         "name: triage\ndescription: Sorts new issues.",
         "# Triage\n",
     );
-    let third_line = line(
-        "triage",
-        "Sorts new issues.",
-        &core.home.join("skills/triage"),
-    );
+    let third_line = line("triage", "Sorts new issues.");
     post(&core, "alpha", "Again.").await;
     post(&core, "alpha", "Once more.").await;
 

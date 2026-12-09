@@ -13,7 +13,7 @@ pub use group::end_recorded;
 pub use group::kill_trees;
 
 use crate::wire::landlock as sandbox;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -37,6 +37,7 @@ use crate::ask::Question;
 use crate::policy;
 use crate::policy::command::Verdict;
 use crate::redact;
+use crate::shells::{Shell, Shells};
 use crate::sources;
 use crate::store::{AgentId, Store};
 use crate::work::secrets::Vault;
@@ -75,54 +76,6 @@ pub fn end_terminals() {
             scope.spawn(move || group::end_group(group));
         }
     });
-}
-
-/// Where a conversation's shell stands between two commands.
-#[derive(Clone)]
-struct Shell {
-    cwd: PathBuf,
-    env: Vec<(OsString, OsString)>,
-}
-
-/// The shell of each conversation that ran a command. Process memory: a restart forgets it. The lock is never held
-/// across an await.
-#[derive(Clone, Default)]
-pub struct Shells(Arc<Mutex<HashMap<Uuid, Shell>>>);
-
-impl Shell {
-    /// The shell of a conversation that ran no command yet.
-    fn new(cwd: PathBuf) -> Self {
-        Self {
-            cwd,
-            env: env::scrubbed(std::env::vars_os()),
-        }
-    }
-}
-
-impl Shells {
-    fn map(&self) -> MutexGuard<'_, HashMap<Uuid, Shell>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether the conversation's next command would see `name` with a value.
-    pub(super) fn has(&self, conversation: Uuid, name: &str) -> bool {
-        let set = |env: &[(OsString, OsString)]| {
-            env.iter()
-                .any(|(key, value)| key == name && !value.is_empty())
-        };
-        match self.map().get(&conversation) {
-            Some(shell) => set(&shell.env),
-            None => set(&env::scrubbed(std::env::vars_os())),
-        }
-    }
-
-    /// Exports `name` into the conversation's shell, which starts at `start` when the conversation has none yet.
-    pub(super) fn export(&self, conversation: Uuid, start: PathBuf, name: &str, value: &str) {
-        let mut map = self.map();
-        let shell = map.entry(conversation).or_insert_with(|| Shell::new(start));
-        shell.env.retain(|(key, _)| key != name);
-        shell.env.push((name.into(), value.into()));
-    }
 }
 
 /// Where a conversation's shell starts: the agent's working folder, else the home folder.

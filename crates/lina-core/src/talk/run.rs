@@ -53,7 +53,8 @@ use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::before;
 use crate::wire::frame::{
-    self, Body, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
+    self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
+    Words,
 };
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
@@ -667,6 +668,8 @@ async fn launch(
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        // Read at each launch, as each turn starts its own engine: a value given since the last turn is there.
+        env: CommandEnv(services.shells.given(turn.conversation)),
     };
     let mut launch = Launch::new(
         engine.program.clone(),
@@ -763,10 +766,7 @@ async fn setup(
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
     match kind {
-        Kind::App => {
-            let loader = skills::Loader::Read;
-            skills::note(transaction, &services.home, turn, &role, loader).await?;
-        }
+        Kind::App => skills::note(transaction, &services.home, turn, &role).await?,
         // A goal loads no skill: it names them on a task.
         Kind::Goal => skills::library_note(transaction, &services.home, turn, &role).await?,
     }
@@ -1256,12 +1256,15 @@ impl<'a> Conversing<'a, '_> {
     /// Writes the call's row of `memory.model_calls` and keeps its usage as the turn's last. A row that cannot be
     /// written is reported and never fails the turn, as for the core's own calls.
     async fn usage(&mut self, usage: &Usage) {
-        let object = gateway(usage);
+        // The engine counts nothing for a call whose reply reported no usage, or that failed before one. No call has
+        // a prompt of no tokens, so that is no usage, as on the old loop: a stored 0 would be read as the prompt's
+        // size by the next turn's compaction trigger.
+        let object = (prompt_tokens(usage) + usage.output > 0).then(|| gateway(usage));
         let course = model::Course {
             started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
             duration: Duration::from_millis(usage.duration_ms),
             first_token: usage.first_token_ms.map(Duration::from_millis),
-            usage: Some(object.clone()),
+            usage: object.clone(),
             failed: usage.failed,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
@@ -1279,7 +1282,7 @@ impl<'a> Conversing<'a, '_> {
         if let Err(error) = written {
             eprintln!("lina-core: a model call's row is not written: {error}");
         }
-        *self.usage = Some(object);
+        *self.usage = object;
     }
 }
 

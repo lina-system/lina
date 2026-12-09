@@ -1,5 +1,5 @@
-//! An agent on the engine reads only the skills of its role (lina#306). The engine has no skill_view: a skill is a
-//! file its `read` opens and its searches walk, so the read rules keep another role's skill from both.
+//! An agent on the engine reads only the skills of its role (lina#306). skill_view knows the role, and a skill is also
+//! a file the engine's `read` opens and its searches walk, so the read rules keep another role's skill from both.
 
 use std::fs;
 use std::path::Path;

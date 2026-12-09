@@ -236,8 +236,8 @@ fn private_address(target: &str) -> bool {
 
 /// The read rules' refusal of one target, or None when it may be read. A web address is read from the network, not
 /// from this machine, and one the address parser does not take cannot be judged. A tree target names a folder whose
-/// whole tree is read, and the rules judge the folder. A file or folder of a skill is the skill's role's alone: the
-/// core's own loop loads a skill with skill_view, which knows the role, and on the engine the skill is a file.
+/// whole tree is read, and the rules judge the folder. A file or folder of a skill is the skill's role's alone:
+/// skill_view knows the role, and on the engine the skill is also a file its other tools reach.
 fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
     let home = roots.home;
     if target.starts_with("http://") || target.starts_with("https://") {

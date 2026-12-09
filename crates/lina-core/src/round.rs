@@ -511,7 +511,7 @@ impl Round {
                         )
                         .await;
                     if let Some(text) = &text {
-                        let kept = (!secret).then_some(text.as_str());
+                        let kept = secret.is_none().then_some(text.as_str());
                         keep(services, turn, &call.id, ANSWERED, &kept).await;
                     }
                     text.map(|text| replies[index] = Some(text))

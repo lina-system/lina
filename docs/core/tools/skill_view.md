@@ -10,10 +10,15 @@ start, which is refused as unknown, and a name two folders of the same tier shar
 both folders.
 
 A skill's frontmatter may list `required_environment_variables`, each a name or a `{name, prompt}` mapping. A variable
-is set when the conversation's [`terminal`](terminal.md) shell has it with a value, or, before the conversation ran a
-command, when the core's own environment does as a command would see it. When one is not set, the call first asks the
-person in the app ([questions.md](../questions.md)), one variable per call, with the choice `Skip`. An answer goes into
-the conversation's shell only, so the next commands see it; it is in no stored row, event, log line or result, the
-[history](../questions.md#in-the-history) shows only that an answer came, and a restart forgets it with the shell. A
-variable still unset is named in `missing_environment_variables`, with a `note` that starts
-`Setup needed before using this skill: `, and the skill is returned all the same.
+is set when the person gave the conversation a value for it: a variable only the core's own environment holds counts as
+unset, since a command of a turn on the engine does not see it. When one is not set, the call first asks the person in
+the app ([questions.md](../questions.md#a-secret-answer)), one variable per call, with the choice `Skip`; on the engine,
+and on the core's own loop once the wait ran out, the question is a card and the answer comes as a new turn. An answer
+goes into the conversation's shell only, so the next commands see it, the core's own [`terminal`](terminal.md) and the
+engine's `bash` alike; it is in no stored row, event, log line or result, the [history](../questions.md#in-the-history)
+shows only that an answer came, and a restart forgets it with the shell. `Skip` leaves the variable unset and is not
+asked again until a restart. A variable still unset is named in `missing_environment_variables`, with a `note` that
+starts `Setup needed before using this skill: `, and the skill is returned all the same. A variable whose name is not a
+shell variable name, or that the conversation's commands depend on (see
+[engine.md](../engine.md#the-engines-environment)), is never asked for: the skill is returned with a `note` that the
+name cannot be set. Words typed into the conversation do not answer the question; only its card does.

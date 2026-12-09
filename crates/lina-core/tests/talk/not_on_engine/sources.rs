@@ -135,8 +135,9 @@ async fn rows(database: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
-/// lina#356: the pages come through an MCP server of LINA_HOME/mcp.json, whose result a turn on the engine keeps as
-/// no source.
+/// lina#106: the long page shortened to a `<persisted-output>` row and the file read as read_file's one JSON page are
+/// the old loop's results; the engine shortens a result its own way and reads with `read`. The four sources, the span
+/// and the model reading no source member are held by engine_talk's engine_mcp_sources.
 #[tokio::test]
 async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
     let database = support::database("sources_whole");

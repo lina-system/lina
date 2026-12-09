@@ -166,6 +166,49 @@ async fn requested(magpie: &Magpie, count: usize) {
     }
 }
 
+/// The trigger at a turn's start reads the prompt of the newest earlier turn that stored usage. A reply that reported
+/// no usage stores none (lina#369), so the turn after it still reads the last reported size and is shortened. Stored
+/// as a prompt of 0 tokens, that reply would hide the size, and the conversation would go on at its full length.
+#[tokio::test]
+async fn a_reply_with_no_usage_does_not_hide_the_last_reported_prompt_from_the_trigger() {
+    let database = support::database("talk_compact_no_usage");
+    let magpie = Magpie::start(vec![
+        // Over the trigger, but the one turn is inside the tail: the second turn finds nothing to shorten.
+        answer("First answer.", OVER),
+        // Larger than the tail, and the gateway reports no usage for it.
+        Reply::Stream(vec![oldest_answer()], None),
+        Reply::Stream(vec![SUMMARY.to_owned()], None),
+        answer("Third answer.", UNDER),
+    ]);
+    alpha(&database);
+    let owner = owner(&database).await;
+    owner
+        .execute(
+            "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+            &[&WINDOW],
+        )
+        .await
+        .unwrap();
+    let core = Core::start(&database, &magpie);
+    completed(&post(&core, "alpha", "A first request.").await);
+    completed(&post(&core, "alpha", &format!("Please remember the {OLDEST}.")).await);
+    assert_eq!(magpie.requests().len(), 2, "the second turn was shortened");
+
+    completed(&post(&core, "alpha", THIRD).await);
+
+    let sent = magpie.requests();
+    let [_, _, refine, after] = &sent[..] else {
+        panic!("{} requests: the third turn was not shortened", sent.len());
+    };
+    assert!(
+        system(refine).starts_with(SUMMARISING),
+        "{}",
+        system(refine)
+    );
+    let third = self::sent(after);
+    assert!(third.contains(BLOCK) && third.contains(SUMMARY), "{third}");
+}
+
 /// The trigger is read between tool rounds, and the turn that crosses it stays one turn: one row, one stream, one
 /// reply, and no request of the engine's own reaches the model.
 #[tokio::test]

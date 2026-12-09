@@ -26,12 +26,13 @@ use crate::mcp::Servers;
 use crate::model::{Call, Embedding, Magpie, Message, Model, ModelError, Out, Purpose, Request};
 use crate::prompt;
 use crate::round::{self, Outcome, Round};
+use crate::shells::Shells;
 use crate::skills;
 use crate::split::{Piece, Splitter};
 use crate::steer::{self, Steers};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::{self, Kind, Reply, Said, Turn, insert_note, insert_reply, send, uid};
-use crate::tools::{Needs, Shells, Tools};
+use crate::tools::{Needs, Tools};
 use crate::wire::before::{TRANSCRIPT, answered, message};
 use crate::work::secrets::Vault;
 
@@ -352,14 +353,7 @@ async fn start(services: &Services, turn: &Turn) -> Result<Context, Failure> {
             match kind {
                 Kind::App => {
                     talk::keep_prompt(transaction, turn).await?;
-                    skills::note(
-                        transaction,
-                        &services.home,
-                        turn,
-                        &role,
-                        skills::Loader::SkillView,
-                    )
-                    .await?;
+                    skills::note(transaction, &services.home, turn, &role).await?;
                 }
                 Kind::Goal => goal::keep_rules(transaction, turn).await?,
             }
