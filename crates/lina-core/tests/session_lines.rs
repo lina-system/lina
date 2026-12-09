@@ -12,7 +12,7 @@ use lina_core::wire::frame::{CommandEnv, Effort, Open};
 use lina_core::wire::kept;
 use lina_core::wire::lines::{self, Conversation, Fit};
 use lina_core::wire::pump::{Launch, Report};
-use lina_core::wire::session::Event;
+use lina_core::wire::session::{End, Event};
 use serde_json::{Value, json};
 use support::Database;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -481,6 +481,7 @@ async fn a_line_that_comes_late_after_a_stop_is_kept_when_the_store_is_quick() {
     let frames = json!([
         {"type": "piece", "answer": "1", "text": "working"},
         {"type": "wait", "file": first},
+        {"type": "piece", "answer": "1", "text": " still"},
         {"type": "line", "line": "early"},
         {"type": "wait", "file": second},
         {"type": "line", "line": "late"},
@@ -510,6 +511,11 @@ async fn a_line_that_comes_late_after_a_stop_is_kept_when_the_store_is_quick() {
     ));
     handle.stop();
     fs::write(&first, "").unwrap();
+    // A piece after the stop is not a write, and starts no wait.
+    assert!(matches!(
+        next().await,
+        Some(Report::Event(Event::Piece { .. }))
+    ));
     assert_eq!(
         next().await,
         Some(Report::Event(Event::Line("early".into())))
@@ -523,6 +529,79 @@ async fn a_line_that_comes_late_after_a_stop_is_kept_when_the_store_is_quick() {
     );
     drop(handle);
     assert_eq!(fixture.rows().await.0, ["early", "late"]);
+}
+
+/// A line whose write the store holds after a stop gets a second of its own, however long after the stop it comes,
+/// and then ends the session as the store's failure: the line is not kept (lina#477).
+#[tokio::test]
+async fn a_line_the_store_holds_after_a_stop_ends_the_session_a_second_later() {
+    let fixture = fixture("lines_held_after_stop").await;
+    let (launch, _) = stand_in("held-after-stop");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("session-lines-held-after-stop");
+    let (first, second) = (dir.join("first"), dir.join("second"));
+    let frames = json!([
+        {"type": "piece", "answer": "1", "text": "working"},
+        {"type": "wait", "file": first},
+        {"type": "line", "line": "early"},
+        {"type": "wait", "file": second},
+        {"type": "line", "line": "held"},
+    ]);
+    fixture
+        .owner
+        .batch_execute(
+            "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN IF NEW.line = 'held' THEN PERFORM pg_advisory_xact_lock(477); END IF; RETURN NEW; END $$;
+            CREATE TRIGGER hold BEFORE INSERT ON memory.session_lines FOR EACH ROW
+                EXECUTE FUNCTION memory.hold();
+            SELECT pg_advisory_lock(477);",
+        )
+        .await
+        .unwrap();
+    let (handle, mut reports) = kept::start(
+        &fixture.store,
+        fixture.session.clone(),
+        None,
+        engine_open(),
+        launch,
+    )
+    .await
+    .unwrap();
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(30), reports.recv())
+            .await
+            .expect("the test hung")
+    };
+    handle.say(
+        format!("await:{frames}"),
+        lina_core::wire::frame::When::Now,
+        None,
+    );
+    assert!(matches!(
+        next().await,
+        Some(Report::Event(Event::Piece { .. }))
+    ));
+    handle.stop();
+    fs::write(&first, "").unwrap();
+    assert_eq!(
+        next().await,
+        Some(Report::Event(Event::Line("early".into())))
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let handed = std::time::Instant::now();
+    fs::write(&second, "").unwrap();
+    assert_eq!(next().await, Some(Report::End(End::Store)));
+    let waited = handed.elapsed();
+    assert!(
+        waited >= Duration::from_millis(900),
+        "the held line was cut after {waited:?}"
+    );
+    assert_eq!(fixture.rows().await.0, ["early"]);
+    fixture
+        .owner
+        .batch_execute("DROP TRIGGER hold ON memory.session_lines; SELECT pg_advisory_unlock(477);")
+        .await
+        .unwrap();
+    drop(handle);
 }
 
 #[tokio::test]
