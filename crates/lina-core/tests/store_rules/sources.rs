@@ -27,6 +27,8 @@ struct World {
     a_message: i64,
     b_turn: String,
     b_message: i64,
+    // Last, so the connections close before the database goes.
+    _database: support::Database,
 }
 
 /// A turn and a stored message in it for each of two agents, and a connection for each.
@@ -85,6 +87,7 @@ async fn world(name: &str) -> World {
         a_message: a.1,
         b_turn: b.0,
         b_message: b.1,
+        _database: database,
     }
 }
 
