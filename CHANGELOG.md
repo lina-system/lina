@@ -69,11 +69,7 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 
 ### Known issues
 
-- App settings still treat the removed `omo` runner as built-in, showing default and job models as "none" and rejecting selections (#395).
-- An answered question card is shown twice in a conversation, including after reload (#390).
-- Small app UI defects remain in Desk empty folder labels, reload addresses, answering bubbles, and header names (#396).
 - Saving into a Desk goal folder whose area has no forge repository yet fails as an unreachable forge (#183).
-- Copied `--input` files for worker tasks are not removed from the worker node after the task settles (#39).
 - Large tool results on one gateway route can be truncated to a file pointer instead of reaching the model whole (#133).
 - A question that became a to-do is not always ended by the person's next message (#134).
 - An external brain line received through a channel cannot be confirmed by a second room (#145).
@@ -81,16 +77,14 @@ Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where 
 - A turn on the engine whose tool calls make no progress does not stop automatically after repeated failures or identical results (#259).
 - Stopping an engine turn can lag in proportion to how much output the turn has already produced (#286).
 - Engine result masking inspects text without knowing the source file path, missing path-based redaction cases (#297).
-- Conversation history can list an approval card before the message that triggered it (#312).
 - A model tool call with invalid JSON arguments is not retried automatically on the engine (#319).
 - Image files under `<engine_home>/blobs/` are never cleaned up (#334).
-- Long command output saved to a session file by the engine does not receive pattern masking (#377).
-- An embedding model that the gateway answers but does not list verbatim in `/models` disables embeddings (#385).
-- Search results with equal scores can come back in a different order on two installs, because the order follows the database's collation (#146).
 - A fresh install needs the Desk's two Git repositories (`inbox` and `brain`) made by hand; the README's Install says how (#446).
 - A `task` call on the engine makes an extra model request of its own to pick a subagent's thinking level (#456).
 - A subagent's model requests are not counted in the usage records (#458).
 - A subagent's answer is kept in a file under the core's home before the core masks it, so a secret value it repeated can stay unmasked there (#459).
+- A held command that names a path containing `ssh` or `docker` asks for an approval card even when the command itself needs none (#466).
+- Restoring a backup onto a new database server leaves the core unable to read its memory until a missing database role is created; restoring onto the server it came from works (#470).
 
 ## Before 0.0.1
 
