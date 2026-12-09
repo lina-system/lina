@@ -263,7 +263,8 @@ async fn three_pages_and_a_file_are_kept_whole_and_a_span_of_one_reads_back() {
         ]
     );
 
-    // The model read what it read before: the long page shortened, and no source member in a stored or sent result.
+    // Keeping a source changes nothing the model reads: the long page is shortened as any long result, and no result,
+    // stored or sent, has a source member.
     let stored: Vec<String> = owner(&database)
         .await
         .query(
