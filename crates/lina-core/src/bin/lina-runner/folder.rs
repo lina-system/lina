@@ -117,6 +117,12 @@ fn command(dir: &Path) -> Command {
             "core.hooksPath=/dev/null",
             "-c",
             "advice.graftFileDeprecated=false",
+            // A fetch or a merge would start git's upkeep in the background, in a seal the runner removes when the
+            // command is done (lina#449).
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -513,7 +519,8 @@ impl Checkout {
         let seal = sealed(&self.work, &self.repo, log).await?;
         git(seal.dir(), log, "fetch", &["origin"]).await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
-        seal.land_fetch(&self.work)?;
+        seal.land_fetch(&self.work)
+            .map_err(|error| step("landing the fetch", error))?;
         if seal::sha(&seal.git_dir(), &remote).is_none() {
             return Ok(true);
         }
@@ -523,7 +530,8 @@ impl Checkout {
         {
             return Ok(false);
         }
-        seal.land_branch(&self.work)?;
+        seal.land_branch(&self.work)
+            .map_err(|error| step("landing the merge", error))?;
         Ok(true)
     }
 
@@ -614,6 +622,11 @@ async fn checked(
     Ok((commit, leak))
 }
 
+/// `error` with the set-up step it failed in, which log.txt shows (lina#449).
+fn step(name: &str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{name}: {error}"))
+}
+
 /// A seal of `work` whose origin is the task's repository URL.
 async fn sealed(work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
     let seal = Seal::create(work)?;
@@ -625,7 +638,8 @@ async fn sealed(work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
         &["-q", &format!("--object-format={format}")],
     )
     .await?;
-    seal.take(work)?;
+    seal.take(work)
+        .map_err(|error| step("copying the checkout's git", error))?;
     git(seal.dir(), log, "remote", &["add", "origin", repo]).await?;
     Ok(seal)
 }
