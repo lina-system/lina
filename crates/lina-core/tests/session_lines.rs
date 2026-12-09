@@ -470,6 +470,61 @@ async fn lines_in_the_pipe_are_kept_when_the_caller_is_gone() {
     drop(handle);
 }
 
+/// An engine may hand over its lines for a while after a stop. A line that comes more than a second after the stop
+/// is kept when the store takes it at once (lina#477).
+#[tokio::test]
+async fn a_line_that_comes_late_after_a_stop_is_kept_when_the_store_is_quick() {
+    let fixture = fixture("lines_late_after_stop").await;
+    let (launch, _) = stand_in("late-after-stop");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("session-lines-late-after-stop");
+    let (first, second) = (dir.join("first"), dir.join("second"));
+    let frames = json!([
+        {"type": "piece", "answer": "1", "text": "working"},
+        {"type": "wait", "file": first},
+        {"type": "line", "line": "early"},
+        {"type": "wait", "file": second},
+        {"type": "line", "line": "late"},
+    ]);
+    let (handle, mut reports) = kept::start(
+        &fixture.store,
+        fixture.session.clone(),
+        None,
+        engine_open(),
+        launch,
+    )
+    .await
+    .unwrap();
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(30), reports.recv())
+            .await
+            .expect("the test hung")
+    };
+    handle.say(
+        format!("await:{frames}"),
+        lina_core::wire::frame::When::Now,
+        None,
+    );
+    assert!(matches!(
+        next().await,
+        Some(Report::Event(Event::Piece { .. }))
+    ));
+    handle.stop();
+    fs::write(&first, "").unwrap();
+    assert_eq!(
+        next().await,
+        Some(Report::Event(Event::Line("early".into())))
+    );
+    // Longer after the stop, and after the first line was stored, than a line may wait for the store.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    fs::write(&second, "").unwrap();
+    assert_eq!(
+        next().await,
+        Some(Report::Event(Event::Line("late".into())))
+    );
+    drop(handle);
+    assert_eq!(fixture.rows().await.0, ["early", "late"]);
+}
+
 #[tokio::test]
 async fn every_line_an_engine_wrote_before_it_died_is_kept_and_sent_to_the_next_engine() {
     let fixture = fixture("lines_killed").await;
