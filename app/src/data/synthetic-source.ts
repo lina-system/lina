@@ -1,4 +1,5 @@
 import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkEvent, type TalkRequest, type TodoItem } from "../api/client";
+import { APP_VERSION } from "../version";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
@@ -35,6 +36,9 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
       return modelsView(scene.settings, Math.floor(nowSeconds()));
     case "devices":
       return scene.devices;
+    case "status":
+      // The synthetic scene stands in for a core built from the same commit as the app.
+      return { version: 1, at: nowSeconds(), core_version: APP_VERSION, checks: [] };
     case "report": {
       const [report, version] = (id ?? "").split("@");
       const found = scene.reports[report];

@@ -1,3 +1,6 @@
+/// The version this build reports: `--version`, the status read and the app (docs/versioning.md).
+pub const VERSION: &str = env!("LINA_VERSION");
+
 pub mod agent;
 pub mod artifacts;
 mod ask;
