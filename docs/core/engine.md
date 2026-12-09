@@ -522,6 +522,12 @@ goal's session. It differs from an app conversation's turn in this:
   and after it the person's message when they opened the turn.
 - **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
   stored prompt is rendered again only when its fixed rules changed, as on the old loop.
+- **Words during the turn.** What the person says about the goal elsewhere while its turn runs reaches the model at
+  the turn's next step, as on the old loop. Each time a tool call or an `ask` of the turn has its answer, the core
+  reads those words; when there are new ones it stores them as a note row of the turn, marks them told by it, and
+  sends the note as a `say` with `when` `now` before that answer. The engine takes it in as it does a steer
+  (**Steers** under [A turn on the engine](#a-turn-on-the-engine)): the model reads it after the results of the
+  round. Words that come after the turn's last answer wake the goal, as before.
 - **Skills.** A goal loads no skill: it names them on a task. Its skills note, written on every turn since the session
   is new, is the list `skills_list` returns for a goal ([tools/skills_list.md](tools/skills_list.md)): each library skill
   a worker of the agent's role is given, as its folder name and one line, or that there is none. The note says these are
