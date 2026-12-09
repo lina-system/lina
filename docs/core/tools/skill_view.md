@@ -18,4 +18,7 @@ goes into the conversation's shell only, so the next commands see it, the core's
 engine's `bash` alike; it is in no stored row, event, log line or result, the [history](../questions.md#in-the-history)
 shows only that an answer came, and a restart forgets it with the shell. `Skip` leaves the variable unset and is not
 asked again until a restart. A variable still unset is named in `missing_environment_variables`, with a `note` that
-starts `Setup needed before using this skill: `, and the skill is returned all the same.
+starts `Setup needed before using this skill: `, and the skill is returned all the same. A variable whose name is not a
+shell variable name, or that the conversation's commands depend on (see
+[engine.md](../engine.md#the-engines-environment)), is never asked for: the skill is returned with a `note` that the
+name cannot be set. Words typed into the conversation do not answer the question; only its card does.
