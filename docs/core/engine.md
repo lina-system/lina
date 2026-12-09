@@ -213,7 +213,12 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   returns, the entry sends the texts of its result as `mask` and puts the texts of `masked` in their place, so the
   request carries the redacted text, and so does the result's text in the session's line. A result the core did not
   redact, because no fitting `masked` came within 20 seconds or the turn was stopped, is replaced by one sentence that
-  says so. A host tool's result is the core's own text and is not sent back. The redaction reads the text alone: it
+  says so. A host tool's result is the core's own text and is not sent back. A tool that cannot show its output whole
+  saves it as it runs to a file of the session, which the result names (`local://12.log`); before the result goes on,
+  the entry sends the whole text of each file it names as one more `mask` and writes the `masked` text back, so a
+  private key block in it is masked whatever line the result was cut at. Until the call returns the file holds what the
+  command printed. A file the core did not redact keeps one sentence that says so, one over 24 MiB too (a command's
+  output is saved up to 20 MiB), and a file that is not text is left as it is. The redaction reads the text alone: it
   does not know which file a text came from, so it masks no plain assignment of a shell rc or environment file that a
   command or a search prints, and a range of lines from the middle of a private key block, with neither of its marker
   lines, is not masked.
