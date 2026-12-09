@@ -2,6 +2,10 @@
 
 Design note for lina#1873, part of the Rust core (#422, stage 4 #1315). It writes the design of lina#1737 again on one model. A memory has a subject, the participant it is about, and a view, which says whose memory it is. The person card, an agent's card about the person, an agent's memory of itself and what agents know of each other are cells of that model. None of them is a store of its own.
 
+This note names files as they were when it was written. `crates/lina-core/src/turn.rs` and
+`crates/lina-core/src/compress.rs` were parts of the core's own turn loop, which is deleted: a turn runs on the engine
+([engine.md](../core/engine.md)), and the lines that cite those two files describe the former loop.
+
 It settles these things for the core:
 
 - who a participant is, and what names one;

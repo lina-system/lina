@@ -488,8 +488,8 @@ async fn a_free_form_answer_reaches_the_call_and_the_model() {
 }
 
 #[tokio::test]
-async fn an_approvals_card_outlives_the_question_limit() {
-    let database = support::database("questions_no_limit");
+async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
+    let database = support::database("questions_card_stays");
     alpha(&database);
     let command = asking();
     let magpie = Magpie::start(vec![
@@ -500,7 +500,7 @@ async fn an_approvals_card_outlives_the_question_limit() {
     ]);
     let store = Store::connect(&database.app_dsn(), 8).await.unwrap();
     let model = lina_core::model::Magpie::new(&magpie.base_url(), KEY).unwrap();
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("questions_no_limit");
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("questions_card_stays");
     // Emptied: the log of an earlier run is in its scratch folder.
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
@@ -541,8 +541,7 @@ async fn an_approvals_card_outlives_the_question_limit() {
     completed(&database, 1).await;
     let waiting = card(&api).await;
 
-    // Every timer of the core due within the question limit of ten minutes fires, so a limit on the card would have
-    // ended it.
+    // Every timer of the core due within ten minutes fires, so a limit on how long a card waits would have ended it.
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(601)).await;
     tokio::time::resume();
