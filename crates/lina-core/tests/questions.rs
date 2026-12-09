@@ -43,7 +43,7 @@ fn validator() -> &'static jsonschema::Validator {
 const CARD: &str = "This call did not run: it needs the person's yes.";
 
 /// Why the terminal's danger rules ask about [`asking`]: the words of its card.
-const WHY: &str = "find -delete";
+const WHY: &str = "world/other-writable permissions";
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
@@ -169,7 +169,7 @@ fn runs(home: &Path) -> usize {
 /// A command the danger rules ask about that does nothing but add one line to a log when it runs. A command of a turn
 /// writes only in its scratch folder (lina#295), so the log is there.
 fn asking() -> String {
-    r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/log""#.to_owned()
+    r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#.to_owned()
 }
 
 /// The model's reply that makes this one call.

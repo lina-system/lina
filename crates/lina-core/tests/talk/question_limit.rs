@@ -21,7 +21,7 @@ pub(super) const CARD: &str = "This call did not run: it needs the person's yes.
 /// A command the danger rules ask about that does nothing but add one line to a log when it runs. A command of a turn
 /// writes only in its scratch folder (lina#295), so the log is there.
 fn asking() -> Value {
-    json!({"command": r#"find . -maxdepth 1 -name no-such-file -delete; echo run >> "$TMPDIR/log""#})
+    json!({"command": r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#})
 }
 
 /// How often [`asking`] ran in the one conversation of this core.
@@ -32,7 +32,7 @@ fn ran(core: &Core) -> usize {
 }
 
 /// Why the terminal's danger rules ask about [`asking`]: the words of its card.
-const WHY: &str = "find -delete";
+const WHY: &str = "world/other-writable permissions";
 
 fn bash(id: &str, arguments: &Value) -> Reply {
     Reply::Calls(vec![(id.to_owned(), "bash".to_owned(), arguments.clone())])

@@ -115,13 +115,14 @@ async fn pid(home: &Path, name: &str) -> String {
     }
 }
 
-/// The model calls bash to log a line and remove a folder, which the danger rules ask about: the turn ends with one
-/// card and nothing ran. The person answers it with `decision`, and in the turn the answer starts the model calls the
-/// same command again. Whether the folder is still there, the log, and the requests the model was sent.
+/// The model calls bash to make a folder, log a line and open the folder to every user, which the danger rules ask
+/// about: the turn ends with one card and nothing ran. The person answers it with `decision`, and in the turn the answer
+/// starts the model calls the same command again. Whether the folder is there, the log, and the requests the model was
+/// sent.
 async fn decided(name: &str, decision: &str) -> (bool, String, Vec<Request>) {
     let database = support::database(name);
     alpha(&database);
-    let command = r#"mkdir -p "$TMPDIR/doomed" && echo ran >> "$TMPDIR/log" && rm -rf "$TMPDIR/doomed" && echo removed"#;
+    let command = r#"mkdir -p "$TMPDIR/doomed" && echo ran >> "$TMPDIR/log" && chmod 777 "$TMPDIR/doomed" && echo opened"#;
     let magpie = Magpie::start(vec![
         calls("call_rm", command),
         answers(),
@@ -138,7 +139,7 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Vec<Request>) {
     assert!(!in_scratch(&core.home, "log").is_some_and(|log| log.exists()));
     let cards = cards(&core).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
-    assert_eq!(cards[0]["title"], "recursive delete");
+    assert_eq!(cards[0]["title"], "world/other-writable permissions");
     answer(&core, &cards[0], decision).await;
     assert_eq!(ended(&database, 2).await, ["complete", "complete"]);
     (
@@ -152,23 +153,23 @@ async fn decided(name: &str, decision: &str) -> (bool, String, Vec<Request>) {
 
 #[tokio::test]
 async fn a_dangerous_command_runs_only_once_the_person_approves_it() {
-    let (kept, log, sent) = decided("terminal_approve", "approve").await;
+    let (made, log, sent) = decided("terminal_approve", "approve").await;
 
-    assert!(!kept);
+    assert!(made);
     assert_eq!(log, "ran\n");
     assert_eq!(sent.len(), 4);
     assert_eq!(results(&sent[1].body).pop().unwrap().1, CARD);
     assert_eq!(
         printed(&results(&sent[3].body).pop().unwrap().1),
-        "removed\n"
+        "opened\n"
     );
 }
 
 #[tokio::test]
 async fn a_rejected_dangerous_command_never_runs_and_the_model_reads_why() {
-    let (kept, log, sent) = decided("terminal_reject", "reject").await;
+    let (made, log, sent) = decided("terminal_reject", "reject").await;
 
-    assert!(!kept);
+    assert!(!made);
     assert_eq!(log, "");
     assert_eq!(sent.len(), 4);
     let heard = sent[2].body["messages"]
@@ -179,7 +180,7 @@ async fn a_rejected_dangerous_command_never_runs_and_the_model_reads_why() {
         .map(text_of)
         .unwrap();
     assert!(
-        heard.contains("My answer to \"recursive delete\": reject"),
+        heard.contains("My answer to \"world/other-writable permissions\": reject"),
         "{heard}"
     );
     // A refusal grants nothing: the same command asks again.

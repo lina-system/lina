@@ -61,7 +61,7 @@ async fn card(core: &Core) -> Value {
 async fn a_dangerous_commands_card_carries_the_rules_code_and_the_command_masked() {
     let database = support::database("engine_approval_card_command");
     alpha(&database);
-    let command = format!("find . -maxdepth 1 -name no-such-file -delete; echo {TOKEN_IN_COMMAND}");
+    let command = format!("chmod 777 no-such-file; echo {TOKEN_IN_COMMAND}");
     let magpie = Magpie::start(vec![
         calls("call_find", "bash", json!({"command": command})),
         Reply::Stream(vec!["I asked.".into()], None),
@@ -78,11 +78,11 @@ async fn a_dangerous_commands_card_carries_the_rules_code_and_the_command_masked
         "{item}"
     );
     let approval = &item["todo"]["approval"];
-    assert_eq!(approval["code"], "find_delete", "{item}");
+    assert_eq!(approval["code"], "world_writable", "{item}");
     // The command itself, not only the rule that asked.
     let target = approval["target"].as_str().unwrap();
     assert!(
-        target.starts_with("find . -maxdepth 1 -name no-such-file -delete; echo "),
+        target.starts_with("chmod 777 no-such-file; echo "),
         "{target}"
     );
     assert_eq!(approval.as_object().unwrap().len(), 2, "{approval}");
