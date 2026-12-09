@@ -425,14 +425,31 @@ turn on one.
 ## Cut over a database
 
 Run these steps once on a database that holds conversations with message rows and no session lines. On a live instance,
-wait for the owner's yes before you start. There is no way back: the core has no turn loop of its own.
+wait for the owner's yes before you start. The core has no turn loop of its own, so the only way back is the backup of
+step 2 and the release that ran before ([The way back](#the-way-back)).
 
 1. Stop the core.
-2. Record the data: `lina-core data report before.json`.
-3. Write the lines: `lina-core data lines`.
-4. Compare: `lina-core data report after.json --before before.json`. The report must show only additions.
-5. Check the conversations: `lina-core data read-back --engine <lina-engine>`. It exits with 1 when a check fails.
-6. Start the core: `lina-core serve --listen <addr> --engine <lina-engine>`.
+2. Back up the database, with the owner's connection, since `lina_app` does not see every row:
+   `pg_dump --format=custom --file <backup> <database>`. `lina-core storage backup` writes the same dump with the Desk's
+   repositories ([storage.md](storage.md)). Keep the binaries of the release that ran before.
+3. Record the data: `lina-core data report before.json`.
+4. Write the lines: `lina-core data lines`.
+5. Compare: `lina-core data report after.json --before before.json`. The report must show only additions.
+6. Check the conversations: `lina-core data read-back --engine <lina-engine>`. It exits with 1 when a check fails.
+7. Start the core: `lina-core serve --listen <addr> --engine <lina-engine>`.
+
+### The way back
+
+Use it when step 5 or 6 fails, or when the core on the engine does not serve as it should.
+
+1. Stop the core.
+2. Restore the backup of step 2 into an empty database, with the owner's connection: drop the database, create it
+   again, then `pg_restore --dbname <database> <backup>`. An empty database leaves nothing of the migrations the new
+   release ran. Run `lina-core storage check` when the instance has a forge ([storage.md](storage.md)).
+3. Start the release that ran before, as it was started before.
+
+Every row written after the backup is lost: the messages, turns and work of the time on the engine. So go back early,
+or not at all.
 
 ## A turn on the engine
 
