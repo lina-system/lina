@@ -465,8 +465,143 @@ async fn skill_view_asks_for_a_missing_variable_as_a_card_and_its_value_is_shown
         "the history shows the value"
     );
     held_nowhere(&database, &magpie, &core).await;
+    // The to-do keeps no answer, only that the person ended it.
+    let todo = owner(&database)
+        .await
+        .query_one("SELECT answer, ended_by, state FROM work.todos", &[])
+        .await
+        .unwrap();
+    assert!(
+        todo.get::<_, Option<String>>(0).is_none(),
+        "the to-do holds an answer"
+    );
+    assert_eq!(todo.get::<_, Option<String>>(1).as_deref(), Some("person"));
+    assert_eq!(todo.get::<_, String>(2), "done");
     // The command saw the value: its length, and nothing of it.
     assert_eq!(printed(&magpie, "call_len"), "21");
+}
+
+/// Words typed into the conversation answer its other open questions and leave a secret one on its card: they set no
+/// variable, and are stored as any message is.
+#[tokio::test]
+async fn words_typed_to_the_conversation_answer_other_questions_and_leave_a_secret_one_open() {
+    let database = support::database("engine_skills_typed");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        view("call_view", "deploy"),
+        says("I asked."),
+        bash("call_len", &format!(r#"printf %s "${{#{VARIABLE}}}""#)),
+        says("Done."),
+    ]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+    post(&core, "alpha", "Deploy the site.").await;
+    carded(&magpie, "call_view");
+    let owner = owner(&database).await;
+    let conversation: Uuid = owner
+        .query_one("SELECT conversation_id FROM memory.turns LIMIT 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    // Another question of the conversation that became the person's to-do.
+    let once_key = format!("question:{conversation}:clarify:0a1b2c");
+    let options = ["Monday".to_owned(), "Friday".to_owned()];
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let keeper = AgentId::new("alpha");
+    let other = store
+        .scoped(&keeper, async |transaction| {
+            let new = NewTodo {
+                goal: None,
+                task: None,
+                what: "Which day?",
+                why: "",
+                recommend: "",
+                material: "",
+                once_key: Some(&once_key),
+                options: &options,
+                due: None,
+                judgement: false,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            work::todo_open(transaction, &keeper, new).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    post(&core, "alpha", "Friday works for me.").await;
+    settled(&database, &magpie, 4).await;
+
+    let rows = owner
+        .query(
+            "SELECT todo_id, state, answer FROM work.todos WHERE once_key LIKE 'question:%'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let (id, state, answer): (Uuid, String, Option<String>) =
+            (row.get(0), row.get(1), row.get(2));
+        if id == other.0 {
+            assert_eq!(
+                (state.as_str(), answer.as_deref()),
+                ("done", Some("Friday works for me."))
+            );
+        } else {
+            assert_eq!((state.as_str(), answer), ("open", None), "the secret to-do");
+        }
+    }
+    assert_eq!(
+        printed(&magpie, "call_len"),
+        "0",
+        "typed words set the variable"
+    );
+}
+
+/// A value too short to mask is refused on the card with its own code, nothing is stored and no turn starts.
+#[tokio::test]
+async fn a_secret_answer_too_short_to_mask_is_refused_and_the_card_stays_open() {
+    let database = support::database("engine_skills_short");
+    alpha(&database);
+    let magpie = Magpie::start(vec![view("call_view", "deploy"), says("I asked.")]);
+    let core = Core::start(&database, &magpie);
+    deploy(&core.home);
+    post(&core, "alpha", "Deploy the site.").await;
+    carded(&magpie, "call_view");
+    let todos = on_person(&core).await;
+    assert_eq!(todos.len(), 1);
+    let id = todos[0]["id"].as_str().unwrap();
+
+    let refused = client()
+        .post(format!("{}/work/items/{id}/answer", api(&core)))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"text": "short"}))
+        .send()
+        .await
+        .unwrap();
+
+    let status = refused.status().as_u16();
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"]["code"], "secret_too_short", "{refused}");
+    assert_eq!(on_person(&core).await.len(), 1, "the card closed");
+    let kept: i64 = owner(&database)
+        .await
+        .query_one(
+            "SELECT count(*) FROM work.todos WHERE answer IS NOT NULL OR state <> 'open'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 0);
+    assert_eq!(
+        magpie.requests().len(),
+        2,
+        "a refused answer started a turn"
+    );
 }
 
 #[tokio::test]

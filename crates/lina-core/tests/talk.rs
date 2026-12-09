@@ -8,12 +8,6 @@ mod server;
 mod support;
 
 // The parts load by #[path]: a bare `mod x;` would load tests/x.rs, also a test binary of its own.
-#[path = "talk/briefing.rs"]
-mod briefing;
-#[path = "talk/compress.rs"]
-mod compress;
-#[path = "talk/compress_order.rs"]
-mod compress_order;
 #[path = "talk/hooks.rs"]
 mod hooks;
 #[path = "talk/hooks_turn.rs"]
@@ -36,10 +30,6 @@ mod not_on_engine;
 mod not_on_engine_stop;
 #[path = "talk/parts.rs"]
 mod parts;
-#[path = "talk/refine.rs"]
-mod refine;
-#[path = "talk/secret_todo.rs"]
-mod secret_todo;
 #[path = "talk/web.rs"]
 mod web;
 

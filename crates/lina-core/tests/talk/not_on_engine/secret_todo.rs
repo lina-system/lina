@@ -1,6 +1,7 @@
-//! A secret question left unanswered (lina#298): skill_view asks for a variable its skill needs, the wait runs out and
-//! the question becomes the person's to-do. Their answer on the item reaches the conversation's terminal and is stored
-//! nowhere: not on the to-do, not on the call, not in the history and not in the message of the turn it starts.
+//! On the core's own loop only: a secret question left unanswered. skill_view asks for a variable its skill needs, the
+//! wait runs out and the question becomes the person's to-do. Their answer on the item reaches the conversation's
+//! terminal and is stored nowhere: not on the to-do, not on the call, not in the history and not in the message of the
+//! turn it starts.
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +15,7 @@ use lina_core::work::{self, NewTodo, OpenedBy};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{alpha, client, history, owner, post, results, stored};
+use crate::{alpha, client, history, owner, post, results, stored};
 
 /// The value the person gives; nothing but the conversation's terminal may hold it.
 const SECRET: &str = "synthetic-secret-5530";
@@ -70,7 +71,7 @@ fn deploys() -> Magpie {
 
 /// A core whose question waits a second, so nobody answers it inline and it becomes the person's to-do; the turn that
 /// asked, read whole.
-async fn asked(database: &support::Database, magpie: &Magpie) -> (Core, Vec<super::Frame>) {
+async fn asked(database: &support::Database, magpie: &Magpie) -> (Core, Vec<crate::Frame>) {
     let core = Core::launch(database, magpie, &[], &["--question-limit", "1"]);
     skill(&core.home.join("skills/deploy"));
     let first = post(&core, "alpha", "Deploy the site.").await;
@@ -87,6 +88,8 @@ fn length(magpie: &Magpie) -> Value {
     output["output"].clone()
 }
 
+/// lina#106: on the engine the question is a card at once, with no inline wait; the engine's case is engine_talk's
+/// engine_skill_view::skill_view_asks_for_a_missing_variable_as_a_card_and_its_value_is_shown_nowhere.
 #[tokio::test]
 async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store() {
     let database = support::database("talk_secret_todo");
@@ -172,6 +175,8 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
     assert_eq!(length(&magpie), "21");
 }
 
+/// lina#106: on the engine the question is a card at once, with no inline wait; the engine's case is engine_talk's
+/// engine_skill_view::words_typed_to_the_conversation_answer_other_questions_and_leave_a_secret_one_open.
 #[tokio::test]
 async fn words_typed_to_the_conversation_answer_other_questions_and_leave_a_secret_one_open() {
     let database = support::database("talk_secret_typed");
@@ -236,6 +241,8 @@ async fn words_typed_to_the_conversation_answer_other_questions_and_leave_a_secr
     assert_eq!(length(&magpie), "0", "typed words set the variable");
 }
 
+/// lina#106: on the engine the question is a card at once, with no inline wait; the engine's case is engine_talk's
+/// engine_skill_view::a_secret_answer_too_short_to_mask_is_refused_and_the_card_stays_open.
 #[tokio::test]
 async fn a_secret_answer_too_short_to_mask_is_refused_and_the_card_stays_open() {
     let database = support::database("talk_secret_short");
