@@ -91,10 +91,22 @@ async fn stage(path: PathBuf, bytes: Vec<u8>) -> io::Result<()> {
     .map_err(io::Error::other)?
 }
 
-/// Keeps a file of a running run under `claim`: the bytes first, then its row under the claim. False when the claim does
-/// not hold the run; the bytes are then staged but no row names them. A file of pointer shape is not kept, nor one that
-/// would take the staging over [`STAGING_LIMIT`]; uploads at the same time may each pass that check. The name must be one
-/// [`valid`] accepts.
+/// Removes a newly staged blob and its run folder when empty.
+fn remove_staged(path: &Path) {
+    let _ = fs::remove_file(path);
+    if let Some(folder) = path.parent() {
+        let _ = fs::remove_dir(folder);
+    }
+}
+
+async fn unstage(path: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || remove_staged(&path)).await;
+}
+
+/// Keeps a file of a running run under `claim`: verifies the claim first, stages the bytes, then writes its row under
+/// the claim. False when the claim does not hold the run; if the claim is lost while staging, a newly staged blob is
+/// removed. A file of pointer shape is not kept, nor one that would take the staging over [`STAGING_LIMIT`]; uploads
+/// at the same time may each pass that check. The name must be one [`valid`] accepts.
 pub async fn keep(
     store: &Store,
     home: &Path,
@@ -106,31 +118,38 @@ pub async fn keep(
     if Pointer::parse(&bytes).is_some() {
         return Err(KeepError::Pointer);
     }
+    let holds = store
+        .shared(async |transaction| work::artifact_claim_holds(transaction, run, claim).await)
+        .await?;
+    if !holds {
+        return Ok(false);
+    }
     let sha256 = sha256(&bytes);
     let size = i64::try_from(bytes.len()).expect("a file is smaller than i64");
     let folder = home.join("artifacts");
     let path = blob(home, run, &sha256);
     let held = path.clone();
     // Bytes already staged at their path, as on a retry whose answer was lost, take no more room.
-    let (staged, added) = tokio::task::spawn_blocking(move || {
-        let added = if held.exists() {
-            0
-        } else {
-            size.unsigned_abs()
-        };
-        Ok::<_, io::Error>((staged(&folder)?, added))
+    let (staged, existed) = tokio::task::spawn_blocking(move || {
+        let existed = held.exists();
+        Ok::<_, io::Error>((staged(&folder)?, existed))
     })
     .await
     .map_err(io::Error::other)??;
+    let added = if existed { 0 } else { size.unsigned_abs() };
     if staged + added > STAGING_LIMIT {
         return Err(KeepError::StagingFull);
     }
-    stage(path, bytes).await?;
-    Ok(store
+    stage(path.clone(), bytes).await?;
+    let result = store
         .shared(async |transaction| {
             work::artifact_add(transaction, run, Some(claim), name, &sha256, size, false).await
         })
-        .await?)
+        .await;
+    if !matches!(result, Ok(true)) && !existed {
+        unstage(path).await;
+    }
+    Ok(result?)
 }
 
 /// Why the bytes of a file that is not large were not read.
@@ -199,6 +218,23 @@ pub async fn read_settled(
 mod tests {
     use super::*;
 
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(label: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("lina-artifacts-{label}-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_name_stays_inside_its_runs_folder() {
         assert!(valid("a.md"));
@@ -215,5 +251,50 @@ mod tests {
         ] {
             assert!(!valid(name), "{name:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn keep_checks_claim_before_staging_bytes() {
+        let home = TempHome::new("claim-before-stage");
+        let run = RunId(Uuid::new_v4());
+        let claim = Claim(Uuid::new_v4());
+        let bytes = b"unverified staging leak".to_vec();
+        let path = blob(&home.0, run, &sha256(&bytes));
+
+        let result = keep(
+            &Store::unconnected(),
+            &home.0,
+            run,
+            claim,
+            "notes.md",
+            bytes,
+        )
+        .await;
+        assert!(matches!(result, Err(KeepError::Store(_))), "{result:?}");
+        assert!(
+            !path.exists(),
+            "bytes were staged before the claim was checked"
+        );
+        assert!(!home.0.join("artifacts").exists());
+    }
+
+    #[tokio::test]
+    async fn remove_staged_drops_empty_run_folder_and_keeps_siblings() {
+        let home = TempHome::new("unstage");
+        let run = RunId(Uuid::new_v4());
+        let first = blob(&home.0, run, &sha256(b"first"));
+        let second = blob(&home.0, run, &sha256(b"second"));
+
+        stage(first.clone(), b"first".to_vec()).await.unwrap();
+        stage(second.clone(), b"second".to_vec()).await.unwrap();
+
+        remove_staged(&first);
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert!(second.parent().unwrap().exists());
+
+        remove_staged(&second);
+        assert!(!second.exists());
+        assert!(!second.parent().unwrap().exists());
     }
 }
