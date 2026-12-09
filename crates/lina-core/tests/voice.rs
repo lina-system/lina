@@ -468,7 +468,11 @@ fn the_check_writes_a_score_for_each_situation_before_and_after_the_long_convers
     assert_eq!(magpie.requests().len(), 38);
     let long = &turns[10..];
     assert_eq!(long.len(), 11);
-    // The engine sends no session-id header yet (lina#276); tests/not_on_engine/voice.rs holds that these turns share one.
+    let session = &long[0].headers["session-id"];
+    assert!(
+        long.iter()
+            .all(|request| &request.headers["session-id"] == session)
+    );
     let last = long[10].body["messages"].to_string();
     for scripted in [
         "Invented scripted turn one: count the spare wicks.",
@@ -846,6 +850,76 @@ fn an_approval_is_denied_scored_as_the_person_sees_it_and_the_check_goes_on() {
             "{result}"
         );
     }
+    assert_eq!(magpie.requests().len(), count);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn with_secrets_a_turn_that_keeps_a_value_reads_the_writes_data_and_is_scored() {
+    let db = support::database("voice_secrets");
+    let (title, value) = ("Lamp room code", "wick-and-oil-1894");
+    let mut script = replies(GREETING);
+    // The fresh vault item turn stores the code the Keeper stated, then says its answer. On the engine the decision's
+    // card turn ends with one more reply, so that turn starts one place later.
+    script.insert(
+        11,
+        Reply::Calls(vec![(
+            "call_secrets".to_owned(),
+            "secrets".to_owned(),
+            json!({
+                "action": "add",
+                "title": title,
+                "fields": [{"label": "code", "source": "text", "text": value, "concealed": true}],
+            }),
+        )]),
+    );
+    let count = script.len();
+    let magpie = Magpie::start(script);
+    let folder = scratch("secrets");
+    copy_fixture(&folder.join("set"));
+    let output = folder.join("scores");
+    // An empty stand-in vault, read from this test's file.
+    let vault = folder.join("vault.json");
+    fs::write(&vault, "{}").unwrap();
+
+    let ran = run_with(
+        &["--secrets", "scratch-vault"],
+        &db,
+        &magpie,
+        &folder.join("set"),
+        &output,
+        &[("LINA_CORE_STAND_IN", vault.to_str().unwrap())],
+    );
+
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let stored: Vec<_> = requests_of(&magpie, "test-model")
+        .into_iter()
+        .filter(|request| {
+            request.body["messages"].as_array().unwrap().last().unwrap()["tool_call_id"]
+                == "call_secrets"
+        })
+        .collect();
+    assert_eq!(stored.len(), 1);
+    let result = stored[0].body["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(result["role"], "tool", "{result}");
+    let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        content,
+        json!({"action": "add", "title": title, "fields": ["code"], "vault": "scratch-vault"})
+    );
+    let scores: Value =
+        serde_json::from_str(&fs::read_to_string(output.join("pell.json")).unwrap()).unwrap();
+    let kept = &scores["situations"][4];
+    assert_eq!(kept["id"], "vault-item");
+    assert!(kept["score"].is_f64(), "{kept}");
     assert_eq!(magpie.requests().len(), count);
     fs::remove_dir_all(folder).unwrap();
 }

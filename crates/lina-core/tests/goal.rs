@@ -2040,6 +2040,76 @@ async fn a_conversation_step_carries_one_note_on_its_goals() {
 }
 
 #[tokio::test]
+async fn a_running_goal_turn_reads_the_persons_words_at_its_next_step() {
+    let (database, store) = store("goal_note_goal").await;
+    let (goal, conversation, _) = goal(&store, "Find chair vendors", Vec::new()).await;
+    let words = "Only vendors that deliver to Berlin.";
+    let (gate, held) = mpsc::channel();
+    let plan = json!({"add": [{"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md",
+                               "kind": "other", "brief": "Collect vendors."}]});
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            ("goal", Reply::GatedCalls(vec![calling("plan", plan)], held)),
+            ("goal", text("The plan is set.")),
+            (
+                "app",
+                call("goal_tell", json!({"goal": goal.0.to_string()})),
+            ),
+            ("app", text("I told the goal.")),
+        ],
+    );
+    let core = Core::start_with_args(&database, &magpie, GOAL_DRIVER_ON);
+    until("the goal session was not woken", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+    let woken = reads(&store, goal, Reading::Running, &["plan"]).await;
+
+    // While the session's step runs, the person's words are pointed at the goal from the conversation.
+    talk(&core, words).await;
+    let said = persons(&store).await;
+    assert_eq!(
+        said[0].1["ref"],
+        json!({"kind": "item", "id": goal.0.to_string()})
+    );
+    assert!(said[0].1.get("told").is_none());
+    gate.send(()).unwrap();
+
+    // The step after the plan carries them as one note, after the tool's result.
+    until("the goal session did not take its next step", async || {
+        asked(&magpie, "goal").len() == 2
+    })
+    .await;
+    let step = messages(&asked(&magpie, "goal")[1]);
+    let result = step
+        .iter()
+        .position(|message| message["role"] == "tool")
+        .unwrap();
+    assert_eq!(step.len(), result + 2, "{step:?}");
+    let note = content(&step[result + 1]);
+    assert!(note.starts_with("[LINA note]"), "{note}");
+    assert!(
+        note.ends_with(&format!(
+            "The person said about this goal:\n- message {}: {words}",
+            said_id(&store, words).await
+        )),
+        "{note}"
+    );
+    let [(carried, _)] = <[_; 1]>::try_from(turns(&store, conversation).await).unwrap();
+    assert_eq!(persons(&store).await[0].1["told"], carried);
+    let planned = reads(&store, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+    assert!(planned.since > woken.since);
+    // The words were told within the turn, so no wake follows for them.
+    until("the goal turn did not end", async || {
+        settled(&store, conversation).await
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&magpie, "goal").len(), 2);
+}
+
+#[tokio::test]
 async fn a_goal_opened_at_the_ceiling_is_not_woken_until_a_judgement_is_answered() {
     let (database, store) = store("goal_ceiling").await;
     let by = json!({"kind": "cli", "principal": "owner", "device": "local"});

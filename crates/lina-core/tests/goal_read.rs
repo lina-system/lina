@@ -353,6 +353,99 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     );
 }
 
+#[tokio::test]
+async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
+    let database = support::database("goal_needs");
+    database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let task = |tool: &str, needs: Value| {
+        json!({
+            "add": [{
+                "title": "Render the clip",
+                "purpose": "A clip to show",
+                "done_when": "RESULT.md names clip.md",
+                "kind": "other",
+                "brief": "Render one.",
+                "tool": tool,
+                "needs": needs
+            }]
+        })
+    };
+    let magpie = Magpie::keyed(
+        session,
+        vec![
+            (
+                "app",
+                Reply::Calls(vec![call(
+                    "call_open_goal",
+                    "goal_open",
+                    json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."}),
+                )]),
+            ),
+            ("app", text("The goal is open.")),
+            (
+                "goal",
+                Reply::Calls(vec![call(
+                    "call_unknown",
+                    "plan",
+                    task("claude", json!({"cpus": 8})),
+                )]),
+            ),
+            (
+                "goal",
+                Reply::Calls(vec![call(
+                    "call_sub",
+                    "plan",
+                    task("subagent", json!({"os": "linux"})),
+                )]),
+            ),
+            ("goal", text("Nothing is planned.")),
+        ],
+    );
+    let core = Core::launch(&database, &magpie, &[], GOAL_DRIVER_ON);
+    post(&core, "alpha", "Render a clip.").await;
+    until("the goal turn did not finish", async || {
+        asked(&magpie, "goal").len() >= 3
+    })
+    .await;
+
+    let goal = asked(&magpie, "goal");
+    // On the engine a need the plan's schema does not allow never reaches the core: the engine refuses the call, and
+    // its result is the engine's validation error as plain text, naming the argument (docs/core/engine.md).
+    let unknown = result_in(&goal[1].body, "call_unknown");
+    assert!(unknown.contains("cpus"), "{unknown}");
+    let subagent: Value = serde_json::from_str(&result_in(&goal[2].body, "call_sub")).unwrap();
+    assert!(
+        subagent["error"]
+            .as_str()
+            .unwrap()
+            .contains("takes no needs"),
+        "{subagent}"
+    );
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let tasks: i64 = store
+        .shared(async |transaction| {
+            Ok(transaction
+                .query_one("SELECT count(*) FROM work.tasks", &[])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(tasks, 0);
+}
+
+/// The text of the result of call `id` in a request's messages.
+fn result_in(body: &Value, id: &str) -> String {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned()
+}
+
 fn by_id_in(body: &Value, id: &str) -> Value {
     results(body)
         .into_iter()
