@@ -545,9 +545,12 @@ stored before the conversation's next turn reads the lines or a compaction repla
   again reads them. A character is a Unicode code point. The core sends the number of stored lines that
   are of ended turns as `open.ended_lines`: the lines before the running turn's own, also when a turn goes on in a new
   engine after a compaction. The `lina` entry cuts the results of those lines in each request (`engine/lina/ended.ts`).
-  The results of the running turn go out whole, and the session's lines and the message rows keep the whole text. The
-  cut depends on a result's text alone, so every request after the turn's end carries the same bytes and the cached
-  start of the conversation stays. Only the first request after a turn ends changes, once. A web-heavy turn would
+  The results of the running turn go out whole, and the message rows keep the whole text. The lines keep it too until
+  a compaction: the lines the core writes for the shortened history hold each ended turn's long result already cut
+  (`wire::before`), with the count of the original's characters, and the `lina` entry sends a result that is already
+  a cut as it is, so the count stays the original's. The cut depends on a result's text alone, so every request after
+  the turn's end carries the same bytes and the cached start of the conversation stays. Only the first request after
+  a turn ends changes, once. A web-heavy turn would
   otherwise fill the window until a compaction; the engine's own pruning of old results stays off, as it rewrites the
   session by token counts and the cache's state, so the same result would not go out the same way on every turn.
 - **A failure.** A turn that fails on the engine writes one line to the core's log, `lina-core: turn ... failed on
