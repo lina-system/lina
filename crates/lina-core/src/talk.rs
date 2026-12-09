@@ -23,7 +23,6 @@ use crate::model::{self, Call, with_images};
 use crate::point::{Pointer, PointerKind};
 use crate::prompt;
 use crate::round;
-use crate::shells::Shells;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::work::{self, EndedBy};
 
@@ -409,19 +408,17 @@ pub(crate) async fn insert_note(
 
 /// Admits a turn of the owner's under `id` in the target's conversation of the agent, its message with the images sent
 /// with it, as data URLs, pointing at the target's item. Their words answer each question of the conversation that
-/// became their to-do, and set the variable a secret one among them names in the conversation's shell. In a goal's
-/// conversation the turn opens with its digest (crate::goal).
+/// became their to-do, except a secret one: only its card answers that, so a value never goes into a message, another
+/// to-do or a call's row. In a goal's conversation the turn opens with its digest (crate::goal).
 pub async fn admit(
     store: &Store,
-    shells: &Shells,
     agent: &AgentId,
     target: Target,
     id: Uuid,
     words: &str,
     images: &[String],
 ) -> Result<Admission, StoreError> {
-    let mut settings = Vec::new();
-    let admitted = store
+    store
         .scoped(agent, async |transaction| {
             let Some(row) = self::agent(transaction, agent).await? else {
                 return Ok(Admission::UnknownAgent);
@@ -433,10 +430,12 @@ pub async fn admit(
             // Before the conversation's row lock: a work change takes the events lock first.
             for raised in work::todos_raised(transaction, &todo::prefix(conversation)).await? {
                 let told = work::todo_told(transaction, raised).await?;
-                settings.extend(
-                    told.and_then(|told| told.once_key)
-                        .and_then(|once_key| todo::Setting::of(&once_key, words)),
-                );
+                if told
+                    .and_then(|told| told.once_key)
+                    .is_some_and(|once_key| todo::secret(&once_key).is_some())
+                {
+                    continue;
+                }
                 work::todo_close(transaction, raised, Some(words), EndedBy::Person, None).await?;
             }
             let goal = goal::of_conversation(transaction, conversation).await?;
@@ -467,11 +466,7 @@ pub async fn admit(
             .await?;
             Ok(Admission::Admitted(turn))
         })
-        .await?;
-    for setting in settings {
-        setting.set(shells);
-    }
-    Ok(admitted)
+        .await
 }
 
 const KIND: &str = "SELECT kind FROM memory.conversations WHERE conversation_id = $1";

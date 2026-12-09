@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support;
+use lina_core::store::{AgentId, Store};
+use lina_core::work::{self, NewTodo, OpenedBy};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{alpha, client, history, owner, post, results, stored};
 
@@ -170,15 +173,67 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
 }
 
 #[tokio::test]
-async fn words_typed_to_the_conversation_set_the_variable_a_secret_todo_asked_for() {
+async fn words_typed_to_the_conversation_answer_other_questions_and_leave_a_secret_one_open() {
     let database = support::database("talk_secret_typed");
     alpha(&database);
     let magpie = deploys();
     let (core, _) = asked(&database, &magpie).await;
+    let owner = owner(&database).await;
+    let conversation: Uuid = owner
+        .query_one("SELECT conversation_id FROM memory.turns LIMIT 1", &[])
+        .await
+        .unwrap()
+        .get(0);
+    // Another question of the conversation that became the person's to-do.
+    let once_key = format!("question:{conversation}:clarify:0a1b2c");
+    let options = ["Monday".to_owned(), "Friday".to_owned()];
+    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
+    let keeper = AgentId::new("alpha");
+    let other = store
+        .scoped(&keeper, async |transaction| {
+            let new = NewTodo {
+                goal: None,
+                task: None,
+                what: "Which day?",
+                why: "",
+                recommend: "",
+                material: "",
+                once_key: Some(&once_key),
+                options: &options,
+                due: None,
+                judgement: false,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            work::todo_open(transaction, &keeper, new).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
 
-    post(&core, "alpha", SECRET).await;
+    post(&core, "alpha", "Friday works for me.").await;
 
-    assert_eq!(length(&magpie), "21");
+    let rows = owner
+        .query(
+            "SELECT todo_id, state, answer FROM work.todos WHERE once_key LIKE 'question:%'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let (id, state, answer): (Uuid, String, Option<String>) =
+            (row.get(0), row.get(1), row.get(2));
+        if id == other.0 {
+            assert_eq!(
+                (state.as_str(), answer.as_deref()),
+                ("done", Some("Friday works for me."))
+            );
+        } else {
+            assert_eq!((state.as_str(), answer), ("open", None), "the secret to-do");
+        }
+    }
+    assert_eq!(length(&magpie), "0", "typed words set the variable");
 }
 
 #[tokio::test]
