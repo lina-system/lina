@@ -60,6 +60,7 @@ export const APPROVAL_RULE: Readonly<Record<string, string>> = {
   chmod_execute: "실행 권한 주고 실행",
   sudo_privilege: "관리자 권한",
   package_uninstall: "패키지 제거",
+  mail_send: "메일 보내기",
   secret_delete: "비밀 정보 삭제",
   secret_share: "비밀 정보 공유",
 };

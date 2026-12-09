@@ -18,7 +18,9 @@ mod writes;
 use std::path::Path;
 
 use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
-use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule, hide_declared};
+use patterns::{
+    DANGEROUS_RULES, HARDLINE_RULES, Masking, REACHES_PAST_HOLD, Rule, UNHELD_RULES, hide_declared,
+};
 use scan::{mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,17 @@ const MAX_SEPARATORS: usize = 25_000;
 /// `declared` are the variable names, in capitals, of the secrets the call itself carries: the
 /// secret_upload guard leaves them out, and every other guard reads the command as before.
 pub fn verdict(command: &str, declared: &[&str]) -> Verdict {
+    judged(command, declared, false)
+}
+
+/// As [`verdict`], for a command the operating system holds to its scratch folder (`wire::landlock`): a danger that is
+/// only a change to this machine's files is held there and runs without asking, unless the command hands its work to
+/// a process the hold does not reach.
+pub fn held_verdict(command: &str, declared: &[&str]) -> Verdict {
+    judged(command, declared, true)
+}
+
+fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
     if parser_limit_exceeded(command) {
         return Verdict::Refused(PARSER_LIMIT);
     }
@@ -52,12 +65,17 @@ pub fn verdict(command: &str, declared: &[&str]) -> Verdict {
     if let Some(rule) = first_hit(&HARDLINE_RULES, &variants, |v| v.to_lowercase(), &[]) {
         return Verdict::Refused(rule.why);
     }
-    match first_hit(
-        &DANGEROUS_RULES,
-        &variants,
-        lower_preserving_flags,
-        declared,
-    ) {
+    let reaches_past = || {
+        variants
+            .iter()
+            .any(|variant| REACHES_PAST_HOLD.is_match(&variant.to_lowercase()))
+    };
+    let rules = if held && !reaches_past() {
+        &UNHELD_RULES
+    } else {
+        &DANGEROUS_RULES
+    };
+    match first_hit(rules, &variants, lower_preserving_flags, declared) {
         Some(rule) => Verdict::Asks(Hit {
             code: rule.code.unwrap(),
             why: rule.why,
