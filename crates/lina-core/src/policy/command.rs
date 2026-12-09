@@ -84,19 +84,14 @@ fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
     }
 }
 
-/// The one machine a command sends its work to over `ssh`, when the danger rules asked about that work alone: the
-/// command names one host as written, and the same command with the remote part of each `ssh` taken out is asked about
-/// by no rule. A host held in a variable names no machine here.
+/// The machine a command sends all its work to: the command is one `ssh` call, maybe under `timeout`, to a host named
+/// as written, whose remote command is in single quotes, inside which the local shell expands nothing. Anything else,
+/// a host in a variable, a second command, a redirection or an unquoted remote command, names no machine here: what of
+/// it runs locally is not something the text can show for sure.
 pub fn ssh_host(command: &str) -> Option<String> {
-    let mut hosts = patterns::SSH_CALL
-        .captures_iter(command)
-        .map(|call| call["host"].to_owned());
-    let host = hosts.next()?;
-    if hosts.any(|other| other != host) {
-        return None;
-    }
-    let local = patterns::SSH_CALL.replace_all(command, "ssh $host");
-    (verdict(&local, &[]) == Verdict::Runs).then_some(host)
+    patterns::SSH_ONLY
+        .captures(command.trim())
+        .map(|call| call["host"].to_owned())
 }
 
 /// The code of every danger rule that asks about `command`, each once, in the order the rules first hit.

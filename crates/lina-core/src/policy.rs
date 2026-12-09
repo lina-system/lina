@@ -757,7 +757,7 @@ mod tests {
         );
         assert_eq!(
             lasting(
-                "timeout 30 ssh -o BatchMode=yes -p 2222 me@build-host rm -rf /srv/tmp/x",
+                "timeout 30 ssh -o BatchMode=yes -p 2222 me@build-host 'rm -rf /srv/tmp/x'",
                 Lasting::EveryRule
             )
             .as_deref(),
@@ -773,6 +773,14 @@ mod tests {
             // Another danger outside the ssh call, and a redirection the local shell makes.
             "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web",
             "ssh build-host cat backup > ~/.bashrc",
+            // A command substitution the local shell runs before ssh starts.
+            "ssh build-host \"echo $(systemctl restart web)\"",
+            "ssh build-host \"rm -rf ~/work/tmp/x\"",
+            "ssh build-host rm -rf ~/work/tmp/x",
+            "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'",
+            "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
+            "ssh -F ./made-up-config build-host 'rm -rf ~/x'",
+            "ssh build-host echo `rm -rf ~/work/tmp/x`",
             // No one machine as written.
             "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
             "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
