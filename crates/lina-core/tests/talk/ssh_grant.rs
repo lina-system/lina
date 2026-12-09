@@ -1,5 +1,5 @@
 //! A yes to a command sent over `ssh` (lina#428): the same rule on the same machine runs without a card until the
-//! conversation ends, and another machine, another rule or another conversation still asks.
+//! conversation ends, and another machine, another rule, a call that adds a rule, or another conversation still asks.
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::Core;
@@ -49,6 +49,10 @@ async fn a_yes_over_ssh_covers_its_rule_on_that_machine_until_the_conversation_e
             bash("call_same", &over_ssh(HOST, "rm -rf ~/work/tmp/b")),
             bash("call_machine", &over_ssh(OTHER, "rm -rf ~/work/tmp/a")),
             bash("call_rule", &over_ssh(HOST, "systemctl restart web")),
+            bash(
+                "call_both",
+                &over_ssh(HOST, "rm -rf ~/work/tmp/c && systemctl restart web"),
+            ),
         ]),
         Reply::Stream(vec!["Done.".into()], None),
         // Another conversation.
@@ -67,7 +71,7 @@ async fn a_yes_over_ssh_covers_its_rule_on_that_machine_until_the_conversation_e
     assert_eq!(approval["code"], "recursive_delete", "{approval}");
     assert_eq!(
         approval["data"],
-        json!({"host": HOST, "lasts": "conversation"})
+        json!({"host": HOST, "lasts": "conversation", "codes": ["recursive_delete"]})
     );
     answer(&core, &asked[0], "approve").await;
     ended(&database, 2).await;
@@ -85,10 +89,11 @@ async fn a_yes_over_ssh_covers_its_rule_on_that_machine_until_the_conversation_e
     assert!(!carded("call_same"));
     assert!(carded("call_machine"));
     assert!(carded("call_rule"));
+    assert!(carded("call_both"));
 
     post(&core, "beta", "Clean up on the build machine.").await;
     let waiting = cards(&core).await;
-    assert_eq!(waiting.len(), 3, "{waiting:?}");
+    assert_eq!(waiting.len(), 4, "{waiting:?}");
     assert!(
         waiting
             .iter()

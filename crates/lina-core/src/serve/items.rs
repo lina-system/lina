@@ -562,10 +562,12 @@ async fn answer_todo(
                         .await?;
                     // A card that names an `ssh` machine is approved for its rule there until the conversation
                     // ends (crate::policy::command_card).
-                    let lasting = told.approval.as_ref().and_then(|approval| {
-                        crate::policy::lasting_key_of(approval["code"].as_str()?, &approval["data"])
-                    });
-                    if let Some(key) = lasting {
+                    let lasting = told
+                        .approval
+                        .as_ref()
+                        .map(|approval| crate::policy::lasting_keys_of(&approval["data"]))
+                        .unwrap_or_default();
+                    for key in lasting {
                         grant::grant(transaction, keeper, *conversation, &key, &told.what).await?;
                     }
                 }

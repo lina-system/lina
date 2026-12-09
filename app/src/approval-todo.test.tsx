@@ -13,7 +13,7 @@ const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-ru
 const DELETE: Approval = { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } };
 const FIND: Approval = { code: "find_delete", target: COMMAND };
 const OVER_SSH = "ssh build-host 'rm -rf ~/work/tmp/x'";
-const LASTING: Approval = { code: "recursive_delete", target: OVER_SSH, data: { host: "build-host", lasts: "conversation" } };
+const LASTING: Approval = { code: "recursive_delete", target: OVER_SSH, data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete"] } };
 const SHARE: Approval = { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } };
 
 function todo(id: string, title: string, approval: Approval): TodoItem {

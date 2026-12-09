@@ -165,20 +165,23 @@ pub(crate) enum Lasting {
 
 pub(crate) const LASTING: Lasting = Lasting::EveryRule;
 
-/// The card of a command the danger rules ask about. A command whose danger the rule found only in what it sends over
-/// `ssh` to one machine names that machine in `data.host`: a yes then covers the same rule on that machine until the
-/// conversation ends, and the card says so.
+/// The card of a command the danger rules ask about. A command whose danger the rules found only in what it sends over
+/// `ssh` to one machine names that machine in `data.host`, and every rule that asks about it in `data.codes`: a yes then
+/// covers those rules on that machine until the conversation ends, and the card says so.
 pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
+    let codes = command::asked_codes(command);
     let host = command::ssh_host(command).filter(|_| match lasting {
         Lasting::EveryRule => true,
-        Lasting::FileChanges => command::changes_files(hit.code),
+        Lasting::FileChanges => codes.iter().all(|code| command::changes_files(code)),
     });
     match host {
         Some(host) => Question::Approval {
             target: command.to_owned(),
             summary: format!("{} on {host}, until this conversation ends", hit.why),
             code: Some(hit.code),
-            data: Some(serde_json::json!({ "host": host, "lasts": "conversation" })),
+            data: Some(
+                serde_json::json!({ "host": host, "lasts": "conversation", "codes": codes }),
+            ),
         },
         None => Question::Approval {
             target: command.to_owned(),
@@ -189,25 +192,29 @@ pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -
     }
 }
 
-/// The key of the grant a yes to this card gives for the rest of its conversation, when it gives one.
-pub(crate) fn lasting_key(question: &Question) -> Option<String> {
-    let Question::Approval {
-        code: Some(code),
-        data: Some(data),
-        ..
-    } = question
-    else {
-        return None;
-    };
-    lasting_key_of(code, data)
+/// The keys of the grants a yes to this card gives for the rest of its conversation, one for each rule that asked; none
+/// for a card that gives none. A later call runs on them only when it has every one of its own.
+pub(crate) fn lasting_keys(question: &Question) -> Vec<String> {
+    match question {
+        Question::Approval {
+            data: Some(data), ..
+        } => lasting_keys_of(data),
+        _ => Vec::new(),
+    }
 }
 
-/// The same key from a card's code and data as its to-do keeps them.
-pub(crate) fn lasting_key_of(code: &str, data: &Value) -> Option<String> {
-    (data["lasts"] == "conversation")
-        .then(|| data["host"].as_str())
+/// The same keys from a card's data as its to-do keeps it.
+pub(crate) fn lasting_keys_of(data: &Value) -> Vec<String> {
+    let host = data["host"]
+        .as_str()
+        .filter(|_| data["lasts"] == "conversation");
+    let codes = data["codes"]
+        .as_array()
+        .into_iter()
         .flatten()
-        .map(|host| format!("lasting:{code}@{host}"))
+        .filter_map(Value::as_str);
+    host.map(|host| codes.map(|code| format!("lasting:{code}@{host}")).collect())
+        .unwrap_or_default()
 }
 
 /// The card of a write the write rules ask about: `tool` creates or overwrites `raw`, with `bytes` bytes when known.
@@ -738,7 +745,8 @@ mod tests {
         let command::Verdict::Asks(hit) = command::verdict(text, &[]) else {
             panic!("the danger rules ask about {text}");
         };
-        lasting_key(&command_card(text, hit, lasting))
+        let keys = lasting_keys(&command_card(text, hit, lasting));
+        (!keys.is_empty()).then(|| keys.join(" "))
     }
 
     #[test]
@@ -753,7 +761,7 @@ mod tests {
                 Lasting::EveryRule
             )
             .as_deref(),
-            Some("lasting:delete_in_root@me@build-host")
+            Some("lasting:delete_in_root@me@build-host lasting:recursive_delete@me@build-host")
         );
         for local in [
             // Asked about on this machine: one yes, one call.
@@ -777,6 +785,15 @@ mod tests {
             Some("lasting:system_service@build-host")
         );
         assert_eq!(lasting(restart, Lasting::FileChanges), None);
+        // Two rules in one ssh call: the card names both, and a later call needs a yes to each of its own.
+        assert_eq!(
+            lasting(
+                "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
+                Lasting::EveryRule
+            )
+            .as_deref(),
+            Some("lasting:recursive_delete@build-host lasting:system_service@build-host")
+        );
         assert!(lasting("ssh build-host 'rm -rf ~/x'", Lasting::FileChanges).is_some());
     }
 
@@ -790,7 +807,9 @@ mod tests {
         assert_eq!(asked.code, Some("recursive_delete"));
         assert_eq!(
             asked.data,
-            Some(json!({"host": "build-host", "lasts": "conversation"}))
+            Some(
+                json!({"host": "build-host", "lasts": "conversation", "codes": ["recursive_delete"]})
+            )
         );
         assert!(asked.what.contains("on build-host"), "{}", asked.what);
         assert!(

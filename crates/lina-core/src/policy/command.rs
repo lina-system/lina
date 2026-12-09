@@ -99,6 +99,25 @@ pub fn ssh_host(command: &str) -> Option<String> {
     (verdict(&local, &[]) == Verdict::Runs).then_some(host)
 }
 
+/// The code of every danger rule that asks about `command`, each once, in the order the rules first hit.
+pub fn asked_codes(command: &str) -> Vec<&'static str> {
+    let mut codes = Vec::new();
+    if parser_limit_exceeded(command) {
+        return codes;
+    }
+    each_hit(
+        &DANGEROUS_RULES,
+        &variants(command),
+        lower_preserving_flags,
+        &[],
+        |rule| {
+            codes.extend(rule.code.filter(|code| !codes.contains(code)));
+            false
+        },
+    );
+    codes
+}
+
 /// Whether the rule `code` asks only about a change to this machine's files, which a hold keeps in the scratch folder.
 pub fn changes_files(code: &str) -> bool {
     patterns::HELD.contains(&code)
@@ -130,14 +149,30 @@ fn parser_limit_exceeded(command: &str) -> bool {
         || separators >= MAX_SEPARATORS
 }
 
-/// The first rule that hits any variant, variants in order. A table's masked rules all mask the
-/// same way, so the masked text is built once per variant, and only when a masked rule is reached.
+/// The first rule that hits any variant, variants in order.
 fn first_hit<'a>(
     rules: &'a [Rule],
     variants: &[String],
     lower: impl Fn(&str) -> String,
     declared: &[&str],
 ) -> Option<&'a Rule> {
+    let mut first = None;
+    each_hit(rules, variants, lower, declared, |rule| {
+        first = Some(rule);
+        true
+    });
+    first
+}
+
+/// Calls `found` with each rule that hits a variant, variants in order, until it returns true. A table's masked rules
+/// all mask the same way, so the masked text is built once per variant, and only when a masked rule is reached.
+fn each_hit<'a>(
+    rules: &'a [Rule],
+    variants: &[String],
+    lower: impl Fn(&str) -> String,
+    declared: &[&str],
+    mut found: impl FnMut(&'a Rule) -> bool,
+) {
     for variant in variants {
         let text = lower(variant);
         let hidden = (!declared.is_empty()).then(|| lower(&hide_declared(variant, declared)));
@@ -156,12 +191,11 @@ fn first_hit<'a>(
                     }
                 }),
             };
-            if rule.hits(target, values) {
-                return Some(rule);
+            if rule.hits(target, values) && found(rule) {
+                return;
             }
         }
     }
-    None
 }
 
 /// The spellings of `command` the patterns are matched against, in the Python order, each once.
