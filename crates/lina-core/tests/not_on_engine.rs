@@ -6,6 +6,4 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
-// By #[path]: a bare `mod questions;` would load tests/questions.rs, a test binary of its own.
-#[path = "not_on_engine/questions.rs"]
-mod questions;
+include!(concat!(env!("OUT_DIR"), "/not_on_engine_mods.rs"));

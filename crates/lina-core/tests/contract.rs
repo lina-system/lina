@@ -2,25 +2,9 @@
 //! store and a mock magpie. One test holds every operation of the seven `docs/api/*-client.yaml` files, served or
 //! not yet; the others drive the item read's boxes. Every answer is checked against the operation the files declare.
 
-#[path = "contract/desk.rs"]
-mod desk;
-#[path = "contract/local.rs"]
-mod local;
-#[path = "contract/no_machine.rs"]
-mod no_machine;
 use lina_mock_magpie as magpie;
-#[path = "contract/magpie.rs"]
-mod magpie_reads;
-#[path = "contract/notices.rs"]
-mod notices;
-#[path = "contract/secrets.rs"]
-mod secrets;
+include!(concat!(env!("OUT_DIR"), "/contract_mods.rs"));
 mod server;
-// The crate root looks for a module beside it, so this one names its file.
-#[path = "contract/seed.rs"]
-mod seed;
-#[path = "contract/store.rs"]
-mod store;
 pub(crate) use seed::goal;
 mod support;
 

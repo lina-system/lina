@@ -2,37 +2,8 @@
 //! constraints, triggers, views, and a migration body run twice or over existing rows. One module for each group of
 //! migrations; every test gets a fresh database of the migrated store.
 
-#[path = "store_rules/brain.rs"]
-mod brain;
-#[path = "store_rules/confirm.rs"]
-mod confirm;
-#[path = "store_rules/ctx.rs"]
-mod ctx;
-#[path = "store_rules/grants.rs"]
-mod grants;
-#[path = "store_rules/heart.rs"]
-mod heart;
-#[path = "store_rules/identity.rs"]
-mod identity;
-#[path = "store_rules/line_events.rs"]
-mod line_events;
-#[path = "store_rules/line_states.rs"]
-mod line_states;
-#[path = "store_rules/pages.rs"]
-mod pages;
-#[path = "store_rules/repeated.rs"]
-mod repeated;
-#[path = "store_rules/reports.rs"]
-mod reports;
-#[path = "store_rules/shared_rows.rs"]
-mod shared_rows;
-#[path = "store_rules/sources.rs"]
-mod sources;
+include!(concat!(env!("OUT_DIR"), "/store_rules_mods.rs"));
 mod support;
-#[path = "store_rules/vectors.rs"]
-mod vectors;
-#[path = "store_rules/work.rs"]
-mod work;
 
 use tokio_postgres::{Client, NoTls};
 
