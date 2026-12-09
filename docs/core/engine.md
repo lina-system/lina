@@ -722,6 +722,25 @@ call did not run. A call the turn leaves with no result, stopped or failed, is `
 `writes`, so the recovery of a core that died adds no tool row: the reopened session closes the call with a line of its
 own. A call id the conversation has already keeps its first row.
 
+The row is the core's record of a tool it runs, and no more. The core's own turn loop stored every call before it ran it
+and four behaviours rested on that row. The engine path decides each:
+
+- **A call of the engine's own tools** (`read`, `grep`, `edit`, `bash`, the to-do list) runs inside the engine and
+  has no row unless it became a card. Its record is the session's lines, which the core stores.
+- **A call id the conversation already has** is not answered from a stored result. The engine takes it as a new call,
+  renames it (`<id>_dup1`) within the run and runs it: a provider or gateway may reuse an id for a call that must run
+  (a read after an edit, a command run twice on purpose), so a repeated id is the model asking again, or a second
+  call of one reply. A model that asks again without progress is for the tool round's guards to stop (lina#259), not
+  for the id. For a host tool the renamed call has a row of its own and runs. In a later turn the engine, which starts
+  with no memory of the earlier ids, runs it under the id the model sent: the core runs the tool and the id keeps its
+  first row, while the model reads the repeat under a renamed id once the conversation is replayed to it.
+- **A call a stop or a dead core left unfinished** is not run again. A host call's row goes `unknown`; an engine tool's
+  call has no row. On a stop the engine closes each call with a cancelled result; after a dead core the next start
+  closes it with a line that says its outcome is unknown.
+- **A command's process group** is held by no row. The engine stops its commands when it exits; an engine the core
+  kills while it lives, or a core that shuts down, has each process below it found in the process table and killed,
+  `nohup` too ([Frames the core sends](#frames-the-core-sends)).
+
 A card's question is kept on the row, with the content version its to-do is keyed by. The history shows it after the
 message that made the call ([questions.md](questions.md)), `unanswered` once the turn has ended. When the person
 answers, on the card or in words in the conversation, every call that asked it while that to-do was open gets the

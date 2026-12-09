@@ -397,6 +397,8 @@ async fn cut_off_calls(name: &str, kill: bool) {
         [("user", None, None), ("assistant", Some(2), None)]
     );
     assert_eq!(rows[2..], *closed);
+    // The cut-off calls ran in the engine: the session's lines are their only record, with no row to mark unknown.
+    assert_eq!(states(&database).await, []);
 
     let second = post(&core, "alpha", "Second.").await;
 
