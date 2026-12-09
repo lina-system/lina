@@ -157,11 +157,12 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) return undefined;
 			// A command's details stay in the session's lines, which the core stores, and its trace there can hold
-			// what it printed, so they are masked with the texts, as one more text. Other tools' details are what
-			// the core's read frames are made from, and stay as they are.
-			const details =
-				event.toolName === "bash" && event.details !== undefined ? JSON.stringify(event.details) : undefined;
-			const sent = details === undefined ? texts : [...texts, details];
+			// what it printed, so each string in them is masked with the texts, as a text of its own: in the JSON of
+			// the details a value would be escaped and no longer match. Other tools' details are what the core's read
+			// frames are made from, and stay as they are.
+			const details = event.toolName === "bash" ? event.details : undefined;
+			const leaves = details === undefined ? [] : strings(details);
+			const sent = [...texts, ...leaves];
 			try {
 				const answer = await masks.request(
 					id => ({ type: "mask", id, texts: sent }),
@@ -169,9 +170,10 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 				);
 				if (answer.texts.length !== sent.length) throw new Error("masked does not answer every text");
 				let next = 0;
+				const masked = () => answer.texts[next++]!;
 				return {
-					content: event.content.map(part => (part.type === "text" ? { ...part, text: answer.texts[next++]! } : part)),
-					...(details !== undefined && { details: maskedDetails(answer.texts[next]!) }),
+					content: event.content.map(part => (part.type === "text" ? { ...part, text: masked() } : part)),
+					...(details !== undefined && { details: withStrings(details, masked) }),
 				};
 			} catch {
 				return {
@@ -184,13 +186,30 @@ export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: R
 	};
 }
 
-/** The details as the core masked them; none when the mask left no JSON, so nothing unmasked stays. */
-function maskedDetails(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return {};
+/** Each string `value` holds under a string key, depth first: the order {@link withStrings} puts them back in. */
+function strings(value: unknown, found: string[] = []): string[] {
+	if (typeof value === "string") found.push(value);
+	else if (Array.isArray(value)) for (const item of value) strings(item, found);
+	else if (value !== null && typeof value === "object") for (const item of Object.values(value)) strings(item, found);
+	return found;
+}
+
+/**
+ * `value` with each of its strings under a string key replaced by the next of `next`, in the order {@link strings}
+ * takes them. What an object holds under a symbol, as a read's originals for its `read` frame, which never reaches a
+ * session line, stays as it is.
+ */
+function withStrings(value: unknown, next: () => string): unknown {
+	if (typeof value === "string") return next();
+	if (Array.isArray(value)) return value.map(item => withStrings(item, next));
+	if (value !== null && typeof value === "object") {
+		const replaced: Record<string | symbol, unknown> = Object.fromEntries(
+			Object.entries(value).map(([key, item]) => [key, withStrings(item, next)]),
+		);
+		for (const key of Object.getOwnPropertySymbols(value)) replaced[key] = (value as Record<symbol, unknown>)[key];
+		return replaced;
 	}
+	return value;
 }
 
 /** What the model reads when a command's write was refused: where it may write, and what to do with the rest. */

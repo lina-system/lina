@@ -63,6 +63,11 @@ async fn settled(database: &Database, magpie: &Magpie, requests: usize) {
 /// After a first turn that only says hello (one request), the to-do a secret question for [`VARIABLE`] became, in
 /// alpha's conversation, answered on its item with [`SECRET`]; the answer's turn has ended once magpie got `requests`.
 async fn answered(database: &Database, magpie: &Magpie, requests: usize) -> Core {
+    answered_with(database, magpie, requests, SECRET).await
+}
+
+/// [`answered`] with this value.
+async fn answered_with(database: &Database, magpie: &Magpie, requests: usize, value: &str) -> Core {
     let core = Core::start(database, magpie);
     post(&core, "alpha", "Hello.").await;
     let conversation: Uuid = owner(database)
@@ -102,7 +107,7 @@ async fn answered(database: &Database, magpie: &Magpie, requests: usize) -> Core
     let posted = client()
         .post(format!("{api}/work/items/{}/answer", todo.0))
         .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"text": SECRET}))
+        .json(&json!({"text": value}))
         .send()
         .await
         .unwrap();
@@ -569,4 +574,47 @@ async fn after_a_restart_the_variable_is_unset_and_skill_view_asks_again() {
 
     carded(&magpie, "call_after");
     assert_eq!(on_person(&core).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_value_with_a_quote_a_backslash_and_a_space_is_masked_in_the_stored_details() {
+    let database = support::database("engine_skills_escaped");
+    alpha(&database);
+    let value = r#"synthetic "quoted\ value 3390"#;
+    let magpie = Magpie::start(vec![
+        says("Hi."),
+        bash("call_print", &format!("printenv {VARIABLE}")),
+        says("Printed."),
+    ]);
+    let core = answered_with(&database, &magpie, 3, value).await;
+
+    let escaped = serde_json::to_string(value).unwrap();
+    let escaped = escaped.trim_matches('"');
+    assert!(
+        result(&magpie, "call_print").contains(lina_core::redact::SECRET),
+        "the result shows no mask"
+    );
+    let lines: Vec<String> = owner(&database)
+        .await
+        .query("SELECT line FROM memory.session_lines", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(!lines.is_empty());
+    let requests: Vec<String> = magpie
+        .requests()
+        .iter()
+        .map(|request| request.body.to_string())
+        .collect();
+    for (place, text) in [
+        ("a session line", lines.join("\n")),
+        ("a request to magpie", requests.join("\n")),
+        ("the core's log", core.stderr().join("\n")),
+    ] {
+        // Fixed messages, so a failure does not print the value it found.
+        assert!(!text.contains(value), "{place} shows the value");
+        assert!(!text.contains(escaped), "{place} shows the value escaped");
+    }
 }
