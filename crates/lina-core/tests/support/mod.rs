@@ -220,8 +220,17 @@ impl Store {
     }
 }
 
+/// The folder that holds the test clusters: `LINA_TEST_PG_ROOT` when it is set, otherwise cargo's temporary folder
+/// in the target directory. A self-hosted runner sets it to a memory-backed folder, so the clusters write nothing to
+/// its disk, as on GitHub's runners, where the store runs in a container on tmpfs.
+fn cluster_root() -> PathBuf {
+    env::var_os("LINA_TEST_PG_ROOT")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
+}
+
 fn start_local(bin: PathBuf, name: &str) -> Store {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = cluster_root().join(name);
     let data = dir.join("data");
     let watchdog = watchdog(
         r#"cat >/dev/null; "$1/pg_ctl" -D "$2/data" -m immediate stop; rm -rf "$2""#,
