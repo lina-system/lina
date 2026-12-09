@@ -26,8 +26,12 @@ afterEach(() => {
 	recorder.reset();
 });
 
-async function start(layout: Layout, env: Record<string, string | undefined> = {}): Promise<EngineProcess> {
-	const engine = new EngineProcess(layout, recorder, env);
+async function start(
+	layout: Layout,
+	env: Record<string, string | undefined> = {},
+	options?: { preload?: string },
+): Promise<EngineProcess> {
+	const engine = new EngineProcess(layout, recorder, env, options);
 	started.push(engine);
 	expect(await engine.next()).toEqual({ type: "hello", version: 1 });
 	return engine;
@@ -652,6 +656,33 @@ describe("a turn crosses the wire", () => {
 		expect(JSON.stringify(recorder.chatBodies)).not.toContain("RAW-");
 	});
 
+	test("the image folder of a killed engine goes when the next one starts, and a running engine's stays", async () => {
+		// What the core would observe if it broke: a folder under `blobs/` for every engine it ever killed, or an
+		// image of a running conversation gone.
+		const layout = await makeLayout();
+		const blobs = path.join(layout.engineHome, "blobs");
+		const folders = async () => (await fs.readdir(blobs).catch(() => [])).sort();
+		// The folder is made right after `hello`.
+		const has = async (engine: EngineProcess) => {
+			for (let tries = 0; tries < 100 && !(await folders()).includes(String(engine.pid)); tries++) await Bun.sleep(50);
+			return (await folders()).includes(String(engine.pid));
+		};
+		const killed = await start(layout);
+		const running = await start(layout);
+		expect(await has(killed)).toBe(true);
+		expect(await has(running)).toBe(true);
+		await Bun.write(path.join(blobs, String(killed.pid), "left"), "an image");
+		await Bun.write(path.join(blobs, String(running.pid), "kept"), "an image");
+		process.kill(killed.pid, "SIGKILL");
+		await killed.exited;
+		expect(await folders()).toContain(String(killed.pid));
+
+		const next = await start(layout);
+		expect(await has(next)).toBe(true);
+		expect(await folders()).toEqual([String(running.pid), String(next.pid)].sort());
+		expect(await Bun.file(path.join(blobs, String(running.pid), "kept")).text()).toBe("an image");
+	});
+
 	test("a saved output a result names is masked, and another file of the session it names stays as it is", async () => {
 		// What the core would observe if it broke: a plan of the session rewritten, or replaced by the notice, because a
 		// command's output held its name.
@@ -1039,6 +1070,22 @@ describe("a turn crosses the wire", () => {
 			error: { status: 429, retry_after_ms: 120_000 },
 		});
 	}, 120_000);
+
+	test("a failed model call rounds fractional retryDelay hints up to a non-negative integer", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		engine.send(openFrame(recorder));
+		recorder.script({
+			status: 429,
+			body: JSON.stringify({ error: { message: 'Quota exceeded. "retryDelay": "34.074824224s"' } }),
+		});
+		engine.send(say("hello"));
+		const settled = await engine.untilSettled(80_000);
+		expect(settled).toMatchObject({
+			outcome: "failed",
+			error: { status: 429, retry_after_ms: 34_075 },
+		});
+	}, 120_000);
 });
 
 /** The assistant messages of the session lines the engine sent, in order. */
@@ -1158,6 +1205,43 @@ describe("the core can name a turn's rows from the frames", () => {
 			expect(frame.first_token_ms).toBeGreaterThanOrEqual(0);
 			expect(frame.duration_ms).toBeGreaterThanOrEqual(Number(frame.first_token_ms));
 		}
+	}, 90_000);
+
+	test("backward clock steps during a model call clamp usage durations to 0", async () => {
+		const layout = await makeLayout();
+		const preload = path.join(layout.tmp, "clock-step-back.ts");
+		await Bun.write(
+			preload,
+			[
+				"const realNow = Date.now.bind(Date);",
+				"const realFetch = globalThis.fetch;",
+				"let offsetMs = 0;",
+				"Date.now = () => realNow() - offsetMs;",
+				"globalThis.fetch = Object.assign(",
+				"	((input, init) => {",
+				'		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;',
+				'		if (url.endsWith("/chat/completions")) offsetMs = 60_000;',
+				"		return realFetch(input, init);",
+				"	}) as typeof fetch,",
+				"	{ preconnect: realFetch.preconnect },",
+				");",
+				"",
+			].join("\n"),
+		);
+		const engine = await start(layout, {}, { preload });
+		engine.send(openFrame(recorder));
+		recorder.script({ text: "Backward clock." });
+		engine.send(say("hello"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		const usage = engine.seen.filter(frame => frame.type === "usage");
+		expect(usage).toHaveLength(1);
+		expect(usage[0]).toMatchObject({
+			type: "usage",
+			duration_ms: 0,
+			first_token_ms: 0,
+			failed: false,
+		});
 	}, 90_000);
 
 	test("a failed call and a stopped one still send their usage, and only the failed one is failed", async () => {

@@ -293,7 +293,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`todo.reminders` is off, and the mid-run reminder reads it too). The engine's other push to write a list, a hidden
   message before the first request, is off by the engine's default (`todo.eager` is `default`). A new `todo` list
   would also have a model name the session again, in two requests of the engine's own, though the entry asks for no
-  title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
+  title (`title.refreshOnReplan` is off). The engine's `task` agent runs at `auto`, which would ask a model which
+  level to run each subagent at before the subagent's first request: one request, or three when the answer does not
+  parse, for each model it tries, and `high` when none answers. The entry runs the `task` agent on the session's model
+  at the session's level (`task.agentModelOverrides`), so a subagent's requests carry the turn's effort. The `task`
+  tool offers no `effort` of its own (`task.enableEffort` is off by the engine's default). A `say` with `now` during a turn is sent as the core wrote it, with no notice
   wrapped around those bytes.
 - A process a command left running with `&` is killed, with what it started, when the session ends
   (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn,
@@ -669,12 +673,21 @@ syntax of the engine: the tool resolved its paths as it will run them.
 
 | Call | Verdict |
 |---|---|
-| `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. In an app conversation where the operating system does not hold a command to its scratch folder (no Landlock), a command whose text writes outside that folder, builds or installs is a card too, with the sentence that the terminal writes only in its scratch folder. Any other command runs. |
+| `bash` | The terminal's command rules on the `command` text as sent: a hardline command is blocked with the rule's reason, a command the danger rules ask about is a card. Where the operating system holds the command to its scratch folder (Landlock, [above](#the-engines-environment)), a danger rule whose whole danger is a change to this machine's files does not ask: a recursive delete, a `find` or `xargs` delete, `git reset --hard`, `git clean`, a forced branch delete, an overwrite or in-place edit of a system, credential, shell rc or project config file, a raw disk write or format, a package uninstall, a script fed to a shell as a heredoc, and `sudo`, which the hold's no_new_privs keeps from raising. Such a change outside the folder fails as it runs. The rule still asks when the command hands its work to a process the hold does not reach: `ssh`, `scp`, `rsync`, a container or VM tool, `tmux`, `screen`, a scheduler, `systemd-run`, `eval`, or a command word read from a variable. Every other danger rule asks as before, held or not: a force push, a database drop, delete or truncate, a service stop or restart, a signal to many processes, remote content piped to a shell, the cloud metadata address, a secret upload, sending mail, file modes and owners. In an app conversation where the operating system does not hold a command to its scratch folder (no Landlock), a command whose text writes outside that folder, builds or installs is a card too, with the sentence that the terminal writes only in its scratch folder. Any other command runs. |
 | `task`, `wait`, `todo`, `web_search` | Allowed: they touch no file here. |
 | Tier `read` with `targets` | Each target goes through the read rules, and a refusal blocks with the rule's sentence. An `http` or `https` address whose host, as written, is this machine or its private network is a card: a name with no dot, such as `localhost` or `router`, a name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, or a loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10), unique-local (fc00::/7), unspecified, multicast or reserved (224.0.0.0 and above) address, an IPv4 address inside IPv6 included. These are the hosts the engine's own gate holds private. No name is looked up. Any other address is allowed; for a read of a public page, whose tool reports no target, the `lina` entry sends the address as the one target when the read's own URL test (`isReadableUrlPath`) names it one. A folder a search reads whole (the engine's tree key) is judged as that folder, and each file the search then finds a match in is judged too ([below](#a-search-file-by-file)). A file or folder of a skill that the agent's role does not have is blocked, in the library (`<home>/skills`) and in any agent's own skills folder: the skill is the first folder with a `SKILL.md` on the way down to the target, and its `roles` are read as the skills note reads them, so a skill only the person starts is blocked for every agent. A file whose assignments carry secrets, such as a shell rc file, is blocked: the core's own read masks the values of its assignments, and the redaction of an engine result does not know which file a text came from. Any other form blocks. |
 | Tier `write` with `targets` | The write rules on each target: a refusal blocks with its sentence, and a write the rules ask about (an instruction file, a path through `.git` or `.ssh`) is a card. A target that is not an absolute path blocks. |
 | Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
 | Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |
+
+### A call whose arguments are not JSON
+
+When a model's tool call carries arguments that are not JSON, the engine does not run the call and does not ask the
+model again for the reply. The call's result is an error that says the arguments are not valid JSON, with the parse
+error and the text as sent, and the turn goes on with the broken call and that result in its history. The model reads
+why and can send the call again. The core's own loop asked again and stored nothing of the broken reply; that is not
+done here, since the reply is parsed inside the engine's loop and the result already tells the model what to repair.
+`crates/lina-core/tests/talk/engine_broken_arguments.rs` holds it.
 
 ### A search, file by file
 
@@ -712,6 +725,18 @@ and its answer comes as a new message.
 commit that ends the to-do. The next time the same call, same name and same arguments, comes in that conversation
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
+
+A card of a `bash` command that is one `ssh` call and nothing else, to a machine named as written, with its remote
+command in single quotes and no option that runs a local program (`-F`, `ProxyCommand`, `LocalCommand`), carries that
+machine and every rule that asks about the command: its `data` is `{"host": <machine>, "lasts":
+"conversation", "codes": [<code>, ...]}`, and the app's card shows the first rule's label, the machine and "이 대화
+동안" (lina#428). `approve` on it also writes one row `lasting:<code>@<machine>` for each code, which is never marked
+used. In that conversation a later command over `ssh` to that machine runs without a card when it has such a row for
+every rule that asks about it. A rule with no row, another machine, another conversation and any command a rule asks
+about on this machine still card. Any other command, a second command beside the `ssh` call, a redirection, a remote
+command in double quotes or unquoted, a host in a variable, gives no such card: the text cannot show for sure what of it
+runs here. `policy::LASTING` narrows it to cards whose every rule asks only about a change to files,
+so that a push, a database, a service, a signal or a secret ask on every call.
 
 A stop of the turn ends the cards its calls opened: each open to-do a call of that turn asked for ends as the core's
 (`ended_by` core), with no answer, in the commit that ends the turn as `interrupted`. It no longer waits for the
@@ -813,7 +838,9 @@ The engine keeps its own state in the folder the core names in `LINA_ENGINE_HOME
 by every session. It holds the copy of the native add-on (`natives/`), the engine's small databases and its logs. The session's
 lines are not there: they go to the core as `line` frames. The engine's session code writes an image of 1024 base64
 characters or more as a `blob:` reference to a file in `blobs/`; the engine puts the bytes back before a line leaves
-it, so the core's lines need no file of this folder. The files stay, one for each image, and nothing removes them. Its expected size is about 160 MB; a new folder measured
+it, so the core's lines need no file of this folder. Each engine process writes those files to a folder of its own,
+`blobs/<pid>`, and removes it as it exits; an engine the core killed leaves its folder, and the next engine to start
+removes the folders of processes that no longer run. Once a turn has ended its images are not in `blobs/`. Its expected size is about 160 MB; a new folder measured
 113 MB on macOS and between 132 and 194 MB on Linux after one start, nearly all of it the add-on. That figure is what to expect, not a limit: nothing fails a run
 or a check on the folder's size.
 
@@ -833,7 +860,11 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   coding-agent singleton, UI, runtime and native buckets, the last in three shards. Run as one job, the buckets go one
   after another and stop at the first failing chunk. A few of upstream's tests fail one run in a few on GitHub's runners and skip
   themselves there only, when the lane sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change
-  tracker tests, the image question timeout and a browser relay PDF download.
+  tracker tests, the image question timeout, a browser relay PDF download, a browser fill, the crashed-renderer
+  browser tabs, an extension hook test whose bash result is not the hook's text one run in a few,
+  a process stop and a cancelled bash job whose grace a loaded runner outlasts, the eval touch hook's
+  nested-checkout tests, whose report waits 2 s for its answer, and a shell interrupt its program handles. The native bucket's shards run two
+  chunks at a time, so a shard's browser chunks do not all run at once on the runner's four CPUs.
 
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs the test targets of `lina-core` that need the `engine` feature ([ci.md](../ci.md) names them).

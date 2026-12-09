@@ -45,7 +45,8 @@ async fn one(
     if artifact.large {
         return large_artifact(&app, &artifact.sha256, artifact.bytes);
     }
-    let bytes = artifacts::read(
+    let bytes = artifacts::read_settled(
+        &app.services.store,
         &app.services.home,
         app.services.forge.as_deref(),
         run,
@@ -53,6 +54,7 @@ async fn one(
         &artifact,
     )
     .await
+    .map_err(Refusal::store)?
     .map_err(|unread| match unread {
         Unread::Missing => unknown_artifact(),
         Unread::Forge(error) => forge_error(&error),

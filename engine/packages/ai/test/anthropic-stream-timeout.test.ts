@@ -128,9 +128,11 @@ describe("anthropic first-event timeout retries", () => {
 			mockRequest(textEvents("delayed connect"), { signal: options?.signal, connectDelayMs: 2 }),
 		);
 
-		const result = await streamAnthropic(model, context, { client, streamFirstEventTimeoutMs: 20 }).result();
+		// LINA: a 2 s budget, not 20 ms: on a loaded runner the first event came more than 20 ms after the connect,
+		// the watchdog fired and the request was made twice (#355).
+		const result = await streamAnthropic(model, context, { client, streamFirstEventTimeoutMs: 2_000 }).result();
 
-		expect(calls.map(call => [call.options?.timeout, call.options?.maxRetries])).toEqual([[20, 0]]);
+		expect(calls.map(call => [call.options?.timeout, call.options?.maxRetries])).toEqual([[2_000, 0]]);
 		expect(result.stopReason).toBe("stop");
 		expect(contentOf(result)).toEqual([{ type: "text", text: "delayed connect" }]);
 	});

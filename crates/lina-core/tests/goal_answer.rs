@@ -250,3 +250,73 @@ async fn the_persons_answer_wakes_a_goal_that_reads_waiting() {
     assert_eq!(asked(&magpie, "goal").len(), 1);
     assert_eq!(wakes(&store, goal).await, 0);
 }
+
+/// A goal turn's own question, answered on its card, starts the goal's next turn with the goal's digest: a goal's session
+/// keeps no lines between turns, so without it the turn would read the answer alone.
+#[tokio::test]
+async fn an_answer_to_a_goal_turns_card_reaches_the_goal_with_its_digest() {
+    let (database, store) = store("goal_turn_card_answer").await;
+    let agent = AgentId::new("alpha");
+    let conversation: Uuid = store
+        .scoped(&agent, async |transaction| {
+            Ok(transaction
+                .query_one(
+                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.')
+                     RETURNING conversation_id",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    let once_key = format!("question:{conversation}:clarify:ab12");
+    let card = store
+        .shared(async |transaction| {
+            work::goal_open(
+                transaction,
+                &agent,
+                conversation,
+                "Find chair vendors",
+                "do it well",
+                None,
+                None,
+            )
+            .await?;
+            Ok(
+                work::todo_open(transaction, &agent, todo("Which city?", &once_key))
+                    .await?
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    let magpie = Magpie::keyed(session, vec![("goal", text("Lisbon it is."))]);
+    let core = Core::start(&database, &magpie);
+
+    let answered = reqwest::Client::new()
+        .post(format!("{}/work/items/{}/answer", api(&core), card.0))
+        .header("x-hermes-session-token", TOKEN)
+        .json(&json!({"text": "Lisbon"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+
+    until("the goal session was not asked", async || {
+        asked(&magpie, "goal").len() == 1
+    })
+    .await;
+    let sent: String = messages(&asked(&magpie, "goal")[0])
+        .iter()
+        .map(content)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let digest = sent.find("Goal: Find chair vendors");
+    let answer = sent.find("My answer to \"Which city?\": Lisbon");
+    assert!(
+        matches!((digest, answer), (Some(digest), Some(answer)) if digest < answer),
+        "{sent}"
+    );
+}

@@ -214,8 +214,8 @@ impl Host<'_> {
         }
     }
 
-    /// True when a stored grant lets the call through, which uses it up; else the call's card is opened, in the
-    /// same transaction.
+    /// True when stored grants let the call through: one that lasts the conversation for each rule that asks about it
+    /// on its `ssh` machine, or one for this call, which it uses up. Else the call's card is opened, in the same transaction.
     async fn granted(
         &self,
         call: &str,
@@ -225,8 +225,14 @@ impl Host<'_> {
     ) -> Result<bool, StoreError> {
         let version = content_version(name, arguments);
         let summary = question.asked().what;
+        let lasting = policy::lasting_keys(question);
         self.store
             .scoped(self.agent, async |transaction| {
+                if !lasting.is_empty()
+                    && grant::lasts(transaction, self.conversation, &lasting).await?
+                {
+                    return Ok(true);
+                }
                 if grant::take(transaction, self.conversation, &version, &summary).await? {
                     return Ok(true);
                 }

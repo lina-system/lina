@@ -687,9 +687,10 @@ describe("extension transcript presenters", () => {
 		expect(tools).toHaveLength(3);
 
 		const resets = replays();
-		// A 200 ms frame, so a loaded runner still lands all three results inside it.
+		// LINA: a 2 s frame, not 200 ms, which a loaded runner outlasted one run in a few (#355). All three results
+		// still land inside it.
 		const interval = term.frame.frameInterval.peek();
-		term.frame.frameInterval.set(200);
+		term.frame.frameInterval.set(2_000);
 		try {
 			for (const [index, tool] of tools.entries()) {
 				tool.updateResult({ content: [{ type: "text", text: "LATE" }], isError: false }, false, `call${index + 1}`);

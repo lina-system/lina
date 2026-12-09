@@ -18,7 +18,9 @@ mod writes;
 use std::path::Path;
 
 use normalize::{drop_git_global_options, lower_preserving_flags, normalize};
-use patterns::{DANGEROUS_RULES, HARDLINE_RULES, Masking, Rule, hide_declared};
+use patterns::{
+    DANGEROUS_RULES, HARDLINE_RULES, Masking, REACHES_PAST_HOLD, Rule, UNHELD_RULES, hide_declared,
+};
 use scan::{mark_command_starts, mask_quoted_newlines, mask_quoted_prose};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,17 @@ const MAX_SEPARATORS: usize = 25_000;
 /// `declared` are the variable names, in capitals, of the secrets the call itself carries: the
 /// secret_upload guard leaves them out, and every other guard reads the command as before.
 pub fn verdict(command: &str, declared: &[&str]) -> Verdict {
+    judged(command, declared, false)
+}
+
+/// As [`verdict`], for a command the operating system holds to its scratch folder (`wire::landlock`): a danger that is
+/// only a change to this machine's files is held there and runs without asking, unless the command hands its work to
+/// a process the hold does not reach.
+pub fn held_verdict(command: &str, declared: &[&str]) -> Verdict {
+    judged(command, declared, true)
+}
+
+fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
     if parser_limit_exceeded(command) {
         return Verdict::Refused(PARSER_LIMIT);
     }
@@ -52,18 +65,65 @@ pub fn verdict(command: &str, declared: &[&str]) -> Verdict {
     if let Some(rule) = first_hit(&HARDLINE_RULES, &variants, |v| v.to_lowercase(), &[]) {
         return Verdict::Refused(rule.why);
     }
-    match first_hit(
-        &DANGEROUS_RULES,
-        &variants,
-        lower_preserving_flags,
-        declared,
-    ) {
+    let reaches_past = || {
+        variants
+            .iter()
+            .any(|variant| REACHES_PAST_HOLD.is_match(&variant.to_lowercase()))
+    };
+    let rules = if held && !reaches_past() {
+        &UNHELD_RULES
+    } else {
+        &DANGEROUS_RULES
+    };
+    match first_hit(rules, &variants, lower_preserving_flags, declared) {
         Some(rule) => Verdict::Asks(Hit {
             code: rule.code.unwrap(),
             why: rule.why,
         }),
         None => Verdict::Runs,
     }
+}
+
+/// The machine a command sends all its work to: the command is one `ssh` call, maybe under `timeout`, to a host named
+/// as written, whose remote command is in single quotes, inside which the local shell expands nothing. Anything else,
+/// a host in a variable, a second command, a redirection or an unquoted remote command, names no machine here: what of
+/// it runs locally is not something the text can show for sure.
+pub fn ssh_host(command: &str) -> Option<String> {
+    patterns::SSH_ONLY
+        .captures(command.trim())
+        .map(|call| call["host"].to_owned())
+}
+
+/// What the danger rule `code` asks about, in its own words; the first row of that code.
+pub fn why(code: &str) -> Option<&'static str> {
+    DANGEROUS_RULES
+        .iter()
+        .find(|rule| rule.code == Some(code))
+        .map(|rule| rule.why)
+}
+
+/// The code of every danger rule that asks about `command`, each once, in the order the rules first hit.
+pub fn asked_codes(command: &str) -> Vec<&'static str> {
+    let mut codes = Vec::new();
+    if parser_limit_exceeded(command) {
+        return codes;
+    }
+    each_hit(
+        &DANGEROUS_RULES,
+        &variants(command),
+        lower_preserving_flags,
+        &[],
+        |rule| {
+            codes.extend(rule.code.filter(|code| !codes.contains(code)));
+            false
+        },
+    );
+    codes
+}
+
+/// Whether the rule `code` asks only about a change to this machine's files, which a hold keeps in the scratch folder.
+pub fn changes_files(code: &str) -> bool {
+    patterns::HELD.contains(&code)
 }
 
 /// Whether `command` writes outside `scratch`, builds or installs, as far as its text shows. Like
@@ -92,14 +152,30 @@ fn parser_limit_exceeded(command: &str) -> bool {
         || separators >= MAX_SEPARATORS
 }
 
-/// The first rule that hits any variant, variants in order. A table's masked rules all mask the
-/// same way, so the masked text is built once per variant, and only when a masked rule is reached.
+/// The first rule that hits any variant, variants in order.
 fn first_hit<'a>(
     rules: &'a [Rule],
     variants: &[String],
     lower: impl Fn(&str) -> String,
     declared: &[&str],
 ) -> Option<&'a Rule> {
+    let mut first = None;
+    each_hit(rules, variants, lower, declared, |rule| {
+        first = Some(rule);
+        true
+    });
+    first
+}
+
+/// Calls `found` with each rule that hits a variant, variants in order, until it returns true. A table's masked rules
+/// all mask the same way, so the masked text is built once per variant, and only when a masked rule is reached.
+fn each_hit<'a>(
+    rules: &'a [Rule],
+    variants: &[String],
+    lower: impl Fn(&str) -> String,
+    declared: &[&str],
+    mut found: impl FnMut(&'a Rule) -> bool,
+) {
     for variant in variants {
         let text = lower(variant);
         let hidden = (!declared.is_empty()).then(|| lower(&hide_declared(variant, declared)));
@@ -118,12 +194,11 @@ fn first_hit<'a>(
                     }
                 }),
             };
-            if rule.hits(target, values) {
-                return Some(rule);
+            if rule.hits(target, values) && found(rule) {
+                return;
             }
         }
     }
-    None
 }
 
 /// The spellings of `command` the patterns are matched against, in the Python order, each once.
@@ -246,6 +321,58 @@ mod tests {
 
     fn asks_secret_upload(command: &str, declared: &[&str]) -> bool {
         matches!(verdict(command, declared), Verdict::Asks(hit) if hit.code == "secret_upload")
+    }
+
+    #[test]
+    fn a_held_command_asks_only_when_a_command_word_hands_its_work_on() {
+        for local in [
+            "rm -rf /var/lina/scratch/c1/docker",
+            "rm -rf /work/tmp/ssh-grant/data",
+            "cp id.pub ~/.ssh/authorized_keys",
+            "rm -rf ~/projects/eval-data ~/logs/tmux-old",
+            "git reset --hard && rm -rf build/rsync",
+        ] {
+            assert_eq!(held_verdict(local, &[]), Verdict::Runs, "{local}");
+        }
+        for forwarded in [
+            "ssh build-host 'rm -rf ~/x'",
+            "cd /tmp && ssh build-host rm -rf x",
+            "/usr/bin/ssh build-host rm -rf x",
+            "timeout 30 ssh -o BatchMode=yes build-host 'rm -rf x'",
+            "ls *.old | xargs -I {} ssh build-host rm -rf {}",
+            "sudo docker run --rm -v /:/h alpine rm -rf /h/srv",
+            "bash -c 'tmux send-keys \\'rm -rf ~/src\\' Enter'",
+            "eval \"rm -rf /srv/app\"",
+            "X=ssh; $X build-host 'rm -rf x'",
+        ] {
+            assert!(
+                matches!(held_verdict(forwarded, &[]), Verdict::Asks(_)),
+                "{forwarded}"
+            );
+        }
+    }
+
+    #[test]
+    fn mail_asks_when_it_sends_and_not_when_it_reads() {
+        for sends in [
+            "mail ops@example.com < note",
+            "mailx -s hi ops",
+            "mail -r me@example.com ops",
+        ] {
+            assert!(
+                matches!(verdict(sends, &[]), Verdict::Asks(hit) if hit.code == "mail_send"),
+                "{sends}"
+            );
+        }
+        for reads in [
+            "mail",
+            "mail -H",
+            "mail -f ~/mbox",
+            "mail -u ops",
+            "grep mail log.txt",
+        ] {
+            assert_eq!(verdict(reads, &[]), Verdict::Runs, "{reads}");
+        }
     }
 
     #[test]

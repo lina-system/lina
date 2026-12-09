@@ -413,6 +413,16 @@ export function parseCoreFrame(line: string): CoreFrame {
 	}
 }
 
+/** Clamps a millisecond duration to a non-negative integer for wire frame `u64` fields. */
+export function nonNegativeMs(ms: number): number {
+	return Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0;
+}
+
+/** Rounds a retry delay up and clamps to a non-negative integer for wire frame `u64` fields. */
+export function retryAfterMs(ms: number): number {
+	return Number.isFinite(ms) ? Math.max(0, Math.ceil(ms)) : 0;
+}
+
 let frameFd = 1;
 
 /** Frames go to this descriptor from now on; the entry points fd 1 elsewhere (`channel.ts`). */

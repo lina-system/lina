@@ -29,6 +29,8 @@ mod compress_order;
 mod desk_inbox;
 #[path = "talk/ended.rs"]
 mod ended;
+#[path = "talk/engine_broken_arguments.rs"]
+mod engine_broken_arguments;
 #[path = "talk/engine_folder_gone.rs"]
 mod engine_folder_gone;
 #[path = "talk/engine_images.rs"]
@@ -53,6 +55,8 @@ mod engine_skill_view;
 mod engine_skills;
 #[path = "talk/engine_sources.rs"]
 mod engine_sources;
+#[path = "talk/engine_task_effort.rs"]
+mod engine_task_effort;
 #[path = "talk/engine_todo.rs"]
 mod engine_todo;
 #[path = "talk/engine_tool_limit.rs"]
@@ -109,6 +113,8 @@ mod shutdown;
 mod skill_roles;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/ssh_grant.rs"]
+mod ssh_grant;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]

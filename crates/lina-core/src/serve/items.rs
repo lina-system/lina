@@ -442,6 +442,12 @@ async fn area(
         };
         return Err(bad_request("reserved_area", message));
     }
+    if !work::valid_area(&area) {
+        return Err(bad_request(
+            "invalid_area",
+            "the area must be a single repository name",
+        ));
+    }
     let item = app
         .services
         .store
@@ -458,6 +464,10 @@ async fn area(
                         StatusCode::CONFLICT,
                         "not_open",
                         "the goal is not open",
+                    )),
+                    AreaSet::Invalid => Err(bad_request(
+                        "invalid_area",
+                        "the area must be a single repository name",
                     )),
                 },
             )
@@ -560,6 +570,16 @@ async fn answer_todo(
                     // with a turn's agent and conversation, and memory.turns ties the two.
                     grant::grant(transaction, keeper, *conversation, content_version, &told.what)
                         .await?;
+                    // A card that names an `ssh` machine is approved for its rule there until the conversation
+                    // ends (crate::policy::command_card).
+                    let lasting = told
+                        .approval
+                        .as_ref()
+                        .map(|approval| crate::policy::lasting_keys_of(&approval["data"]))
+                        .unwrap_or_default();
+                    for key in lasting {
+                        grant::grant(transaction, keeper, *conversation, &key, &told.what).await?;
+                    }
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
@@ -594,20 +614,37 @@ async fn answer_todo(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what
                 );
-                turns.push(
-                    crate::talk::queue(
-                        transaction,
-                        keeper,
-                        row,
-                        conversation,
-                        Uuid::new_v4(),
-                        Opener::Owner,
-                        &words,
-                        &[],
-                        Some(json!({"answers": ended.0})),
-                    )
-                    .await?,
-                );
+                let native = Some(json!({"answers": ended.0}));
+                // A goal's session starts each turn with no stored lines, so its turn carries the goal's digest.
+                let turn = match crate::goal::of_conversation(transaction, conversation).await? {
+                    Some(goal) => {
+                        crate::goal::admit_words(
+                            transaction,
+                            &goal,
+                            row,
+                            Uuid::new_v4(),
+                            &words,
+                            &[],
+                            native,
+                        )
+                        .await?
+                    }
+                    None => {
+                        crate::talk::queue(
+                            transaction,
+                            keeper,
+                            row,
+                            conversation,
+                            Uuid::new_v4(),
+                            Opener::Owner,
+                            &words,
+                            &[],
+                            native,
+                        )
+                        .await?
+                    }
+                };
+                turns.push(turn);
             }
             Ok(Ok((
                 ended(transaction, todos, app.hold).await?,

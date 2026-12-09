@@ -1,4 +1,5 @@
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { agentTalkPath, EVENTS_PATH, EVENTS_TICKET_PATH, routePath, type RouteName } from "../src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 
@@ -185,6 +186,36 @@ test("a long reply draws its markdown inside the bubble: the code block and the 
   await reply.screenshot({ path: info.outputPath(`talk-markdown-reply-${info.project.name}.png`) });
 });
 
+/**
+ * From now on, every move of the scroller: where it went, when, and for a move the page's code made, the call that made
+ * it. Returns the read of that list.
+ */
+async function scrollMoves(scroller: Locator): Promise<() => Promise<unknown>> {
+  await scroller.evaluate((element) => {
+    const moves: { at: number; top: number; by: string }[] = [];
+    (window as unknown as { __scrollMoves: typeof moves }).__scrollMoves = moves;
+    const note = (by: string) => moves.push({ at: Math.round(performance.now()), top: Math.round(element.scrollTop), by });
+    element.addEventListener("scroll", () => note("scroll event"));
+    const proto = Element.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of ["scrollTo", "scrollBy", "scrollIntoView"]) {
+      const real = proto[name];
+      proto[name] = function (this: Element, ...args: unknown[]) {
+        note(`${name}(${JSON.stringify(args)}) on ${this.className}\n${new Error().stack}`);
+        return real.apply(this, args);
+      };
+    }
+    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    Object.defineProperty(Element.prototype, "scrollTop", {
+      ...top,
+      set(this: Element, value: number) {
+        note(`scrollTop = ${value} on ${this.className}\n${new Error().stack}`);
+        top.set!.call(this, value);
+      },
+    });
+  });
+  return () => scroller.evaluate(() => (window as unknown as { __scrollMoves: unknown }).__scrollMoves);
+}
+
 test("read up while a reply comes in: the window stays put and 맨 아래로 counts it, then returns to the bottom", async ({ page }, info) => {
   const core = await openWindow(page);
   const talk = page.getByTestId("agent-talk");
@@ -198,13 +229,21 @@ test("read up while a reply comes in: the window stays put and 맨 아래로 cou
   await expect(talk.getByTestId("talk-mine").last()).toHaveAttribute("data-state", "sending");
   expect(await gap()).toBeLessThanOrEqual(48);
   await scroller.evaluate((element) => element.scrollTo(0, 0));
+  const moves = await scrollMoves(scroller);
   const jump = talk.getByTestId("talk-jump");
   await expect(jump).toHaveAttribute("aria-label", "맨 아래로");
   core.answer();
   await expect(talk.getByTestId("talk-reply")).toHaveCount(4);
   await expect(jump).toHaveAttribute("aria-label", "맨 아래로 1");
   await expect(jump).toHaveText("1");
-  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(0);
+  const top = await scroller.evaluate((element) => element.scrollTop);
+  // This failed once with the window at its end and has not been seen again (lina#79): a failure says what moved it.
+  if (top !== 0) {
+    const record = info.outputPath("scroll-moves.json");
+    writeFileSync(record, JSON.stringify(await moves(), null, 2));
+    await info.attach("scroll-moves", { path: record, contentType: "application/json" });
+  }
+  expect(top, "the window moved while the person read up; scroll-moves.json in test-results/ says what moved it").toBe(0);
   const size = (await jump.boundingBox())!;
   expect(size.width).toBeGreaterThanOrEqual(phone ? 44 : 40);
   // The button is what the page draws at its middle: above the field, not under it.

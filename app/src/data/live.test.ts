@@ -410,4 +410,61 @@ describe("the core's socket", () => {
     sockets[2].onmessage?.({ data: "not json" } as MessageEvent);
     expect(closed).toBe(2);
   });
+
+  test("treats a pre-open close with code 1006 after a 200 ticket as transient, not credential refusal", async () => {
+    const sockets: { onclose: ((event: CloseEvent) => void) | null; close: () => void }[] = [];
+    class FakeSocket {
+      onopen: (() => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      close() {}
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    const fetchImpl = (async () => new Response(JSON.stringify({ ticket: "tk", expires_in: 30 }), { status: 200 })) as typeof fetch;
+    const source = new HttpSource({ fetch: fetchImpl, token: () => "t", webSocket: FakeSocket as unknown as new (url: string) => WebSocket, location: { href: "http://h/app/" } });
+    const refused: boolean[] = [];
+    source.changes(null, { message: () => {}, closed: (isRefused) => refused.push(isRefused) });
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].onclose?.({ code: 1006 } as CloseEvent);
+    expect(refused).toEqual([false]);
+  });
+
+  test("resuming after a credential refusal opens one socket and stop closes every opened socket", async () => {
+    const sockets: { onclose: ((event: CloseEvent) => void) | null; closed: number; close: () => void }[] = [];
+    class FakeSocket {
+      onopen: (() => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = 0;
+      constructor() {
+        sockets.push(this);
+      }
+      close() {
+        this.closed += 1;
+      }
+    }
+    const fetchImpl = (async (url: string) => {
+      if (url.includes("/events/ticket")) {
+        return new Response(JSON.stringify({ ticket: "tk", expires_in: 30 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [], agents: [], notices: [] }), { status: 200 });
+    }) as typeof fetch;
+    const source = new HttpSource({ fetch: fetchImpl, token: () => "t", webSocket: FakeSocket as unknown as new (url: string) => WebSocket, location: { href: "http://h/app/" } });
+    const store = new Store(source);
+    const page = tab();
+    const stop = new Live(store, page.host).start();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].onclose?.({ code: 1008 } as CloseEvent);
+    expect(store.denied).toBe(true);
+
+    page.fire("online");
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets).toHaveLength(2);
+    stop();
+    expect(sockets[1].closed).toBe(1);
+  });
 });

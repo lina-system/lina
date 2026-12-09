@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::desk::media_type;
-use super::runner::{bearer, invalid_name, stale_claim, unauthorized};
+use super::runner::{Machine, invalid_name, stale_claim};
 use super::{App, Refusal};
 use crate::artifacts;
 use crate::large_files::{
@@ -66,12 +66,21 @@ pub(super) fn large_files_off() -> Refusal {
 
 /// The detail goes to stderr, never into the answer.
 pub(super) fn large_files_error(error: &LargeFilesError) -> Refusal {
-    eprintln!("lina-core: the large-file store: {error}");
-    Refusal::new(
-        StatusCode::BAD_GATEWAY,
-        "large_files_error",
-        "the large-file store cannot be reached",
-    )
+    match error {
+        LargeFilesError::SizeMismatch => Refusal::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "size_mismatch",
+            "an object already exists at that sha256 with a different size",
+        ),
+        _ => {
+            eprintln!("lina-core: the large-file store: {error}");
+            Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "large_files_error",
+                "the large-file store cannot be reached",
+            )
+        }
+    }
 }
 
 fn small_file() -> Refusal {
@@ -145,18 +154,6 @@ impl FromRequest<Arc<App>> for FileBody {
     }
 }
 
-/// The machine token names a machine.
-async fn machine(app: &App, headers: &HeaderMap) -> Result<(), Refusal> {
-    let token = bearer(headers)?;
-    let known = app
-        .services
-        .store
-        .shared(async |transaction| Ok(work::machine_by_token(transaction, token).await?.is_some()))
-        .await
-        .map_err(Refusal::store)?;
-    if known { Ok(()) } else { Err(unauthorized()) }
-}
-
 pub(super) fn store(app: &App) -> Result<&LargeFiles, Refusal> {
     app.large_files.as_ref().ok_or_else(large_files_off)
 }
@@ -197,11 +194,11 @@ pub(super) fn stored(sha256: &[u8]) -> Sha256 {
 /// answer is a signed upload, and the sender asks again after it. A claim that is missing or malformed holds nothing.
 async fn ask(
     State(app): State<Arc<App>>,
+    Machine(_machine): Machine,
     Path((run, name)): Path<(Uuid, String)>,
     headers: HeaderMap,
     Json(ask): Json<Ask>,
 ) -> Result<Response, Refusal> {
-    machine(&app, &headers).await?;
     store(&app)?;
     if !artifacts::valid(&name) {
         return Err(invalid_name());
@@ -223,6 +220,7 @@ async fn ask(
     if !held {
         return Err(stale_claim());
     }
+    let _pin = large_files.using(ask.sha256).await;
     let holds = large_files
         .holds(Bucket::Files, &ask.sha256, ask.size)
         .await
@@ -260,10 +258,9 @@ async fn ask(
 /// nothing of the brain's bucket is handed to a work machine.
 async fn download(
     State(app): State<Arc<App>>,
+    Machine(_machine): Machine,
     Path(sha256): Path<Sha256>,
-    headers: HeaderMap,
 ) -> Result<Json<Value>, Refusal> {
-    machine(&app, &headers).await?;
     let download = store(&app)?.download(For::Machine, Bucket::Files, &sha256);
     Ok(Json(json!({
         "url": download.url.as_str(),

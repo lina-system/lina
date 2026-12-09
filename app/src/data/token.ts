@@ -1,10 +1,11 @@
 /** The one key the token is kept under in this device's web storage. */
 export const TOKEN_KEY = "lina-app:token";
 
-/** True when every code unit of `token` is Latin-1, so the browser can put it in a header. */
+/** True when every code unit of `token` is Latin-1 without ASCII control characters, so the browser can put it in a header. */
 export function headerToken(token: string): boolean {
   for (let i = 0; i < token.length; i++) {
-    if (token.charCodeAt(i) > 0xff) return false;
+    const code = token.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code > 0xff) return false;
   }
   return true;
 }

@@ -1034,7 +1034,7 @@ fn api(core: &server::Core) -> String {
 }
 
 /// A command the danger rules ask about that changes nothing here, and says when it ran.
-const ASKING: &str = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
+const ASKING: &str = "chmod 777 no-such-file; echo approved-run";
 
 /// A command the hardline rules block that does nothing were it run: no such program exists.
 const HARDLINE: &str = "mkfs.linanone /no-such-device";

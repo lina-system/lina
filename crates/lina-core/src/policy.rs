@@ -6,6 +6,8 @@
 //! server's tool by the server's trust.
 
 pub(crate) mod command;
+#[cfg(test)]
+mod must_stop;
 pub(crate) mod read;
 pub(crate) mod write;
 
@@ -119,12 +121,17 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
 
 /// The terminal's danger rules on the command exactly as sent. A card is for an act that reaches outside, costs money
 /// or cannot be undone, which is what those rules ask about. A command writes only in `scratch`: where the operating
-/// system holds it to that (`held`), a write elsewhere fails as it runs; where it does not, a command whose text writes
-/// elsewhere is a card.
+/// system holds it to that (`held`), a write elsewhere fails as it runs, so a danger that is only such a write is not
+/// asked about; where it does not, a command whose text writes elsewhere is a card.
 fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
-    match command::verdict(text, &[]) {
+    let verdict = if held && scratch.is_some() {
+        command::held_verdict(text, &[])
+    } else {
+        command::verdict(text, &[])
+    };
+    match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
-        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
+        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit, LASTING)),
         command::Verdict::Runs => match scratch {
             Some(scratch) if !held && command::leaves_scratch(text, scratch) => {
                 Rule::Card(Question::Approval {
@@ -139,14 +146,83 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     }
 }
 
-/// The card of a command the danger rules ask about.
-pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
-    Question::Approval {
-        target: command.to_owned(),
-        summary: hit.why.to_owned(),
-        code: Some(hit.code),
-        data: None,
+/// Which rules a yes to a command sent over `ssh` covers on that machine until the conversation ends.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the owner's switch to the narrower grant (lina#428): set LASTING to it"
+    )
+)]
+pub(crate) enum Lasting {
+    /// Every rule: the owner's choice for now (lina#428).
+    EveryRule,
+    /// Only the rules that ask about a change to files; a push, a database, a service, a signal, the network or a
+    /// secret asks on every call.
+    FileChanges,
+}
+
+pub(crate) const LASTING: Lasting = Lasting::EveryRule;
+
+/// The card of a command the danger rules ask about. A command whose danger the rules found only in what it sends over
+/// `ssh` to one machine names that machine in `data.host`, and every rule that asks about it in `data.codes`: a yes then
+/// covers those rules on that machine until the conversation ends, and the card says so.
+pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
+    let codes = command::asked_codes(command);
+    let host = command::ssh_host(command).filter(|_| match lasting {
+        Lasting::EveryRule => true,
+        Lasting::FileChanges => codes.iter().all(|code| command::changes_files(code)),
+    });
+    match host {
+        Some(host) => Question::Approval {
+            target: command.to_owned(),
+            // A yes grants every rule in `codes`, so the card names each of them.
+            summary: format!(
+                "{} on {host}, until this conversation ends",
+                codes
+                    .iter()
+                    .map(|code| command::why(code).unwrap_or(code))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            code: Some(hit.code),
+            data: Some(
+                serde_json::json!({ "host": host, "lasts": "conversation", "codes": codes }),
+            ),
+        },
+        None => Question::Approval {
+            target: command.to_owned(),
+            summary: hit.why.to_owned(),
+            code: Some(hit.code),
+            data: None,
+        },
     }
+}
+
+/// The keys of the grants a yes to this card gives for the rest of its conversation, one for each rule that asked; none
+/// for a card that gives none. A later call runs on them only when it has every one of its own.
+pub(crate) fn lasting_keys(question: &Question) -> Vec<String> {
+    match question {
+        Question::Approval {
+            data: Some(data), ..
+        } => lasting_keys_of(data),
+        _ => Vec::new(),
+    }
+}
+
+/// The same keys from a card's data as its to-do keeps it.
+pub(crate) fn lasting_keys_of(data: &Value) -> Vec<String> {
+    let host = data["host"]
+        .as_str()
+        .filter(|_| data["lasts"] == "conversation");
+    let codes = data["codes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    host.map(|host| codes.map(|code| format!("lasting:{code}@{host}")).collect())
+        .unwrap_or_default()
 }
 
 /// The card of a write the write rules ask about: `tool` creates or overwrites `raw`, with `bytes` bytes when known.
@@ -671,5 +747,111 @@ mod tests {
         );
         let exec = asked("read", json!({}), Tier::Exec, Some(&[at(&place.workdir)]));
         blocked(ruled(&place, &exec));
+    }
+
+    fn lasting(text: &str, lasting: Lasting) -> Option<String> {
+        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else {
+            panic!("the danger rules ask about {text}");
+        };
+        let keys = lasting_keys(&command_card(text, hit, lasting));
+        (!keys.is_empty()).then(|| keys.join(" "))
+    }
+
+    #[test]
+    fn a_yes_over_ssh_lasts_for_its_rule_on_that_machine_only() {
+        assert_eq!(
+            lasting("ssh build-host 'rm -rf ~/work/tmp/x'", Lasting::EveryRule).as_deref(),
+            Some("lasting:recursive_delete@build-host")
+        );
+        assert_eq!(
+            lasting(
+                "timeout --kill-after=5 -s9 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'",
+                Lasting::EveryRule
+            )
+            .as_deref(),
+            Some("lasting:delete_in_root@me@build-host lasting:recursive_delete@me@build-host")
+        );
+        for local in [
+            // Asked about on this machine: one yes, one call.
+            "rm -rf ~/work/tmp/x",
+            "git push --force origin main",
+            // The danger is not in what the ssh call sends.
+            "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
+            "rm -rf ~/work/tmp/x; ssh build-host true",
+            // Another danger outside the ssh call, and a redirection the local shell makes.
+            "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web",
+            "ssh build-host cat backup > ~/.bashrc",
+            // A command substitution the local shell runs before ssh starts.
+            "ssh build-host \"echo $(systemctl restart web)\"",
+            "ssh build-host \"rm -rf ~/work/tmp/x\"",
+            "ssh build-host rm -rf ~/work/tmp/x",
+            "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'",
+            "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
+            "ssh -F ./made-up-config build-host 'rm -rf ~/x'",
+            // Another port, user or hop can be another machine behind the same name.
+            "ssh -p 2201 build-host 'rm -rf ~/x'",
+            "ssh -o Port=2202 build-host 'rm -rf ~/x'",
+            "ssh -l other build-host 'rm -rf ~/x'",
+            "ssh -J hop build-host 'rm -rf ~/x'",
+            // A redirection or an expansion of this machine inside a `timeout` option.
+            "timeout -k1>~/.bashrc 30 ssh build-host 'rm -rf ~/x'",
+            "timeout -k$(rm -rf ~/y) 30 ssh build-host 'rm -rf ~/x'",
+            // A newline outside the quotes starts a command of this machine.
+            "ssh\neval 'rm -rf ~/work/tmp/x'",
+            "ssh build-host echo `rm -rf ~/work/tmp/x`",
+            // No one machine as written.
+            "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
+            "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
+        ] {
+            assert_eq!(lasting(local, Lasting::EveryRule), None, "{local}");
+        }
+        let restart = "ssh build-host 'systemctl restart web'";
+        assert_eq!(
+            lasting(restart, Lasting::EveryRule).as_deref(),
+            Some("lasting:system_service@build-host")
+        );
+        assert_eq!(lasting(restart, Lasting::FileChanges), None);
+        // The card of a yes that grants two rules names both.
+        let both = "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'";
+        let command::Verdict::Asks(hit) = command::verdict(both, &[]) else {
+            panic!("asks");
+        };
+        let what = command_card(both, hit, Lasting::EveryRule).asked().what;
+        assert!(
+            what.contains("recursive delete") && what.contains("stop/restart system service"),
+            "{what}"
+        );
+        // Two rules in one ssh call: the card names both, and a later call needs a yes to each of its own.
+        assert_eq!(
+            lasting(
+                "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'",
+                Lasting::EveryRule
+            )
+            .as_deref(),
+            Some("lasting:recursive_delete@build-host lasting:system_service@build-host")
+        );
+        assert!(lasting("ssh build-host 'rm -rf ~/x'", Lasting::FileChanges).is_some());
+    }
+
+    #[test]
+    fn a_lasting_card_names_the_machine_and_the_conversation() {
+        let text = "ssh build-host 'rm -rf ~/work/tmp/x'";
+        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else {
+            panic!("asks");
+        };
+        let asked = command_card(text, hit, LASTING).asked();
+        assert_eq!(asked.code, Some("recursive_delete"));
+        assert_eq!(
+            asked.data,
+            Some(
+                json!({"host": "build-host", "lasts": "conversation", "codes": ["recursive_delete"]})
+            )
+        );
+        assert!(asked.what.contains("on build-host"), "{}", asked.what);
+        assert!(
+            asked.what.contains("until this conversation ends"),
+            "{}",
+            asked.what
+        );
     }
 }

@@ -352,7 +352,10 @@ fn default_runner(settings: &Value) -> &str {
 
 /// A configured runner that is not switched off, or the built-in one when the settings do not configure it.
 fn runner_is_on(settings: &Value, runner: &str) -> bool {
-    match settings.pointer(&format!("/worker/runners/{runner}")) {
+    match settings
+        .pointer("/worker/runners")
+        .and_then(|runners| runners.get(runner))
+    {
         Some(Value::Object(spec)) => spec.get("on") != Some(&json!(false)),
         _ => runner == BUILT_IN_RUNNER,
     }
@@ -397,5 +400,31 @@ fn when_holds(when: &Value, labels: &[String], size: Option<&str>) -> bool {
             sizes.is_empty() || size.is_some_and(|size| sizes.iter().any(|held| held == size))
         }
         Some(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::runner_is_on;
+
+    #[test]
+    fn runner_lookup_handles_slash_and_tilde_in_names() {
+        let settings = json!({
+            "worker": {
+                "runners": {
+                    "team/runner": {"on": true},
+                    "off/runner": {"on": false},
+                    "a~b": {"on": true},
+                    "claude": {"on": false}
+                }
+            }
+        });
+        assert!(runner_is_on(&settings, "team/runner"));
+        assert!(!runner_is_on(&settings, "off/runner"));
+        assert!(runner_is_on(&settings, "a~b"));
+        assert!(!runner_is_on(&settings, "claude"));
+        assert!(!runner_is_on(&settings, "missing"));
     }
 }

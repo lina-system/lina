@@ -691,7 +691,8 @@ describe("wrapLeakedThinkingStream", () => {
 			);
 		const early = await project(true);
 		const late = await project(false);
-		expect(late.result.content).toEqual(early.result.content);
+		// LINA: the thinking block's duration is measured, so the two runs may differ by a millisecond (#355).
+		expect(late.result.content).toEqual(early.result.content.map(timed));
 		expect(textSignatures(late.result)).toEqual(["sig", "thinking", "sig"]);
 	});
 

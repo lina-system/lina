@@ -29,8 +29,10 @@ import {
 	FrameError,
 	type Effort,
 	type MaskedFrame,
+	nonNegativeMs,
 	type OpenFrame,
 	type ReadFrame,
+	retryAfterMs,
 	type RetryFrame,
 	type SayFrame,
 	sendFrame,
@@ -135,6 +137,7 @@ export class Engine {
 		// The core judged the path a call names. The engine would otherwise also try that path with its shell
 		// escapes removed and in the spellings macOS gives a file name, and open whichever exists.
 		setReadPathVariantsEnabled(false);
+		const index = open.models.findIndex(spec => spec.id === open.model);
 		const settings = Settings.isolated({
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			// The core owns retries: it reads the wait from `settled` and decides.
@@ -176,6 +179,10 @@ export class Engine {
 			"todo.reminders": false,
 			// A new todo list would have a model name the session again, in two requests, though `autoTitle` is off.
 			"title.refreshOnReplan": false,
+			// The `task` agent's own level is `auto`: before a subagent's first request a model would be asked which
+			// level to run it at, in up to three requests per model it tries. A level on its model runs it at the
+			// session's level, and on the session's model.
+			"task.agentModelOverrides": { task: `lina-${index}/${open.model}:${THINKING[open.effort]}` },
 			// The default hosts a server in a per-user daemon that outlives the session.
 			"mcp.shared": false,
 		});
@@ -210,7 +217,6 @@ export class Engine {
 				],
 			});
 		});
-		const index = open.models.findIndex(spec => spec.id === open.model);
 		const model = index < 0 ? undefined : modelRegistry.find(`lina-${index}`, open.model);
 		if (!model) throw new FrameError("failed", `open.model "${open.model}" is not in open.models`);
 
@@ -492,7 +498,7 @@ export class Engine {
 			if (streaming.textParts++ > 0) this.#send({ type: "piece", answer, text: "\n" });
 			return;
 		}
-		streaming.firstTokenMs ??= Date.now() - timestamp;
+		streaming.firstTokenMs ??= nonNegativeMs(Date.now() - timestamp);
 		if (event.type === "text_delta") this.#send({ type: "piece", answer, text: event.delta });
 	}
 
@@ -512,7 +518,7 @@ export class Engine {
 			cache_write: usage.cacheWrite,
 			...(usage.cost.total > 0 ? { cost: usage.cost.total } : {}),
 			started_at: message.timestamp,
-			duration_ms: Date.now() - message.timestamp,
+			duration_ms: nonNegativeMs(Date.now() - message.timestamp),
 			...(firstTokenMs === undefined ? {} : { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
 		});
@@ -589,7 +595,7 @@ export class Engine {
 			const error: SettledError = { message };
 			if (answer.errorStatus !== undefined) error.status = answer.errorStatus;
 			const retryAfter = extractRetryHint(undefined, message);
-			if (retryAfter !== undefined) error.retry_after_ms = retryAfter;
+			if (retryAfter !== undefined) error.retry_after_ms = retryAfterMs(retryAfter);
 			if (this.#sentImages()) error.images = true;
 			this.#failure = error;
 			this.#send({ type: "settled", says, outcome: "failed", error });

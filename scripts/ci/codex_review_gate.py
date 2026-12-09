@@ -522,13 +522,40 @@ def judge(
     }, (labels, checks, approved)
 
 
+def sweep_dev_green(repo: str, dry_run: bool, target_url: str) -> list[int]:
+    """``dev green`` on every open pull request into dev, after a dev push run finished: the one
+    status that run changes. The pull request's own events judge the other three. The listed pull
+    request carries its head and labels, so a green dev costs two reads a pull request: the
+    posted statuses and the fresh reading of dev the write uses. The pull requests whose read or
+    post failed are returned."""
+    missed: list[int] = []
+    for pull in gh_list(f"repos/{repo}/pulls?state=open&base=dev&per_page=100"):
+        number, sha = pull["number"], pull["head"]["sha"]
+        labels = frozenset(label["name"] for label in pull["labels"])
+        try:
+            posted = {} if dry_run else latest_posted(repo, sha)
+            dev = latest_dev_run(repo)
+            run = dev[0]
+            red = run is not None and run.get("conclusion") != "success"
+            checks = head_check_runs(repo, sha) if red and DEV_FIX_LABEL in labels else []
+            approved = red and DEV_APPROVED_LABEL in labels and owner_approved(repo, number)
+            status = dev_green_status(*dev, labels, checks, approved)
+            print(f"#{number} {DEV_CONTEXT} @ {sha[:7]}: {status.state} - {status.description}")
+            if not dry_run and posted.get(DEV_CONTEXT) != status:
+                post_status(repo, sha, DEV_CONTEXT, status, target_url or pull["html_url"])
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            _log_gh_failure(exc)
+            missed.append(number)
+    return missed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Set the merge gate statuses.")
     parser.add_argument("--repo", required=True)
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--pr", type=int)
     which.add_argument("--all", action="store_true",
-                       help="Open pull requests into dev, and pending queue dev green when dev is green.")
+                       help="dev green on open pull requests into dev, and on pending queue entries when dev is green.")
     which.add_argument("--merge-group", metavar="HEAD_REF", help="A merge queue ref; needs --sha.")
     parser.add_argument("--sha", help="The merge queue commit to set the statuses on.")
     parser.add_argument("--target-url", default="")
@@ -537,14 +564,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.merge_group and not args.sha:
         parser.error("--merge-group needs --sha")
-    # Every pull request needs these reads, so a failure judges none, and gh's own words say why.
+    # The reads every pull request of the run needs: a failure judges none, and gh's own words say why.
     try:
-        if args.merge_group:
-            numbers = [queue_pull_request(args.merge_group)]
-        elif args.pr:
-            numbers = [args.pr]
-        else:
-            numbers = [p["number"] for p in gh_list(f"repos/{args.repo}/pulls?state=open&base=dev&per_page=100")]
+        if args.all:
+            missed = sweep_dev_green(args.repo, args.dry_run, args.target_url)
+            run, _red = latest_dev_run(args.repo)
+            if run is not None and run.get("conclusion") == "success":
+                missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
+            return _ended(missed)
+        numbers = [queue_pull_request(args.merge_group)] if args.merge_group else [args.pr]
         dev = latest_dev_run(args.repo)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         _log_gh_failure(exc)
@@ -584,9 +612,10 @@ def main(argv: list[str] | None = None) -> int:
                 _log_gh_failure(exc)
                 missed.append(number)
                 break
-    run, _red = dev
-    if args.all and run is not None and run.get("conclusion") == "success":
-        missed.extend(refresh_pending_queue_dev_green(args.repo, args.dry_run, args.target_url))
+    return _ended(missed)
+
+
+def _ended(missed: list[int]) -> int:
     if missed:
         names = ", ".join(f"#{number}" for number in dict.fromkeys(missed))
         print(f"Could not judge {names}")

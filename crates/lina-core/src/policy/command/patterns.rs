@@ -376,6 +376,12 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
         "pipe a credential file into a curl/wget upload (possible exfiltration)",
         "secret_upload",
     ),
+    (
+        Plain,
+        r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]",
+        "send mail",
+        "mail_send",
+    ),
     // The approval card must show what runs. A zero-width joiner between emoji is ordinary text.
     (
         Plain,
@@ -596,6 +602,68 @@ static SECRET_VAR: LazyLock<Regex> = LazyLock::new(|| compile("%SECRET_VAR%"));
 pub(super) static HARDLINE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| hardline_rules(HARDLINE));
 pub(super) static DANGEROUS_RULES: LazyLock<Vec<Rule>> =
     LazyLock::new(|| dangerous_rules(DANGEROUS));
+
+/// The dangerous rows whose whole danger is a change to this machine's files: a removal, an overwrite, a rewritten
+/// repository, an uninstall, a disk written, or a script whose text is all there to read. Where the operating system
+/// holds a command's writes to its scratch folder, such a change outside it fails as it runs and one inside it is the
+/// conversation's own. `sudo_privilege` is here because that hold also sets no_new_privs, so sudo cannot raise it.
+/// Signals, services, databases, the network and file modes are not held, and their rows stay.
+pub(super) const HELD: &[&str] = &[
+    "delete_in_root",
+    "recursive_delete",
+    "find_delete",
+    "find_exec_rm",
+    "find_dynamic",
+    "xargs_rm",
+    "git_reset_hard",
+    "git_clean",
+    "git_branch_force",
+    "overwrite_system_file",
+    "overwrite_project_config",
+    "copy_system_config",
+    "system_config",
+    "sensitive_path",
+    "edit_sensitive",
+    "edit_system_config",
+    "block_device",
+    "format_filesystem",
+    "package_uninstall",
+    "shell_heredoc",
+    "sudo_privilege",
+];
+
+/// The dangerous rows that still ask where the operating system holds the command's writes.
+pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let rows: Vec<_> = DANGEROUS
+        .iter()
+        .copied()
+        .filter(|row| !HELD.contains(&row.3))
+        .collect();
+    dangerous_rules(&rows)
+});
+
+/// A whole command that is one `ssh` call and nothing else: options that run nothing here and leave the machine as the
+/// host names it (no `-F`, `-p`, `-l` or `-J`, and `-o` only for settings that name no local command and no other port,
+/// user or hop), the host as written (a name,
+/// `user@name` or an address, never a variable), and the remote command in single quotes. `timeout` may run it, with
+/// options that are plain words, so no redirection or expansion of this machine hides in them.
+pub(super) static SSH_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:timeout(?:[ \t]+--?[A-Za-z][\w.=-]*)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-i[ \t]*[\w.@:%/~-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'[^']*'$",
+    )
+    .expect("the ssh pattern compiles")
+});
+
+/// A command that hands its work to a process the hold does not reach: another machine, a container or VM, a
+/// terminal multiplexer's server, a scheduler, or a command word read from a variable, which could be any of them.
+/// Each is read as a command word, also behind a folder (`/usr/bin/ssh`) or a wrapper that runs the next word
+/// (`timeout`, `xargs`, `nice`, ...), so a file whose path holds one of the names, such as `~/.ssh/config`, is no
+/// hand-off.
+pub(super) static REACHES_PAST_HOLD: LazyLock<Regex> = LazyLock::new(|| {
+    compile(
+        r#"%CMDPOS%(?:(?:timeout|nice|ionice|stdbuf|xargs|command|builtin|watch|chrt|taskset)(?:\s+(?:-\S+|\d\S*|\{\s*\}|\w+=\S*))*\s+)*(?:\S*/)?(?:ssh|sshpass|scp|sftp|rsync|mosh|docker|podman|nerdctl|kubectl|lxc|incus|multipass|limactl|vagrant|systemd-run|machinectl|nsenter|tmux|crontab|eval|at|batch|screen|ctr)(?:\s|$|[;&|)])|%CMDPOS%["']?\$"#,
+    )
+});
 
 /// Which text a rule is matched against.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -22,9 +22,12 @@ use crate::verify;
 use crate::work::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
 
 /// The goals a pass drives, oldest first.
-const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, wakes FROM work.goals
+const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM work.goals
     WHERE state IN ('open', 'stopped')
     ORDER BY created_at, goal_id";
+
+/// The goal's current state, wake count and title, re-read inside the agent's locked transaction.
+const GOAL_STATE: &str = "SELECT state, wakes, title FROM work.goals WHERE goal_id = $1";
 
 /// A turn of the goal's conversation that has not ended.
 pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM memory.turns
@@ -313,15 +316,12 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
                 .query(GOALS, &[])
                 .await?
                 .iter()
-                .map(|row| {
-                    let goal = Goal {
-                        id: GoalId(row.get(0)),
-                        agent: AgentId::new(row.get::<_, String>(1)),
-                        conversation: row.get(2),
-                        title: row.get(3),
-                        state: row.get(4),
-                    };
-                    (goal, row.get::<_, i32>(5))
+                .map(|row| Goal {
+                    id: GoalId(row.get(0)),
+                    agent: AgentId::new(row.get::<_, String>(1)),
+                    conversation: row.get(2),
+                    title: row.get(3),
+                    state: row.get(4),
                 })
                 .collect::<Vec<_>>())
         })
@@ -335,10 +335,10 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
     };
     let mut turns = Vec::new();
     let mut says = Vec::new();
-    for (goal, wakes) in &goals {
+    for goal in &goals {
         let driven = store
             .scoped(&goal.agent, async |transaction| {
-                drive(transaction, goal, *wakes).await
+                drive(transaction, goal).await
             })
             .await;
         match driven {
@@ -355,16 +355,26 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
 
 /// The rules 2 to 7 of one goal, in order, in its agent's transaction; a goal whose agent the core does not serve is
 /// left alone.
-async fn drive(
-    transaction: &Transaction<'_>,
-    goal: &Goal,
-    wakes: i32,
-) -> Result<Driven, StoreError> {
+async fn drive(transaction: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> {
     // Every work change takes this lock first, so none commits between the rules' reads: a run the core rejects after
     // the follow-up rule read it would otherwise leave the goal's agent the move, and wake a session for nothing.
     transaction.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(transaction, &goal.agent).await? else {
         return Ok(Driven::none());
+    };
+    let Some(goal_row) = transaction.query_opt(GOAL_STATE, &[&goal.id.0]).await? else {
+        return Ok(Driven::none());
+    };
+    let (state, wakes): (String, i32) = (goal_row.get(0), goal_row.get(1));
+    if !matches!(state.as_str(), "open" | "stopped") {
+        return Ok(Driven::none());
+    }
+    let goal = &Goal {
+        id: goal.id,
+        agent: goal.agent.clone(),
+        conversation: goal.conversation,
+        title: goal_row.get(2),
+        state,
     };
     let pending: bool = transaction
         .query_one(PENDING, &[&goal.conversation])
