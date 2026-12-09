@@ -194,10 +194,24 @@ async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
 /// repository when the forge has it. No other name reaches the forge.
 async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
-    if repo == forge::INBOX || areas(app).await?.contains(&repo) {
+    if repo == forge::INBOX {
         return Ok(repo);
     }
-    if repo == forge::BRAIN && brain_present(app).await? {
+    if repo == forge::BRAIN {
+        return if brain_present(app).await? {
+            Ok(repo)
+        } else {
+            Err(unknown_repo())
+        };
+    }
+    if !work::valid_area(&repo) {
+        return Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_repo",
+            "repo must be a single repository name",
+        ));
+    }
+    if areas(app).await?.contains(&repo) {
         return Ok(repo);
     }
     Err(unknown_repo())
