@@ -179,7 +179,9 @@ Words typed into the conversation never set one. A variable a command, the shell
 value in its memory alone (`crate::shells`), so a restart forgets it. It never enters the engine process's own
 environment, so neither an MCP server nor anything else the engine starts sees it, and the core never writes it to the
 store, a session line, a file of its own or a model request. A command that prints it shows the model a mask: the core's
-answer to `mask` masks each value of `env`, also the start of one that a line cut at the column cap ends with, and each
+answer to `mask` masks each value of `env`, also the start of one that a line cut at the column cap ends with, whatever stands before it (so a start of one
+or two characters before a cut mark is masked wherever a line was cut right after it, which only replaces a few
+characters at a cut line's end), and each
 string of the details of a `bash` result, which its session line keeps, goes through the same mask. A file a command
 writes it into is that command's; when a tool reads such a file, the text the core keeps of it as a source is masked the
 same way. A file too large to keep whole is kept by its digest and size alone, which hold no value. An output too long to
