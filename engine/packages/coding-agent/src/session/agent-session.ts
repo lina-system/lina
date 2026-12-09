@@ -94,7 +94,6 @@ import * as AIError from "@oh-my-pi/pi-ai/error";
 import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
 import { clearAnthropicFastModeFallback } from "@oh-my-pi/pi-ai/providers/anthropic-state";
 import { noteClaudeCacheActivity } from "@oh-my-pi/pi-ai/providers/anthropic-cache-keepalive";
-import { resetOpenAICodexHistoryAfterCompaction } from "@oh-my-pi/pi-ai/providers/openai-codex-state";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
@@ -104,7 +103,7 @@ import { supportsOutputTokenLimit } from "@oh-my-pi/pi-catalog/compat/output-lim
 import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-my-pi/pi-catalog/compat/tools";
 import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { EditStore, type PowerAssertionOptions } from "@oh-my-pi/pi-natives";
+import { EditStore } from "@oh-my-pi/pi-natives";
 import {
 	$env,
 	escapeXmlText,
@@ -127,7 +126,7 @@ import {
 } from "@oh-my-pi/pi-utils";
 import { writeArchive } from "@oh-my-pi/pi-utils/ar";
 import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
-import { frameDataBytesBudget, readerIncludesThinking } from "@oh-my-pi/snapcompact";
+import { readerIncludesThinking } from "./messages";
 import {
 	expandUnwrappedPastes,
 	obfuscateRichText,
@@ -309,7 +308,6 @@ import type {
 } from "./agent-session-types";
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
 import { writeArtifact } from "./artifacts";
-import { type PowerAssertionHandle, startPowerAssertion } from "./power-assertion-backend";
 import { renderAttachmentSourceNotice } from "./attachment-source-notice";
 import { formatArtifactErrorNotice, type OutputMeta, stripOutputNotice } from "../tools/output-meta-format";
 import { truncateMiddle } from "../tools/streaming-output";
@@ -913,21 +911,6 @@ type PersistedAssistantMessage = AssistantMessage & { [kPersistedSessionEntryId]
 const INTERRUPTED_THINKING_MIN_CHARS = 60;
 const SESSION_CWD_CHANGE_REJECTED = Symbol("sessionCwdChangeRejected");
 
-/**
- * Translate a `power.sleepPrevention` mode into `PowerAssertion.start` options,
- * or `undefined` when the mode asks for no assertion at all.
- */
-export function powerAssertionOptions(mode: "off" | "idle" | "display" | "system"): PowerAssertionOptions | undefined {
-	if (mode === "off") return undefined;
-	return {
-		reason: "omp agent session",
-		idle: true,
-		display: mode === "display" || mode === "system",
-		system: mode === "system",
-		user: mode === "system",
-	};
-}
-
 function captureLiveDumpState(_ref: AgentRef): unknown {
 	return undefined;
 }
@@ -1067,7 +1050,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#extensionPaths;
 	}
 
-	#powerAssertion: PowerAssertionHandle | undefined;
 	#scopedModelsRefresher: (() => Promise<void>) | undefined;
 	readonly scopedModelsFromSettings: boolean;
 
@@ -1536,39 +1518,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#yieldTerminationPending = false;
 	}
 
-	#acquirePowerAssertion(): void {
-		if (isBunTestRuntime()) return;
-		if (this.#powerAssertion) return;
-		const options = powerAssertionOptions(cfgPowerSleepPrevention.get(this.settings));
-		if (!options) return;
-		this.#powerAssertion = startPowerAssertion(options);
-	}
-
-	#releasePowerAssertion(): void {
-		const assertion = this.#powerAssertion;
-		this.#powerAssertion = undefined;
-		if (!assertion) return;
-		try {
-			assertion.stop();
-		} catch (error) {
-			logger.warn("Failed to release power assertion", { error: String(error) });
-		}
-	}
-
 	/** Suspend turn-scoped sleep prevention only once the agent has actually parked. */
-	#onAgentPauseChange(paused: boolean): void {
-		if (paused) {
-			this.#releasePowerAssertion();
-		} else if (this.#promptInFlightCount > 0) {
-			this.#acquirePowerAssertion();
-		}
-	}
+	#onAgentPauseChange(_paused: boolean): void {}
 
 	#beginInFlight(): number {
 		this.#promptInFlightCount++;
-		if (this.#promptInFlightCount === 1) {
-			this.#acquirePowerAssertion();
-		}
 		return this.#inFlightEpoch;
 	}
 
@@ -1580,7 +1534,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (epoch === this.#inFlightEpoch) this.#promptInFlightCount = Math.max(0, this.#promptInFlightCount - 1);
 		if (this.#promptInFlightCount !== 0) return;
 		this.yieldQueue.requestIdleFlush();
-		this.#releasePowerAssertion();
 		// The prompt can unwind before abort() reaches its own idle barrier. Once the core loop is
 		// idle its claimed inputs have been restored, so promote forced follow-ups before the drain.
 		if (this.#forcedQueuedMessageDeliveryCount > 0) this.#promoteForcedFollowUps();
@@ -2249,7 +2202,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#promptInFlightCount = 0;
 		this.#clientPromptInFlightCount = 0;
 		this.yieldQueue.requestIdleFlush();
-		this.#releasePowerAssertion();
 		this.#wakeDispatchLiveWaiters();
 		this.#wakeInFlightDrainWaiters();
 		this.#settleInFlight();
@@ -3084,11 +3036,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			abort: options => this.abort(options),
 		};
 		this.#maintenance = new SessionMaintenance(maintenanceHost);
-		this.addDisposer(
-			this.agent.addBeforeModelCallHook((_signal, context) =>
-				this.#maintenance.renderArchiveForModel(context.messages),
-			),
-		);
 		// A session that moves to another file gets a new id for the same list: no list write tells the todo backend.
 		this.addDisposer(this.sessionManager.onPersistenceNotice(() => this.#mirrorTodoPhases()));
 		// A request past the cap mid-run stops the run before it is sent: no turn opens, nothing is billed.
@@ -3270,15 +3217,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		cfgSkillful.listen(this, skillful => this.#applySkillful(skillful));
 	}
 
-	/** Keeps workspace roots, the auto-QA prompt note, and the held power assertion in step with live settings. */
+	/** Keeps workspace roots and the auto-QA prompt note in step with live settings. */
 	#watchWorkspaceAndPowerSettings(): void {
 		this.#settingsWorkspaceDirectories = cfgWorkspaceAdditionalDirectories.get(this.settings);
 		this.#autoQaEnabled = false;
-		cfgPowerSleepPrevention.listen(this, () => {
-			if (this.#promptInFlightCount === 0 || this.agent.isPaused) return;
-			this.#releasePowerAssertion();
-			this.#acquirePowerAssertion();
-		});
 		cfgWorkspacePromptInputs.listen(this, async () => {
 			const rootsChanged = await this.#syncSettingsWorkspaceDirectories();
 			if (rootsChanged && !this.#isDisposed) await this.refreshBaseSystemPrompt();
@@ -6952,7 +6894,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 
-		this.#releasePowerAssertion();
 		await cleanupEmptyMoveSession(this.sessionManager, this.#movedFromEmptySessionFile);
 		this.#movedFromEmptySessionFile = undefined;
 		this.#closeAllProviderSessions("dispose");
@@ -8048,13 +7989,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/**
 	 * Convert session messages using the same pre-LLM pipeline as the active
-	 * session, for a request to `model` (the active model by default): each
-	 * snapcompact archive is the view that model may read, swapped in a copy;
+	 * session, for a request to `model` (the active model by default);
 	 * interrupted-thinking quotes convert only for an eligible reader.
 	 */
 	async convertMessagesToLlm(messages: AgentMessage[], signal?: AbortSignal, model = this.model): Promise<Message[]> {
-		const readable = model ? await this.#maintenance.messagesForModel(messages, model) : messages;
-		return await this.#providerBoundary.convertMessagesToLlm(readable, model, signal);
+		return await this.#providerBoundary.convertMessagesToLlm(messages, model, signal);
 	}
 
 	/** Apply session-level stream hooks to a direct side request. */
@@ -13051,12 +12990,6 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#syncAppendOnlyContext(model);
 
 		try {
-			await this.#maintenance.renderArchiveForModel();
-		} catch (error) {
-			logger.warn("snapcompact archive view after model change failed", { error: String(error) });
-		}
-
-		try {
 			await this.#tools.reconcileThinkTool();
 		} catch (error) {
 			logger.warn("think tool reconcile after model change failed", { error: String(error) });
@@ -13069,13 +13002,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#closeProviderSessionsForModelSwitch(currentModel, currentModel);
 	}
 
-	#resetCodexProviderAfterCompaction(compaction: CodexCompactionContext): void {
-		resetOpenAICodexHistoryAfterCompaction({
-			providerSessionState: this.#providerSessionState,
-			sessionId: this.sessionId,
-			compaction,
-		});
-	}
+	#resetCodexProviderAfterCompaction(_compaction: CodexCompactionContext): void {}
 
 	#resetCurrentResponsesProviderSession(reason: string): void {
 		const currentModel = this.model;
@@ -13995,11 +13922,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			// The first build was read by the departing model; rebuild it for the
 			// model this session is about to adopt when that one sizes the archive
 			// differently or stands on another compaction boundary.
-			if (
-				targetModel &&
-				(frameDataBytesBudget(targetModel) !== frameDataBytesBudget(this.model) ||
-					this.#providerBoundary.readsOtherCompaction(targetModel, this.model))
-			) {
+			if (targetModel && this.#providerBoundary.readsOtherCompaction(targetModel, this.model)) {
 				sessionContext = this.buildDisplaySessionContext(targetModel);
 			}
 			const didReloadConversationChange =
@@ -14872,9 +14795,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		// Update agent state — build display context to populate agent messages.
 		const stateContext = this.sessionManager.buildSessionContext({
-			maxFrameDataBytes: frameDataBytesBudget(this.model),
 			model: this.model,
-			retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.settings),
 		});
 		await this.#secrets.load(this.sessionManager.getBranch(), this.#obfuscator?.getNamedSecrets());
 		const displayContext = this.#withEvalStateContext(stateContext);
@@ -14906,9 +14827,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				fromExtension: summaryText ? fromExtension : undefined,
 			});
 			const rawContext = this.sessionManager.buildSessionContext({
-				maxFrameDataBytes: frameDataBytesBudget(this.model),
 				model: this.model,
-				retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.settings),
 			});
 			return {
 				editorText,

@@ -32,7 +32,6 @@ import { isTaskToolDetails } from "../task/task-details";
 import { isUserRequestEntry } from "./transcript/transcript-entry";
 import { sessionHeaderFromPrefix } from "./session-header-id";
 import { type AiuCall, callAiu, sessionAiu } from "./aiu-billing";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { moveFileAcrossDevices } from "../utils/atomic-file";
 
 export interface SessionTreePosition {
@@ -58,12 +57,7 @@ import {
 	SESSION_ACTIVATION_CUSTOM_TYPE,
 	sessionExitFollowsLastMessage,
 } from "./exit-diagnostics";
-import {
-	type BuildSessionContextOptions,
-	buildSessionContext,
-	type SessionContext,
-	snapcompactHistoryBlockOptions,
-} from "./session-context";
+import { type BuildSessionContextOptions, buildSessionContext, type SessionContext } from "./session-context";
 import {
 	type BranchSummaryEntry,
 	type CompactionEntry,
@@ -4498,21 +4492,7 @@ export class SessionManager {
 	 * the full-history display transcript, from the current leaf path.
 	 */
 	buildSessionContext(options?: BuildSessionContextOptions): SessionContext {
-		return buildSessionContext(this.#entries, this.#index.leafId(), this.#index.entriesById(), {
-			resolveFrameData: data => this.resolveFrameData(data),
-			...options,
-		});
-	}
-
-	/** Prompt blocks for a snapcompact archive, budgeted and resolved as {@link buildSessionContext} attaches them. */
-	snapcompactHistoryBlocks(archive: snapcompact.Archive): (TextContent | ImageContent)[] {
-		const resolveFrameData = (data: string) => this.resolveFrameData(data);
-		return snapcompact.historyBlocks(archive, snapcompactHistoryBlockOptions(archive, { resolveFrameData }));
-	}
-
-	/** A snapcompact frame's payload, read from the blob store when persistence externalized it. */
-	resolveFrameData(data: string): snapcompact.LazyFrameData | undefined {
-		return lazyImageDataSync(this.#blobs, data);
+		return buildSessionContext(this.#entries, this.#index.leafId(), this.#index.entriesById(), options);
 	}
 
 	/** Strip stale OpenAI Responses replay metadata from loaded assistant entries. */

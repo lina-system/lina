@@ -3,12 +3,22 @@
  * than a fixed variable list (Foundry mode, AWS credential chains, Vertex ADC).
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { $env, $pickenv } from "@oh-my-pi/pi-utils";
-import { userAdcPath } from "../../providers/google-auth";
 import { isFoundryEnabled } from "../../utils/foundry";
 import { resolveAwsRegistryApiKey } from "../aws";
 import { AUTHENTICATED_SENTINEL } from "../types";
 import type { EnvHook } from "./types";
+
+function userAdcPath(
+	platform: typeof process.platform = process.platform,
+	appData: string | undefined = Bun.env.APPDATA,
+): string {
+	const gcloudDir =
+		platform === "win32" && appData ? path.join(appData, "gcloud") : path.join(os.homedir(), ".config", "gcloud");
+	return path.join(gcloudDir, "application_default_credentials.json");
+}
 
 let cachedVertexAdcCredentialsExists: boolean | null = null;
 

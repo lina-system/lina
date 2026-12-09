@@ -11,7 +11,6 @@ import {
 	isRecord,
 	parseJsonlLenient,
 } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { Semaphore } from "../task/parallel";
 import {
 	BlobStore,
@@ -677,27 +676,6 @@ function containsBlobRef(value: unknown): boolean {
 	return false;
 }
 
-/**
- * Older persistence versions truncated oversized frame base64 in place. Recover
- * those archives from their retained source text so an already-wedged session
- * resumes as text instead of sending malformed image data to the provider.
- */
-function repairTruncatedSnapcompactFrames(entry: FileEntry): void {
-	if (entry.type !== "compaction") return;
-	const archive = snapcompact.getPreservedArchive(entry.preserveData);
-	if (!archive?.frames.some(frame => isPersistenceTruncatedString(frame.data))) return;
-	const slot = entry.preserveData?.[snapcompact.PRESERVE_KEY];
-	if (typeof slot !== "object" || slot === null) return;
-
-	if (archive.text) {
-		Object.assign(slot, { frames: [], textHead: archive.text, textTail: "" });
-		return;
-	}
-	Object.assign(slot, {
-		frames: archive.frames.filter(frame => !isPersistenceTruncatedString(frame.data)),
-	});
-}
-
 function blobRefSites(values: readonly unknown[]): BlobRefSite[] {
 	const sites: BlobRefSite[] = [];
 	for (const value of values) {
@@ -735,11 +713,9 @@ async function resolveBlobRefs(values: readonly unknown[], blobStore: BlobStore)
 	);
 }
 
-/** The non-header entries, with legacy truncated snapcompact frames repaired before their blobs resolve. */
+/** The non-header entries for blob ref resolution. */
 function entriesForBlobResolution(entries: FileEntry[]): FileEntry[] {
-	const sessionEntries = entries.filter(entry => entry.type !== "session");
-	for (const entry of sessionEntries) repairTruncatedSnapcompactFrames(entry);
-	return sessionEntries;
+	return entries.filter(entry => entry.type !== "session");
 }
 
 /** Restore the image data that persistence externalized to the blob store, in place. */
@@ -775,13 +751,11 @@ export async function loadSessionMessagesReadOnly(filePath: string): Promise<Age
 	const entries = await loadEntriesFromFile(filePath);
 	if (entries.length === 0) return [];
 	migrateToCurrentVersion(entries);
-	for (const entry of entries) repairTruncatedSnapcompactFrames(entry);
 	const blobs = new BlobStore(getBlobsDir());
 	const sessionEntries = entries.filter((e): e is SessionEntry => e.type !== "session");
 	const { messages } = buildSessionContext(sessionEntries, undefined, undefined, {
 		transcript: true,
 		collapseCompactedHistory: true,
-		resolveFrameData: data => lazyImageDataSync(blobs, data),
 	});
 	// A collapsed summary carries the remote-compaction replacement history for
 	// provider replay only; this transcript is never replayed, and the renderer

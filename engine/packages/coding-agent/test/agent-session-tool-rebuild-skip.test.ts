@@ -40,7 +40,6 @@ import { logger } from "@oh-my-pi/pi-utils";
 // and forces a full prefix re-encode on the next request.
 
 const NOTICE = "tool-command-mount-notice";
-const FIND_HINT = "Behavior search → `find`.";
 
 function basicTool(name: string, label: string): AgentTool {
 	return {
@@ -629,7 +628,6 @@ describe("AgentSession refreshMCPTools rebuild skipping", () => {
 			}
 			await session.refreshBaseSystemPrompt();
 			return {
-				evalToolNames: session.getAdvertisedEvalToolNames(),
 				mounted: session.getMountedToolCommandNames(),
 				systemPrompt: session.systemPrompt,
 				tools: session.agent.state.tools.map(tool => tool.name),
@@ -637,7 +635,6 @@ describe("AgentSession refreshMCPTools rebuild skipping", () => {
 		};
 
 		const extensionFirst = await launch(["extension", "reminders", "nucleus"]);
-		expect(extensionFirst.evalToolNames).toEqual(["read", "bash", SEARCH.name, snooze.name, channel.name]);
 		expect(await launch(["reminders", "extension", "nucleus"])).toEqual(extensionFirst);
 		expect(await launch(["nucleus", "reminders", "extension"])).toEqual(extensionFirst);
 	});
@@ -813,86 +810,6 @@ describe("AgentSession refreshMCPTools rebuild skipping", () => {
 		expect(session.systemPrompt.join("\n")).toContain(FETCH.name);
 		expect(contexts.flatMap(messages => mountNoticesIn(messages))).toEqual([]);
 		expect(noticeMessages(session)).toHaveLength(0);
-	});
-
-	it.each([
-		{ prefixBound: true, inFlight: false },
-		{ prefixBound: true, inFlight: true },
-		{ prefixBound: false, inFlight: false },
-	])("withdraws a judge-gated find (%o)", async ({ prefixBound, inFlight }) => {
-		let findAllowed = true;
-		const reject = async () => {
-			findAllowed = false;
-			await session.reconcileBuiltinTools({ refreshPrompt: false });
-		};
-		const { session, systemPrompts, toolRegistry, isToolActive } = newSession({
-			// In flight: the rejection lands after the first request captured its prompt, before its reply.
-			responses: [
-				async () => {
-					if (inFlight) await reject();
-					return { content: ["ok"] };
-				},
-				{ content: ["ok"] },
-			],
-			prefixBound,
-			extraTools: [basicTool("find", "Find"), basicTool("glob", "Glob")],
-			// What `sdk.ts` does once the judge role rejects the account under `find.enabled: auto`.
-			reconcileSettingsGatedTools: async () => {
-				const removed = findAllowed || !toolRegistry.delete("find") ? [] : ["find"];
-				return { added: [], removed, toolCommands: undefined };
-			},
-		});
-		const glob = new GlobTool({
-			cwd: process.cwd(),
-			hasUI: false,
-			settings: session.settings,
-			getSessionFile: () => null,
-			isToolActive,
-			get findHintVisible() {
-				return session.getFindHintVisible();
-			},
-		} as ToolSession);
-		toolRegistry.set("glob", glob as AgentTool);
-		await session.setActiveToolsByName(session.getActiveToolNames());
-		const boundDescription = glob.description;
-		expect(boundDescription).toContain(FIND_HINT);
-		await session.prompt("hi");
-
-		if (!inFlight) await reject();
-		await session.prompt("again");
-
-		expect(session.getActiveToolNames()).not.toContain("find");
-		if (prefixBound) {
-			// Bound signed thinking survives only if the prefix keeps its bytes.
-			expect(systemPrompts[1]).toEqual(systemPrompts[0]);
-			expect(glob.description).toBe(boundDescription);
-		} else {
-			expect(systemPrompts[1]?.join("\n")).not.toContain("find");
-			expect(glob.description).not.toContain(FIND_HINT);
-		}
-	});
-
-	it("rebuilds the prompt after a first request a model-call gate refused before sending", async () => {
-		const { session, systemPrompts, toolRegistry } = newSession({
-			responses: 1,
-			prefixBound: true,
-			extraTools: [basicTool("find", "Find")],
-			reconcileSettingsGatedTools: async () => ({
-				added: [],
-				removed: toolRegistry.delete("find") ? ["find"] : [],
-				toolCommands: undefined,
-			}),
-		});
-		await session.setActiveToolsByName(session.getActiveToolNames());
-		session.agent.setBeforeModelCall(() => ({ stop: true }));
-		await session.prompt("hi");
-		session.agent.setBeforeModelCall(undefined);
-
-		await session.reconcileBuiltinTools({ refreshPrompt: false });
-		await session.prompt("again");
-
-		// Nothing was sent, so no signed thinking is bound to the prompt that listed `find`.
-		expect(systemPrompts.at(-1)?.join("\n")).not.toContain("find");
 	});
 
 	it.each([false, true])(

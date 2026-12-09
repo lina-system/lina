@@ -63,21 +63,6 @@ async function run(tool: BashTool, command: string) {
 	return { text, async: result.details?.async };
 }
 
-it.each([
-	{ managed: false, settings: { "bash.autoBackground.enabled": false } },
-	{ managed: true, settings: { "bash.autoBackground.enabled": true } },
-])("does not stream or return a run trace when visualization is disabled (managed: $managed)", async ({ settings }) => {
-	const tool = bashTool({ ...settings, "display.shellVisualization": false });
-	const traces: unknown[] = [];
-	const result = await tool.execute("trace-disabled", { command: "printf 'plain output\\n'" }, undefined, update =>
-		traces.push(update.details?.trace),
-	);
-	expect(traces.length).toBeGreaterThan(0);
-	expect(traces.filter(Boolean)).toEqual([]);
-	expect(result.details?.trace).toBeUndefined();
-	expect(result.content.find(block => block.type === "text")?.text).toContain("plain output");
-});
-
 posixIt("keeps variables and functions set by one call for the next call", async () => {
 	const tool = bashTool();
 	await run(tool, "PI_STATE_VAR=kept; pi_state_fn() { printf 'called %s' \"$1\"; }");

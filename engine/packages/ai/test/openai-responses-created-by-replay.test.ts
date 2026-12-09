@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { type as schemaType } from "@oh-my-pi/omptype";
-import { streamOpenAICodexResponses } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type {
 	AssistantMessage,
@@ -199,20 +198,6 @@ const webSocketRoute = (createdBy: CreatedBy) =>
 		return streamOpenAIResponses(model, context, { ...options, preferWebsockets: true }).result();
 	});
 
-const codexClaims = { "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } };
-const codexWebSocketRoute = (createdBy: CreatedBy) =>
-	loopbackRoute(createdBy, "openai-codex", "ws", (origin, context, options) => {
-		const model = responsesModel<"openai-codex-responses">({
-			id: "gpt-5.3-codex-spark",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: `${origin}/backend-api/codex`,
-			preferWebsockets: true,
-		});
-		const apiKey = `aaa.${Buffer.from(JSON.stringify(codexClaims), "utf8").toBase64()}.bbb`;
-		return streamOpenAICodexResponses(model, context, { ...options, apiKey }).result();
-	});
-
 /**
  * Turn 1 stores a response whose items carry `created_by`. In a new session,
  * turn 2 replays everything in full and its response carries the field again;
@@ -236,7 +221,6 @@ async function runChain(route: ChainRoute, createdBy: CreatedBy) {
 describe.each([
 	["the HTTP route", httpRoute],
 	["the Responses WebSocket session", webSocketRoute],
-	["the Codex WebSocket session", codexWebSocketRoute],
 ] as const)("created_by on %s", (_route, makeRoute) => {
 	it.each(CREATED_BY_VALUES)(
 		"replays stored items without created_by (%s) and still chains the next request",
@@ -261,42 +245,6 @@ describe.each([
 		},
 	);
 });
-
-// Azure: no native history of its own, only replayed payloads.
-
-const azureModel = responsesModel<"azure-openai-responses">({
-	id: "gpt-5-mini",
-	api: "azure-openai-responses",
-	provider: "azure",
-	baseUrl: "https://example.openai.azure.com/openai/v1",
-	reasoning: false,
-});
-
-async function azureInput(createdBy: CreatedBy): Promise<WireItem[]> {
-	const assistant = assistantMessage(
-		azureModel,
-		[{ type: "toolCall", id: "call_t1|fc_t1", name: "lookup", arguments: { query: "readme" } }],
-		{ providerPayload: createOpenAIResponsesHistoryPayload("azure", turnItems("t1", createdBy)), timestamp: 2 },
-	);
-	const messages: Message[] = [
-		replacementHistory("azure", createdBy),
-		{ role: "user", content: "Find the readme", timestamp: 1 },
-		assistant,
-		toolResultFor(assistant, "one"),
-	];
-	return inputOf(await captureRequest(azureModel, { systemPrompt: SYSTEM_PROMPT, messages, tools: [LOOKUP_TOOL] }));
-}
-
-it.each(CREATED_BY_VALUES)(
-	"created_by on the Azure route: replays a replacement history and a stored turn without created_by (%s)",
-	async (_label, createdBy) => {
-		const input = await azureInput(createdBy);
-		expect(createdByPaths(input)).toEqual([]);
-		expectOne(input, "compaction", "encrypted_content", "enc_earlier");
-		expectOne(input, "shell_call_output", "call_id", "call_shell_t1");
-		expect(input).toEqual(await azureInput(undefined));
-	},
-);
 
 // Item types no adapter rebuilds, and a tool parameter named created_by.
 

@@ -1,7 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "bun:test";
 import { scheduler } from "node:timers/promises";
-import { streamAzureOpenAIResponses } from "@oh-my-pi/pi-ai/providers/azure-openai-responses";
-import { streamOpenAICodexResponses } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
 import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type { Context, FetchImpl, Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
@@ -37,21 +35,6 @@ const responsesModel: Model<"openai-responses"> = buildModel({
 	api: "openai-responses",
 	provider: "openai",
 	baseUrl: "https://api.openai.test/v1",
-});
-
-const azureModel: Model<"azure-openai-responses"> = buildModel({
-	...modelDefaults,
-	api: "azure-openai-responses",
-	provider: "azure",
-	baseUrl: "https://example.openai.azure.com/openai/v1",
-});
-
-const codexModel: Model<"openai-codex-responses"> = buildModel({
-	...modelDefaults,
-	api: "openai-codex-responses",
-	provider: "openai-codex",
-	baseUrl: "https://chatgpt.com/backend-api",
-	preferWebsockets: false,
 });
 
 function createSocketCloseResponse(events: unknown[]): Response {
@@ -92,11 +75,12 @@ const textDelta = (delta: string) => ({
 	delta,
 });
 
-function completedResponsesSse(codex = false): Response {
+function completedResponsesSse(): Response {
 	const text = "recovered";
 	return sseResponse(
 		[
-			...(codex ? openText : [created, openText[0]]),
+			created,
+			openText[0],
 			textDelta(text),
 			{
 				type: "response.output_item.done",
@@ -132,7 +116,6 @@ function completedCompletionsSse(): Response {
 }
 
 const options = (fetch: FetchImpl) => ({ apiKey: "test-key", fetch, providerRetryWait: async () => {} });
-const codex = (fetch: FetchImpl) => streamOpenAICodexResponses(codexModel, context, options(fetch));
 
 beforeEach(() => {
 	vi.spyOn(scheduler, "wait").mockResolvedValue(undefined);
@@ -155,18 +138,6 @@ describe("OpenAI-family mid-stream socket-close retry", () => {
 			[deltaChunk({ role: "assistant" })],
 			completedCompletionsSse,
 		],
-		[
-			"Azure",
-			(fetch: FetchImpl) =>
-				streamAzureOpenAIResponses(azureModel, context, {
-					...options(fetch),
-					azureBaseUrl: azureModel.baseUrl,
-					azureApiVersion: "v1",
-				}),
-			[created],
-			completedResponsesSse,
-		],
-		["Codex SSE", codex, [created], () => completedResponsesSse(true)],
 	] as const)("retries %s before replay-unsafe output", async (_name, stream, prefix, success) => {
 		let requests = 0;
 		const fetch = mockFetch(() => (++requests === 1 ? createSocketCloseResponse([...prefix]) : success()));
@@ -174,47 +145,5 @@ describe("OpenAI-family mid-stream socket-close retry", () => {
 		expect(requests).toBe(2);
 		expect(result.stopReason).toBe("stop");
 		expect(result.content.find(block => block.type === "text")?.text).toBe("recovered");
-	});
-
-	it("retries Codex after opening an empty block without orphaning its start event", async () => {
-		let requests = 0;
-		const stream = codex(
-			mockFetch(() => (++requests === 1 ? createSocketCloseResponse(openText) : completedResponsesSse(true))),
-		);
-		const events: string[] = [];
-		for await (const event of stream) events.push(event.type);
-		const result = await stream.result();
-		expect(requests).toBe(2);
-		expect(result.stopReason).toBe("stop");
-		expect(result.content.find(block => block.type === "text")?.text).toBe("recovered");
-		expect(events.filter(type => type === "text_start")).toHaveLength(
-			events.filter(type => type === "text_end").length,
-		);
-	});
-
-	it.each([
-		["text", "partial"],
-		["text", "  \n"],
-		["thinking", "deliberating"],
-	] as const)("does not retry Codex after emitting %s %j", async (type, delta) => {
-		const prefix =
-			type === "text"
-				? [...openText, textDelta(delta)]
-				: [
-						{ type: "response.output_item.added", item: { type: "reasoning", id: "rs_partial", summary: [] } },
-						{ type: "response.reasoning_text.delta", item_id: "rs_partial", delta },
-					];
-		let requests = 0;
-		const result = await codex(
-			mockFetch(() => {
-				requests++;
-				return createSocketCloseResponse(prefix);
-			}),
-		).result();
-		expect(requests).toBe(1);
-		expect(result.stopReason).toBe("error");
-		expect(result.content).toContainEqual(
-			expect.objectContaining(type === "text" ? { type, text: delta } : { type, thinking: delta }),
-		);
 	});
 });

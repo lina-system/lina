@@ -39,16 +39,6 @@ function output(result: { content: readonly { type: string; text?: string }[] })
 }
 
 describe("BashTool execution results", () => {
-	it("persists a bounded trace that keeps the newest replay records", async () => {
-		const tool = new BashTool(makeSession());
-		const result = await tool.execute("call-large-trace", { command: "printf '%0600000d' 0" }, undefined, () => {});
-		const trace = result.details?.trace;
-		expect(trace).toBeDefined();
-		expect(JSON.stringify(trace).length).toBeLessThan(400_000);
-		expect(trace?.historyTruncated).toBe(true);
-		expect(trace?.history?.some(event => event.kind === "Output")).toBe(true);
-	});
-
 	it("flags and notes output the shell stopped delivering, keeping a successful exit", async () => {
 		const realRun = Shell.prototype.run;
 		spyOn(Shell.prototype, "run").mockImplementation(async function (this: Shell, options, onChunk) {

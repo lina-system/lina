@@ -28,6 +28,7 @@ import {
 	COMPACTION_RECOVERY_BAND,
 	compact,
 	compactionContextTokens,
+	computeFileLists,
 	countResponsesHistoryTokens,
 	createCompactionSummaryMessage,
 	DEFAULT_SHAKE_CONFIG,
@@ -49,6 +50,7 @@ import {
 	type SummaryOptions,
 	shouldCompact,
 	shouldUseProviderNativeCompaction,
+	upsertFileOperations,
 } from "@oh-my-pi/pi-agent-core/compaction";
 import {
 	DEFAULT_PRUNE_CONFIG,
@@ -70,12 +72,10 @@ import { completeSimple } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { replaysNativeResponsesHistory } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
-import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import { resolvePromptCacheLookback } from "@oh-my-pi/pi-catalog/compat/prompt-cache-lookback";
 import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { isRecord, logger, prompt, Snowflake, spillUrl, toError, withLoopPhase } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
+import { isRecord, logger, prompt, Snowflake, spillUrl, toError } from "@oh-my-pi/pi-utils";
 import * as fs from "node:fs/promises";
 import { writeArtifact } from "./artifacts";
 import { cfgOffline } from "../config/auxiliary-model-policy";
@@ -109,7 +109,6 @@ import {
 import {
 	assistantTurnDelivered,
 	convertToLlm,
-	invalidateConvertToLlmArrayCache,
 	INTERRUPTED_THINKING_MESSAGE_TYPE,
 	isUserAuthoredMessage,
 	replaceLiveMessages,
@@ -129,13 +128,10 @@ import {
 	getOpenAiRemoteCompactionPayload,
 	getReadableCompactionEntry,
 	isTranscriptEntry,
-	pendingRetainedPromptsBlock,
-	RETAINED_PROMPT_BUDGET_KEY,
 } from "./session-context";
 import type { CompactionEntry, SessionEntry } from "./session-entries";
 import type { HandoffGenerationOptions } from "./session-handoff";
 import type { SessionManager } from "./session-manager";
-import { isPersistenceTruncatedString } from "./session-persistence";
 import type { SessionProviderBoundary } from "./session-provider-boundary";
 import type { ShakeMode, ShakeResult } from "./shake-types";
 import { resolveSpeculationLeadTokens, SPECULATION_LEAD_MIN_TOKENS } from "./speculation-lead";
@@ -148,9 +144,7 @@ import {
 	cfgCompactionAutoContinue,
 	cfgCompactionEnabled,
 	cfgCompactionMethodOrder,
-	cfgCompactionV2RetainedMessageBudget,
 	cfgContextPromotionEnabled,
-	cfgSnapcompactShape,
 } from "./context-settings";
 import { resolveModelCompactionSettings } from "./model-compaction-threshold";
 import { cfgProvidersOpenaiCodexDaybreak, cfgRetry } from "./settings";
@@ -247,33 +241,21 @@ function isCompactionMethodUsable(
 	reason: "overflow" | "threshold" | "idle" | "incomplete",
 	model: Model | undefined,
 	settings: CompactionSettings,
-	excludeMedia = false,
 ): boolean {
 	return candidate === "remote"
 		? canUseRemoteCompaction(model, resolveMethodSettings(settings, candidate))
-		: candidate === "snapcompact"
-			? !excludeMedia && model !== undefined && sendsImageInputOnWire(model)
-			: candidate === "handoff"
-				? reason !== "overflow"
-				: true;
+		: candidate === "handoff"
+			? reason !== "overflow"
+			: true;
 }
 
-/**
- * Whether the configured method order contains at least one method that
- * `runAutoCompaction` would actually select for `reason` on `model` — a non-empty
- * `methodOrder` alone (see {@link hasConfiguredCompactionMethod}) is not enough: an
- * unusable-for-this-reason configuration (e.g. `methodOrder: ["handoff"]` for an
- * `"overflow"` reason, or `snapcompact`-only on a text-only model) would otherwise be
- * reported as available and then silently no-op in `runAutoCompaction` (#11482).
- */
 function hasUsableCompactionMethod(
 	reason: "overflow" | "threshold" | "idle" | "incomplete",
 	model: Model | undefined,
 	settings: CompactionSettings,
-	excludeMedia = false,
 ): boolean {
 	return resolveCompactionMethodOrder(settings.methodOrder).some(candidate =>
-		isCompactionMethodUsable(candidate, reason, model, settings, excludeMedia),
+		isCompactionMethodUsable(candidate, reason, model, settings),
 	);
 }
 
@@ -392,16 +374,6 @@ const PRUNE_CACHE_WARM_SUFFIX_TOKENS = 8_000;
  */
 const PRUNE_IDLE_FLUSH_MS = 90 * 60_000;
 
-/** Share of the room under the compaction trigger a snapcompact archive may fill; the rest is left for new turns. */
-const SNAPCOMPACT_ARCHIVE_SHARE = 0.5;
-
-/**
- * Sizing target for a snapcompact-compacted context, as a share of the
- * compaction trigger: the archive budget never plans past it, and a render
- * that lands above it is re-rendered with fewer frames.
- */
-const SNAPCOMPACT_POST_COMPACTION_TARGET = 0.6;
-
 /** Payload-shaped 413s share text patterns with overflow; trust the payload classification when local
  *  occupancy stays under this ceiling (≥10% headroom) and reported usage stays within the window (#9235). */
 const PAYLOAD_REJECTION_OCCUPANCY_CEILING = 0.9;
@@ -483,30 +455,12 @@ function findCompactionSnapshot(branch: readonly SessionEntry[], leafId: string)
 	return index;
 }
 
-/**
- * `preserveData` without the snapcompact archive and the retained-prompt budget
- * sized for it, or `undefined` when nothing else remains.
- */
-function stripSnapcompactState(preserveData: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-	return withoutRetainedPromptBudget(snapcompact.stripPreservedArchive(preserveData));
-}
-
-/** `preserveData` without a saved retained-prompt budget, or `undefined` when nothing else remains. */
-function withoutRetainedPromptBudget(
-	preserveData: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-	if (!preserveData || !(RETAINED_PROMPT_BUDGET_KEY in preserveData)) return preserveData;
-	const { [RETAINED_PROMPT_BUDGET_KEY]: _budget, ...rest } = preserveData;
-	for (const _key in rest) return rest;
-	return undefined;
-}
-
 function mergeLlmCompactionPreserveData(
 	hookPreserveData: Record<string, unknown> | undefined,
 	resultPreserveData: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
 	const preserveData = { ...hookPreserveData, ...resultPreserveData };
-	return stripSnapcompactState(Object.keys(preserveData).length > 0 ? preserveData : undefined);
+	return Object.keys(preserveData).length > 0 ? preserveData : undefined;
 }
 
 /** Wrap a handoff document as a compaction summary: append the cumulative file-operations tag and derive entry details. */
@@ -514,9 +468,9 @@ function handoffSummaryFromDocument(
 	document: string,
 	preparation: CompactionPreparation,
 ): { summary: string; details: CompactionDetails } {
-	const { readFiles, modifiedFiles } = snapcompact.computeFileLists(preparation.fileOps);
+	const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
 	return {
-		summary: snapcompact.upsertFileOperations(document, readFiles, modifiedFiles, preparation.fileOps.read),
+		summary: upsertFileOperations(document, readFiles, modifiedFiles, preparation.fileOps.read),
 		details: { readFiles, modifiedFiles },
 	};
 }
@@ -650,85 +604,6 @@ export interface SessionMaintenanceHost {
 	}): Promise<void>;
 }
 
-/** How a model reads a snapcompact archive: whether it may read reasoning and whether it takes images. */
-interface ArchiveReader {
-	/** Its classifier refuses quoted reasoning ({@link snapcompact.readerIncludesThinking}). */
-	excludeThinking: boolean;
-	/**
-	 * It reads the archive's kept text in place of the frames (except as {@link keepsFrames} says): it takes no image
-	 * input, so frames would reach it as placeholders, or its catalog rule says it reads that text better
-	 * ({@link snapcompact.readerTakesArchiveText}).
-	 */
-	withoutFrames: boolean;
-	/** It takes image input, so frames reach it as images. */
-	readsImages: boolean;
-	/** All three flags as one value, for caches and scan bookkeeping. */
-	key: `${boolean}:${boolean}:${boolean}`;
-}
-
-function archiveReader(model: Model): ArchiveReader {
-	const excludeThinking = !snapcompact.readerIncludesThinking(model);
-	const readsImages = sendsImageInputOnWire(model);
-	const withoutFrames = !readsImages || snapcompact.readerTakesArchiveText(model);
-	return {
-		excludeThinking,
-		withoutFrames,
-		readsImages,
-		key: `${excludeThinking}:${withoutFrames}:${readsImages}`,
-	};
-}
-
-/**
- * Whether `reader`, a reader of text in place of frames, keeps `archive`'s frames instead. An archive with frames but
- * without kept source text (written before `Archive.text`, or by an extension) reads as its text edges alone, its
- * imaged middle dropped, so a reader that takes images keeps its frames.
- */
-function keepsFrames(reader: ArchiveReader, archive: snapcompact.Archive): boolean {
-	return reader.withoutFrames && reader.readsImages && archive.text === undefined && archive.frames.length > 0;
-}
-
-/**
- * Tokens `chars` of archive text cost: ~4 chars per token, with 15% for denser content
- * (dense JSON, tool-result blobs).
- */
-function archiveTextTokens(chars: number): number {
-	return Math.ceil((chars * 1.15) / 4);
-}
-
-/**
- * Tokens one archive frame of `shape` costs `model`: its image price, or for a reader of text in
- * place of frames, the text a full frame holds, which is what that reader gets instead.
- */
-function snapcompactFrameCost(model: Model | undefined, shape: snapcompact.Shape): number {
-	return model && archiveReader(model).withoutFrames
-		? archiveTextTokens(snapcompact.geometry(shape).capacity)
-		: snapcompact.plannedFrameTokens(shape);
-}
-
-/**
- * Whether `message` may stand for a snapcompact archive: a snapcompact summary, or one whose
- * compaction recorded no method (legacy and extension-provided entries), which may still carry one.
- */
-function mayHoldArchive(message: CompactionSummaryMessage): boolean {
-	return message.method === undefined || message.method === "snapcompact";
-}
-
-/**
- * Tokens an imaged snapcompact archive in `shape` bills outside its frames: its
- * two text edges (one frame's capacity each, ~4 chars per token with 15% for
- * denser content) and about 2k for the summary template.
- */
-function snapcompactTextReserveTokens(shape: snapcompact.Shape): number {
-	return archiveTextTokens(2 * snapcompact.geometry(shape).capacity) + 2000;
-}
-
-/**
- * An archive's re-render in a reader's frame shape ({@link SessionMaintenance}'s `#renderInShape`): the view,
- * `undrawable` when compaction would draw no frames of its source (no installed font covers it, or the planned
- * frames fail their font fit), or `failed` when the render threw.
- */
-type ShapedRender = snapcompact.ArchiveView | "undrawable" | "failed";
-
 /** Owns compaction, pruning, shake, promotion, and automatic context maintenance. */
 export class SessionMaintenance {
 	#compactionAbortController: AbortController | undefined;
@@ -779,43 +654,6 @@ export class SessionMaintenance {
 	#incompleteRecoveryAttempts = 0;
 	/** Latest rollover boundary that already received its pre-threshold notebook reminder. */
 	#experimentalNotesReminderBoundaryId: string | undefined;
-	/** Each archive's no-reasoning view, rendered (or failed closed) once per compaction entry. */
-	readonly #withoutThinkingViews = new WeakMap<CompactionEntry, Promise<snapcompact.ArchiveView>>();
-	/** Each archive's text view for readers of text in place of frames, keyed by reader, model and text budget
-	 *  (`null`: the original already reads as text). */
-	readonly #withoutFramesViews = new WeakMap<CompactionEntry, Map<string, snapcompact.ArchiveView | null>>();
-	/** Each archive's re-renders in image readers' frame shapes, keyed by shape, frame cap and reasoning policy. */
-	readonly #shapedRenders = new WeakMap<CompactionEntry, Map<string, Promise<ShapedRender>>>();
-	/** The view each image reader ({@link #shapedViewKey}) reads of each archive ({@link #viewInShape}); `null`: the
-	 *  frames it already gets. */
-	readonly #shapedViews = new WeakMap<CompactionEntry, Map<string, Promise<snapcompact.ArchiveView | null>>>();
-	/** Settled re-shaped views by reader ({@link #shapedViewKey}), then by the compaction entry each re-shapes, with
-	 *  the summary message local counts read for it ({@link #messagesAsRead}). */
-	readonly #settledShapedViews = new Map<
-		string,
-		WeakMap<CompactionEntry, { view: snapcompact.ArchiveView; message?: CompactionSummaryMessage }>
-	>();
-	/** The compaction entry behind each archive summary message, once found. */
-	readonly #summaryEntries = new WeakMap<CompactionSummaryMessage, CompactionEntry>();
-	/** The entry list on which no archive backed each summary message, so lookups on it are not repeated. */
-	readonly #archivelessSummaries = new WeakMap<CompactionSummaryMessage, readonly SessionEntry[]>();
-	/** Whether each legendless archive summary message may replay reasoning ({@link #mayReplayThinking}). */
-	readonly #replaysThinking = new WeakMap<CompactionSummaryMessage, boolean>();
-	/** Reader copies whose frames are not the original's: a text view, or frames re-shaped for one reader. */
-	readonly #redrawnCopies = new WeakSet<AgentMessage>();
-	/** Reader copies of archive summary messages keyed by the original message, then by {@link ArchiveReader.key},
-	 *  so repeated swaps keep one identity. */
-	readonly #readerSummaries = new WeakMap<
-		AgentMessage,
-		Map<ArchiveReader["key"], { view: snapcompact.ArchiveView; message: CompactionSummaryMessage }>
-	>();
-	/** The original summary message behind each reader copy, restored for readers that read the original. */
-	readonly #originalSummaries = new WeakMap<AgentMessage, CompactionSummaryMessage>();
-	/** How far each live message list was scanned for summaries to swap, and for which kind of reader. */
-	readonly #summaryScans = new WeakMap<
-		readonly AgentMessage[],
-		{ key: string; length: number; first: AgentMessage | undefined }
-	>();
 	readonly #host: SessionMaintenanceHost;
 
 	get #model(): Model | undefined {
@@ -844,13 +682,10 @@ export class SessionMaintenance {
 		return this.#host.agent.tokenizer;
 	}
 
-	/** Frame budget, blob resolution and reading model that rebuild a branch's context as the live session sends it. */
+	/** Reading model that rebuilds a branch's context as the live session sends it. */
 	get #contextBuildOptions(): BuildSessionContextOptions {
 		return {
-			maxFrameDataBytes: snapcompact.frameDataBytesBudget(this.#model),
-			resolveFrameData: data => this.#host.sessionManager.resolveFrameData(data),
 			model: this.#model,
-			retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.#host.settings),
 		};
 	}
 
@@ -1594,16 +1429,10 @@ export class SessionMaintenance {
 			// One handoff request instead of a summary of history the reader cannot hold, even outside `methodOrder`.
 			const handoffForReader = !compactMode && !!readerModel && this.overrunsNativeCompaction(readerModel);
 			if (handoffForReader) methods = ["handoff", ...methods.filter(method => method !== "handoff")];
-			const explicitSnapcompact = compactMode?.name === "snapcompact";
 			const runsManually = (method: CompactionMethod): boolean => {
 				switch (method) {
 					case "remote":
 						return canUseRemoteCompaction(activeModel, resolveMethodSettings(compactionSettings, method));
-					case "snapcompact":
-						return (
-							explicitSnapcompact ||
-							(!customInstructions && !options?.internalGuidance && sendsImageInputOnWire(activeModel))
-						);
 					case "soft":
 						return true;
 					case "handoff":
@@ -1619,17 +1448,6 @@ export class SessionMaintenance {
 				(method, index) => index > selectedMethodIndex && runsManually(method),
 			);
 			const selectedMethod = methods[selectedMethodIndex];
-			// `/compact snapcompact` pins the order to snapcompact alone, so its
-			// blockers name the `/compact` mode of the next manual method (remote or
-			// soft): plain `/compact` can run an experimental rollover instead.
-			const snapcompactFailure = (reason: string): Error => {
-				if (!explicitSnapcompact) return new Error(reason);
-				const fallback =
-					resolveCompactionMethodOrder(compactionSettings.methodOrder).find(
-						method => method !== "snapcompact" && runsManually(method),
-					) ?? "soft";
-				return new Error(`${reason}. Run /compact ${fallback} instead.`);
-			};
 
 			const effectiveSettings = resolveMethodSettings(compactionSettings, selectedMethod);
 			const requireProviderRemote = selectedMethod === "remote" && !effectiveSettings.remoteEndpoint;
@@ -1706,108 +1524,12 @@ export class SessionMaintenance {
 			const compactionPrep = await this.#prepareCompactionFromHooks(preparation, hookCompaction, compactionSignal);
 			if (compactionPrep.kind !== "fromHook") methodAttempted = true;
 
-			// Focus instructions require an LLM summary, so the preference resolver
-			// only selects snapcompact for an undirected manual compaction.
-			const wantsSnapcompact = compactionPrep.kind !== "fromHook" && selectedMethod === "snapcompact";
-			const snapcompactReady = wantsSnapcompact;
-			const snapcompactShapeSetting = cfgSnapcompactShape.get(this.#host.settings);
-			let snapcompactShape: snapcompact.Shape | undefined;
-			const snapcompactIncludeThinking = snapcompact.readerIncludesThinking(this.#model);
-			if (wantsSnapcompact && !sendsImageInputOnWire(this.#model)) {
-				const reason = this.#model.input.includes("image")
-					? `${this.#model.id}'s provider strips image input`
-					: `${this.#model.id} is text-only`;
-				throw snapcompactFailure(`snapcompact needs a vision-capable model (${reason})`);
-			} else if (snapcompactReady) {
-				// The scanned shape belongs to the model it was resolved for; the preflight's font scan
-				// and the yield below both let a model switch land.
-				const scannedModel = this.#model;
-				const renderScan = await this.#snapcompactPreflight(
-					preparation,
-					snapcompactIncludeThinking,
-					snapcompactShapeSetting,
-				);
-				snapcompactShape = renderScan.shape;
-				if (!renderScan.isSafe) {
-					throw snapcompactFailure(
-						"snapcompact cannot render this conversation: no installed font covers the whole transcript",
-					);
-				}
-				// The preflight and the render each block the loop for a long history; let it breathe between them.
-				await Bun.sleep(0);
-				if (this.#model !== scannedModel) {
-					throw snapcompactFailure("snapcompact stopped: the active model changed while it was preparing");
-				}
-			}
-
 			let summary: string;
 			let shortSummary: string | undefined;
 			let firstKeptEntryId: string;
 			let tokensBefore: number;
 			let details: unknown;
 			let codexCompaction: CodexCompactionContext | undefined;
-
-			// Snapcompact runs locally first. The frame cap is sized from the room
-			// under the compaction trigger via #computeSnapcompactMaxFrames (and
-			// never past the window fit, issue #3247). A local blocker rejects
-			// this method, allowing the configured preference order to continue.
-			let snapcompactResult: snapcompact.CompactionResult | undefined;
-			if (snapcompactReady) {
-				const maxFrames = this.#computeSnapcompactMaxFrames(preparation, effectiveSettings, 0);
-				if (maxFrames < 1) {
-					logger.warn("Snapcompact skipped: kept history alone exceeds the context budget", {
-						model: this.#model?.id,
-					});
-					throw snapcompactFailure("snapcompact cannot run: kept history alone exceeds the context budget");
-				} else {
-					const shape = snapcompactShape;
-					if (!shape) {
-						throw new Error("snapcompact shape was not resolved before rendering.");
-					}
-					snapcompactResult = await this.#renderSnapcompactArchive(
-						preparation,
-						{
-							convertToLlm,
-							model: this.#model,
-							shape,
-							maxFrames,
-							includeThinking: snapcompactIncludeThinking,
-						},
-						effectiveSettings,
-						0,
-					);
-					if (!snapcompactResult) {
-						throw snapcompactFailure("snapcompact produced too much standing image payload for one request");
-					}
-					const budget = this.#contextTokenBudget(effectiveSettings);
-					const projected = this.#projectSnapcompactContextTokens(preparation, snapcompactResult);
-					// No-reduction decision runs in the encrypted-reasoning-excluded domain
-					// on both sides: opaque replay signatures (thinkingSignature /
-					// redactedThinking) have no trustworthy local token price, so counting
-					// them in the archived region's baseline while the imaged projection
-					// drops them lets an inflating result pass the guard (#10716). The
-					// window-fit check below keeps the full `projected`, which charges the
-					// replayed reasoning the reader bills.
-					const projectedForReduction = this.#projectSnapcompactContextTokens(preparation, snapcompactResult, {
-						excludeEncryptedReasoning: true,
-					});
-					const reductionBaseline = this.#projectPreSnapcompactContextTokens(preparation);
-					if (projectedForReduction >= reductionBaseline) {
-						logger.warn("Snapcompact projection would not reduce context", {
-							model: this.#model?.id,
-							projected: projectedForReduction,
-							reductionBaseline,
-						});
-						throw snapcompactFailure("snapcompact would not reduce context");
-					}
-					if (projected > budget) {
-						logger.warn("Snapcompact still overflows the window after frame-budget sizing", {
-							model: this.#model?.id,
-						});
-						throw snapcompactFailure("snapcompact could not bring the context under the limit");
-					}
-				}
-			}
 
 			if (compactionPrep.kind === "fromHook") {
 				({
@@ -1819,9 +1541,6 @@ export class SessionMaintenance {
 					preserveData,
 					providerReplayThroughEntryId,
 				} = compactionPrep);
-			} else if (snapcompactResult) {
-				({ summary, shortSummary, firstKeptEntryId, tokensBefore, details } = snapcompactResult);
-				preserveData = { ...compactionPrep.preserveData, ...snapcompactResult.preserveData };
 			} else if (selectedMethod === "handoff") {
 				if (
 					snapshot &&
@@ -1870,7 +1589,6 @@ export class SessionMaintenance {
 							// `before_agent_start` override included — so a provider-native
 							// compaction shares the live request's cached prefix.
 							remoteSystemPrompt: this.#host.agent.state.systemPrompt,
-							codexCompaction,
 						},
 						compactionCandidates,
 					);
@@ -1940,7 +1658,7 @@ export class SessionMaintenance {
 				firstKeptEntryId,
 				tokensBefore,
 				details,
-				preserveData: stripSnapcompactState(preserveData),
+				preserveData,
 				...(providerReplayThroughEntryId ? { providerReplayThroughEntryId } : {}),
 			};
 			options?.onComplete?.(compactionResult);
@@ -2159,10 +1877,7 @@ export class SessionMaintenance {
 			advisorResetReason: "experimental-context-rollover",
 		});
 		this.#experimentalNotesReminderBoundaryId = undefined;
-		return {
-			...result,
-			preserveData: stripSnapcompactState(result.preserveData),
-		};
+		return result;
 	}
 	/**
 	 * Automatic notebook rollover. This deliberately avoids the ordinary
@@ -2332,10 +2047,7 @@ export class SessionMaintenance {
 			});
 			this.#experimentalNotesReminderBoundaryId = undefined;
 
-			const compactionResult: CompactionResult = {
-				...result,
-				preserveData: stripSnapcompactState(result.preserveData),
-			};
+			const compactionResult: CompactionResult = result;
 			const safeToContinue = willRetry
 				? this.#compactionCreatedRetryFit()
 				: reason === "idle" || this.#compactionCreatedHeadroom();
@@ -2883,7 +2595,6 @@ export class SessionMaintenance {
 					extraContext: compactionPrep.hookContext,
 					loadExtraContext: compactionPrep.loadMemoryContext,
 					remoteSystemPrompt: this.#host.agent.state.systemPrompt,
-					codexCompaction,
 					// Isolate from the live turn: remote compaction transports key
 					// sticky provider sessions by sessionId, and a speculation
 					// overlapping the live stream must never interleave with it.
@@ -3144,109 +2855,8 @@ export class SessionMaintenance {
 
 	#estimatePrePromptContextTokens(messages: AgentMessage[], contextWindow: number): number {
 		const breakdown = this.#host.getContextBreakdown({ contextWindow, pendingMessages: messages });
-		const unswappedArchiveTokens = this.#unswappedArchiveTokens();
-		const localEstimate = this.#estimateStoredContextTokens(messages) + (unswappedArchiveTokens ?? 0);
-		// Floor by the local estimate: a payload-shrinking before_provider_request
-		// hook deflates the provider-anchored breakdown, which must not suppress
-		// pre-prompt compaction (see #estimateStoredContextTokens). A breakdown no
-		// provider usage anchors counts the live archive's frames, which this
-		// reader is not sent.
-		const breakdownTokens =
-			unswappedArchiveTokens !== undefined && !breakdown?.anchored ? 0 : (breakdown?.usedTokens ?? 0);
-		return compactionContextTokens(breakdownTokens, localEstimate);
-	}
-
-	/**
-	 * Tokens the live messages gain counted as the active model reads them: a
-	 * reader of text in place of frames gets each snapcompact archive as text,
-	 * which {@link renderArchiveForModel} swaps in only at the next model call
-	 * (a resumed session's live summary still carries frames). Checks only
-	 * messages past the prefix that call already swapped; `undefined` when none
-	 * differs.
-	 */
-	#unswappedArchiveTokens(): number | undefined {
-		const model = this.#model;
-		if (!model) return undefined;
-		const reader = archiveReader(model);
-		if (!reader.withoutFrames) return undefined;
-		const live = this.#host.messages();
-		const unscanned = live.slice(this.#summaryScanStart(live, this.#summaryScanKey(model, reader)));
-		const read = this.#messagesAsRead(unscanned, this.#host.sessionManager.getBranchView(), model);
-		if (read === unscanned) return undefined;
-		const opts = { excludeEncryptedReasoning: true } as const;
-		let tokens = 0;
-		read.forEach((message, index) => {
-			const stored = unscanned[index]!;
-			if (message !== stored) {
-				tokens += this.#tokenizer.countMessage(message, opts) - this.#tokenizer.countMessage(stored, opts);
-			}
-		});
-		return tokens;
-	}
-
-	/**
-	 * Local pre-compaction context for a snapcompact preparation, measured on the
-	 * exact same non-message overhead and tokenizer as
-	 * {@link #projectSnapcompactContextTokens}: fixed overhead + the live
-	 * context's standing summary with its archive frames + the region that
-	 * would be archived (`messagesToSummarize` + `turnPrefixMessages`) + the
-	 * kept tail (`recentMessages`). Comparing the projection against this
-	 * self-consistent baseline isolates the single thing snapcompact changes —
-	 * the standing summary and the archived region become one imaged summary — so
-	 * a result whose frames cost more tokens than what they replace is rejected,
-	 * while genuine reductions are not. Recomputed from the live messages rather
-	 * than `preparation.tokensBefore`, which carries only provider usage (zero for
-	 * imported sessions with no usage metadata, or a deflated figure behind a
-	 * payload-shrinking hook) and would falsely reject reducing archives (#10023).
-	 *
-	 * Opaque provider-replay payloads (`thinkingSignature` / `redactedThinking`)
-	 * are excluded from every region: their local byte size is not a trustworthy
-	 * token price (#2628), and counting them in the archived region — which the
-	 * imaged projection drops — inflated this baseline enough to accept an
-	 * inflating result (#10716). The caller's reduction-side projection excludes
-	 * them symmetrically so the comparison stays in one local token domain.
-	 * Native Responses reasoning that replays is a provider-reported token
-	 * price, not a byte guess, so it stays in every region.
-	 */
-	#projectPreSnapcompactContextTokens(preparation: CompactionPreparation): number {
-		const opts = { excludeEncryptedReasoning: true } as const;
-		let tokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
-		// The live summary, not one rebuilt from the entry: a resumed session's
-		// archive frames are blob references only the session manager resolves.
-		// Context notes can precede it.
-		const standingSummary = this.#replacesStandingSummary(preparation)
-			? this.#host.messages().find(message => message.role === "compactionSummary")
-			: undefined;
-		if (standingSummary) {
-			// A reader of text in place of frames is charged the text it reads, as the result is, even
-			// before a model call has swapped that text in (a resumed session's first pass).
-			const model = this.#model;
-			tokens += this.#tokenizer.countMessages(
-				model && archiveReader(model).withoutFrames
-					? this.#messagesAsRead([standingSummary], this.#host.sessionManager.getBranchView(), model)
-					: [standingSummary],
-			);
-		}
-		tokens += this.#tokenizer.countMessages(preparation.messagesToSummarize, opts);
-		tokens += this.#tokenizer.countMessages(preparation.turnPrefixMessages, opts);
-		tokens += this.#tokenizer.countMessages(preparation.recentMessages, opts);
-		return tokens;
-	}
-
-	/**
-	 * Whether a new snapcompact archive replaces the standing summary. An archive
-	 * with frames but no source text (written before `Archive.text`) cannot be
-	 * re-rendered into the new one: its text edges carry over, its imaged middle
-	 * does not. Its summary is not counted as replaced: crediting it would let a
-	 * smaller candidate drop the only copy of that history.
-	 */
-	#replacesStandingSummary(preparation: CompactionPreparation): boolean {
-		const previousArchive = snapcompact.getPreservedArchive(preparation.previousPreserveData);
-		return !previousArchive || previousArchive.frames.length === 0 || previousArchive.text !== undefined;
+		const localEstimate = this.#estimateStoredContextTokens(messages);
+		return compactionContextTokens(breakdown?.usedTokens ?? 0, localEstimate);
 	}
 
 	async runPrePromptCompactionIfNeeded(messages: AgentMessage[]): Promise<void> {
@@ -3622,12 +3232,7 @@ export class SessionMaintenance {
 		const compactionAvailable =
 			payloadCompactionSettings.enabled &&
 			(this.#usesExperimentalContextManagement() ||
-				hasUsableCompactionMethod(
-					"overflow",
-					payloadModel,
-					payloadCompactionSettings,
-					excludeMediaForPayloadRejection,
-				));
+				hasUsableCompactionMethod("overflow", payloadModel, payloadCompactionSettings));
 		// A cut point inside the failing turn is not older reclaimable history.
 		// Require a delivered assistant turn in the part being summarized;
 		// shake selects its own victims and has a no-progress guard.
@@ -3643,7 +3248,7 @@ export class SessionMaintenance {
 			) === true &&
 			(this.#usesExperimentalContextManagement() ||
 				resolveCompactionMethodOrder(payloadCompactionSettings.methodOrder).some(candidate => {
-					if (!isCompactionMethodUsable(candidate, "overflow", payloadModel, payloadCompactionSettings, true))
+					if (!isCompactionMethodUsable(candidate, "overflow", payloadModel, payloadCompactionSettings))
 						return false;
 					if (candidate === "shake") return true;
 					const preparation = prepareCompaction(
@@ -4375,7 +3980,6 @@ export class SessionMaintenance {
 			remotePromptCacheKey: this.#host.getPromptCacheKeyForModel(remoteCompactionPolicyModel(candidate)),
 			providerSessionState: this.#host.providerSessionState,
 			preferWebsockets: this.#host.preferWebsockets(candidate),
-			codexAccessPrograms: cfgProvidersOpenaiCodexDaybreak.get(this.#host.settings),
 		};
 	}
 
@@ -4447,348 +4051,10 @@ export class SessionMaintenance {
 		};
 	}
 
-	/** Window-independent frame cap for `model`: the bundled default, the per-request payload budget and the provider
-	 *  image budget. */
-	#snapcompactFrameHardCap(shape: snapcompact.Shape, model: Model | undefined = this.#model): number {
-		return Math.min(
-			snapcompact.MAX_FRAMES_DEFAULT,
-			snapcompact.maxFramesForDataBudget(shape, snapcompact.frameDataBytesBudget(model)),
-			snapcompact.providerFrameBudget(model),
-		);
-	}
-
-	/**
-	 * Cap on snapcompact frames, sized from the room under the compaction
-	 * trigger rather than the window: {@link SNAPCOMPACT_ARCHIVE_SHARE} of
-	 * `threshold − (system prompt + tools + kept recent + cap reserve)`, never
-	 * past {@link SNAPCOMPACT_POST_COMPACTION_TARGET} of the threshold, and never
-	 * past what the post-compaction context can carry without busting the model
-	 * window. Charges each frame {@link snapcompact.plannedFrameTokens}, never
-	 * less than the per-frame price the tokenizer will bill, so picking
-	 * `maxFrames` from this helper makes
-	 * {@link #projectSnapcompactContextTokens} succeed by construction. A reader
-	 * of text in place of frames is charged the text each frame holds instead
-	 * ({@link snapcompactFrameCost}), which bounds the archive's kept source.
-	 *
-	 * Skip vs. cap use different reserves on purpose. The **skip** decision
-	 * (return `0`) trips only when kept-recent plus non-message tokens already
-	 * eat the entire `ctxWindow − reserve` envelope: at that point no archive
-	 * shape — frame-bearing or text-only — can fit, and the caller MUST
-	 * shortcut to the LLM summarizer instead of re-running snapcompact to
-	 * re-emit the "could not bring the context under the limit" warning every
-	 * threshold tick. The **cap** calculation subtracts a shape-aware reserve
-	 * (`2 × geometry(shape).capacity` chars worth of text edges, billed at the
-	 * tiktoken cl100k baseline, plus a 2k summary-template allowance) sized
-	 * from the same `shape` snapcompact will use, so the projection still
-	 * passes once frames land — but it MUST NOT gate the skip decision, since
-	 * a frame-less archive (`text.length <= 2 * edgeCap` short-circuit in
-	 * `planArchive`) typically costs only a few hundred tokens of summary
-	 * lead and would fit under residual headroom far smaller than the cap
-	 * reserve (chatgpt-codex reviews on #3249).
-	 *
-	 * Returns `1` when the frame charge would overflow but the text-only path
-	 * still has room: snapcompact's planner picks the frame-less layout
-	 * automatically when the discarded text fits in the edges, so giving it
-	 * the minimum cap lets it succeed instead of being skipped outright.
-	 *
-	 * Without this cap, the bundled `MAX_FRAMES_DEFAULT = 80` × 5024 tokens =
-	 * ~402k frame-token projection always overflows any sub-1M-token window
-	 * (issue #3247).
-	 */
-	#computeSnapcompactMaxFrames(
-		preparation: CompactionPreparation,
-		settings: EngineCompactionSettings,
-		pendingTokens: number,
-	): number {
-		const ctxWindow = this.#model?.contextWindow ?? 0;
-		const shape = snapcompact.resolveShape(this.#model, cfgSnapcompactShape.get(this.#host.settings));
-		if (ctxWindow <= 0) return this.#snapcompactFrameHardCap(shape);
-		const reserve = effectiveReserveTokens(ctxWindow, settings);
-		const nonMessageTokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
-		const baseTokens = nonMessageTokens + this.#tokenizer.countMessages(preparation.recentMessages);
-		const totalBudget = ctxWindow - reserve;
-		// Skip iff there is no headroom whatsoever; a text-only archive costs
-		// far less than the cap reserve below, so any positive residual is
-		// worth attempting and the projection guard catches actual overflow.
-		if (baseTokens >= totalBudget) return 0;
-		// Cap reserve mirrors what `countMessage(summaryMessage)` will charge
-		// when frames > 0: `countTokens(summaryTemplate ‖ textHead ‖ textTail)`
-		// plus each frame at the reading model's frame price. Resolve the shape this
-		// snapcompact pass will actually use (matches the `shape` argument
-		// passed to `snapcompact.compact` in the auto and manual paths) so the
-		// text-edge cost reflects the live frame geometry rather than a fixed
-		// approximation. Reviewer (chatgpt-codex on #3249): a 4k reserve
-		// undersized the ~7k text-edge cost on the default Anthropic
-		// 11on16-bw shape, so the projection then rejected the `maxFrames`
-		// the cap had picked and the warning loop reappeared.
-		//
-		// - `textHead` and `textTail` each consume up to `geometry.capacity`
-		//   chars when frames > 0 (one HQ-capacity page per edge: see
-		//   `TEXT_EDGE_PAGES = 1` in `planArchive`), so 2 × capacity chars
-		//   total. Per-shape capacity: Anthropic 11on16-bw ~13.9k, Opus
-		//   1932px ~21k, Gemini 8on22-bw 2048px ~23.8k, OpenAI 1568px ~13.9k.
-		// - tiktoken cl100k ≈ 4 chars/token on ASCII (verified empirically
-		//   for prose, code, and JSON); a 1.15 multiplier absorbs tokenizer
-		//   drift on denser content ({@link archiveTextTokens}).
-		// - Summary template (intro + FILES section + grid notes) bills
-		//   ~2k tokens for typical sessions.
-		const capReserve = snapcompactTextReserveTokens(shape);
-		const thresholdTokens = resolveThresholdTokens(ctxWindow, settings);
-		// The trigger counts kept turns without opaque reasoning replay bytes and
-		// sees the pending prompt too; the window fit keeps the full count.
-		const fixedTokens =
-			nonMessageTokens +
-			this.#tokenizer.countMessages(preparation.recentMessages, { excludeEncryptedReasoning: true }) +
-			pendingTokens +
-			capReserve;
-		const roomBudget = Math.min(
-			SNAPCOMPACT_ARCHIVE_SHARE * (thresholdTokens - fixedTokens),
-			SNAPCOMPACT_POST_COMPACTION_TARGET * thresholdTokens - fixedTokens,
-		);
-		const frameBudget = Math.min(totalBudget - baseTokens - capReserve, roomBudget);
-		const frameCost = snapcompactFrameCost(this.#model, shape);
-		if (roomBudget < frameCost) {
-			logger.warn("Snapcompact archive has no room under the compaction trigger", {
-				model: this.#model?.id,
-				thresholdTokens,
-				fixedTokens,
-			});
-		}
-		if (frameBudget < frameCost) return 1;
-		return Math.min(Math.floor(frameBudget / frameCost), this.#snapcompactFrameHardCap(shape));
-	}
-
-	/**
-	 * Pick the snapcompact shape for `preparation`'s history and check the font can render it.
-	 * The resolved shape is what {@link snapcompact.compact} would pick from the same probe text,
-	 * so callers pass it through instead of letting compact resolve it again.
-	 * Serializing a long history runs as the `compaction.snapcompact` loop phase; the font scan
-	 * runs on a native worker, since its first call in a process reads every installed font.
-	 */
-	async #snapcompactPreflight(
-		preparation: CompactionPreparation,
-		includeThinking: boolean,
-		shapeSetting: snapcompact.ShapeVariantName | "auto",
-	): Promise<snapcompact.ShapeScan> {
-		const probeText = withLoopPhase("compaction.snapcompact", () => {
-			const text = snapcompact.serializeConversation(
-				convertToLlm(preparation.messagesToSummarize.concat(preparation.turnPrefixMessages)),
-				{ includeThinking },
-			);
-			return snapcompact.renderabilityProbeText(
-				text,
-				preparation.previousPreserveData,
-				preparation.previousSummary,
-				includeThinking,
-			);
-		});
-		return snapcompact.resolveShapeAndScan(probeText, this.#model, shapeSetting);
-	}
-
-	#snapcompactFramePayloadBytes(result: snapcompact.CompactionResult): number {
-		const archive = snapcompact.getPreservedArchive(result.preserveData);
-		return archive ? snapcompact.frameDataBytes(archive.frames) : 0;
-	}
-
-	/** What the active tokenizer charges for `archive`'s frames inside a compaction summary. */
-	#snapcompactArchiveFrameTokens(archive: snapcompact.Archive): number {
-		const timestamp = new Date(0).toISOString();
-		const blocks = archive.frames.map(frame => ({ type: "image" as const, data: frame.data, mimeType: "image/png" }));
-		return (
-			this.#tokenizer.countMessage(createCompactionSummaryMessage("", 0, timestamp, { blocks })) -
-			this.#tokenizer.countMessage(createCompactionSummaryMessage("", 0, timestamp))
-		);
-	}
-
 	/** Tokens the live model's window leaves after the compaction reserve; unbounded when the window is unknown. */
 	#contextTokenBudget(settings: EngineCompactionSettings): number {
 		const ctxWindow = this.#model?.contextWindow ?? 0;
 		return ctxWindow > 0 ? ctxWindow - effectiveReserveTokens(ctxWindow, settings) : Number.POSITIVE_INFINITY;
-	}
-
-	/**
-	 * Render the snapcompact archive at `options.maxFrames`, then re-render it
-	 * with the oldest frames dropped while it breaks either budget, at most
-	 * twice (the second pass absorbs per-frame variance):
-	 * - {@link snapcompact.frameDataBytesBudget} for the active model: the cap from
-	 *   {@link #computeSnapcompactMaxFrames} sizes bytes from a per-shape
-	 *   estimate, and denser frames (for example, CJK prose) run
-	 *   heavier, so the fit is `frames × budget / payload`;
-	 * - {@link SNAPCOMPACT_POST_COMPACTION_TARGET} of the threshold, counting
-	 *   `pendingTokens` (a pre-prompt pass's prompt, not yet in the session):
-	 *   the cap reserves text from an estimate that can run short, so the fit
-	 *   drops the measured excess at the archive's mean frame price (for a
-	 *   reader of text in place of frames, the measured text a frame holds:
-	 *   {@link #textFramesThatFit}).
-	 * A single frame cannot shrink further, so 60% is a sizing target, not a
-	 * guarantee. A payload still over budget is logged and rejected (`undefined`), and
-	 * passes that need the recovery band reject a context above it
-	 * ({@link #snapcompactLeavesNoHeadroom}).
-	 */
-	async #renderSnapcompactArchive(
-		preparation: CompactionPreparation,
-		options: snapcompact.Options<AgentMessage>,
-		settings: EngineCompactionSettings,
-		pendingTokens: number,
-	): Promise<snapcompact.CompactionResult | undefined> {
-		let result = await snapcompact.compact(preparation, options);
-		let framePayloadBytes = this.#snapcompactFramePayloadBytes(result);
-		const ctxWindow = this.#model?.contextWindow ?? 0;
-		const frameByteBudget = snapcompact.frameDataBytesBudget(this.#model);
-		const targetTokens =
-			ctxWindow > 0
-				? Math.floor(SNAPCOMPACT_POST_COMPACTION_TARGET * resolveThresholdTokens(ctxWindow, settings))
-				: Number.POSITIVE_INFINITY;
-		const readsFrames = !this.#model || !archiveReader(this.#model).withoutFrames;
-		for (let rerender = 0; rerender < 2; rerender++) {
-			const archive = snapcompact.getPreservedArchive(result.preserveData);
-			if (!archive) break;
-			const frames = archive.frames.length;
-			let maxFrames = frames;
-			if (framePayloadBytes > frameByteBudget) {
-				maxFrames = Math.floor((frames * frameByteBudget) / framePayloadBytes);
-			}
-			const projected =
-				this.#projectSnapcompactContextTokens(preparation, result, { excludeEncryptedReasoning: true }) +
-				pendingTokens;
-			if (projected > targetTokens && frames > 1) {
-				const fit = readsFrames
-					? frames -
-						Math.ceil((projected - targetTokens) / (this.#snapcompactArchiveFrameTokens(archive) / frames))
-					: this.#textFramesThatFit(archive, projected, targetTokens);
-				maxFrames = Math.min(maxFrames, Math.max(1, fit));
-			}
-			if (maxFrames < 1 || maxFrames >= frames) break;
-			logger.debug("Snapcompact re-rendering the archive at fewer frames", {
-				model: this.#model?.id,
-				frames,
-				framePayloadBytes,
-				projected,
-				targetTokens,
-				maxFrames,
-			});
-			result = await snapcompact.compact(preparation, { ...options, maxFrames });
-			framePayloadBytes = this.#snapcompactFramePayloadBytes(result);
-		}
-		// The rebuild puts the summarized span's user prompts beside the archive; they
-		// get the room the frames leave under the target. An unknown window leaves the
-		// configured budget.
-		if (Number.isFinite(targetTokens)) {
-			const projected =
-				this.#projectSnapcompactContextTokens(preparation, result, { excludeEncryptedReasoning: true }) +
-				pendingTokens;
-			result = this.#withRetainedPromptBudget(
-				result,
-				this.#host.sessionManager.getBranch(),
-				targetTokens - projected,
-			);
-		} else {
-			// A budget carried from the previous archive was sized for another trigger.
-			result = { ...result, preserveData: withoutRetainedPromptBudget(result.preserveData) };
-		}
-		const finalFrameByteBudget = snapcompact.frameDataBytesBudget(this.#model);
-		if (framePayloadBytes > finalFrameByteBudget) {
-			logger.warn("Snapcompact exceeded the per-request frame payload budget", {
-				model: this.#model?.id,
-				framePayloadBytes,
-				budget: finalFrameByteBudget,
-			});
-			return undefined;
-		}
-		return result;
-	}
-
-	/**
-	 * Frames of `archive` a reader of its text keeps within `targetTokens` of a
-	 * context measured at `projectedTokens`, at the text each imaged frame holds
-	 * as the tokenizer counts it (dense text such as CJK costs several times the
-	 * chars-per-token estimate). `readBudget` is the reader's text budget when
-	 * the measure read the archive through it (it may cut the archive short of
-	 * its source, so the room is estimated from that budget); the caller's next
-	 * render measures it again.
-	 */
-	#textFramesThatFit(
-		archive: snapcompact.Archive,
-		projectedTokens: number,
-		targetTokens: number,
-		readBudget?: number,
-	): number {
-		const text = archive.text ?? "";
-		const imaged = text.slice(archive.textHead?.length ?? 0, text.length - (archive.textTail?.length ?? 0));
-		const sourceTokens = this.#tokenizer.countTokens(text);
-		const imagedTokens = this.#tokenizer.countTokens(imaged);
-		const readTokens = Math.min(sourceTokens, readBudget ?? sourceTokens);
-		const room = targetTokens - (projectedTokens - readTokens) - (sourceTokens - imagedTokens);
-		return Math.floor((room * archive.frames.length) / imagedTokens);
-	}
-
-	/**
-	 * Whether a rendered archive (plus a pre-prompt pass's pending prompt)
-	 * would leave the compacted context above
-	 * `COMPACTION_RECOVERY_BAND × threshold`, the band
-	 * {@link #compactionCreatedHeadroom} requires after a threshold pass.
-	 * Committing such an archive there only re-enters the no-headroom rescue, so
-	 * the pass rejects it and lets the next configured method try; with no later
-	 * usable summarizing method it keeps an archive that still fits the window. Overflow and
-	 * incomplete recovery retry the turn and need only the window fit
-	 * ({@link #compactionCreatedRetryFit}), idle passes check neither, and manual
-	 * `/compact` keeps its window-fit check: the user asked for it.
-	 */
-	#snapcompactLeavesNoHeadroom(projectedTokens: number, settings: EngineCompactionSettings): boolean {
-		const ctxWindow = this.#model?.contextWindow ?? 0;
-		if (ctxWindow <= 0) return false;
-		return projectedTokens > Math.floor(resolveThresholdTokens(ctxWindow, settings) * COMPACTION_RECOVERY_BAND);
-	}
-
-	#deadEndRemedies(defaultRemedies: string, implicatedFrames: number): string {
-		if (implicatedFrames <= 0) return defaultRemedies;
-		return `reduce archived image frames (${implicatedFrames} held) — providers often bill vision media separately from tokens; ${defaultRemedies}`;
-	}
-
-	/**
-	 * Project the post-compaction context size of a snapcompact result: kept
-	 * recent messages + the summary message as the active model reads it (with
-	 * its re-attached frames, or the archive's whole text in their place for a
-	 * reader of text, which {@link #archiveTextBudget} leaves whole once it fits
-	 * the target) + the fixed non-message overhead (system prompt + tools).
-	 * Mirrors how the compacted context is rebuilt, so the estimate matches the
-	 * wire shape, and lets the caller decide whether snapcompact brought the
-	 * context under the window or should fall back to an LLM summary.
-	 */
-	#projectSnapcompactContextTokens(
-		preparation: CompactionPreparation,
-		result: snapcompact.CompactionResult,
-		options?: MessageCountOptions,
-	): number {
-		const original = snapcompact.getPreservedArchive(result.preserveData);
-		const model = this.#model;
-		const reader = model && archiveReader(model);
-		const view =
-			original && reader?.withoutFrames && !keepsFrames(reader, original)
-				? snapcompact.viewWithoutFrames(result.summary, original, { includeThinking: !reader.excludeThinking })
-				: undefined;
-		const archive = view?.archive ?? original;
-		const blocks = archive
-			? snapcompact.historyBlocks(archive, { maxFrameDataBytes: snapcompact.frameDataBytesBudget(model) })
-			: undefined;
-		const summaryMessage = createCompactionSummaryMessage(
-			view?.summary ?? result.summary,
-			result.tokensBefore,
-			new Date().toISOString(),
-			{
-				shortSummary: result.shortSummary,
-				blocks,
-			},
-		);
-		let tokens =
-			computeNonMessageTokens(this.#host.nonMessageTokenSource(), this.#tokenizer, this.#host.settings.revision) +
-			this.#tokenizer.countMessage(summaryMessage);
-		tokens += this.#tokenizer.countMessages(preparation.recentMessages, options);
-		return tokens;
 	}
 
 	/**
@@ -4811,10 +4077,6 @@ export class SessionMaintenance {
 		);
 		const branch = this.#host.sessionManager.getBranch();
 		const leaf = branch.at(-1);
-		const archive = snapcompact.getPreservedArchive(args.preserveData);
-		const blocks = archive
-			? snapcompact.historyBlocks(archive, { maxFrameDataBytes: snapcompact.frameDataBytesBudget(this.#model) })
-			: undefined;
 		if (!leaf) {
 			const summaryMessage = createCompactionSummaryMessage(
 				args.summary,
@@ -4823,7 +4085,6 @@ export class SessionMaintenance {
 				{
 					shortSummary: args.shortSummary,
 					method: args.method,
-					blocks,
 				},
 			);
 			return nonMessageTokens + this.#countProjectedMessages([summaryMessage]);
@@ -4844,26 +4105,15 @@ export class SessionMaintenance {
 		};
 		const projected = [...branch, pending];
 		const rebuilt = buildSessionContext(projected, undefined, undefined, this.#contextBuildOptions);
-		return nonMessageTokens + this.#countProjectedMessages(rebuilt.messages, projected);
+		return nonMessageTokens + this.#countProjectedMessages(rebuilt.messages);
 	}
 
-	/**
-	 * Count a rebuilt context the way {@link #estimateStoredContextTokens} will once it is committed:
-	 * a summary carrying frames is counted as itself so each frame gets the active model's frame
-	 * price, and an archive as the active model reads it ({@link #messagesAsRead}), found among
-	 * `entries` (the projected branch when the compaction is not committed yet). Native Responses
-	 * history replaces the display summary and excludes opaque ciphertext.
-	 */
-	#countProjectedMessages(
-		rebuilt: AgentMessage[],
-		entries: readonly SessionEntry[] = this.#host.sessionManager.getBranchView(),
-	): number {
-		const messages = this.#messagesAsRead(rebuilt, entries);
+	#countProjectedMessages(rebuilt: AgentMessage[]): number {
 		const options = { excludeEncryptedReasoning: true } as const;
 		const archives: AgentMessage[] = [];
 		const rest: AgentMessage[] = [];
 		let nativeHistoryTokens = 0;
-		for (const message of messages) {
+		for (const message of rebuilt) {
 			if (message.role === "compactionSummary" && message.providerPayload?.type === "openaiResponsesHistory") {
 				nativeHistoryTokens += countResponsesHistoryTokens(message.providerPayload.items, this.#tokenizer);
 				continue;
@@ -5021,52 +4271,9 @@ export class SessionMaintenance {
 			this.#host.getContextUsage({ contextWindow })?.tokens ?? 0,
 			this.#estimateStoredContextTokens(),
 		);
-		// Both counts price the just-committed summary's frames: the local one
-		// counts the live messages, and usage has no provider anchor past the new
-		// compaction, so it counts them too (an in-flight request rebased onto
-		// them). A reader of the archive's text is sent the text in their place
-		// once the next model call swaps it in.
-		const residualTokens = this.#readsArchiveText()
-			? Math.max(0, usedTokens + (this.#unswappedArchiveTokens() ?? 0))
-			: usedTokens;
 		const thresholdTokens = resolveThresholdTokens(contextWindow, compactionSettings);
 		const recoveryBand = Math.floor(thresholdTokens * COMPACTION_RECOVERY_BAND);
-		// Residual at/below the band is authoritative headroom: the band sits
-		// strictly under the compaction threshold, so the next turn cannot
-		// re-trip threshold compaction regardless of how little this pass shaved.
-		// Don't add a secondary "smaller than the trigger" guard — when stale/
-		// tool-output pruning already dropped context under the band before this
-		// pass, the trigger is itself sub-band, and requiring a strict reduction
-		// would suppress a valid continuation and emit a false no-progress warning
-		// even though compaction left the session safe.
-		return residualTokens + pendingTokens <= recoveryBand;
-	}
-
-	/**
-	 * Whether the active model takes images but reads `archive` (by default the
-	 * branch's latest) as text (catalog `snapcompact-text-archive`): its
-	 * post-commit and dead-end checks count a pre-prompt pass's pending prompt
-	 * ({@link #archiveTextPendingTokens}) and price the archive as text. Every
-	 * other reader, and this one on an archive whose frames it keeps
-	 * ({@link keepsFrames}), measures persisted history and frames as on main.
-	 */
-	#readsArchiveText(
-		archive = snapcompact.getPreservedArchive(
-			getLatestCompactionEntry(this.#host.sessionManager.getBranchView())?.preserveData,
-		),
-	): boolean {
-		const reader = this.#model && archiveReader(this.#model);
-		return (
-			reader !== undefined &&
-			reader.withoutFrames &&
-			reader.readsImages &&
-			!(archive !== undefined && keepsFrames(reader, archive))
-		);
-	}
-
-	/** The share of a pre-prompt pass's pending prompt (not yet in the session) its headroom check and dead-end rescue count. */
-	#archiveTextPendingTokens(pendingTokens: number | undefined): number {
-		return this.#readsArchiveText() ? (pendingTokens ?? 0) : 0;
+		return usedTokens + pendingTokens <= recoveryBand;
 	}
 
 	/** Whether `reader` cannot replay the native compaction that the active model reads, nor hold the history behind it. */
@@ -5149,7 +4356,7 @@ export class SessionMaintenance {
 				excludedIndex === -1 ? readerMessages : readerMessages.filter((_, index) => index !== excludedIndex);
 			const readerTokens =
 				computeNonMessageTokens(this.#host.nonMessageTokenSource(), tokenizer, this.#host.settings.revision) +
-				tokenizer.countMessages(this.#messagesAsRead(sentMessages, branch, model), {
+				tokenizer.countMessages(sentMessages, {
 					excludeEncryptedReasoning: true,
 				});
 			return readerTokens <= fitBudget;
@@ -5171,14 +4378,7 @@ export class SessionMaintenance {
 					providerExcludedTokens +
 					replayedReasoningShift,
 			),
-			Math.max(
-				0,
-				this.#estimateStoredContextTokens(
-					[],
-					tokenizer,
-					this.#messagesAsRead(messages, this.#host.sessionManager.getBranchView(), model),
-				) - storedExcludedTokens,
-			),
+			Math.max(0, this.#estimateStoredContextTokens([], tokenizer, messages) - storedExcludedTokens),
 		);
 		return residualTokens <= fitBudget;
 	}
@@ -5220,21 +4420,9 @@ export class SessionMaintenance {
 	 */
 	async #rescueCompactionDeadEnd(
 		signal: AbortSignal,
-		options: { skipElide: boolean; hasProgress: () => boolean; pendingTokens?: number },
+		options: { skipElide: boolean; hasProgress: () => boolean },
 	): Promise<boolean> {
 		if (signal.aborted) return false;
-		// Tier 0 — a snapcompact pass whose just-written frame archive is itself
-		// the over-budget cost (each pass re-renders the carried-forward text
-		// into MORE frames, so the archive grows past the recovery band and the
-		// elide/image tiers below can never shrink it): rebuild the archive at
-		// a threshold-derived frame budget.
-		const frameRescue = await this.#rescueSnapcompactFrameOverflow(
-			this.#host.sessionManager.getBranch(),
-			resolveMethodSettings(this.#compactionSettings, "snapcompact"),
-			signal,
-			options.pendingTokens,
-		);
-		if (frameRescue !== undefined && options.hasProgress()) return true;
 		let elided = 0;
 		let elidedTokens = 0;
 		let elideSink = "placeholders";
@@ -5286,784 +4474,9 @@ export class SessionMaintenance {
 		return false;
 	}
 
-	/**
-	 * Save on `result` the retained-prompt budget its rebuild may spend: the largest
-	 * budget, at most `compaction.v2RetainedMessageBudget`, whose block (as
-	 * {@link buildSessionContext} renders it beside the archive) fits `roomTokens`.
-	 * The frames are sized first; the prompts get what they leave under the target.
-	 */
-	#withRetainedPromptBudget(
-		result: snapcompact.CompactionResult,
-		path: readonly SessionEntry[],
-		roomTokens: number,
-	): snapcompact.CompactionResult {
-		const room = Math.floor(roomTokens);
-		const configured = cfgCompactionV2RetainedMessageBudget.get(this.#host.settings);
-		const fits = (budget: number): boolean => {
-			const block = pendingRetainedPromptsBlock(path, result.firstKeptEntryId, budget);
-			return !block || this.#tokenizer.countTokens(block.text) <= room;
-		};
-		// The configured budget fits: nothing to save, and no budget carried from the previous archive either.
-		if (room >= 0 && fits(configured)) {
-			return { ...result, preserveData: withoutRetainedPromptBudget(result.preserveData) };
-		}
-		let budget = Math.max(0, Math.min(configured, room));
-		// The block's real token count drifts from its ~4 chars/token budget and adds
-		// the retained-prompts template; shrink by the overshoot until it fits.
-		for (let attempt = 0; budget > 0; attempt++) {
-			const block = pendingRetainedPromptsBlock(path, result.firstKeptEntryId, budget);
-			if (!block) break;
-			const overshoot = this.#tokenizer.countTokens(block.text) - room;
-			if (overshoot <= 0) break;
-			budget = attempt < 3 ? Math.max(0, budget - overshoot) : 0;
-		}
-		return { ...result, preserveData: { ...result.preserveData, [RETAINED_PROMPT_BUDGET_KEY]: budget } };
-	}
-
 	/** Notice fragment for a dead-end elide tier: what was freed and where it went. */
 	#describeElideRescue(elided: number, tokensFreed: number, sink: string): string {
 		return `elided ${elided} heavy block${elided === 1 ? "" : "s"} (~${tokensFreed.toLocaleString()} tokens) to ${sink}`;
-	}
-
-	/**
-	 * Frame budget for {@link #rescueSnapcompactFrameOverflow}: targets
-	 * `COMPACTION_RECOVERY_BAND × threshold` (the same band
-	 * {@link #compactionCreatedHeadroom} re-tests), not the budget
-	 * {@link #computeSnapcompactMaxFrames} sizes against — a rebuilt archive
-	 * must land back under the maintenance trigger, or the next settle
-	 * re-enters the same dead-end. Cap reserve mirrors
-	 * #computeSnapcompactMaxFrames (text edges + summary template), and
-	 * `keptTailTokens` charges the kept entries AFTER the archive so the
-	 * budget mirrors what #compactionCreatedHeadroom will actually measure.
-	 * Returns 0 when not even one frame fits that budget — the rebuild could
-	 * never create headroom, so the caller must not append it.
-	 */
-	#computeSnapcompactRescueMaxFrames(
-		settings: EngineCompactionSettings,
-		keptTailTokens: number,
-		readsText: boolean,
-	): number {
-		const ctxWindow = this.#model?.contextWindow ?? 0;
-		const shape = snapcompact.resolveShape(this.#model, cfgSnapcompactShape.get(this.#host.settings));
-		if (ctxWindow <= 0) return this.#snapcompactFrameHardCap(shape);
-		const thresholdTokens = resolveThresholdTokens(ctxWindow, settings);
-		const recoveryBandTokens = Math.floor(thresholdTokens * COMPACTION_RECOVERY_BAND);
-		const baseTokens = computeNonMessageTokens(
-			this.#host.nonMessageTokenSource(),
-			this.#tokenizer,
-			this.#host.settings.revision,
-		);
-		const frameBudget = recoveryBandTokens - baseTokens - keptTailTokens - snapcompactTextReserveTokens(shape);
-		const frameCost = readsText
-			? archiveTextTokens(snapcompact.geometry(shape).capacity)
-			: snapcompact.plannedFrameTokens(shape);
-		if (frameBudget < frameCost) return 0;
-		// Same hard caps as #computeSnapcompactMaxFrames: a threshold-derived
-		// count above the per-request payload or provider image budget would
-		// "shrink" a huge archive to a frame count the rebuilt prompt can never
-		// attach anyway.
-		return Math.min(Math.floor(frameBudget / frameCost), this.#snapcompactFrameHardCap(shape));
-	}
-
-	/**
-	 * Dead-end rescue for a branch whose latest snapcompact CompactionEntry is
-	 * itself billed past the maintenance threshold
-	 * (`FRAME_TOKEN_ESTIMATE × frames`). Reaching the `!preparation` dead-end
-	 * proves everything after that entry is already kept-recent (nothing to
-	 * summarize), so the archive is the irreducible cost — and the elide/image
-	 * tiers can never touch it: `collectShakeRegions` and `dropImages()` only
-	 * inspect "message"/"custom_message" entries, so a `type: "compaction"`
-	 * entry falls through both and the session re-warns on every resume (the
-	 * shape issue #4786's rescue does not cover).
-	 *
-	 * Rebuilds the SAME archive locally — no LLM, no network — by re-running
-	 * `snapcompact.compact()` over the entry's carried-forward source text at
-	 * a maxFrames derived from the trigger threshold instead of the window:
-	 * `planArchive` truncates the oldest chars to fit, so the rebuilt entry
-	 * genuinely shrinks. The rebuilt entry keeps the stale entry's
-	 * `firstKeptEntryId`, so the kept tail is untouched, and persisting
-	 * through `appendCompaction()` lets the write-time superseded-compaction
-	 * elision drop the stale frame payload from the JSONL automatically.
-	 * `pendingTokens` ({@link #archiveTextPendingTokens}) shares the recovery
-	 * band with the rebuilt context.
-	 */
-	async #rescueSnapcompactFrameOverflow(
-		branchEntries: SessionEntry[],
-		settings: EngineCompactionSettings,
-		signal: AbortSignal,
-		pendingTokens = 0,
-	): Promise<snapcompact.CompactionResult | undefined> {
-		if (signal.aborted) return undefined;
-		// Re-rendering frames needs a vision-capable model, same gate as the
-		// snapcompact method.
-		const model = this.#model;
-		if (!model || !sendsImageInputOnWire(model)) return undefined;
-		const staleEntry = getLatestCompactionEntry(branchEntries);
-		if (!staleEntry) return undefined;
-		// Only rescue when the archive is the actual source of the overflow.
-		// The frame budget below charges every kept entry the rebuilt context
-		// will still carry — the kept-recent region from `firstKeptEntryId`
-		// (re-emitted before the archive by buildSessionContext) plus the
-		// entries after the archive — on top of the fixed context, mirroring
-		// what #compactionCreatedHeadroom will measure. When not even one
-		// frame fits (e.g. a huge kept tool result dominates), rebuilding
-		// would append the replacement compaction at the leaf — turning the
-		// branch tail into a compaction entry, which prepareCompaction's
-		// last-entry guard can never summarize past even after an elide
-		// shrinks the real culprit. Bail and let the elide/image tiers handle
-		// that tail instead.
-		let keptTailTokens = 0;
-		let inKeptRegion = false;
-		for (const entry of branchEntries) {
-			if (entry.id === staleEntry.firstKeptEntryId) inKeptRegion = true;
-			if (entry.id === staleEntry.id) {
-				// Everything after the archive is always kept.
-				inKeptRegion = true;
-				continue;
-			}
-			if (!inKeptRegion) continue;
-			const message = (entry as { message?: AgentMessage }).message;
-			if (message) keptTailTokens += this.#tokenizer.countMessage(message);
-		}
-		const archive = snapcompact.getPreservedArchive(staleEntry.preserveData);
-		if (!archive || archive.frames.length <= 1) return undefined;
-		if (!snapcompact.archiveSourceText(archive)) return undefined;
-		// A reader of the archive's text is sent this archive's frames when it keeps them, and is priced as a
-		// reader of frames then.
-		const readsText = this.#readsArchiveText(archive);
-		let maxFrames = this.#computeSnapcompactRescueMaxFrames(settings, keptTailTokens + pendingTokens, readsText);
-		if (maxFrames < 1 || maxFrames >= archive.frames.length) return undefined;
-		const includeThinking = snapcompact.readerIncludesThinking(model);
-		const ctxWindow = model.contextWindow;
-		const band = ctxWindow
-			? COMPACTION_RECOVERY_BAND * resolveThresholdTokens(ctxWindow, settings) - pendingTokens
-			: undefined;
-
-		let result: snapcompact.CompactionResult | undefined;
-		let rebuilt: snapcompact.Archive | undefined;
-		let tokensAfter = 0;
-		for (let render = 0; render < 3; render++) {
-			try {
-				result = await this.#rerenderSnapcompactArchive(staleEntry, model, maxFrames, includeThinking);
-			} catch (error) {
-				logger.warn("Dead-end snapcompact frame rescue failed", {
-					error: error instanceof Error ? error.message : String(error),
-				});
-				return undefined;
-			}
-			if (signal.aborted) return undefined;
-			rebuilt = snapcompact.getPreservedArchive(result.preserveData);
-			if (!rebuilt || rebuilt.frames.length >= archive.frames.length) return undefined;
-			if (band !== undefined) {
-				// The retained prompts get what the rebuilt archive leaves under the recovery band.
-				const withoutPrompts = this.#projectCompactedContextTokens({
-					summary: result.summary,
-					shortSummary: result.shortSummary,
-					tokensBefore: result.tokensBefore,
-					firstKeptEntryId: result.firstKeptEntryId,
-					preserveData: { ...result.preserveData, [RETAINED_PROMPT_BUDGET_KEY]: 0 },
-				});
-				result = this.#withRetainedPromptBudget(result, branchEntries, Math.floor(band) - withoutPrompts);
-			}
-			tokensAfter = this.#projectCompactedContextTokens({
-				summary: result.summary,
-				shortSummary: result.shortSummary,
-				tokensBefore: result.tokensBefore,
-				firstKeptEntryId: result.firstKeptEntryId,
-				preserveData: result.preserveData,
-			});
-			// A reader of the archive's text reads more per frame than the frame's planned price when the middle
-			// foveates into the denser companion shape or the text tokenizes densely (CJK): render again (at most
-			// twice) with the frames the room under the band holds at the measured text per frame.
-			const frames = rebuilt.frames.length;
-			if (render === 2 || !readsText || band === undefined || tokensAfter <= band || frames <= 1) break;
-			maxFrames = Math.min(
-				frames - 1,
-				this.#textFramesThatFit(rebuilt, tokensAfter, band, this.#archiveTextBudget(model)),
-			);
-			if (maxFrames < 1) break;
-		}
-		if (!result || !rebuilt) return undefined;
-		// A text-only rebuild is safe only if the full source fits the recovery target, as is one a reader of the
-		// archive's text reads; an unknown window cannot show that.
-		if ((rebuilt.frames.length === 0 || readsText) && (band === undefined || tokensAfter > band)) return undefined;
-
-		const rebuiltEntryId = this.#host.sessionManager.appendCompaction(
-			result.summary,
-			result.shortSummary,
-			result.firstKeptEntryId,
-			result.tokensBefore,
-			{
-				details: result.details,
-				preserveData: result.preserveData,
-				method: "snapcompact",
-				tokensAfter,
-			},
-		);
-		this.#host.persistEvalStateContext();
-		this.#failedRemoteSpeculation = undefined;
-		const sessionContext = this.#host.buildDisplaySessionContext();
-		this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
-		this.#host.rebaseAfterCompaction();
-		// Same post-rewrite bookkeeping as the regular compaction append: the
-		// rebuilt context no longer carries the transient plan reference (#1246),
-		// and advisor cursors / todo phases were derived from the replaced
-		// history.
-		this.#host.resetPlanReference();
-		this.#host.resetAdvisorRuntimes("compaction-rescue", { compacted: true });
-		this.#host.syncTodoPhasesFromBranch();
-		this.#host.closeCodexProviderSessionsForHistoryRewrite();
-		// Extensions must see the entry that is now active, not (only) the one
-		// this rebuild just superseded — mirror the regular append path's hook.
-		const rebuiltEntry = this.#host.sessionManager.getEntries().find(e => e.id === rebuiltEntryId) as
-			| CompactionEntry
-			| undefined;
-		if (this.#host.extensionRunner && rebuiltEntry) {
-			await this.#host.extensionRunner.emit({
-				type: "session_compact",
-				compactionEntry: rebuiltEntry,
-				fromExtension: false,
-			});
-		}
-		this.#host.emitNotice(
-			"info",
-			`Compaction dead-end recovery: rebuilt the trailing snapcompact archive at a smaller frame budget (${archive.frames.length} → ${rebuilt.frames.length} frames) so maintenance could make progress.`,
-			"compaction",
-		);
-		return result;
-	}
-
-	/**
-	 * Re-render `entry`'s snapcompact archive from its kept source text for
-	 * `model`, at most `maxFrames` frames, in the reader's frame shape, with
-	 * `¶think:` sections kept when `includeThinking`. Local: no model call.
-	 */
-	async #rerenderSnapcompactArchive(
-		entry: CompactionEntry,
-		model: Model,
-		maxFrames: number,
-		includeThinking: boolean,
-	): Promise<snapcompact.CompactionResult> {
-		const details = entry.details as snapcompact.CompactionDetails | undefined;
-		const fileOps = snapcompact.createFileOps();
-		for (const file of details?.readFiles ?? []) fileOps.read.add(file);
-		for (const file of details?.modifiedFiles ?? []) fileOps.edited.add(file);
-		const shapeSetting = cfgSnapcompactShape.get(this.#host.settings);
-		return await snapcompact.compact(
-			{
-				firstKeptEntryId: entry.firstKeptEntryId,
-				messagesToSummarize: [],
-				turnPrefixMessages: [],
-				tokensBefore: entry.tokensBefore,
-				previousSummary: entry.summary,
-				previousPreserveData: entry.preserveData,
-				fileOps,
-			},
-			{
-				convertToLlm,
-				model,
-				...(shapeSetting === "auto" ? {} : { shape: snapcompact.resolveShape(model, shapeSetting) }),
-				maxFrames,
-				includeThinking,
-			},
-		);
-	}
-
-	/**
-	 * Show the active model the snapcompact archive it may read, in the agent
-	 * context and in `activeMessages` (a running loop's context).
-	 * An archive is rendered for the model that compacted, so it may not suit
-	 * the model reading it now:
-	 * - `includeThinking` is fixed when an archive is rendered, so one built under
-	 *   another model still carries `¶think:` sections and the reasoning legend
-	 *   once the session moves to Claude; a model whose classifier refuses quoted
-	 *   reasoning (the `classifier-cot-extraction` catalog axis) gets the
-	 *   archive's no-reasoning view instead.
-	 * - A model that takes no image input would read every frame as an
-	 *   image-omitted placeholder; it gets the archive's kept source as text in
-	 *   place of the frames ({@link snapcompact.viewWithoutFrames}), as does a
-	 *   model whose catalog rule says it reads that text better than frames
-	 *   ({@link snapcompact.readerTakesArchiveText}).
-	 * - Frames are drawn in the shape the compacting model reads best; a model
-	 *   that reads another shape best gets them re-rendered in its own shape
-	 *   from the archive's kept source ({@link #viewInShape}).
-	 * Any other model gets the original.
-	 *
-	 * Runs on every model change and before every model call; side requests
-	 * read through {@link messagesForModel}.
-	 */
-	async renderArchiveForModel(activeMessages?: AgentMessage[]): Promise<void> {
-		const model = this.#model;
-		if (!model) return;
-		const reader = archiveReader(model);
-		const scanKey = this.#summaryScanKey(model, reader);
-		const lists = activeMessages
-			? [this.#host.agent.state.messages, activeMessages]
-			: [this.#host.agent.state.messages];
-		const scanned = lists.map(list => list.length);
-		const replacements = await this.#summaryReplacements(
-			model,
-			...lists.map(list => list.slice(this.#summaryScanStart(list, scanKey))),
-		);
-		if (replacements.size > 0) {
-			// Re-read after the awaits: the agent may have appended messages meanwhile.
-			const agentMessages = this.#host.agent.state.messages;
-			if (agentMessages.some(message => replacements.has(message))) {
-				this.#host.agent.replaceMessages(agentMessages.map(message => replacements.get(message) ?? message));
-			}
-			if (activeMessages) {
-				let changed = false;
-				for (let index = 0; index < activeMessages.length; index++) {
-					const replacement = replacements.get(activeMessages[index]!);
-					if (!replacement) continue;
-					activeMessages[index] = replacement;
-					changed = true;
-				}
-				if (changed) invalidateConvertToLlmArrayCache(activeMessages);
-			}
-		}
-		lists.forEach((list, index) => {
-			this.#summaryScans.set(list, { key: scanKey, length: scanned[index]!, first: list[0] });
-		});
-	}
-
-	/** Where a scan of `list` for summaries to swap starts: past the prefix already
-	 *  scanned for the same reader and budget, unless the list was cleared or refilled. */
-	#summaryScanStart(list: readonly AgentMessage[], scanKey: string): number {
-		const scan = this.#summaryScans.get(list);
-		return scan?.key === scanKey && scan.first === list[0] && scan.length <= list.length ? scan.length : 0;
-	}
-
-	/** Key of a summary scan for `reader`: the views it swaps in are fitted to `model`'s window ({@link #viewWithoutFrames})
-	 *  and frame shape ({@link #viewInShape}). */
-	#summaryScanKey(model: Model, reader: ArchiveReader): string {
-		return `${reader.key}|${this.#shapedViewKey(model)}`;
-	}
-
-	/**
-	 * `messages` as `model` reads them: a copy with each snapcompact summary
-	 * swapped for the archive view `model` may read (see
-	 * {@link renderArchiveForModel}), or `messages` itself when none changes.
-	 */
-	async messagesForModel(messages: AgentMessage[], model: Model): Promise<AgentMessage[]> {
-		const replacements = await this.#summaryReplacements(model, messages);
-		return replacements.size === 0 ? messages : messages.map(message => replacements.get(message) ?? message);
-	}
-
-	async #summaryReplacements(
-		model: Model,
-		...lists: (readonly AgentMessage[] | undefined)[]
-	): Promise<Map<AgentMessage, AgentMessage>> {
-		const replacements = new Map<AgentMessage, AgentMessage>();
-		const reader = archiveReader(model);
-		for (const messages of lists) {
-			for (const message of messages ?? []) {
-				if (message.role !== "compactionSummary" || replacements.has(message)) continue;
-				const original = this.#originalSummaries.get(message) ?? message;
-				const wanted =
-					mayHoldArchive(original) || (reader.excludeThinking && this.#mayReplayThinking(original))
-						? await this.#readerSummary(original, model, reader)
-						: original;
-				if (wanted !== message) replacements.set(message, wanted);
-			}
-		}
-		return replacements;
-	}
-
-	/**
-	 * Whether `message` may replay reasoning: its summary declares `¶think:` scopes, or the archive behind it
-	 * keeps them ({@link snapcompact.archiveIncludesThinking}). Decided once per message; a summary no archive
-	 * backs is looked up again only once the branch changes.
-	 */
-	#mayReplayThinking(message: CompactionSummaryMessage): boolean {
-		if (snapcompact.summaryIncludesThinking(message.summary)) return true;
-		if (!mayHoldArchive(message)) return false;
-		const known = this.#replaysThinking.get(message);
-		if (known !== undefined) return known;
-		const entry = this.#archiveEntry(message, this.#host.sessionManager.getBranchView());
-		if (!entry) return false;
-		const replays = snapcompact.archiveIncludesThinking(
-			message.summary,
-			snapcompact.getPreservedArchive(entry.preserveData)!,
-		);
-		this.#replaysThinking.set(message, replays);
-		return replays;
-	}
-
-	/**
-	 * `messages`, rebuilt from `entries`, with each snapcompact summary in the form
-	 * `model` (the active model by default) reads when it reads text in place of
-	 * frames, the way {@link renderArchiveForModel} will send it, so a local count
-	 * measures that request; for a reader of frames, a text copy goes back
-	 * to its original frames, or to its re-shaped view once one is rendered for
-	 * `model` ({@link #viewInShape}). Synchronous: the no-reasoning frames of an
-	 * image reader, and re-shaped ones not rendered yet, are left to
-	 * {@link messagesForModel}.
-	 */
-	#messagesAsRead(
-		messages: AgentMessage[],
-		entries: readonly SessionEntry[],
-		model: Model | undefined = this.#model,
-	): AgentMessage[] {
-		if (!model) return messages;
-		const reader = archiveReader(model);
-		const settled = reader.withoutFrames ? undefined : this.#settledShapedViews.get(this.#shapedViewKey(model));
-		let read: AgentMessage[] | undefined;
-		messages.forEach((message, index) => {
-			if (message.role !== "compactionSummary") return;
-			const original = this.#originalSummaries.get(message) ?? message;
-			let wanted: AgentMessage = message;
-			if (reader.withoutFrames && mayHoldArchive(original)) {
-				const entry = this.#archiveEntry(original, entries);
-				const view = entry && this.#viewWithoutFrames(entry, reader, model);
-				wanted = view ? this.#readerMessage(original, view, reader) : original;
-			} else if (!reader.withoutFrames) {
-				// A copy redrawn for another reader goes back to the original unless this reader has its own.
-				const entry = settled && mayHoldArchive(original) ? this.#archiveEntry(original, entries) : undefined;
-				const slot = entry && settled?.get(entry);
-				if (slot) wanted = slot.message ??= this.#readerMessage(original, slot.view, reader, true);
-				else if (this.#redrawnCopies.has(message)) wanted = original;
-			}
-			if (wanted === message) return;
-			read ??= messages.slice();
-			read[index] = wanted;
-		});
-		return read ?? messages;
-	}
-
-	/** The compaction entry among `entries` whose snapcompact archive `message` was built from; an entry list
-	 *  without one is scanned once. */
-	#archiveEntry(message: CompactionSummaryMessage, entries: readonly SessionEntry[]): CompactionEntry | undefined {
-		const cached = this.#summaryEntries.get(message);
-		if (cached) return cached;
-		if (this.#archivelessSummaries.get(message) === entries) return undefined;
-		const entry = entries.findLast(
-			(entry): entry is CompactionEntry =>
-				entry.type === "compaction" &&
-				entry.summary === message.summary &&
-				new Date(entry.timestamp).getTime() === message.timestamp &&
-				snapcompact.getPreservedArchive(entry.preserveData) !== undefined,
-		);
-		if (entry) this.#summaryEntries.set(message, entry);
-		else this.#archivelessSummaries.set(message, entries);
-		return entry;
-	}
-
-	/** `message` rebuilt from the archive view `reader` reads, or `message` itself when that is the original. */
-	async #readerSummary(
-		message: CompactionSummaryMessage,
-		model: Model,
-		reader: ArchiveReader,
-	): Promise<CompactionSummaryMessage> {
-		const entry = this.#archiveEntry(message, this.#host.sessionManager.getBranchView());
-		let view: snapcompact.ArchiveView | undefined;
-		if (entry) {
-			if (reader.withoutFrames) {
-				view = this.#viewWithoutFrames(entry, reader, model);
-			} else {
-				if (reader.excludeThinking && this.#mayReplayThinking(message)) {
-					view = await this.#viewWithoutThinking(entry, model);
-				}
-				const shaped = await this.#viewInShape(entry, model, view?.archive);
-				if (shaped) return this.#readerMessage(message, shaped, reader, true);
-			}
-		} else if (reader.excludeThinking && snapcompact.summaryIncludesThinking(message.summary)) {
-			// No archive behind it (e.g. archive text a summarizer folded into a plain
-			// summary): scrub the summary text itself and keep no blocks.
-			view = {
-				summary: snapcompact.textWithoutThinking(message.summary),
-				archive: { frames: [], totalChars: 0, truncatedChars: 0 },
-			};
-		}
-		return view ? this.#readerMessage(message, view, reader) : message;
-	}
-
-	/** `message` rebuilt from `view`, one copy per original, reader and view. */
-	#readerMessage(
-		message: CompactionSummaryMessage,
-		view: snapcompact.ArchiveView,
-		reader: ArchiveReader,
-		redrawn = reader.withoutFrames,
-	): CompactionSummaryMessage {
-		let cache = this.#readerSummaries.get(message);
-		if (!cache) {
-			cache = new Map();
-			this.#readerSummaries.set(message, cache);
-		}
-		const cached = cache.get(reader.key);
-		if (cached?.view === view) return cached.message;
-		// The view replaces only the archive; the retained prompts travel in `retainedPrompts`, untouched.
-		const blocks = this.#host.sessionManager.snapcompactHistoryBlocks(view.archive);
-		const images = blocks.filter(block => block.type === "image");
-		const readerMessage: CompactionSummaryMessage = {
-			...message,
-			summary: view.summary,
-			blocks: blocks.length > 0 ? blocks : undefined,
-			images: images.length > 0 ? images : undefined,
-		};
-		cache.set(reader.key, { view, message: readerMessage });
-		this.#originalSummaries.set(readerMessage, message);
-		if (redrawn) this.#redrawnCopies.add(readerMessage);
-		return readerMessage;
-	}
-
-	/**
-	 * Tokens of archive text a reader of text in place of frames gets in `model`'s
-	 * window: the share snapcompact sizes an imaged archive to
-	 * ({@link SNAPCOMPACT_POST_COMPACTION_TARGET} of its compaction threshold),
-	 * so an archive built for a larger window still leaves the reader room to
-	 * work and to compact. `undefined` when the window is unknown.
-	 */
-	#archiveTextBudget(model: Model): number | undefined {
-		const contextWindow = model.contextWindow ?? 0;
-		if (contextWindow <= 0) return undefined;
-		const settings = resolveModelCompactionSettings(this.#host.settings, model);
-		return Math.floor(SNAPCOMPACT_POST_COMPACTION_TARGET * resolveThresholdTokens(contextWindow, settings));
-	}
-
-	/**
-	 * `entry`'s archive as `model`, a reader of text in place of frames, reads it
-	 * ({@link snapcompact.viewWithoutFrames}), derived from its kept source once
-	 * per entry, reader and budget; `undefined` when that is the original, or when
-	 * the reader keeps the frames ({@link keepsFrames}). Text past
-	 * {@link #archiveTextBudget} loses its middle.
-	 */
-	#viewWithoutFrames(
-		entry: CompactionEntry,
-		reader: ArchiveReader,
-		model: Model,
-	): snapcompact.ArchiveView | undefined {
-		const targetTokens = this.#archiveTextBudget(model);
-		const key = `${reader.key}|${model.provider}/${model.id}|${targetTokens}`;
-		let views = this.#withoutFramesViews.get(entry);
-		if (!views) {
-			views = new Map();
-			this.#withoutFramesViews.set(entry, views);
-		}
-		let view = views.get(key);
-		if (view === undefined) {
-			const archive = snapcompact.getPreservedArchive(entry.preserveData)!;
-			if (keepsFrames(reader, archive)) {
-				views.set(key, null);
-				return undefined;
-			}
-			const options = { includeThinking: !reader.excludeThinking };
-			let unfolded = snapcompact.viewWithoutFrames(entry.summary, archive, options);
-			// The original too: a frameless archive was sized for the window that compacted.
-			if (targetTokens !== undefined) {
-				const tokenizer = this.#tokenizer.countsAlike(model) ? this.#tokenizer : new Tokenizer(model);
-				const keptText = (view: snapcompact.ArchiveView) =>
-					`${view.archive.textHead ?? ""}${view.archive.textTail ?? ""}`;
-				let chars = keptText(unfolded).length;
-				let tokens = tokenizer.countTokens(keptText(unfolded));
-				// Cut at the measured rate, then measure the kept ends again: they may tokenize more
-				// densely than the dropped middle. Each pass cuts at least 2%.
-				while (tokens > targetTokens && chars > 0) {
-					chars = Math.min(Math.floor((chars * targetTokens) / tokens), Math.floor(chars * 0.98));
-					unfolded = snapcompact.viewWithoutFrames(entry.summary, archive, { ...options, maxChars: chars });
-					tokens = tokenizer.countTokens(keptText(unfolded));
-				}
-			}
-			view = unfolded.archive === archive ? null : unfolded;
-			views.set(key, view);
-		}
-		return view ?? undefined;
-	}
-
-	#viewWithoutThinking(entry: CompactionEntry, model: Model): Promise<snapcompact.ArchiveView> {
-		let view = this.#withoutThinkingViews.get(entry);
-		if (!view) {
-			view = this.#renderViewWithoutThinking(entry, model);
-			this.#withoutThinkingViews.set(entry, view);
-		}
-		return view;
-	}
-
-	/**
-	 * The no-reasoning view of `entry`'s archive. One the entry lacks is
-	 * re-rendered locally from the archive's source at its frame count and
-	 * stored next to the original (`Archive.withoutThinking`), which stays
-	 * intact for readers that keep reasoning and for other branches. When the
-	 * render fails, the text-only form without frames is read instead.
-	 */
-	async #renderViewWithoutThinking(entry: CompactionEntry, model: Model): Promise<snapcompact.ArchiveView> {
-		const archive = snapcompact.getPreservedArchive(entry.preserveData)!;
-		const details = entry.details as Partial<snapcompact.CompactionDetails> | undefined;
-		// The stored variant, the original when it carries no reasoning, else the
-		// text-only form without frames.
-		const readableView = () =>
-			snapcompact.viewWithoutThinking(
-				entry.summary,
-				archive,
-				Array.isArray(details?.readFiles) && Array.isArray(details?.modifiedFiles)
-					? { readFiles: details.readFiles, modifiedFiles: details.modifiedFiles }
-					: undefined,
-			);
-		const archiveText = snapcompact.archiveSourceText(archive);
-		if (archive.withoutThinking || !snapcompact.archiveIncludesThinking(entry.summary, archive) || !archiveText) {
-			return readableView();
-		}
-		let view: snapcompact.ArchiveView;
-		try {
-			view = await this.#rerenderedView(entry, model, archive.frames.length, false);
-		} catch (error) {
-			logger.warn("Snapcompact archive render without reasoning failed; reading its text without frames", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return readableView();
-		}
-		const preserveData = entry.preserveData;
-		const slot = preserveData?.[snapcompact.PRESERVE_KEY];
-		entry.preserveData = {
-			...preserveData,
-			[snapcompact.PRESERVE_KEY]: { ...(isRecord(slot) ? slot : {}), withoutThinking: view },
-		};
-		try {
-			await this.#host.sessionManager.rewriteEntries();
-		} catch (error) {
-			entry.preserveData = preserveData;
-			logger.warn("Persisting the snapcompact archive without reasoning failed", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-		return view;
-	}
-
-	/**
-	 * `entry`'s archive re-rendered for `model` ({@link #rerenderSnapcompactArchive})
-	 * as the view it reads; throws when the render fails. A summary an extension
-	 * wrote keeps its own words, without reasoning unless `includeThinking`.
-	 */
-	async #rerenderedView(
-		entry: CompactionEntry,
-		model: Model,
-		maxFrames: number,
-		includeThinking: boolean,
-	): Promise<snapcompact.ArchiveView> {
-		const result = await this.#rerenderSnapcompactArchive(entry, model, maxFrames, includeThinking);
-		const rendered = snapcompact.getPreservedArchive(result.preserveData);
-		if (!rendered) throw new Error("The re-render produced no archive");
-		return { summary: snapcompact.viewSummary(entry.summary, result.summary, !includeThinking), archive: rendered };
-	}
-
-	/** What decides `model`'s re-shaped views: its wire, identity, reasoning policy, configured shape, the shape
-	 *  setting and its budgets. */
-	#shapedViewKey(model: Model): string {
-		const shapeSetting = cfgSnapcompactShape.get(this.#host.settings);
-		return `reader|${model.api}|${model.provider}/${model.id}|${snapcompact.readerIncludesThinking(model)}|${JSON.stringify(model.snapcompactShape ?? null)}|${shapeSetting}|${this.#archiveTextBudget(model)}|${snapcompact.frameDataBytesBudget(model)}|${snapcompact.providerFrameBudget(model)}`;
-	}
-
-	/**
-	 * `entry`'s archive as `model` reads it after re-rendering it from its kept
-	 * source in the frame shape it reads best ({@link snapcompact.resolveShapeForText}),
-	 * at most the frames its budgets and its archive share of the window hold,
-	 * when the frames it would otherwise read (`shown`, else the original) are
-	 * drawn in another shape ({@link #renderInShape}), or as text within its
-	 * budget when no frames of the source can be drawn. `undefined` when they
-	 * are not, when the archive keeps no whole source (none, or one older
-	 * persistence cut short: re-rendering it would drop history the frames
-	 * hold), when not one frame fits the window share (the frames stay, as for
-	 * a reader of their shape), or when the render fails. Rendered once per
-	 * shape, frame cap and reasoning policy; decided once per
-	 * {@link #shapedViewKey}.
-	 */
-	async #viewInShape(
-		entry: CompactionEntry,
-		model: Model,
-		shown: snapcompact.Archive | undefined,
-	): Promise<snapcompact.ArchiveView | undefined> {
-		let views = this.#shapedViews.get(entry);
-		if (!views) {
-			views = new Map();
-			this.#shapedViews.set(entry, views);
-		}
-		const readerKey = this.#shapedViewKey(model);
-		let view = views.get(readerKey);
-		if (!view) {
-			const archive = snapcompact.getPreservedArchive(entry.preserveData)!;
-			// The legend declares reasoning scopes only when the reader keeps them and the archive has them.
-			const includeThinking =
-				snapcompact.readerIncludesThinking(model) && snapcompact.archiveIncludesThinking(entry.summary, archive);
-			// What the re-render draws, as compaction builds it for this reader. A source older persistence cut
-			// short lost its newest end, which the frames still hold.
-			const source =
-				archive.text && !isPersistenceTruncatedString(archive.text)
-					? snapcompact.renderabilityProbeText("", entry.preserveData, entry.summary, includeThinking)
-					: undefined;
-			const shape = source
-				? snapcompact.resolveShapeForText(source, model, cfgSnapcompactShape.get(this.#host.settings))
-				: undefined;
-			const textBudget = this.#archiveTextBudget(model);
-			const maxFrames =
-				shape &&
-				!snapcompact.archiveInShape(shown ?? archive, shape, model, data =>
-					this.#host.sessionManager.resolveFrameData(data),
-				)
-					? Math.min(
-							this.#snapcompactFrameHardCap(shape, model),
-							textBudget === undefined
-								? Number.POSITIVE_INFINITY
-								: Math.floor(
-										(textBudget - snapcompactTextReserveTokens(shape)) /
-											snapcompact.plannedFrameTokens(shape),
-									),
-						)
-					: 0;
-			if (!source || !shape || maxFrames < 1) {
-				view = Promise.resolve(null);
-			} else {
-				let renders = this.#shapedRenders.get(entry);
-				if (!renders) {
-					renders = new Map();
-					this.#shapedRenders.set(entry, renders);
-				}
-				const renderKey = `${includeThinking}|${maxFrames}|${JSON.stringify(shape)}`;
-				let render = renders.get(renderKey);
-				if (!render) {
-					render = this.#renderInShape(entry, source, model, maxFrames, includeThinking);
-					renders.set(renderKey, render);
-				}
-				// A source no frames can draw reads as text within this reader's own budget, as compaction falls back
-				// to text; a failed render leaves the frames it has.
-				view = render.then(outcome =>
-					outcome === "failed"
-						? null
-						: outcome === "undrawable"
-							? (this.#viewWithoutFrames(entry, archiveReader(model), model) ?? null)
-							: outcome,
-				);
-			}
-			views.set(readerKey, view);
-		}
-		const settled = await view;
-		if (!settled) return undefined;
-		let settledViews = this.#settledShapedViews.get(readerKey);
-		if (!settledViews) {
-			settledViews = new WeakMap();
-			this.#settledShapedViews.set(readerKey, settledViews);
-		}
-		if (settledViews.get(entry)?.view !== settled) settledViews.set(entry, { view: settled });
-		return settled;
-	}
-
-	/** {@link #rerenderedView} for {@link #viewInShape}, as a {@link ShapedRender}. */
-	async #renderInShape(
-		entry: CompactionEntry,
-		source: string,
-		model: Model,
-		maxFrames: number,
-		includeThinking: boolean,
-	): Promise<ShapedRender> {
-		try {
-			if (!(await snapcompact.scanRenderability(source)).isSafe) return "undrawable";
-			const view = await this.#rerenderedView(entry, model, maxFrames, includeThinking);
-			return view.archive.frames.length > 0 ? view : "undrawable";
-		} catch (error) {
-			logger.warn("Snapcompact archive render in the reader's frame shape failed; sending the frames it has", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-			return "failed";
-		}
 	}
 
 	/**
@@ -6141,17 +4554,7 @@ export class SessionMaintenance {
 		const laterMethodUsable = (index: number, skip?: CompactionMethod) =>
 			methods
 				.slice(index + 1)
-				.some(
-					next =>
-						next !== skip &&
-						isCompactionMethodUsable(
-							next,
-							reason,
-							this.#model,
-							compactionSettings,
-							options.excludeMediaMethods === true,
-						),
-				);
+				.some(next => next !== skip && isCompactionMethodUsable(next, reason, this.#model, compactionSettings));
 		const generation = this.#host.promptGeneration();
 		const terminalTextAnswer =
 			options.terminalTextAnswer ?? isTerminalTextAssistantAnswer(this.#host.findLastAssistantMessage());
@@ -6165,16 +4568,7 @@ export class SessionMaintenance {
 		let method: CompactionMethod | undefined = bridgeSpec?.method;
 		for (let index = startIndex; !bridgeSpec && index < methods.length; index++) {
 			const candidate = methods[index];
-			if (
-				!isCompactionMethodUsable(
-					candidate,
-					reason,
-					this.#model,
-					compactionSettings,
-					options.excludeMediaMethods === true,
-				)
-			)
-				continue;
+			if (!isCompactionMethodUsable(candidate, reason, this.#model, compactionSettings)) continue;
 			// Re-sending a remote request that just failed for good only delays the
 			// fallback. Skip it while a later method can still run.
 			const liveModel = this.#model;
@@ -6208,7 +4602,7 @@ export class SessionMaintenance {
 		// only when settings/model changed since arming) never overrides it.
 		const claimedSpec =
 			bridgeSpec ?? this.#claimArmedSpeculation(options.triggerContextTokens, options.pendingContextTokens);
-		const armedSpec = method === "snapcompact" ? undefined : claimedSpec;
+		const armedSpec = claimedSpec;
 
 		const effectiveSettings = resolveMethodSettings(compactionSettings, method);
 		const fallbackFromShake = options.fallbackFromShake === true;
@@ -6234,15 +4628,8 @@ export class SessionMaintenance {
 			});
 		}
 
-		const action: "context-full" | "handoff" | "snapcompact" | "remote" =
-			armedSpec?.action ??
-			(method === "remote"
-				? "remote"
-				: method === "snapcompact"
-					? "snapcompact"
-					: method === "handoff"
-						? "handoff"
-						: "context-full");
+		const action: "context-full" | "handoff" | "remote" =
+			armedSpec?.action ?? (method === "remote" ? "remote" : method === "handoff" ? "handoff" : "context-full");
 		// Abort any older auto-compaction before installing this run's controller.
 		this.#autoCompactionAbortController?.abort();
 		const autoCompactionAbortController = new AbortController();
@@ -6358,105 +4745,42 @@ export class SessionMaintenance {
 				// method (it tried and found nothing); skip entirely on the idle timer
 				// (it re-checks usage on its own cadence).
 				let rescueRewroteHistory = false;
-				// A snapcompact CompactionEntry is invisible to both rescue tiers
-				// below (they only inspect message entries) and to prepareCompaction
-				// itself (last-entry-is-compaction guard), so a frame archive billed
-				// past the threshold dead-ends here on every resume. Rebuild it at a
-				// threshold-derived frame budget first — but treat that as complete
-				// only when it actually created headroom: the latest archive may not
-				// be the oversized tail (e.g. a huge kept tool result after it), and
-				// declaring victory on a mere frame-count shrink would skip the
-				// elide/image tiers that can still reach that tail and suppress a
-				// warning the user should see.
-				let frameRescueResult: snapcompact.CompactionResult | undefined;
-				let frameRescueCreatedHeadroom = false;
 				if (reason !== "idle") {
-					const pendingTokens = this.#archiveTextPendingTokens(options.pendingContextTokens);
-					frameRescueResult = await this.#rescueSnapcompactFrameOverflow(
-						pathEntriesForCompaction,
-						effectiveSettings,
-						autoCompactionSignal,
-						pendingTokens,
-					);
-					if (frameRescueResult) {
-						rescueRewroteHistory = true;
-						pathEntriesForCompaction = this.#host.sessionManager.getBranch();
-						// A rescue for a reader of the archive's text already fits the pending prompt in the band.
-						frameRescueCreatedHeadroom = this.#compactionCreatedHeadroom();
-					}
-					if (!frameRescueCreatedHeadroom) {
-						await this.#rescueCompactionDeadEnd(autoCompactionSignal, {
-							skipElide: fallbackFromShake,
-							pendingTokens,
-							hasProgress: () => {
-								// Only reached when a tier actually freed something, so the
-								// branch has been rewritten either way.
-								rescueRewroteHistory = true;
-								pathEntriesForCompaction = this.#host.sessionManager.getBranch();
-								preparation = prepareCompaction(
-									pathEntriesForCompaction,
-									effectiveSettings,
-									this.#model,
-									this.#tokenizer,
-								);
-								return preparation !== undefined;
-							},
-						});
-					}
+					await this.#rescueCompactionDeadEnd(autoCompactionSignal, {
+						skipElide: fallbackFromShake,
+						hasProgress: () => {
+							// Only reached when a tier actually freed something, so the
+							// branch has been rewritten either way.
+							rescueRewroteHistory = true;
+							pathEntriesForCompaction = this.#host.sessionManager.getBranch();
+							preparation = prepareCompaction(
+								pathEntriesForCompaction,
+								effectiveSettings,
+								this.#model,
+								this.#tokenizer,
+							);
+							return preparation !== undefined;
+						},
+					});
 				}
 				if (!preparation) {
-					const noProgressDeadEnd = reason !== "idle" && !frameRescueCreatedHeadroom;
-					const implicatedFrames =
-						frameRescueResult && !frameRescueCreatedHeadroom
-							? (snapcompact.getPreservedArchive(frameRescueResult.preserveData)?.frames.length ?? 0)
-							: 0;
+					const noProgressDeadEnd = reason !== "idle";
 					const deadEndWarning = noProgressDeadEnd
-						? this.#compactionDeadEndWarning(
-								this.#deadEndRemedies("shrink it (e.g. clear large tool output)", implicatedFrames),
-							)
+						? this.#compactionDeadEndWarning("shrink it (e.g. clear large tool output)")
 						: undefined;
-					// A rescue that appended a rebuilt archive without creating
-					// headroom must carry the dead-end badge on the entry the
-					// transcript actually shows (the rebuilt one), or the pause
-					// loses its explanation once the notice scrolls away. Stamp it
-					// BEFORE the auto_compaction_end event: a result-carrying event
-					// makes the TUI rebuild the chat from the current entries
-					// immediately, so a later stamp would not appear until some
-					// unrelated rebuild.
-					if (deadEndWarning && frameRescueResult) {
-						const stampEntry = getLatestCompactionEntry(this.#host.sessionManager.getBranch());
-						if (stampEntry) {
-							stampEntry.warning = deadEndWarning;
-							await this.#host.sessionManager.rewriteEntries();
-						}
-					}
-					// A successful frame rescue rewrote history and activated a new
-					// compaction entry — surface it as a real (non-skipped) result so
-					// the TUI rebuilds the transcript instead of treating the pass as
-					// a benign no-op.
 					await this.#emitLifecycleEvent(
 						{
 							type: "auto_compaction_end",
 							action,
-							result: frameRescueResult && {
-								...frameRescueResult,
-								preserveData: stripSnapcompactState(frameRescueResult.preserveData),
-							},
+							result: undefined,
 							aborted: false,
 							willRetry: false,
-							skipped: frameRescueResult === undefined,
+							skipped: true,
 						},
 						options.detachPostCommit === true,
 					);
 					let continuationScheduled = false;
-					if (frameRescueCreatedHeadroom) {
-						continuationScheduled = this.#host.scheduleCompactionContinuation({
-							generation,
-							autoContinue: shouldAutoContinue,
-							terminalTextAnswer,
-							suppressContinuation,
-						});
-					} else if (!suppressContinuation && this.#host.agent.hasQueuedMessages()) {
+					if (!suppressContinuation && this.#host.agent.hasQueuedMessages()) {
 						this.#host.scheduleAgentContinue({
 							source: "frame-rescue-queued-message",
 							delayMs: 100,
@@ -6581,189 +4905,6 @@ export class SessionMaintenance {
 			let tokensBefore: number;
 			let details: unknown;
 
-			// Snapcompact runs locally first. The post-compaction context = kept-recent
-			// + a summary message carrying the imaged archive at the reading model's
-			// frame price; #computeSnapcompactMaxFrames sizes the frame cap from the
-			// room under the trigger so the compaction leaves space for new turns
-			// instead of re-firing a few turns later. Any local blocker (missing
-			// font coverage, kept-history too large, post-render overflow, no room
-			// under the trigger on a threshold pass) advances automatic
-			// maintenance to the next
-			// configured preference instead of wedging the session (#3659). Manual
-			// `/compact snapcompact` remains local-only because its one-method override
-			// leaves no fallback.
-			let snapcompactResult: snapcompact.CompactionResult | undefined;
-			let snapcompactBlocker: string | undefined;
-			if (action === "snapcompact" && compactionPrep.kind !== "fromHook") {
-				const snapcompactIncludeThinking = snapcompact.readerIncludesThinking(this.#model);
-				// The scanned shape and frame cap belong to the model they were sized for; the preflight's
-				// font scan and the yield below both let a model switch land.
-				const scannedModel = this.#model;
-				const renderScan = await this.#snapcompactPreflight(
-					preparation,
-					snapcompactIncludeThinking,
-					cfgSnapcompactShape.get(this.#host.settings),
-				);
-				const shape = renderScan.shape;
-				if (!renderScan.isSafe) {
-					logger.warn("Snapcompact disabled: no installed font covers the whole transcript", {
-						model: this.#model?.id,
-					});
-					snapcompactBlocker =
-						"snapcompact disabled: no installed font covers the whole transcript; trying the next preferred compaction method.";
-				} else {
-					const pendingTokens = options.pendingContextTokens ?? 0;
-					const maxFrames = this.#computeSnapcompactMaxFrames(preparation, effectiveSettings, pendingTokens);
-					if (maxFrames < 1) {
-						logger.warn("Snapcompact skipped: kept history alone exceeds the context budget", {
-							model: this.#model?.id,
-						});
-						snapcompactBlocker =
-							"snapcompact: kept history alone exceeds the context budget; trying the next preferred compaction method.";
-					} else {
-						// The preflight and the render each block the loop for a long history; let it breathe between them.
-						await Bun.sleep(0);
-						if (this.#model !== scannedModel) {
-							logger.warn("Snapcompact skipped: the active model changed during preflight", {
-								from: scannedModel?.id,
-								to: this.#model?.id,
-							});
-							snapcompactBlocker =
-								"snapcompact: the active model changed during preflight; trying the next preferred compaction method.";
-						}
-					}
-					if (!snapcompactBlocker) {
-						snapcompactResult = await this.#renderSnapcompactArchive(
-							preparation,
-							{
-								convertToLlm,
-								model: this.#model,
-								shape,
-								maxFrames,
-								includeThinking: snapcompactIncludeThinking,
-							},
-							effectiveSettings,
-							pendingTokens,
-						);
-						if (!snapcompactResult) {
-							snapcompactBlocker =
-								"snapcompact produced too much standing image payload; trying the next preferred compaction method.";
-						}
-						if (snapcompactResult) {
-							const budget = this.#contextTokenBudget(effectiveSettings);
-							const projected = this.#projectSnapcompactContextTokens(preparation, snapcompactResult);
-							// Reduction check in the encrypted-reasoning-excluded domain so opaque
-							// replay signatures cannot inflate the removable baseline (#10716);
-							// `triggerContextTokens` is already an encrypted-excluded stored
-							// estimate, and `#projectPreSnapcompactContextTokens` now matches it.
-							const projectedForReduction = this.#projectSnapcompactContextTokens(
-								preparation,
-								snapcompactResult,
-								{
-									excludeEncryptedReasoning: true,
-								},
-							);
-							// A stored trigger estimate counts the whole standing summary; take
-							// back one a new archive cannot replace, as the local baseline does
-							// (which also prices the prepared region when that is set).
-							const unreplacedSummary =
-								options.triggerContextTokens !== undefined &&
-								options.preparedContextTokens === undefined &&
-								!this.#replacesStandingSummary(preparation)
-									? this.#host.messages().find(message => message.role === "compactionSummary")
-									: undefined;
-							const reductionBaseline =
-								options.triggerContextTokens !== undefined
-									? Math.max(
-											0,
-											options.triggerContextTokens -
-												(options.pendingContextTokens ?? 0) -
-												(unreplacedSummary ? this.#tokenizer.countMessage(unreplacedSummary) : 0),
-										)
-									: this.#projectPreSnapcompactContextTokens(preparation);
-							const preparedReductionBaseline =
-								options.preparedContextTokens === undefined
-									? reductionBaseline
-									: Math.max(0, reductionBaseline - options.preparedContextTokens) +
-										this.#projectPreSnapcompactContextTokens(preparation);
-							if (
-								projectedForReduction >= preparedReductionBaseline ||
-								!this.#compactionReducesContext(
-									preparation,
-									pathEntriesForCompaction,
-									this.#projectCurrentBranchContextTokens(pathEntriesForCompaction),
-									snapcompactResult.firstKeptEntryId,
-									projectedForReduction,
-									preparedReductionBaseline,
-									"snapcompact",
-								)
-							) {
-								logger.warn("Snapcompact projection would not reduce context", {
-									model: this.#model?.id,
-									projected: projectedForReduction,
-									reductionBaseline: preparedReductionBaseline,
-								});
-								snapcompactBlocker =
-									"snapcompact would not reduce context; trying the next preferred compaction method.";
-								snapcompactResult = undefined;
-							} else if (projected > budget) {
-								logger.warn("Snapcompact still overflows the window after frame-budget sizing", {
-									model: this.#model?.id,
-									projected,
-									budget,
-								});
-								snapcompactBlocker =
-									"snapcompact could not bring the context under the limit; trying the next preferred compaction method.";
-								snapcompactResult = undefined;
-							} else if (
-								!willRetry &&
-								reason !== "idle" &&
-								this.#snapcompactLeavesNoHeadroom(projectedForReduction + pendingTokens, effectiveSettings)
-							) {
-								logger.warn("Snapcompact archive leaves no room under the compaction trigger", {
-									model: this.#model?.id,
-									projected: projectedForReduction,
-									pendingTokens,
-								});
-								// With no later summarizing method to try, a reducing archive that
-								// fits the window still beats sending the whole history. Shake does
-								// not count: it only elides what it finds and may drop nothing.
-								const laterSummaryUsable = laterMethodUsable(methodIndex, "shake");
-								if (laterSummaryUsable || projected + pendingTokens > budget) {
-									snapcompactBlocker =
-										"snapcompact could not leave room under the compaction trigger; trying the next preferred compaction method.";
-									snapcompactResult = undefined;
-								} else {
-									this.#host.emitNotice(
-										"warning",
-										"snapcompact could not leave room under the compaction trigger; keeping its archive because no later summarizing compaction method is usable.",
-										"compaction",
-									);
-								}
-							}
-						}
-					}
-				}
-				if (snapcompactBlocker) {
-					this.#host.emitNotice("warning", snapcompactBlocker, "compaction");
-					await this.#emitLifecycleEvent(
-						{
-							type: "auto_compaction_end",
-							action,
-							result: undefined,
-							aborted: false,
-							willRetry: false,
-							errorMessage: snapcompactBlocker,
-						},
-						options.detachPostCommit === true,
-					);
-					return await this.runAutoCompaction(reason, willRetry, {
-						...options,
-						methodIndex: methodIndex + 1,
-					});
-				}
-			}
-
 			if (compactionPrep.kind === "fromHook") {
 				({
 					summary,
@@ -6782,9 +4923,6 @@ export class SessionMaintenance {
 				tokensBefore = preparation.tokensBefore;
 				details = handoffSummary.details;
 				preserveData = compactionPrep.preserveData;
-			} else if (snapcompactResult) {
-				({ summary, shortSummary, firstKeptEntryId, tokensBefore, details } = snapcompactResult);
-				preserveData = { ...compactionPrep.preserveData, ...snapcompactResult.preserveData };
 			} else {
 				const liveModel = this.#model;
 				const candidates = this.#getCompactionModelCandidates(
@@ -6849,7 +4987,6 @@ export class SessionMaintenance {
 									remoteSystemPrompt: this.#host.agent.state.systemPrompt,
 									...this.#sessionSummaryOptions(candidate, convertToLlm, telemetry),
 									initiatorOverride: "agent",
-									codexCompaction,
 									// On the final soft fallback, split summaries recover independently: a failed
 									// prefix does not repeat a successful history request. Other fallbacks and
 									// errors deferred by the inner policy remain owned by this outer loop.
@@ -7187,7 +5324,7 @@ export class SessionMaintenance {
 		codexCompaction: CodexCompactionContext | undefined;
 		method: CompactionMethod | undefined;
 		providerReplayThroughEntryId?: string;
-		action: "context-full" | "handoff" | "snapcompact" | "remote";
+		action: "context-full" | "handoff" | "remote";
 		reason: "overflow" | "threshold" | "idle" | "incomplete";
 		willRetry: boolean;
 		generation: number;
@@ -7238,7 +5375,7 @@ export class SessionMaintenance {
 			firstKeptEntryId: args.firstKeptEntryId,
 			tokensBefore: args.tokensBefore,
 			details: args.details,
-			preserveData: stripSnapcompactState(args.preserveData),
+			preserveData: args.preserveData,
 			...(args.providerReplayThroughEntryId
 				? { providerReplayThroughEntryId: args.providerReplayThroughEntryId }
 				: {}),
@@ -7285,20 +5422,11 @@ export class SessionMaintenance {
 				noProgressDeadEnd = true;
 			}
 		} else if (reason !== "idle") {
-			// Mirror the shake recovery-band check: only auto-continue when compaction
-			// landed residual context under `COMPACTION_RECOVERY_BAND × threshold`.
-			// Re-firing on a history that still sits just over the line is the
-			// snapcompact thrash, so require genuine headroom, not a bare fit. Even
-			// when auto-continue is disabled, a no-headroom threshold pass must still
-			// block later automatic continuations (todo reminders/session_stop hooks)
-			// from re-entering the same oversized context.
-			const pendingTokens = this.#archiveTextPendingTokens(args.pendingContextTokens);
-			hasHeadroom = this.#compactionCreatedHeadroom(pendingTokens);
+			hasHeadroom = this.#compactionCreatedHeadroom();
 			if (!hasHeadroom) {
 				hasHeadroom = await this.#rescueCompactionDeadEnd(autoCompactionSignal, {
 					skipElide: args.fallbackFromShake,
-					pendingTokens,
-					hasProgress: () => this.#compactionCreatedHeadroom(pendingTokens),
+					hasProgress: () => this.#compactionCreatedHeadroom(),
 				});
 			}
 			if (!hasHeadroom) {

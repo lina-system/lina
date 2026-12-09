@@ -292,9 +292,7 @@ describe("CfgProtocolHandler", () => {
 		await expect(write("cfg://todo/eager", "7", settings)).rejects.toThrow(
 			"Valid values: default, preferred, always",
 		);
-		await expect(write("cfg://read/rnderMarkdown", "true", settings)).rejects.toThrow(
-			"Similar: read.renderMarkdown",
-		);
+		await expect(write("cfg://read/rnderMarkdown", "true", settings)).rejects.toThrow("Similar: read.renderMarkdown");
 		expect(asked).toEqual([]);
 	});
 });

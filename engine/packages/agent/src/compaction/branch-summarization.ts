@@ -10,7 +10,6 @@ import { joinTextContent } from "@oh-my-pi/pi-ai/utils/text-content";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { preferredDialect } from "@oh-my-pi/pi-catalog/identity";
 import { prompt } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import { type AgentTelemetry, instrumentedCompleteSimple } from "../telemetry";
 import { Tokenizer } from "../tokenizer";
 import type { AgentMessage } from "../types";
@@ -26,11 +25,15 @@ import branchSummaryPrompt from "./prompts/branch-summary.md" with { type: "text
 import branchSummaryPreamble from "./prompts/branch-summary-preamble.md" with { type: "text" };
 import {
 	addSummaryFileOps,
+	computeFileLists,
+	createFileOps,
 	extractFileOpsFromMessage,
+	type FileOperations,
 	incompleteOutputError,
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversationForSummary,
 	toolResultSummaryText,
+	upsertFileOperations,
 } from "./utils";
 
 // ============================================================================
@@ -55,7 +58,7 @@ export interface BranchPreparation {
 	/** Messages extracted for summarization, in chronological order */
 	messages: AgentMessage[];
 	/** File operations extracted from tool calls */
-	fileOps: snapcompact.FileOperations;
+	fileOps: FileOperations;
 	/** Total estimated tokens in messages */
 	totalTokens: number;
 }
@@ -243,7 +246,7 @@ export function prepareBranchEntries(
 	tokenBudget: number = 0,
 ): BranchPreparation {
 	const messages: AgentMessage[] = [];
-	const fileOps = snapcompact.createFileOps();
+	const fileOps = createFileOps();
 	let totalTokens = 0;
 
 	// First pass: collect file ops from ALL entries (even if they don't fit in token budget)
@@ -317,15 +320,7 @@ export async function generateBranchSummary(
 		return { summary: "No content to summarize" };
 	}
 
-	// A snapcompact summary rendered for another model may carry reasoning
-	// sections and their legend, which Claude refuses (issue #6093).
-	const messages = snapcompact.readerIncludesThinking(model)
-		? branchMessages
-		: branchMessages.map(message =>
-				message.role === "compactionSummary"
-					? { ...message, summary: snapcompact.textWithoutThinking(message.summary) }
-					: message,
-			);
+	const messages = branchMessages;
 
 	// Transform to LLM-compatible messages, then serialize to text
 	// Serialization prevents the model from treating it as a conversation to continue
@@ -377,8 +372,8 @@ export async function generateBranchSummary(
 	let summary = BRANCH_SUMMARY_PREAMBLE + joinTextContent(response.content);
 
 	// Compute file lists and append to summary
-	const { readFiles, modifiedFiles } = snapcompact.computeFileLists(fileOps);
-	summary = snapcompact.upsertFileOperations(summary, readFiles, modifiedFiles, fileOps.read);
+	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
+	summary = upsertFileOperations(summary, readFiles, modifiedFiles, fileOps.read);
 
 	return {
 		summary: summary || "No summary generated",

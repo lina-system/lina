@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import type { Context, Model, ProviderSessionState, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildTransformedCodexRequestBody } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { buildParams as buildResponsesParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -38,14 +37,6 @@ async function wireKeyFor(model: Model, context: Context, options: SimpleStreamO
 		promptCacheKey: options?.promptCacheKey,
 		providerSessionState: options?.providerSessionState,
 	};
-	if (model.api === "openai-codex-responses") {
-		const body = await buildTransformedCodexRequestBody(
-			model as Model<"openai-codex-responses">,
-			context,
-			cacheOptions,
-		);
-		return body.prompt_cache_key;
-	}
 	if (model.api === "openai-responses") {
 		return buildResponsesParams(model as Model<"openai-responses">, context, cacheOptions, undefined).params
 			.prompt_cache_key;
@@ -108,7 +99,6 @@ describe("task sibling prompt-cache routing", () => {
 		const settings = Settings.isolated({
 			"async.enabled": false,
 			"task.structured": true,
-			"marketplace.autoUpdate": "off",
 			"compaction.enabled": false,
 		});
 		vi.spyOn(discovery, "discoverAgents").mockResolvedValue({
@@ -267,7 +257,6 @@ describe("task sibling prompt-cache routing", () => {
 		["Go Muse 1.2 contributor sibling key", "opencode-go/muse-spark-1.2-contributor", undefined, undefined, P],
 		["Go DeepSeek Pro Completions sibling key", "opencode-go/deepseek-v4-pro", undefined, undefined, P],
 		["Go Luna sibling key", "opencode-go/gpt-6-luna", "explicit", "auto", "explicit:task"],
-		["Luna keeps child keys", "openai-codex/gpt-6-luna", "explicit", "auto", undefined],
 		["OpenAI keeps child keys", "openai/gpt-5.4", undefined, undefined, undefined],
 		["unopted parent seeds the Go Luna family key", "opencode-go/gpt-6-luna", undefined, undefined, P, true],
 		[
@@ -278,14 +267,7 @@ describe("task sibling prompt-cache routing", () => {
 			"explicit:task",
 			true,
 		],
-		[
-			"unopted ineligible child keeps own identity",
-			"openai-codex/gpt-6-luna",
-			"explicit",
-			undefined,
-			undefined,
-			true,
-		],
+		["unopted ineligible child keeps own identity", "openai/gpt-5.4", "explicit", undefined, undefined, true],
 	])(
 		"%s without sharing child conversation or response state",
 		// Rest-tuple params keep fn.length 0: Bun would otherwise treat a missing trailing column as a done callback.
@@ -315,7 +297,7 @@ describe("task sibling prompt-cache routing", () => {
 					requests.map(request => expected ?? request.sessionId),
 				);
 			}
-			if (provider === "openai" || provider === "openai-codex") {
+			if (provider === "openai") {
 				// Forks and reopened copies of an ineligible child keep its original wire identity.
 				const originalKey = requests[0]!.sessionId;
 				const { after, headers } = await h.forkAndReopen(h.childFor(originalKey));
@@ -420,8 +402,8 @@ describe("task sibling prompt-cache routing", () => {
 	});
 
 	it.each([
-		["muse-code/muse-spark-1.3-contributor", "openai-codex", "gpt-6-luna", undefined],
-		["openai-codex/gpt-6-luna", "muse-code", "muse-spark-1.3-contributor", "parent:task"],
+		["muse-code/muse-spark-1.3-contributor", "openai", "gpt-5.4", undefined],
+		["openai/gpt-5.4", "muse-code", "muse-spark-1.3-contributor", "parent:task"],
 	] as const)(
 		"gates the authenticated fallback after deferred %s selection",
 		async (requested, provider, modelId, expected) => {
@@ -444,9 +426,9 @@ describe("task sibling prompt-cache routing", () => {
 	it.each(["muse-spark-1.3-contributor", "muse-wonder-full-1.0-contributor"])(
 		"rechecks %s while explicit session and request keys win",
 		async modelId => {
-			const h = await createHarness({ keys: ["muse-code", "openai-codex"], online: ["muse-code", modelId] });
+			const h = await createHarness({ keys: ["muse-code", "openai"], online: ["muse-code", modelId] });
 			const muse = h.find("muse-code", modelId);
-			const luna = getBundledModel("openai-codex", "gpt-6-luna");
+			const openaiModel = getBundledModel("openai", "gpt-5.4")!;
 			const session = await h.createSession({
 				modelPattern: `muse-code/${modelId}`,
 				providerSessionId: "child-conversation",
@@ -457,18 +439,18 @@ describe("task sibling prompt-cache routing", () => {
 			});
 			const { agent } = session;
 			await agent.prompt("Review first.");
-			agent.setModel(luna);
+			agent.setModel(openaiModel);
 			await agent.prompt("Review second.");
 			agent.promptCacheKey = undefined;
 			await agent.prompt("Review third.");
 			agent.setModel(muse);
 			await agent.prompt("Review fourth.");
-			await (await agent.streamFn(luna, { messages: [] }, { sessionId: "fallback-conversation" })).result();
+			await (await agent.streamFn(openaiModel, { messages: [] }, { sessionId: "fallback-conversation" })).result();
 			agent.promptCacheKey = "explicit-child";
-			agent.setModel(luna);
+			agent.setModel(openaiModel);
 			await agent.prompt("Review fifth.");
 			const explicit = await agent.streamFn(
-				luna,
+				openaiModel,
 				{ messages: [] },
 				{ sessionId: "request-conversation", promptCacheKey: "explicit-request" },
 			);
@@ -478,12 +460,12 @@ describe("task sibling prompt-cache routing", () => {
 				h.requests.map(request => [request.provider, request.cacheKey, request.wireKey, request.sessionId]),
 			).toEqual([
 				["muse-code", "configured-child", "configured-child", "child-conversation"],
-				["openai-codex", "configured-child", "configured-child", "child-conversation"],
-				["openai-codex", undefined, "child-conversation", "child-conversation"],
+				["openai", "configured-child", "configured-child", "child-conversation"],
+				["openai", undefined, "child-conversation", "child-conversation"],
 				["muse-code", "parent:task", "parent:task", "child-conversation"],
-				["openai-codex", undefined, "fallback-conversation", "fallback-conversation"],
-				["openai-codex", "explicit-child", "explicit-child", "child-conversation"],
-				["openai-codex", "explicit-request", "explicit-request", "request-conversation"],
+				["openai", undefined, "fallback-conversation", "fallback-conversation"],
+				["openai", "explicit-child", "explicit-child", "child-conversation"],
+				["openai", "explicit-request", "explicit-request", "request-conversation"],
 			]);
 		},
 	);

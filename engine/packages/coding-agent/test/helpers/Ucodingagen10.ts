@@ -5,7 +5,6 @@ import * as path from "node:path";
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { createMockModel, type MockResponse, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildTransformedCodexRequestBody } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
@@ -286,10 +285,7 @@ export function mockResponsesWire(
 			promptCacheKey: options?.promptCacheKey,
 			providerSessionState: options?.providerSessionState,
 		};
-		const body =
-			model.api === "openai-codex-responses"
-				? await buildTransformedCodexRequestBody(model as Model<"openai-codex-responses">, context, cacheOptions)
-				: buildParams(model as Model<"openai-responses">, context, cacheOptions, undefined).params;
+		const body = buildParams(model as Model<"openai-responses">, context, cacheOptions, undefined).params;
 		record({ model, context, options, key: body.prompt_cache_key, tools: body.tools, input: body.input });
 	});
 }

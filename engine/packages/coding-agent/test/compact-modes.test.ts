@@ -8,14 +8,6 @@ it("looks up trimmed, case-insensitive mode names without assuming a fallback", 
 
 it.each([
 	["   ", {}],
-	["snapcompact", { mode: "snapcompact" }],
 	["remote   keep auth details", { mode: "remote", instructions: "keep auth details" }],
 	["summarize the auth flow", { instructions: "summarize the auth flow" }],
 ])("parses %j", (input, expected) => expect<unknown>(parseCompactArgs(input)).toEqual(expected));
-
-it("rejects focus instructions for modes that produce no summary", () => {
-	expect(parseCompactArgs("snapcompact keep the diffs")).toHaveProperty(
-		"error",
-		expect.stringContaining("snapcompact"),
-	);
-});

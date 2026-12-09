@@ -17,13 +17,6 @@
 
 import { attach, create, Flag, ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "@oh-my-pi/pi-ai/utils/blob-ref";
-import { getCodexAttestationHeader } from "@oh-my-pi/pi-ai/providers/openai-codex-attestation";
-import { createOpenAICodexCompactionRequestContext } from "@oh-my-pi/pi-ai/providers/openai-codex-compaction";
-import {
-	applyCodexResponsesLiteShape,
-	moveCodexInstructionsToInput,
-	withCodexRoutingFieldsFirst,
-} from "@oh-my-pi/pi-ai/providers/openai-codex/request-transformer";
 import {
 	applyInferenceHeaders,
 	applySessionHeader,
@@ -39,7 +32,6 @@ import {
 import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import type {
 	AssistantMessage,
-	CodexCompactionContext,
 	FetchImpl,
 	Message,
 	Model,
@@ -70,7 +62,6 @@ import { $env, isRecord, logger, prompt, ptree, stringifyJson, structuredCloneJS
 import { dataUrlImageSize } from "../image-tokens";
 import { Tokenizer } from "../tokenizer";
 import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai-endpoint";
-import { prepareBedrockCompactionRequest } from "./bedrock";
 import {
 	isOpenAiRemoteCompactionApi,
 	parseResponsesCompactionUsage,
@@ -939,16 +930,12 @@ export async function requestOpenAiRemoteCompaction(
 		 */
 		promptCacheKey?: string;
 		providerSessionState?: Map<string, ProviderSessionState>;
-		codexCompaction?: CodexCompactionContext;
 		/** Forwarded to {@link trimRemoteCompactionInputToContextWindow}. */
 		rewriteOutputs?: boolean;
 	},
 ): Promise<OpenAiRemoteCompactionResponse> {
 	model = await withResolvedHeaders(model, signal);
-	let fetchImpl: FetchImpl = opts?.fetch ?? fetch;
-	if (isBedrockOpenAIUrl(model.baseUrl)) {
-		({ model, apiKey, fetch: fetchImpl } = await prepareBedrockCompactionRequest(model, apiKey, opts?.fetch, signal));
-	}
+	const fetchImpl: FetchImpl = opts?.fetch ?? fetch;
 	const endpoint = resolveOpenAiCompactEndpoint(model);
 	const requestModel = resolveOpenAiCompactModel(model);
 	const trimmed = trimRemoteCompactionInputToContextWindow(
@@ -986,8 +973,6 @@ export async function requestOpenAiRemoteCompaction(
 		...(promptCacheSessionId ? { prompt_cache_key: promptCacheSessionId } : {}),
 	};
 	const isAzureOpenAiResponses = (model.remoteCompaction?.api ?? model.api) === "azure-openai-responses";
-	const isCodexResponses =
-		model.provider === "openai-codex" || (model.remoteCompaction?.api ?? model.api) === "openai-codex-responses";
 	const headers: Record<string, string> = isAzureOpenAiResponses
 		? {
 				"content-type": "application/json",
@@ -1018,55 +1003,10 @@ export async function requestOpenAiRemoteCompaction(
 	}
 	applySessionHeader(headers, model.compat, opts?.sessionId);
 
-	// Codex endpoints require additional auth headers
-	if (isCodexResponses) {
-		// Keep transport loading on the actual Codex request path, not compaction policy inspection.
-		const { createOpenAICodexCompatibilityMetadata } =
-			await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
-		const accountId = getCodexAccountId(apiKey);
-		if (accountId) {
-			headers[OPENAI_HEADERS.ACCOUNT_ID] = accountId;
-		}
-		applyCodexResidencyHeader(headers, apiKey);
-		const attestation = await getCodexAttestationHeader(accountId);
-		if (attestation) {
-			headers[OPENAI_HEADERS.ATTESTATION] = attestation;
-		}
-		headers[OPENAI_HEADERS.ORIGINATOR] = OPENAI_HEADER_VALUES.ORIGINATOR_CODEX;
-		// This compaction request sends no `service_tier`, so the hint is model-only.
-		headers[OPENAI_HEADERS.ROUTING_HINT] = codexRoutingHint(request.model, undefined);
-		Object.assign(
-			headers,
-			createOpenAICodexCompatibilityMetadata({
-				sessionId: opts?.sessionId,
-				providerSessionState: opts?.providerSessionState,
-				requestKind: "compaction",
-				compaction: createOpenAICodexCompactionRequestContext({
-					context: opts?.codexCompaction,
-					implementation: "responses_compact",
-				}),
-				includeInstallationHeader: true,
-			}).headers,
-		);
-		// codex-rs routes `/responses/compact` through `build_responses_request`:
-		// instructions always ride as a leading input item, and Responses Lite
-		// models additionally take the Lite rewrite and marker header.
-		moveCodexInstructionsToInput(request);
-		if (model.useResponsesLite) {
-			applyCodexResponsesLiteShape(request);
-			headers[OPENAI_HEADERS.RESPONSES_LITE] = "true";
-			request.reasoning = {
-				...request.reasoning,
-				context: "all_turns",
-			};
-			request.include = Array.from(new Set([...(request.include ?? []), "reasoning.encrypted_content"]));
-		}
-	}
-
 	const response = await fetchImpl(endpoint, {
 		method: "POST",
 		headers,
-		body: stringifyJson(isCodexResponses ? withCodexRoutingFieldsFirst(request) : request),
+		body: stringifyJson(request),
 		signal: ptree.combineSignals(signal, opts?.timeoutMs ?? REMOTE_COMPACTION_TIMEOUT_MS),
 	});
 

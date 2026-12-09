@@ -14,28 +14,17 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import {
 	cfgCompactionAutoContinue,
-	cfgCompactionDropUseless,
 	cfgCompactionKeepRecentTokens,
-	cfgCompactionMethodOrder,
-	cfgCompactionReserveTokens,
-	cfgCompactionSupersedeReads,
-	cfgCompactionThresholdPercent,
-	cfgCompactionThresholdTokens,
-	cfgContextPromotionEnabled,
 } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { SessionMaintenance } from "@oh-my-pi/pi-coding-agent/session/session-maintenance";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { LAUNCH_COMPLETION_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
 import {
-	cfgFeaturesUnexpectedStopDetection,
 	cfgRetryBaseDelayMs,
-	cfgRetryEnabled,
 	cfgRetryFallbackChains,
 	cfgRetryMaxDelayMs,
 	cfgRetryMaxRetries,
 	cfgRetryModelFallback,
 } from "@oh-my-pi/pi-coding-agent/session/settings";
-import * as unexpectedStopClassifier from "@oh-my-pi/pi-coding-agent/session/unexpected-stop-classifier";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import * as imageLoading from "@oh-my-pi/pi-coding-agent/utils/image-loading";
 import { TempDir, withTimeout } from "@oh-my-pi/pi-utils";
@@ -115,35 +104,6 @@ const sendNudge = (session: AgentSession): Promise<boolean> =>
 
 const deliverPing = (session: AgentSession): Promise<unknown> =>
 	session.deliverIrcMessage({ id: "m1", from: "peer", to: MAIN_AGENT_ID, body: "ping", ts: Date.now() });
-
-const queueLaunchCompletion = (session: AgentSession): Promise<void> => {
-	const owner = session.sessionManager.getSessionId();
-	return session.queueLaunchCompletion({
-		ev: "completed",
-		completionId: "idle-completion",
-		owner,
-		unit: {
-			id: "daemon-id",
-			kind: "proc",
-			scope: { kind: "session", id: owner },
-			key: "worker",
-			label: "worker",
-			generation: "1",
-			state: "exited",
-			pids: [],
-			createdAt: 1,
-			startedAt: 1,
-			exitedAt: 2,
-			exitCode: 0,
-			restartCount: 0,
-			outputBytes: 0,
-			owner,
-			leases: 0,
-			policy: { hold: "leases", idleMs: 0, onIdle: "stop", restart: "no", survive: "none" },
-			supervised: true,
-		},
-	});
-};
 
 async function waitForSignal(signal: string): Promise<void> {
 	while (!hooks.signals.includes(signal)) await Promise.resolve();
@@ -679,7 +639,6 @@ describe("AgentSession auto-compaction queue resume", () => {
 				),
 		],
 		["an IRC wake", deliverPing],
-		["a launch completion", queueLaunchCompletion],
 	];
 
 	for (const [name, start] of idleTurnStarters) {
@@ -707,9 +666,8 @@ describe("AgentSession auto-compaction queue resume", () => {
 	];
 	for (const [starter, start] of idleTurnStarters) {
 		for (const [supersession, supersede, keptNudge] of supersessions) {
-			// abort() re-requests the yield queue's idle flush, so a launch completion still lands and a held IRC wake
-			// still wakes; see the abort table below.
-			if (supersession === "an abort" && (start === queueLaunchCompletion || start === deliverPing)) continue;
+			// abort() re-requests the yield queue's idle flush, so a held IRC wake still wakes; see the abort table below.
+			if (supersession === "an abort" && start === deliverPing) continue;
 			it(`starts no turn for ${starter} held by idle compaction once ${supersession} superseded it`, async () => {
 				const held = await holdIdleCompaction();
 				const started = start(session).catch(() => undefined);
@@ -768,12 +726,9 @@ describe("AgentSession auto-compaction queue resume", () => {
 		expect(customCount(customType)).toBe(0);
 	});
 
-	it.each([
-		["a launch completion", queueLaunchCompletion],
-		["an IRC wake", deliverPing],
-	])("lets an abort settle while %s waits out idle compaction, and delivers it afterwards", async (_name, start) => {
+	it("lets an abort settle while an IRC wake waits out idle compaction, and delivers it afterwards", async () => {
 		const held = await holdIdleCompaction();
-		const started = start(session);
+		const started = deliverPing(session);
 		// The idle flush reaches the barrier first; abort() must not wait for the compaction behind it.
 		await scheduler.yield();
 		await settleWhileHeld(held, async () => {
@@ -809,26 +764,6 @@ describe("AgentSession auto-compaction queue resume", () => {
 					: [],
 		);
 		expect(delivered).toEqual(["irc", "prompt"]);
-	});
-
-	it("lets input typed meanwhile start its turn, carrying a background delivery held by idle compaction", async () => {
-		const held = await holdIdleCompaction();
-		const delivered = queueLaunchCompletion(session);
-		// No streaming behavior: the delivery's turn must not claim the session ahead of the admitted prompt.
-		const prompted = session.prompt("typed meanwhile");
-		await held.finishAfterYield();
-		expect(await prompted).toBe(true);
-		await delivered;
-		await settleTurn();
-		expect(held.order).toEqual(["compaction ended", "agent_start"]);
-		const sent = session.agent.state.messages.flatMap(message =>
-			message.role === "custom" && message.customType === LAUNCH_COMPLETION_MESSAGE_TYPE
-				? ["completion"]
-				: message.role === "user" && textOf(message) === "typed meanwhile"
-					? ["prompt"]
-					: [],
-		);
-		expect(sent).toEqual(["completion", "prompt"]);
 	});
 
 	it("starts held custom messages and a prompt in the order they arrived", async () => {
@@ -885,23 +820,6 @@ describe("AgentSession auto-compaction queue resume", () => {
 		expect(appendCompactionSpy).not.toHaveBeenCalled();
 	});
 
-	function activateGoal(): void {
-		const now = Date.now();
-		session.setGoalModeState({
-			enabled: true,
-			mode: "active",
-			goal: {
-				id: "goal-threshold",
-				objective: "continue until compacted",
-				status: "active",
-				tokensUsed: 0,
-				timeUsedSeconds: 0,
-				createdAt: now,
-				updatedAt: now,
-			},
-		});
-	}
-
 	/** Lets queued continuations settle instead of running a real turn. */
 	function stubContinue(): void {
 		vi.spyOn(session.agent, "continue").mockImplementation(async () => {
@@ -909,189 +827,10 @@ describe("AgentSession auto-compaction queue resume", () => {
 		});
 	}
 
-	/** Active goal over a fixed 76384-token threshold with auto-continue on. */
-	function setupGoalThreshold(): void {
-		activateGoal();
-		cfgCompactionThresholdTokens.set(session.settings, 76384);
-		cfgCompactionThresholdPercent.set(session.settings, -1);
-		cfgCompactionAutoContinue.set(session.settings, true);
-		cfgContextPromotionEnabled.set(session.settings, false);
-		stubContinue();
-	}
-
 	function emitTurn(...messages: AssistantMessage[]): void {
 		for (const message of messages) session.agent.emitExternalEvent({ type: "message_end", message });
 		session.agent.emitExternalEvent({ type: "agent_end", messages });
 	}
-
-	/** Emits a successful `yield` tool call billed near the full window, without ending the turn. */
-	function emitYield(): AssistantMessage {
-		const id = "call_goal_yield";
-		const message = assistant(
-			[{ type: "toolCall", id, name: "yield", arguments: { status: "progress" } }],
-			"toolUse",
-			NEAR_FULL,
-		);
-		session.agent.emitExternalEvent({ type: "message_end", message });
-		session.agent.emitExternalEvent({
-			type: "tool_execution_end",
-			toolCallId: id,
-			toolName: "yield",
-			isError: false,
-			result: { content: text("Yielded."), details: { status: "success" } },
-		});
-		return message;
-	}
-
-	function expectThresholdCompaction(): void {
-		expect(hooks.signals).toContain("compaction:start:threshold");
-		expect(hooks.signals.some(signal => signal.startsWith("compaction:end:"))).toBe(true);
-	}
-
-	it("runs threshold compaction for active goal turns that end with yield", async () => {
-		activateGoal();
-		const yielded = emitYield();
-		session.agent.emitExternalEvent({ type: "agent_end", messages: [yielded] });
-		await session.waitForIdle();
-		expectThresholdCompaction();
-	});
-
-	it("runs active-goal threshold compaction after yield followed by a trailing empty stop", async () => {
-		const debugSpy = vi.spyOn(logger, "debug").mockImplementation(() => {});
-		activateGoal();
-		const yielded = emitYield();
-		const trailingEmptyStop = assistant([], "stop", { input: 191_000, output: 1 }, yielded.timestamp + 1);
-		session.agent.emitExternalEvent({ type: "message_end", message: trailingEmptyStop });
-		session.agent.emitExternalEvent({ type: "agent_end", messages: [yielded, trailingEmptyStop] });
-		await session.waitForIdle();
-		expectThresholdCompaction();
-		expect(
-			debugSpy.mock.calls.some(
-				([message, context]) =>
-					message === "agent_end maintenance routing" &&
-					context?.route === "post-yield-trailing-stop-active-goal-checkCompaction" &&
-					context.successfulYield === true,
-			),
-		).toBe(true);
-	});
-
-	it("triggers threshold compaction in active goals even when per-turn pruning shaves the post-prune estimate below threshold (#3174)", async () => {
-		// Pre-fix `#checkCompaction` subtracted per-turn prune savings from the threshold input, so with a fixed
-		// 76384-token threshold it never fired while the billed prompt sat above 90k. One big `useless` result whose
-		// suffix stays inside the 8k cache-warm window saves well over the ≥20k needed to drag 91k below 76384.
-		const now = Date.now();
-		sessionManager.appendMessage({
-			role: "user",
-			content: "Investigate every module of the project.",
-			timestamp: now - 200,
-		});
-		const toolTurn = (id: string, name: string, path: string, result: string, timestamp: number, useless = false) => {
-			sessionManager.appendMessage(
-				assistant([{ type: "toolCall", id, name, arguments: { path } }], "toolUse", {}, timestamp),
-			);
-			sessionManager.appendMessage({
-				role: "toolResult",
-				toolCallId: id,
-				toolName: name,
-				content: text(result),
-				isError: false,
-				useless,
-				timestamp: timestamp + 1,
-			});
-		};
-		toolTurn("call-big-useless", "grep", "TODO", "match line\n".repeat(20000), now - 180, true);
-		for (let i = 0; i < 4; i++)
-			toolTurn(`call-small-${i}`, "read", `note-${i}.md`, `tiny note ${i}`, now - 160 + i * 2);
-		session.agent.replaceMessages(session.buildDisplaySessionContext().messages);
-		activateGoal();
-		stubContinue();
-		cfgCompactionThresholdTokens.set(session.settings, 76384);
-		cfgCompactionThresholdPercent.set(session.settings, -1);
-		cfgCompactionMethodOrder.set(session.settings, ["soft"]);
-		cfgCompactionDropUseless.set(session.settings, true);
-		cfgCompactionSupersedeReads.set(session.settings, true);
-		cfgCompactionKeepRecentTokens.set(session.settings, 10000);
-		cfgCompactionReserveTokens.set(session.settings, 16384);
-		emitTurn(assistant(text("Investigated module-7; continuing."), "stop", OVER_THRESHOLD, now));
-		await session.waitForIdle();
-		expectThresholdCompaction();
-	});
-
-	it("runs active-goal threshold compaction before unexpected-stop retry continuation", async () => {
-		setupGoalThreshold();
-		cfgFeaturesUnexpectedStopDetection.set(session.settings, "smart");
-		const judgeModel = createMockModel();
-		const getAvailable = modelRegistry.getAvailable.bind(modelRegistry);
-		vi.spyOn(modelRegistry, "getAvailable").mockImplementation(kind =>
-			kind === "all" ? [judgeModel] : getAvailable(kind),
-		);
-		session.settings.setModelRole("judge", `${judgeModel.provider}/${judgeModel.id}`);
-		cfgRetryFallbackChains.set(session.settings, { judge: [] });
-		vi.spyOn(unexpectedStopClassifier, "classifyUnexpectedStop").mockResolvedValue(true);
-		emitTurn(assistant(text("I should continue investigating another module."), "stop", OVER_THRESHOLD));
-		await session.waitForIdle();
-		expect(hooks.signals).toContain("compaction:start:threshold");
-	});
-
-	it("settles a successful retry before active-goal compaction continuation starts", async () => {
-		// A retry can succeed with a stop already over the threshold; that message must close the retry
-		// lifecycle before agent_end routes into compaction, or prompt/idle gates stay blocked.
-		vi.useRealTimers();
-		setupGoalThreshold();
-		cfgRetryEnabled.set(session.settings, true);
-		cfgRetryBaseDelayMs.set(session.settings, 5);
-		cfgRetryMaxDelayMs.set(session.settings, 5_000);
-		cfgRetryMaxRetries.set(session.settings, 1);
-		cfgRetryModelFallback.set(session.settings, false);
-		mockSchedulerWaitWithClock();
-		const retryStarted = Promise.withResolvers<void>();
-		const retryEnded = Promise.withResolvers<void>();
-		const compactionDone = Promise.withResolvers<void>();
-		session.subscribe(event => {
-			if (event.type === "auto_retry_start") retryStarted.resolve();
-			if (event.type === "auto_retry_end") retryEnded.resolve();
-			if (event.type === "auto_compaction_end") compactionDone.resolve();
-		});
-
-		// Thinking-only partial: a committed visible text block would make the failed turn replay-unsafe.
-		const retryableError: AssistantMessage = {
-			...assistant([{ type: "thinking", thinking: "Transient provider failure." }], "error", { input: 100 }),
-			errorMessage: "503 service unavailable: overloaded_error retry-after-ms=50",
-		};
-		emitTurn(retryableError);
-		await withTimeout(retryStarted.promise, 1000, "Retry start timed out");
-		expect(session.isRetrying).toBe(true);
-
-		const recovered = assistant(text("Recovered; continuing the active goal."), "stop", OVER_THRESHOLD);
-		session.agent.emitExternalEvent({ type: "message_end", message: recovered });
-		await withTimeout(retryEnded.promise, 1000, "Retry end timed out");
-		// Subscribers see auto_retry_end before the lifecycle closes; the state must settle within the same task.
-		await scheduler.yield();
-		expect(session.isRetrying).toBe(false);
-		session.agent.emitExternalEvent({ type: "agent_end", messages: [recovered] });
-		await withTimeout(compactionDone.promise, 1000, "Compaction end timed out");
-		await session.waitForIdle();
-		expect(hooks.signals).toContain("compaction:start:threshold");
-		expect(session.isRetrying).toBe(false);
-	});
-
-	it("removes orphan toolUse assistant before active-goal threshold compaction continuation", async () => {
-		// #3175 review: an over-threshold active-goal turn that stops with an empty `toolUse` must still reach the
-		// empty-stop cleanup, the only path that strips the orphan from context and history. Otherwise the next
-		// Anthropic turn carries a `tool_use` block with no matching `tool_result`.
-		setupGoalThreshold();
-		emitTurn(assistant([], "toolUse", OVER_THRESHOLD));
-		await session.waitForIdle();
-		// The cleanup short-circuits before any compaction continuation.
-		expect(hooks.signals).not.toContain("compaction:start:threshold");
-		const orphanInBranch = sessionManager
-			.getBranch()
-			.some(
-				entry =>
-					entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "toolUse",
-			);
-		expect(orphanInBranch).toBe(false);
-	});
 
 	it("has isCompacting true when the auto_compaction_start event fires", async () => {
 		// The abort controller backing isCompacting must exist before the event, or input typed the instant the

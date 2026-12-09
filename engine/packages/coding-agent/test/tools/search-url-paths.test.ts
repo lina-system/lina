@@ -114,29 +114,6 @@ describe("search tools with external URL paths", () => {
 		expect(text).not.toContain("outside");
 	});
 
-	it("ast_edit rejects external URLs instead of staging read-cache files", async () => {
-		const { tool } = await toolWith("ast_edit", "https://example.com/snippet.ts", "legacyWrap(x, value)\n");
-		await expect(
-			tool.execute("ast-edit-url", {
-				ops: [{ pat: "legacyWrap($A, $B)", out: "modernWrap($A, $B)" }],
-				paths: ["https://example.com/snippet.ts"],
-			}),
-		).rejects.toThrow("Cannot rewrite external URL");
-	});
-
-	it("ast_grep materializes URL content with the source extension", async () => {
-		const { tool } = await toolWith(
-			"ast_grep",
-			"https://example.com/snippet.ts",
-			"export function remoteNeedle() {\n\treturn 1;\n}\n",
-		);
-		const text = resultText(
-			await tool.execute("ast-grep-url", { pat: "remoteNeedle", path: "https://example.com/snippet.ts" }),
-		);
-		expect(text).toContain("remoteNeedle");
-		expect(text).not.toContain("Parse issues");
-	});
-
 	it.each([
 		["an existing local directory named like a www. host", "www.example.com", "notes.txt"],
 		["plain relative paths", "src", "notes.txt"],

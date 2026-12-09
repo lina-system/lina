@@ -6,7 +6,6 @@ import { registerCustomApi, unregisterCustomApis } from "@oh-my-pi/pi-ai/api-reg
 import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { registerOAuthProvider, unregisterOAuthProvider, unregisterOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@oh-my-pi/pi-ai/oauth/types";
-import { setCodexAttestationProvider } from "@oh-my-pi/pi-ai/providers/openai-codex-attestation";
 import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
 import { getEnvApiKey } from "@oh-my-pi/pi-ai/env-api-key";
 import { OAuthRefreshUnavailableError } from "@oh-my-pi/pi-ai/error";
@@ -21,11 +20,6 @@ import type {
 	StreamOptions,
 	ThinkingConfig,
 } from "@oh-my-pi/pi-ai/types";
-import type {
-	ImageGenerationOptions,
-	ImageGenerationRequest,
-	ImageGenerationResult,
-} from "@oh-my-pi/pi-ai/images/types";
 import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { litellmUsageProvider } from "@oh-my-pi/pi-ai/usage/litellm";
 import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@oh-my-pi/pi-catalog/build";
@@ -35,7 +29,7 @@ import {
 	hasRuntimeProviderRules,
 	setRuntimeProviderRule,
 } from "@oh-my-pi/pi-catalog/compat/cascade";
-import { setFallbackProviderImageBudget } from "@oh-my-pi/snapcompact";
+import { setFallbackProviderImageBudget } from "../session/provider-image-budget";
 import { collapseBuiltVariants, reviewedCollapseTable } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
 import { UNREGISTERED_PROVIDERS } from "@oh-my-pi/pi-catalog/compat/unregistered-providers";
@@ -5740,10 +5734,8 @@ export class ModelRegistry {
 			});
 		}
 
-		if (config.stream || config.generateImage) {
-			const hooks: ProviderHooks = { ...getProviderHooks(providerName) };
-			if (config.stream) hooks.stream = config.stream;
-			if (config.generateImage) hooks.generateImage = config.generateImage;
+		if (config.stream) {
+			const hooks: ProviderHooks = { ...getProviderHooks(providerName), stream: config.stream };
 			setProviderHooks(providerName, hooks);
 		}
 		if (config.webSearch) this.#runtimeWebSearches.set(providerName, config.webSearch);
@@ -6241,12 +6233,6 @@ export interface ProviderConfigInput {
 	usage?: UsageProvider;
 	/** Streams every request to this provider's models in place of their api's adapter ({@link ProviderHooks.stream}). */
 	stream?(model: Model<Api>, context: Context, options: StreamOptions): AssistantMessageEventStream;
-	/** Generates images with this provider's image models ({@link ProviderHooks.generateImage}). */
-	generateImage?(
-		model: Model<Api>,
-		request: ImageGenerationRequest,
-		options: ImageGenerationOptions,
-	): Promise<ImageGenerationResult>;
 	/**
 	 * Fetches a built-in provider's model roster in place of its own discovery request, for every
 	 * signed-in account (or the configured key as one account). Resolves `null` to keep the cached

@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
-import { streamAzureOpenAIResponses } from "@oh-my-pi/pi-ai/providers/azure-openai-responses";
-import { streamOpenAICodexResponses } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
 import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type { Context, Message, Model, ModelSpec, Tool, ToolChoice } from "@oh-my-pi/pi-ai/types";
@@ -29,9 +27,12 @@ const presentTodoContext = contextWith([forkAgentTool, todoTool]);
 const multiToolContext = contextWith([todoTool, resolveTool]);
 const forceTodo: ToolChoice = { type: "tool", name: "todo" };
 
-function model<
-	A extends "openai-completions" | "openai-responses" | "azure-openai-responses" | "openai-codex-responses",
->(api: A, provider: string, baseUrl: string, id = "test-model"): Model<A> {
+function model<A extends "openai-completions" | "openai-responses">(
+	api: A,
+	provider: string,
+	baseUrl: string,
+	id = "test-model",
+): Model<A> {
 	return buildModel({
 		id,
 		name: id,
@@ -70,7 +71,6 @@ describe("forced tool_choice targeting a tool absent from the request", () => {
 		vi.restoreAllMocks();
 	});
 
-	const azure = model("azure-openai-responses", "azure", "https://example.openai.azure.com/openai/v1");
 	it.each<[string, (context: Context) => Promise<Body>, unknown]>([
 		[
 			"OpenAI Completions",
@@ -86,27 +86,6 @@ describe("forced tool_choice targeting a tool absent from the request", () => {
 				responses(model("openai-responses", "openai", "https://api.openai.com/v1"), context, {
 					toolChoice: forceTodo,
 				}),
-			{ type: "function", name: "todo" },
-		],
-		[
-			"Azure Responses",
-			context =>
-				capturePayload(streamAzureOpenAIResponses, azure, context, {
-					azureBaseUrl: azure.baseUrl,
-					azureApiVersion: "v1",
-					toolChoice: forceTodo,
-				}),
-			{ type: "function", name: "todo" },
-		],
-		[
-			"Codex Responses",
-			context =>
-				capturePayload(
-					streamOpenAICodexResponses,
-					model("openai-codex-responses", "openai-codex", "https://chatgpt.com/backend-api"),
-					context,
-					{ apiKey: codexToken("acct_test"), toolChoice: forceTodo },
-				),
 			{ type: "function", name: "todo" },
 		],
 	])(

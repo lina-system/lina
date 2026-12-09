@@ -27,6 +27,7 @@ describe("AgentSession.fork(entryId)", () => {
 	});
 
 	afterEach(async () => {
+		if (session) session.agent.state.isStreaming = false;
 		await session?.dispose();
 		session = undefined;
 		authStorage?.close();
@@ -67,11 +68,16 @@ describe("AgentSession.fork(entryId)", () => {
 		return { session, artifactId, forkAt };
 	}
 
-	/** Starts user eval work on `target` that, like a real eval run, settles once `controller` aborts it. */
-	function startUserEval(target: AgentSession, controller: AbortController): void {
-		const run = Promise.withResolvers<void>();
-		controller.signal.addEventListener("abort", () => run.resolve(), { once: true });
-		void target.trackEvalExecution(run.promise, controller);
+	/** Marks `target` as busy mid-transition, releasing when `controller` aborts it. */
+	function startUserWork(target: AgentSession, controller: AbortController): void {
+		target.agent.state.isStreaming = true;
+		controller.signal.addEventListener(
+			"abort",
+			() => {
+				target.agent.state.isStreaming = false;
+			},
+			{ once: true },
+		);
 	}
 
 	function branchHook(emit: (event: { type: string }) => Promise<unknown>): ExtensionRunner {
@@ -132,18 +138,19 @@ describe("AgentSession.fork(entryId)", () => {
 	});
 
 	it("refuses when user work starts while session_before_branch awaits", async () => {
-		// The hook admits user eval work, which keeps running after the hook returns.
-		const userEval = new AbortController();
+		const userWork = new AbortController();
 		const { session: seeded, forkAt } = await createSeededSession(
-			branchHook(async () => startUserEval(session!, userEval)),
+			branchHook(async () => startUserWork(session!, userWork)),
 		);
 		const sourceFile = seeded.sessionFile!;
 		expect(seeded.isBusyForSnapshot).toBe(false);
 
-		await expect(seeded.fork(forkAt)).rejects.toBeInstanceOf(SessionBusyError);
-
-		await expectNoNewSessionFile(seeded, sourceFile);
-		userEval.abort();
+		try {
+			await expect(seeded.fork(forkAt)).rejects.toBeInstanceOf(SessionBusyError);
+			await expectNoNewSessionFile(seeded, sourceFile);
+		} finally {
+			userWork.abort();
+		}
 	});
 
 	it.each([
@@ -161,22 +168,24 @@ describe("AgentSession.fork(entryId)", () => {
 				captureSignal = signal;
 				await capture.promise;
 			});
-			const userEval = new AbortController();
+			const userWork = new AbortController();
 			const flush = seeded.sessionManager.flush.bind(seeded.sessionManager);
 			vi.spyOn(seeded.sessionManager, "flush").mockImplementation(async () => {
-				startUserEval(seeded, userEval);
+				startUserWork(seeded, userWork);
 				await flush();
 			});
 			expect(seeded.isBusyForSnapshot).toBe(false);
 
 			const fork = wholeSession ? seeded.fork(undefined, { requireIdle: true }) : seeded.fork(forkAt);
-			await expect(fork).rejects.toBeInstanceOf(SessionBusyError);
-
-			expect(captureSignal?.aborted).toBe(false);
-			await expectNoNewSessionFile(seeded, sourceFile);
-			userEval.abort();
-			capture.resolve();
-			await captureRun;
+			try {
+				await expect(fork).rejects.toBeInstanceOf(SessionBusyError);
+				expect(captureSignal?.aborted).toBe(false);
+				await expectNoNewSessionFile(seeded, sourceFile);
+			} finally {
+				userWork.abort();
+				capture.resolve();
+				await captureRun;
+			}
 		},
 	);
 

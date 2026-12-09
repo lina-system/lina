@@ -4,7 +4,6 @@ import type { Agent, AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { CompactionPreparation } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AssistantMessage, ImageContent, Message, Model, SimpleStreamOptions, TextContent } from "@oh-my-pi/pi-ai";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 import type { Settings } from "../config/settings";
 import { InternalUrlRouter, type LocalProtocolOptions } from "../internal-urls";
 import { obfuscateMessages } from "../secrets/message-transform";
@@ -14,7 +13,6 @@ import type { ImageDescriptions } from "../utils/image-vision-fallback";
 import { imageAttachmentSource } from "../utils/image-source";
 import { blobExtensionForImageMimeType } from "../utils/image-format";
 import { convertToLlm } from "./messages";
-import { cfgCompactionV2RetainedMessageBudget } from "./context-settings";
 import {
 	getReadableCompactionEntry,
 	type SessionContext,
@@ -114,9 +112,7 @@ export class SessionProviderBoundary {
 	buildDisplaySessionContext(model = this.#host.model()): SessionContext {
 		return this.#host.sessionManager.buildSessionContext({
 			inFlightToolCallIds: this.#inFlightToolCallIds(),
-			maxFrameDataBytes: snapcompact.frameDataBytesBudget(model),
 			model,
-			retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.#host.settings),
 		});
 	}
 
@@ -163,7 +159,6 @@ export class SessionProviderBoundary {
 			transcript: true,
 			collapseCompactedHistory: options?.collapseCompactedHistory,
 			inFlightToolCallIds: keepLive ? this.#host.runToolCallIds() : undefined,
-			retainedMessageTokenBudget: cfgCompactionV2RetainedMessageBudget.get(this.#host.settings),
 		});
 	}
 
@@ -178,7 +173,7 @@ export class SessionProviderBoundary {
 	obfuscateCompactionPreparation(preparation: CompactionPreparation): CompactionPreparation {
 		if (!this.#host.obfuscator()?.obfuscates()) return preparation;
 		const previousSummary = this.obfuscateText(preparation.previousSummary);
-		const previousPreserveData = this.#obfuscatePreservedArchiveText(preparation.previousPreserveData);
+		const previousPreserveData = preparation.previousPreserveData;
 		if (
 			previousSummary === preparation.previousSummary &&
 			previousPreserveData === preparation.previousPreserveData
@@ -337,41 +332,5 @@ export class SessionProviderBoundary {
 		if (!normalizedImages) return content;
 		let imageIndex = 0;
 		return content.map(part => (part.type === "image" ? normalizedImages[imageIndex++]! : part));
-	}
-
-	#obfuscatePreservedArchiveText(
-		preserveData: Record<string, unknown> | undefined,
-	): Record<string, unknown> | undefined {
-		const obfuscator = this.#host.obfuscator();
-		const slot = preserveData?.[snapcompact.PRESERVE_KEY];
-		if (
-			!obfuscator?.obfuscates() ||
-			!preserveData ||
-			!isRecord(slot) ||
-			!snapcompact.getPreservedArchive(preserveData)
-		) {
-			return preserveData;
-		}
-		const obfuscateText = (archive: Record<string, unknown>): Record<string, unknown> => {
-			let obfuscated = archive;
-			for (const key of ["text", "textHead", "textTail"] as const) {
-				const value = archive[key];
-				if (typeof value !== "string" || value.length === 0) continue;
-				const next = obfuscator.obfuscate(value);
-				if (next !== value) obfuscated = { ...obfuscated, [key]: next };
-			}
-			return obfuscated;
-		};
-		let obfuscated = obfuscateText(slot);
-		// The no-reasoning variant carries its own copy of the text and summary.
-		const variant = slot.withoutThinking;
-		if (isRecord(variant) && isRecord(variant.archive) && typeof variant.summary === "string") {
-			const archive = obfuscateText(variant.archive);
-			const summary = obfuscator.obfuscate(variant.summary);
-			if (archive !== variant.archive || summary !== variant.summary) {
-				obfuscated = { ...obfuscated, withoutThinking: { ...variant, summary, archive } };
-			}
-		}
-		return obfuscated === slot ? preserveData : { ...preserveData, [snapcompact.PRESERVE_KEY]: obfuscated };
 	}
 }

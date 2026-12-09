@@ -105,23 +105,21 @@ describe("internal URL tools resolve against the caller root (A/B same ids)", ()
 		await tmp.remove();
 	});
 
-	async function grep(root: string, label: "A" | "B", scheme: "history" | "agent") {
-		const pattern = (rootLabel: string) =>
-			scheme === "history" ? `secret-${rootLabel}-line` : `${rootLabel} OUTPUT`;
+	async function grep(root: string, label: "A" | "B") {
+		const pattern = `${label} OUTPUT`;
 		const result = await new GrepTool(makeSession(dir, root)).execute("grep-worker", {
-			pattern: pattern(label),
-			path: `${scheme}://Worker`,
+			pattern,
+			path: "agent://Worker",
 		});
 		const text = readText(result);
-		expect(text).toContain(pattern(label));
-		expect(text).not.toContain(pattern(label === "A" ? "B" : "A"));
+		expect(text).toContain(pattern);
+		expect(text).not.toContain(`${label === "A" ? "B" : "A"} OUTPUT`);
 	}
 
-	it("greps the caller's history and output and reuses its settled roster", async () => {
+	it("greps the caller's output and reuses its settled roster", async () => {
 		expect(AgentRegistry.global().get("Worker")?.sessionFile).toBe(childB);
-		await grep(rootA, "A", "agent");
-		await grep(rootA, "A", "history");
-		await grep(rootA, "A", "history");
+		await grep(rootA, "A");
+		await grep(rootA, "A");
 		expect(AgentRegistry.global().get("Worker")?.sessionFile).toBe(childA);
 		expect(countReaddirs(readdirs, scanDir(rootA))).toBe(1);
 		expect(countReaddirs(readdirs, scanDir(rootB))).toBe(1);
@@ -143,13 +141,12 @@ describe("internal URL tools resolve against the caller root (A/B same ids)", ()
 		expect((await openWorker({ cwd: dir })).local).toBe(artifactB);
 	});
 
-	it("switching the caller root switches which root's history and agent output win", async () => {
+	it("switching the caller root switches which root's agent output wins", async () => {
 		for (const [root, label] of [
 			[rootA, "A"],
 			[rootB, "B"],
 		] as const) {
-			await grep(root, label, "history");
-			await grep(root, label, "agent");
+			await grep(root, label);
 		}
 		expect(AgentRegistry.global().get("Worker")?.sessionFile).toBe(childB);
 
@@ -159,8 +156,7 @@ describe("internal URL tools resolve against the caller root (A/B same ids)", ()
 
 	it("a caller root with no artifacts falls back gracefully to the global registry", async () => {
 		const rootC = path.join(dir, "c", "main.jsonl");
-		await grep(rootC, "B", "history");
-		await grep(rootC, "B", "agent");
+		await grep(rootC, "B");
 	});
 
 	it("agent://Worker/<field> pairs the sidecar with the SAME root as the matched Worker.md", async () => {

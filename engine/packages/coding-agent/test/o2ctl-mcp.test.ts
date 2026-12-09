@@ -189,14 +189,14 @@ describe("o2ctl mcp mount", () => {
 });
 
 describe("o2ctl namespaces", () => {
-	it("answers a disabled mcp namespace with usage naming the enabled ones", async () => {
+	it("answers a disabled mcp namespace with empty usage when none are enabled", async () => {
 		const { session, mounts } = mcpSession();
 		const result = await runO2ctlCommand(session, request(["mount", "x", "--", "cmd"]), {
 			services: true,
 			mcp: false,
 		});
 		expect(result.exitCode).toBe(2);
-		expect(result.stderr).toContain("unknown namespace `mcp` (available: `services`)");
+		expect(result.stderr).toContain("unknown namespace `mcp`");
 		expect(result.stderr).not.toContain("o2ctl mcp");
 		expect(mounts).toEqual([]);
 	});

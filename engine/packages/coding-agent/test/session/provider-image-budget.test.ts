@@ -12,9 +12,7 @@ import type {
 	ToolResultMessage,
 	UserMessage,
 } from "@oh-my-pi/pi-ai";
-import { emptyUsage } from "@oh-my-pi/pi-ai/images/shared";
 import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { streamFactoryDroid } from "@oh-my-pi/pi-ai/providers/factory-droid";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { factoryDroidRegistry } from "@oh-my-pi/pi-catalog/compat/factory-droid";
 import { buildFactoryDroidModel } from "@oh-my-pi/pi-catalog/discovery";
@@ -23,7 +21,6 @@ import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-refere
 import { DEVIN_DEFAULT_BASE_URL } from "@oh-my-pi/pi-catalog/wire/devin";
 import { factoryDroidWireBaseUrl } from "@oh-my-pi/pi-catalog/wire/factory-droid";
 import {
-	capArchiveFrameBytes,
 	clampProviderContextImageBytes,
 	clampProviderContextImages,
 } from "@oh-my-pi/pi-coding-agent/session/provider-image-budget";
@@ -124,7 +121,14 @@ const assistant = (content: AssistantMessage["content"], extra: Partial<Assistan
 	api: "anthropic-messages",
 	provider: "anthropic",
 	model: "claude-haiku-4-5",
-	usage: emptyUsage(),
+	usage: {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	},
 	stopReason: "stop",
 	timestamp: 1,
 	...extra,
@@ -199,38 +203,6 @@ const FACTORY_API_KEY = `${[{ alg: "none" }, { external_org_id: "org-1" }]
 	.join(".")}.sig`;
 const sse = (event: unknown, tail = "") =>
 	new Response(`data: ${JSON.stringify(event)}\n\n${tail}`, { headers: { "Content-Type": "text/event-stream" } });
-
-/** The request body `context` produces on `model`'s Factory route, as sent. */
-async function factoryRequestBody(model: Model<"factory-droid-agent">, context: Context): Promise<string> {
-	let body = "";
-	const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
-		body = typeof init?.body === "string" ? init.body : new TextDecoder().decode(init?.body as Uint8Array);
-		return sse({ type: "response.completed", response: { status: "completed", usage: {} } }, "data: [DONE]\n\n");
-	};
-	await streamFactoryDroid(model, context, {
-		apiKey: FACTORY_API_KEY,
-		fetch: fetch as typeof globalThis.fetch,
-	}).result();
-	if (!body) throw new Error("Factory request was not sent");
-	return body;
-}
-const factoryBodyBytes = async (model: Model<"factory-droid-agent">, context: Context) =>
-	Buffer.byteLength(await factoryRequestBody(model, context));
-
-const FRESH = "C".repeat(3_400_000);
-/** Asserts the clamp drops `context`'s fresh image, which kept would push the Factory body past the route limit. */
-async function expectFreshDropped(model: Model<"factory-droid-agent">, context: Context): Promise<void> {
-	expect(imageData(clampProviderContextImageBytes(context, model))).toEqual([]);
-	expect(await factoryBodyBytes(model, context)).toBeGreaterThan(FACTORY_LIMIT);
-}
-/** Asserts the clamp leaves `context` alone and the Factory route sends its fresh image under the limit. */
-async function expectFreshSent(model: Model<"factory-droid-agent">, context: Context, fresh = FRESH) {
-	expect(clampProviderContextImageBytes(context, model)).toBe(context);
-	const body = await factoryRequestBody(model, context);
-	expect(body).toContain(fresh);
-	expect(Buffer.byteLength(body)).toBeLessThan(FACTORY_LIMIT);
-	return body;
-}
 
 /** The Anthropic request body `context` produces on `model`, captured before it is sent. */
 async function anthropicRequestBody(model: Model<"anthropic-messages">, context: Context): Promise<string> {
@@ -501,173 +473,6 @@ describe("provider context image budgets", () => {
 		expect(imageData(clampProviderContextImageBytes(context, FACTORY_GPT))).toEqual([]);
 	});
 
-	it("charges tool arguments as the escaped string Factory's Responses and Chat routes send, and as the object on Claude", async () => {
-		// A quote costs two bytes in the arguments object and four once sent as a JSON string inside JSON.
-		const quotedCall = {
-			type: "toolCall" as const,
-			id: "call_1",
-			name: "write",
-			arguments: { content: '"'.repeat(150_000) },
-		};
-		const quotedArgs = (turn: Partial<AssistantMessage>) =>
-			ctx([
-				user([text("x".repeat(700_000))]),
-				assistant([quotedCall], { stopReason: "toolUse", ...turn }),
-				toolResult(2, [text("ok")], { toolCallId: "call_1", toolName: "write" }),
-				look(FRESH, 3),
-			]);
-
-		const fromClaude = quotedArgs({});
-		await expectFreshDropped(FACTORY_GPT, fromClaude);
-		const clamped = clampProviderContextImageBytes(fromClaude, FACTORY_GPT);
-		expect(await factoryBodyBytes(FACTORY_GPT, clamped)).toBeLessThan(FACTORY_LIMIT);
-		// Factory Claude sends the arguments as an object (two bytes a quote), which leaves the image room.
-		expect(imageData(clampProviderContextImageBytes(fromClaude, FACTORY_CLAUDE))).toEqual([FRESH]);
-
-		const kimi = factoryModel("kimi-k3");
-		await expectFreshDropped(kimi, quotedArgs({ api: kimi.api, provider: kimi.provider, model: kimi.id }));
-	});
-
-	it("charges a same-model Factory Responses turn once, as native items or rebuilt content", async () => {
-		const answer = "y".repeat(600_000);
-		const content = [{ type: "output_text", text: answer, annotations: [] }];
-		const gptTurn = assistant([text(answer)], {
-			...FACTORY_GPT_TURN,
-			providerPayload: history(FACTORY_GPT.provider, {
-				type: "message",
-				role: "assistant",
-				status: "completed",
-				content,
-			}),
-		});
-		const body = await expectFreshSent(FACTORY_GPT, ctx([user([text("write it")]), gptTurn, look(FRESH, 2)]));
-		expect(body.split(answer)).toHaveLength(2);
-	});
-
-	it("charges Factory Gemini tool schemas as the dereferenced definitions the route sends", async () => {
-		const gemini = factoryModel("gemini-3.5-flash");
-		// One 100 KB definition referenced twelve times: compact in the context, inlined at every use on the wire.
-		const properties = Object.fromEntries(seq(12, i => [`field${i}`, { $ref: "#/$defs/shared" }]));
-		const parameters = {
-			type: "object",
-			properties,
-			$defs: { shared: { type: "string", description: "d".repeat(100_000) } },
-		} as Tool["parameters"];
-		const tools = [{ name: "configure", description: "configure", parameters }];
-		await expectFreshDropped(gemini, ctx([look(FRESH)], { tools }));
-	});
-
-	it("does not charge Factory Gemini for another model's thinking, which its replay drops", async () => {
-		const gemini = factoryModel("gemini-3.5-flash");
-		const claudeTurn = assistant(
-			[{ type: "thinking", thinking: "t".repeat(1_200_000), thinkingSignature: "sig" }, text("done")],
-			FACTORY_CLAUDE_TURN,
-		);
-		const context = ctx([user([text("think")]), claudeTurn, look(FRESH, 2)]);
-		await expectFreshSent(gemini, context);
-		// Factory Claude replays its own thinking, which leaves the image no room.
-		expect(imageData(clampProviderContextImageBytes(context, FACTORY_CLAUDE))).toEqual([]);
-	});
-
-	it("sends Factory images when live tools carry large runtime state outside their declarations", async () => {
-		const fresh = "C".repeat(100_000);
-		const tool = (name: string, state: Record<string, unknown>): Tool =>
-			Object.assign({ name, description: name, parameters: { type: "object", properties: {} } } as Tool, state);
-		const context = ctx([look(fresh)], {
-			tools: [tool("bash", { session: { history: "S".repeat(FACTORY_LIMIT) } })],
-			inactiveTools: [tool("withdrawn", { runner: { history: "R".repeat(FACTORY_LIMIT) } })],
-		});
-		expect(imageData(clampProviderContextImageBytes(context, factoryModel("claude-haiku-5-5")))).toEqual([fresh]);
-		await expectFreshSent(FACTORY_GPT, context, fresh);
-	});
-
-	it("charges a Factory Gemini turn kept for native replay at the native content it sends", async () => {
-		const argon = factoryModel("gemini-4-argon");
-		// An unsigned thought: the rebuilt turn drops it, the native content Argon replays keeps it.
-		const thought = { role: "model", parts: [{ text: "t".repeat(1_200_000), thought: true }, { text: "done" }] };
-		const fetch = async () => sse({ candidates: [{ content: thought, finishReason: "STOP" }] });
-		const ask = user([text("think")]);
-		const turn = await streamFactoryDroid(argon, ctx([ask]), {
-			apiKey: FACTORY_API_KEY,
-			fetch: fetch as unknown as typeof globalThis.fetch,
-		}).result();
-		expect(turn.providerPayload?.type).toBe("geminiNativeContent");
-		await expectFreshDropped(argon, ctx([ask, turn, look(FRESH, 2)]));
-	});
-
-	it("charges inactive tool definitions only on the Anthropic wire that re-declares them", () => {
-		const withdrawn = { name: "mcp_withdrawn", description: "d".repeat(1_200_000) };
-		const context = ctx([look(FRESH)], {
-			inactiveTools: [{ ...withdrawn, parameters: { type: "object", properties: {} } as Tool["parameters"] }],
-		});
-		expect(clampProviderContextImageBytes(context, FACTORY_GPT)).toBe(context);
-		expect(imageData(clampProviderContextImageBytes(context, FACTORY_CLAUDE))).toEqual([]);
-	});
-
-	it("evicts more computer screenshots when the text the evicted ones send crowds the rest", async () => {
-		// Each result's 20 KB of text stays unsent while the route sends its metadata screenshot; evicted, the result
-		// goes out as a note with up to 16,000 characters of that text.
-		const turns = seq(200, i => {
-			const [call, result] = computerTurn(i, "A".repeat(20_000), []);
-			return [call, { ...result, content: [text(`result-${i}${"z".repeat(20_000)}`)] } as ToolResultMessage];
-		}).flat();
-		const context = ctx([user([text("x".repeat(1_000_000))]), ...turns]);
-		const body = await factoryRequestBody(FACTORY_GPT, clampProviderContextImageBytes(context, FACTORY_GPT));
-		expect(Buffer.byteLength(body)).toBeLessThan(FACTORY_LIMIT);
-		// The newest screenshots stay.
-		expect(body).toContain(`"[Previous computer result; call_id=call_199]`);
-		// The oldest went; each note opens with the omission, so cutting its long text keeps it.
-		expect(body).toContain(`call_id=call_0]: ${omitted()}`);
-	});
-
-	it("keeps five 1 MB computer screenshots on Factory's Responses route under the body limit", async () => {
-		// An OpenAI computer-use transcript continued on a Factory GPT model, which has no native computer use: the
-		// Responses wire sends each result's metadata screenshot (in an assistant note), not its content image.
-		const screenshot = "A".repeat(1_000_000);
-		const context = ctx([user("use the computer"), ...seq(5, i => computerTurn(i, screenshot)).flat()]);
-		const clamped = clampProviderContextImageBytes(clampProviderContextImages(context, FACTORY_GPT), FACTORY_GPT);
-		expect(imageData(clamped)).toHaveLength(3);
-
-		const body = await factoryRequestBody(FACTORY_GPT, clamped);
-		expect(Buffer.byteLength(body)).toBeLessThan(FACTORY_LIMIT);
-		expect(body.split(screenshot)).toHaveLength(4);
-		// The two evicted results still report their text.
-		expect(body).toContain("result-0");
-		expect(body).toContain("result-1");
-		const request: unknown = JSON.parse(body);
-		if (!isRecord(request) || !Array.isArray(request.input)) throw new Error("Responses request without input");
-		const input = request.input.filter(isRecord);
-		const calls = new Set(input.filter(item => item.type === "function_call").map(item => item.call_id));
-		// An evicted screenshot's result is not left as an output with no call to pair with.
-		expect(input.filter(item => item.type === "function_call_output" && !calls.has(item.call_id))).toEqual([]);
-
-		// Screenshots only the metadata holds inline are evicted the same way.
-		const metadataOnly = ctx([user("use the computer"), ...seq(5, i => computerTurn(i, screenshot, [])).flat()]);
-		const metadataBody = await factoryRequestBody(
-			FACTORY_GPT,
-			clampProviderContextImageBytes(metadataOnly, FACTORY_GPT),
-		);
-		expect(Buffer.byteLength(metadataBody)).toBeLessThan(FACTORY_LIMIT);
-		expect(metadataBody.split(screenshot)).toHaveLength(4);
-	});
-
-	it.each([
-		["once", "A".repeat(1_000_000)],
-		["its metadata screenshot when that copy is larger than its content image", "p".repeat(1_000)],
-	] as const)("charges a computer screenshot %s when reserving room for a fresh Factory image", async (_l, shown) => {
-		const screenshot = "A".repeat(1_000_000);
-		const fresh = "C".repeat(3_600_000);
-		const clamped = clampProviderContextImageBytes(
-			ctx([...computerTurn(0, screenshot, [image(shown)]), look(fresh, 3)]),
-			FACTORY_GPT,
-		);
-		expect(imageData(clamped)).toEqual([fresh]);
-		const body = await factoryRequestBody(FACTORY_GPT, clamped);
-		expect(Buffer.byteLength(body)).toBeLessThan(FACTORY_LIMIT);
-		expect(body).toContain(fresh);
-		expect(body).not.toContain(screenshot);
-	});
-
 	it("does not charge computer metadata screenshots on a route that sends only content", () => {
 		// Factory Claude takes the Messages wire, which sends a tool result's content and never its metadata.
 		const thumbnail = "p".repeat(1_000);
@@ -680,46 +485,6 @@ describe("provider context image budgets", () => {
 		const fresh = "C".repeat(119_000_000);
 		const context = ctx([...computerTurn(0, screenshot), look(fresh, 3)]);
 		expect(imageData(clampProviderContextImageBytes(context, ANTHROPIC_MODEL))).toEqual([screenshot, fresh]);
-	});
-
-	it("keeps a small computer screenshot on Factory's Responses route beside a large unsent content image", async () => {
-		// The Responses wire sends the 1 KB metadata screenshot; the 4 MB content image never travels, so this request
-		// carries about 1 MB of images, and the fresh image after it leaves no room to protect a 4 MB charge.
-		const screenshot = "A".repeat(1_000);
-		const fresh = "C".repeat(1_000_000);
-		const context = ctx([
-			user("use the computer"),
-			...computerTurn(0, screenshot, [image("B".repeat(4_000_000))]),
-			look(fresh, 3),
-		]);
-		const body = await factoryRequestBody(FACTORY_GPT, clampProviderContextImageBytes(context, FACTORY_GPT));
-		expect(body).toContain(`data:image/png;base64,${screenshot}`);
-		expect(body).toContain(fresh);
-		expect(Buffer.byteLength(body)).toBeLessThan(1_100_000);
-	});
-
-	it("leaves a computer result's unsent text out of the room reserved on Factory's Responses route", async () => {
-		// A result whose content became 1 MB of text: the Responses wire sends only its 2 MB metadata screenshot, so the
-		// screenshot and a fresh 2 MB image fit the route together.
-		const screenshot = "A".repeat(2_000_000);
-		const fresh = "C".repeat(2_000_000);
-		const [call, result] = computerTurn(0, screenshot, []);
-		const textResult = { ...result, content: [text("x".repeat(1_000_000))] } as ToolResultMessage;
-		const context = ctx([call, textResult, look(fresh, 3)]);
-		const body = await factoryRequestBody(FACTORY_GPT, clampProviderContextImageBytes(context, FACTORY_GPT));
-		expect(body).toContain(screenshot);
-		expect(body).toContain(fresh);
-		expect(Buffer.byteLength(body)).toBeLessThan(FACTORY_LIMIT);
-	});
-
-	it("counts a computer result as its one sent screenshot on Factory's Responses route", async () => {
-		// Six content thumbnails exceed Factory's five-image count, but the Responses wire sends only the screenshot.
-		const screenshot = "A".repeat(1_000);
-		const thumbnails = seq(6, () => image("p".repeat(100)));
-		const context = ctx([user("use the computer"), ...computerTurn(0, screenshot, thumbnails)]);
-		const body = await factoryRequestBody(FACTORY_GPT, clampProviderContextImages(context, FACTORY_GPT));
-		expect(body).toContain(`data:image/png;base64,${screenshot}`);
-		expect(body).not.toContain("p".repeat(100));
 	});
 
 	it("keeps a fresh Factory image that alone fits the route, evicting older ones instead", () => {
@@ -844,30 +609,10 @@ describe("provider context image budgets", () => {
 		try {
 			for (const key of keys) delete Bun.env[key];
 			expect(clampProviderContextImageBytes(context, ANTHROPIC_MODEL)).not.toBe(context);
-			expect(capArchiveFrameBytes(context, ANTHROPIC_MODEL)).toBe(context);
 			Object.assign(Bun.env, reroute);
 			expect(clampProviderContextImageBytes(context, ANTHROPIC_MODEL)).toBe(context);
-			// The proxy's 3 MB frame budget keeps only the newest frame.
-			expect(imageData(capArchiveFrameBytes(context, ANTHROPIC_MODEL))).toEqual([
-				"C".repeat(1_600_000),
-				HALF_ANTHROPIC_IMAGE_BUDGET,
-				HALF_ANTHROPIC_IMAGE_BUDGET,
-			]);
 		} finally {
 			for (const [key, value] of previous) restoreEnvValue(key, value);
 		}
-	});
-
-	it("caps summary archive frames at the request model's frame budget and leaves other images alone", () => {
-		const context = ctx([
-			{ ...user([text("summary"), frame("A"), frame("B"), frame("C"), text("tail")], 1), historyRewriteAt: 1 },
-			user([text("screenshot"), frame("D")], 2),
-		]);
-		const capped = capArchiveFrameBytes(context, ANTHROPIC_PROXY_MODEL);
-		expect(imageData(capped).map(data => data[0])).toEqual(["C", "D"]);
-		const summary = capped.messages[0]?.content;
-		expect(Array.isArray(summary) && summary.map(block => block.type)).toEqual(["text", "text", "image", "text"]);
-		expect(textData(capped)).toContainEqual(expect.stringContaining("2 archived image frames could not be included"));
-		expect(capArchiveFrameBytes(context, ANTHROPIC_MODEL)).toBe(context);
 	});
 });

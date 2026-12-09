@@ -3306,9 +3306,6 @@ export class Settings {
 				case "shake":
 					methodOrder = remoteEnabled ? ["shake", "remote", "soft"] : ["shake", "soft"];
 					break;
-				case "snapcompact":
-					methodOrder = remoteEnabled ? ["snapcompact", "remote", "soft"] : ["snapcompact", "soft"];
-					break;
 				case "off":
 					methodOrder = [];
 					break;
@@ -3334,15 +3331,6 @@ export class Settings {
 		delete raw["compaction.strategy"];
 		delete raw["compaction.remoteEnabled"];
 		delete raw["compaction.methodOrder"];
-
-		// snapcompact.systemPrompt: boolean -> scoped enum.
-		const snapcompactObj = raw.snapcompact as Record<string, unknown> | undefined;
-		if (snapcompactObj && typeof snapcompactObj.systemPrompt === "boolean") {
-			snapcompactObj.systemPrompt = snapcompactObj.systemPrompt ? "all" : "none";
-		}
-		if (typeof raw["snapcompact.systemPrompt"] === "boolean") {
-			raw["snapcompact.systemPrompt"] = raw["snapcompact.systemPrompt"] ? "all" : "none";
-		}
 
 		// display.hideToolActivity (boolean) -> display.toolActivity (detailed |
 		// concise | hidden): true hid tool calls, false drew full cards. Nested

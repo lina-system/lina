@@ -347,16 +347,7 @@ describe("Go sibling prompt-cache wire affinity", () => {
 	});
 });
 
-describe("session header on the Google and Anthropic transports", () => {
-	it.each([
-		["OpenCode Go", goGoogle()],
-		["a custom Go backend", customGoGoogle()],
-	])("maps the shared inference identity onto Google requests for %s", async (_case, target) => {
-		const [headers] = await wireHeaders(target, [{ sessionId: "session-1" }], googleSse);
-		expect(headers.get(SESSION)).toBe("session-1");
-		expect(headers.get("User-Agent")).toBe(USER_AGENT);
-	});
-
+describe("session header on the Anthropic transport", () => {
 	it("sends both session headers on OpenCode Anthropic, enforcing one id over caller values", () => {
 		const options = buildAnthropicClientOptions({
 			model: goAnthropic(),

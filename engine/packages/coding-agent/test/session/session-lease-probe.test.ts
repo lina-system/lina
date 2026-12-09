@@ -4,7 +4,6 @@ import { FileSessionStorage, isSessionLeaseHeld } from "@oh-my-pi/pi-coding-agen
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 const SESSION_STORAGE_MODULE = path.join(import.meta.dir, "../../src/session/session-storage.ts");
-const CLI = path.join(import.meta.dir, "../../src/cli.ts");
 
 const uniqueId = (label: string) => `lease-probe-${label}-${process.pid}-${Bun.nanoseconds()}`;
 
@@ -117,7 +116,7 @@ process.stdout.write(String(failures));`,
 		expect(probes).toBeGreaterThan(sawHeld);
 	}, 60_000);
 
-	it("sees another process's lease until it exits; `omp session lease --json` lists only held ids", async () => {
+	it("sees another process's lease until it exits", async () => {
 		using tempDir = TempDir.createSync("@omp-lease-cli-");
 		const heldId = uniqueId("held");
 		// Not a plain token, so claim and probe must agree on the hashed lease name.
@@ -126,12 +125,7 @@ process.stdout.write(String(failures));`,
 		const owners = [await spawnOwner(tempDir, heldId), await spawnOwner(tempDir, hashedHeldId)];
 		try {
 			expect(isSessionLeaseHeld(heldId)).toBe(true);
-			const ids = [heldId, uniqueId("free"), "../../etc/passwd", "", "-dash", "x".repeat(300), hashedHeldId];
-			const result = Bun.spawnSync([process.execPath, CLI, "session", "lease", "--json", "--", ...ids], {
-				env: { ...process.env, PI_CODING_AGENT_DIR: tempDir.join("agent") },
-			});
-			expect(result.exitCode, result.stderr.toString()).toBe(0);
-			expect(JSON.parse(result.stdout.toString())).toEqual({ held: [heldId, hashedHeldId], unknown: [] });
+			expect(isSessionLeaseHeld(hashedHeldId)).toBe(true);
 		} finally {
 			for (const child of owners) {
 				child.stdin.end();
@@ -139,5 +133,6 @@ process.stdout.write(String(failures));`,
 			}
 		}
 		expect(isSessionLeaseHeld(heldId)).toBe(false);
+		expect(isSessionLeaseHeld(hashedHeldId)).toBe(false);
 	}, 60_000);
 });

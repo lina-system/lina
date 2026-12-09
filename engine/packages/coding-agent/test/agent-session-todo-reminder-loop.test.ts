@@ -109,34 +109,17 @@ describe("AgentSession todo reminder self-continuation suppression", () => {
 		expect(continueSpy).not.toHaveBeenCalled();
 	});
 
-	it.each([
-		["todo is not in the active roster", () => session.setActiveToolsByName([])],
-		[
-			"the goal is budget-limited",
-			() =>
-				session.setGoalModeState({
-					enabled: true,
-					mode: "active",
-					goal: {
-						id: "goal-1",
-						objective: "explore the UI",
-						status: "budget-limited",
-						tokenBudget: 100_000,
-						tokensUsed: 156_977,
-						timeUsedSeconds: 98,
-						createdAt: Date.now(),
-						updatedAt: Date.now(),
-					},
-				}),
-		],
-	])("stays silent while %s", async (_label, setup) => {
-		await setup();
-		const continueSpy = vi.spyOn(session.agent, "continue").mockResolvedValue();
-		await stop();
-		expect(reminders).toEqual([]);
-		expect(reminderEntry()).toBeUndefined();
-		expect(continueSpy).not.toHaveBeenCalled();
-	});
+	it.each([["todo is not in the active roster", () => session.setActiveToolsByName([])]])(
+		"stays silent while %s",
+		async (_label, setup) => {
+			await setup();
+			const continueSpy = vi.spyOn(session.agent, "continue").mockResolvedValue();
+			await stop();
+			expect(reminders).toEqual([]);
+			expect(reminderEntry()).toBeUndefined();
+			expect(continueSpy).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each(["roster", "todo.reminders", "todo.enabled"] as const)(
 		"waits for progress across disabling and re-enabling %s",

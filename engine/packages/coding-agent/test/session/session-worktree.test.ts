@@ -458,8 +458,8 @@ describe("session worktree helpers (real git and ovnfs checkouts)", () => {
 		expect((await findSession())?.cwd).toBe(wt.path);
 		expect(await canAutoCreateWorktree(wt.path, settings.ovnfs)).toBe(false);
 
-		await fs.rm(wt.path, { recursive: true, force: true });
-		await fs.rm(native.path, { recursive: true, force: true });
+		await removeSessionWorktree(wt, false);
+		await removeSessionWorktree(native, false);
 		expect(await exists(wt.path)).toBe(false);
 		expect(await exists(native.path)).toBe(false);
 

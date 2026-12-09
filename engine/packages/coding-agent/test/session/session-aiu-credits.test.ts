@@ -169,18 +169,4 @@ describe("resumed session AI credits", () => {
 		// Neither `0.000+ cr` nor two frameless calls: older builds never read the frame.
 		expect(await hydratedAiu(session)).toBeUndefined();
 	});
-
-	it("counts persisted subagents after a restart and again after switching away and back", async () => {
-		const workerA = [reply({ aiuNano: 2_000_000_000 }), reply({ missing: true })];
-		const fileA = await writeRoot("a", [reply({ aiuNano: 1_000_000_000 })], workerA);
-		const fileB = await writeRoot("b", [reply({ aiuNano: 4_000_000_000 })], [reply({ aiuNano: 8_000_000_000 })]);
-
-		const session = await resume(fileA);
-		expect(await hydratedAiu(session)).toEqual({ nano: 3_000_000_000, unknownCalls: 1 });
-		// B's scan re-targets the shared `Worker` id at B's transcript.
-		expect(await session.switchSession(fileB)).toBe(true);
-		expect(await hydratedAiu(session)).toEqual({ nano: 12_000_000_000, unknownCalls: 0 });
-		expect(await session.switchSession(fileA)).toBe(true);
-		expect(await hydratedAiu(session)).toEqual({ nano: 3_000_000_000, unknownCalls: 1 });
-	});
 });

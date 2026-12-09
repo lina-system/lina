@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import * as snapcompact from "@oh-my-pi/snapcompact";
-import { extractFileOpsFromMessage, stripReadSelector } from "../src/compaction/utils";
+import { computeFileLists, createFileOps, extractFileOpsFromMessage, stripReadSelector } from "../src/compaction/utils";
 import { createAssistantMessage } from "./helpers";
 
 const call = (name: string, path: string) => ({
@@ -12,9 +11,9 @@ const call = (name: string, path: string) => ({
 
 /** Extracts file ops from one assistant message issuing `calls` ([tool, path] pairs). */
 function fileListsOf(...calls: [string, string][]) {
-	const fileOps = snapcompact.createFileOps();
+	const fileOps = createFileOps();
 	extractFileOpsFromMessage(createAssistantMessage(calls.map(([name, path]) => call(name, path))), fileOps);
-	return { fileOps, ...snapcompact.computeFileLists(fileOps) };
+	return { fileOps, ...computeFileLists(fileOps) };
 }
 
 describe("stripReadSelector", () => {

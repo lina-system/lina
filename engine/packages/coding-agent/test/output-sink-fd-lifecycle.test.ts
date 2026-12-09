@@ -190,7 +190,7 @@ describe("OutputSink fd lifecycle", () => {
 		expect(h.end).toHaveBeenCalledTimes(1);
 		expect(await h.text()).toBe("prefix");
 		const meta = outputMeta().truncationFromSummary(summary, { direction: "tail" }).get();
-		expect(meta?.truncation?.outputBytes).toBeGreaterThanOrEqual(0);
+		expect(meta?.artifactError).toBe("end");
 		expect(sanitizeText(notice)).toContain(INCOMPLETE);
 		expect(sanitizeText(notice)).not.toMatch(LINK);
 	});

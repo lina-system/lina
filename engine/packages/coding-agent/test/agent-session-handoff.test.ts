@@ -27,11 +27,9 @@ import {
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
 
 const HANDOFF_SECRET = "HANDOFF_SECRET_TOKEN_12345";
 const HANDOFF_ARTIFACTS = new Bun.Glob("**/handoff-*.md");
-const UNRENDERABLE_SNAPCOMPACT_TEXT = "\u{378}".repeat(10);
 const HANDOFF_TEXT = "## Goal\nContinue from here";
 const BASE_SETTINGS = {
 	"compaction.enabled": true,
@@ -346,7 +344,7 @@ describe("AgentSession handoff", () => {
 		expect(lastCompaction().summary).not.toContain(HANDOFF_SECRET);
 	});
 
-	it("obfuscates the previous summary and snapcompact archive text but preserves opaque replay data", async () => {
+	it("obfuscates the previous summary but preserves opaque replay data", async () => {
 		cfgCompactionMethodOrder.set(session.settings, ["soft"]);
 		const placeholder = obfuscator.obfuscate(HANDOFF_SECRET);
 		const replaySlot = { replacementHistory: [{ role: "user", content: `history ${HANDOFF_SECRET}` }] };
@@ -354,17 +352,6 @@ describe("AgentSession handoff", () => {
 			previousSummary: `summary ${HANDOFF_SECRET}`,
 			previousPreserveData: {
 				openaiRemoteCompaction: replaySlot,
-				[snapcompact.PRESERVE_KEY]: {
-					frames: [],
-					totalChars: 32,
-					truncatedChars: 0,
-					text: `archived ${HANDOFF_SECRET}`,
-					textHead: `head ${HANDOFF_SECRET}`,
-					withoutThinking: {
-						summary: `variant summary ${HANDOFF_SECRET}`,
-						archive: { frames: [], totalChars: 16, truncatedChars: 0, text: `variant ${HANDOFF_SECRET}` },
-					},
-				},
 			},
 		});
 		const compactSpy = mockCompact("new summary");
@@ -375,83 +362,9 @@ describe("AgentSession handoff", () => {
 		expect(call?.previousSummary).toBe(`summary ${placeholder}`);
 		const preserve = call?.previousPreserveData;
 		if (!preserve) throw new Error("Expected previousPreserveData");
-		// Archive plaintext migrated into the summary prompt is redacted, no-reasoning variant included.
-		const archive = snapcompact.getPreservedArchive(preserve)!;
-		expect(archive.text).toBe(`archived ${placeholder}`);
-		expect(archive.textHead).toBe(`head ${placeholder}`);
-		expect(archive.withoutThinking?.summary).toBe(`variant summary ${placeholder}`);
-		expect(archive.withoutThinking?.archive.text).toBe(`variant ${placeholder}`);
-		expect(JSON.stringify(preserve[snapcompact.PRESERVE_KEY])).not.toContain(HANDOFF_SECRET);
 		// Opaque replay state keeps its reference: rewriting it would corrupt OpenAI remote compaction.
 		expect(preserve.openaiRemoteCompaction).toBe(replaySlot);
 	});
-
-	describe("with a transcript snapcompact cannot render", () => {
-		beforeEach(() => {
-			mockPreparation({
-				messagesToSummarize: [userMessage(UNRENDERABLE_SNAPCOMPACT_TEXT.repeat(100), 1)],
-				settings: { ...compactionModule.DEFAULT_COMPACTION_SETTINGS, strategy: "snapcompact" },
-			});
-		});
-
-		it("does not call the LLM summarizer when manual snapcompact preflight fails", async () => {
-			const compactSpy = vi.spyOn(compactionModule, "compact").mockRejectedValue(new Error("429 quota exhausted"));
-
-			await expect(session.compact(undefined, { mode: "snapcompact" })).rejects.toThrow(
-				"snapcompact cannot render this conversation",
-			);
-			expect(compactSpy).not.toHaveBeenCalled();
-		});
-
-		it("advances from auto snapcompact to soft compaction", async () => {
-			cfgCompactionMethodOrder.set(session.settings, ["snapcompact", "soft"]);
-			const compactSpy = mockCompact("compacted");
-
-			await session.runIdleCompaction();
-
-			expect(compactSpy).toHaveBeenCalled();
-			expect(events).toContainEqual({ type: "auto_compaction_start", reason: "idle", action: "snapcompact" });
-			const end = events.find(e => e.type === "auto_compaction_end" && e.action === "context-full");
-			expect(end).toBeDefined();
-			expect(end).not.toHaveProperty("errorMessage", expect.anything());
-			expect(events).toContainEqual(
-				expect.objectContaining({
-					type: "notice",
-					source: "compaction",
-					message: expect.stringMatching(
-						/^snapcompact disabled: no installed font covers the whole transcript.*trying the next preferred compaction method\./s,
-					),
-				}),
-			);
-		});
-	});
-
-	it.each(["compact", "runIdleCompaction"] as const)(
-		"strips hook-supplied snapcompact data when persisting context-full compaction via %s",
-		async method => {
-			const promptCacheKey = "inherited-parent-cache";
-			await rebuild({
-				agent: { promptCacheKey },
-				settings: { "compaction.methodOrder": ["soft"] },
-				extension: pi => {
-					pi.on("session.compacting", () => ({
-						preserveData: {
-							otherState: "keep-me",
-							[snapcompact.PRESERVE_KEY]: { frames: [], totalChars: 0, truncatedChars: 0 },
-						},
-					}));
-				},
-			});
-			mockPreparation({ settings: { ...compactionModule.DEFAULT_COMPACTION_SETTINGS, strategy: "context-full" } });
-			const compactSpy = mockCompact("context-full summary", { preserveData: { resultState: "keep-result" } });
-
-			await session[method]();
-
-			expect(compactSpy).toHaveBeenCalledTimes(1);
-			expect(compactSpy.mock.calls[0]?.[5]?.promptCacheKey).toBe(promptCacheKey);
-			expect(lastCompaction().preserveData).toEqual({ otherState: "keep-me", resultState: "keep-result" });
-		},
-	);
 
 	describe("pre-prompt context-full checks", () => {
 		async function rebuildOpenAI(
@@ -608,13 +521,7 @@ describe("AgentSession handoff", () => {
 
 		session.setAutoCompactionEnabled(true);
 
-		expect(cfgCompactionMethodOrder.get(session.settings)).toEqual([
-			"remote",
-			"snapcompact",
-			"handoff",
-			"shake",
-			"soft",
-		]);
+		expect(cfgCompactionMethodOrder.get(session.settings)).toEqual(["remote", "handoff", "shake", "soft"]);
 		expect(session.autoCompactionEnabled).toBe(true);
 	});
 

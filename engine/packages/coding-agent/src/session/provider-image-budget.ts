@@ -11,17 +11,34 @@ import type {
 	UserMessage,
 } from "@oh-my-pi/pi-ai";
 import { reachesBudgetedHost } from "@oh-my-pi/pi-ai";
-import { adoptFactoryReplay, toGeminiTools } from "@oh-my-pi/pi-ai/providers/factory-droid/gemini";
 import { decodeDataUri } from "@oh-my-pi/pi-ai/providers/openai-data-uri";
 import { resolveFactoryDroidPolicy } from "@oh-my-pi/pi-catalog/compat/factory-droid";
+import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
 import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { resolveInlineImageByteBudget, resolveRequestBodyByteLimit } from "@oh-my-pi/pi-catalog/compat/request-size";
+import {
+	resolveInlineImageByteBudget,
+	resolveImageCountBudget,
+	resolveRequestBodyByteLimit,
+} from "@oh-my-pi/pi-catalog/compat/request-size";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import { isUnresolvedBlobRef } from "@oh-my-pi/pi-ai/utils/blob-ref";
-import { capFrameDataBytes, frameDataBytesBudget, providerImageBudget } from "@oh-my-pi/snapcompact";
 import { declaredTools } from "../utils/tool-declarations";
 import { imageDecodeFailureReason } from "../utils/image-input";
+
+const DEFAULT_PROVIDER_IMAGE_BUDGET = 5;
+let fallbackProviderImageBudget = DEFAULT_PROVIDER_IMAGE_BUDGET;
+
+export function setFallbackProviderImageBudget(budget: number | "off" | undefined): void {
+	fallbackProviderImageBudget =
+		budget === "off" ? Number.POSITIVE_INFINITY : (budget ?? DEFAULT_PROVIDER_IMAGE_BUDGET);
+}
+
+export function providerImageBudget(model: Model | undefined): number {
+	return (
+		(model ? resolveImageCountBudget(model, reachesBudgetedHost(model)) : undefined) ?? fallbackProviderImageBudget
+	);
+}
 
 const IMAGE_OMISSION: TextContent = {
 	type: "text",
@@ -318,18 +335,14 @@ function measuredContent<T extends { type: string }>(content: readonly T[], stri
  * (sentScreenshotBytes); where that is the metadata copy, none of its content is sent.
  */
 function otherRequestBytes(context: Context, model: Model, metadataWire: boolean): number {
-	// Factory Droid replays a turn on its upstream wire, and records the turn under that wire's api.
 	const factory = model.api === "factory-droid-agent" ? (model as Model<"factory-droid-agent">) : undefined;
 	const replayApi = factory ? resolveFactoryDroidPolicy(factory)?.wire : model.api;
-	const gemini = replayApi === "google-generate" ? factory : undefined;
-	const nativeReplay = gemini !== undefined && resolveModelPolicy(gemini).request.googleNativeReplay === true;
 	const stringArguments =
 		replayApi === "openai-responses" ||
 		replayApi === "azure-openai-responses" ||
 		replayApi === "openai-codex-responses" ||
 		replayApi === "openai-completions";
-	const messages = context.messages.map(original => {
-		const message = gemini ? adoptFactoryReplay(original, gemini, nativeReplay) : original;
+	const messages = context.messages.map(message => {
 		if (message.role === "toolResult") {
 			const metadata = message.providerMetadata;
 			if (!metadata || sentScreenshotBytes(message, metadataWire) === undefined) {
@@ -362,8 +375,7 @@ function otherRequestBytes(context: Context, model: Model, metadataWire: boolean
 			if (payload.type === "cursorHistory") return { ...message, content };
 		} else if (payload.type !== "geminiNativeContent") {
 			return { ...message, content };
-		} else if (!gemini) {
-			// Only Factory's Gemini wire replays it, and adoptFactoryReplay kept it only where it does.
+		} else {
 			return { ...message, content, providerPayload: undefined };
 		}
 		return Buffer.byteLength(JSON.stringify(payload)) > Buffer.byteLength(JSON.stringify(content))
@@ -374,7 +386,7 @@ function otherRequestBytes(context: Context, model: Model, metadataWire: boolean
 		JSON.stringify({
 			...context,
 			messages,
-			tools: gemini ? toGeminiTools(context.tools) : declaredTools(context.tools),
+			tools: declaredTools(context.tools),
 			inactiveTools: replayApi === "anthropic-messages" ? declaredTools(context.inactiveTools) : undefined,
 		}),
 	);
@@ -427,30 +439,6 @@ export function clampProviderContextImageBytes(context: Context, model: Model): 
 }
 
 /**
- * Caps snapcompact archive frames at `model`'s frame payload budget.
- *
- * The archive is sized when the agent context is built, for the model active then. A later switch to a host with a
- * smaller budget (`/model`, cycling, retry and role fallbacks, prewalk hand-offs, context promotion, an advisor on
- * another host) would otherwise resend the larger archive, and hosts without an inline byte budget have no other clamp.
- * Archive frames are the images of summary (rewritten-history) user messages.
- */
-export function capArchiveFrameBytes(context: Context, model: Model): Context {
-	const budget = frameDataBytesBudget(model);
-	let messages: Message[] | undefined;
-	for (let index = 0; index < context.messages.length; index++) {
-		const message = context.messages[index];
-		if (message.role !== "user" || message.historyRewriteAt === undefined || !Array.isArray(message.content)) {
-			continue;
-		}
-		const content = capFrameDataBytes(message.content, budget);
-		if (content === message.content) continue;
-		messages ??= context.messages.slice();
-		messages[index] = { ...message, content };
-	}
-	return messages ? { ...context, messages } : context;
-}
-
-/**
  * Decode verdicts keyed by payload hash: the same historical images ride along
  * on every turn of a session, and decoding all of them per request would be a
  * real cost. `null` means the image decodes.
@@ -491,6 +479,22 @@ async function unreadableImageReason(image: ImageContent): Promise<string | null
  * reference-backed block would therefore destroy a perfectly good image over
  * bytes the provider is never sent.
  */
+const URL_CAPABLE_OPENAI_APIS: Record<string, true> = {
+	"openai-responses": true,
+	"openai-codex-responses": true,
+	"azure-openai-responses": true,
+	"openai-completions": true,
+	openrouter: true,
+};
+
+function supportsRemoteImageUrls(model: Model): boolean {
+	if (!model.input.includes("image")) return false;
+	if (modelMatchesHost(model, "moonshotNative")) return false;
+	if (URL_CAPABLE_OPENAI_APIS[model.api]) return true;
+	if (model.api === "anthropic-messages") return model.provider === "anthropic";
+	return model.api === "google-vertex";
+}
+
 function sendsInlineImageBytes(image: ImageContent, model: Model): boolean {
 	const reference = image.providerFile;
 	if (reference) {
@@ -515,6 +519,7 @@ function sendsInlineImageBytes(image: ImageContent, model: Model): boolean {
 				break;
 		}
 	}
+	if (image.url && supportsRemoteImageUrls(model)) return false;
 	return true;
 }
 

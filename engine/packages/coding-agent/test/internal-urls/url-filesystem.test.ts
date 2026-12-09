@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type LocalProtocolOptions, resolveLocalRoot } from "@oh-my-pi/pi-coding-agent/internal-urls";
+import {
+	InternalUrlRouter,
+	type LocalProtocolOptions,
+	type ProtocolHandler,
+	resolveLocalRoot,
+} from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { InternalUrlFilesystem } from "@oh-my-pi/pi-coding-agent/internal-urls/url-filesystem";
 import { executeShell, ShellFsFileType, ShellFsOp } from "@oh-my-pi/pi-natives";
 import { TempDir } from "@oh-my-pi/pi-utils";
@@ -30,14 +35,51 @@ async function nativeSymlink(target: string, link: string): Promise<void> {
 	if (result.exitCode !== 0) throw new Error(`ln -s ${target} ${link} exited ${result.exitCode}`);
 }
 
+const TEST_DOC_CONTENT = "first line\nsecond line\nthird line\n";
+const testDocHandler: ProtocolHandler = {
+	scheme: "testdoc",
+	spec: { backing: "virtual", selectors: "lines", immutable: true },
+	async resolve(url) {
+		const isDoc = url.hostname === "readme.md";
+		const content = isDoc ? TEST_DOC_CONTENT : "# Docs\n\n- [readme.md](testdoc://readme.md)\n";
+		return {
+			url: url.href,
+			content,
+			contentType: "text/markdown",
+			size: Buffer.byteLength(content, "utf-8"),
+		};
+	},
+	async enumerate() {
+		return [{ url: "testdoc://readme.md", content: TEST_DOC_CONTENT }];
+	},
+	async readDirectory() {
+		return [
+			{ name: "readme.md", fileType: ShellFsFileType.File, size: Buffer.byteLength(TEST_DOC_CONTENT, "utf-8") },
+		];
+	},
+};
+const testExecHandler: ProtocolHandler = {
+	scheme: "testexec",
+	spec: { backing: "virtual", selectors: "none", immutable: true, readTier: "exec" },
+	async resolve(url) {
+		return { url: url.href, content: "secret", contentType: "text/plain", size: 6 };
+	},
+};
+
 beforeEach(async () => {
 	tmp = TempDir.createSync("@url-fs-");
 	tempDir = await fs.realpath(tmp.path());
 	localOptions = { getArtifactsDir: () => tempDir, getSessionId: () => "session" };
 	localRoot = resolveLocalRoot(localOptions);
+	const router = InternalUrlRouter.instance();
+	router.register(testDocHandler);
+	router.register(testExecHandler);
 });
 
 afterEach(async () => {
+	const router = InternalUrlRouter.instance();
+	router.unregister("testdoc");
+	router.unregister("testexec");
 	await tmp.remove();
 });
 
@@ -45,11 +87,11 @@ function openUrl(url: string, open = READ) {
 	return shellFs().handle({ op: ShellFsOp.Open, path: url, open });
 }
 
-async function ompDocumentUrl(filesystem: InternalUrlFilesystem) {
-	const listing = await filesystem.handle({ op: ShellFsOp.ReadDir, path: "omp://" });
+async function renderedDocumentUrl(filesystem: InternalUrlFilesystem) {
+	const listing = await filesystem.handle({ op: ShellFsOp.ReadDir, path: "testdoc://" });
 	const entry = listing.entries?.find(item => item.fileType === ShellFsFileType.File);
-	if (!entry) throw new Error("omp:// listed no documents");
-	return `omp://${entry.name}`;
+	if (!entry) throw new Error("testdoc:// listed no documents");
+	return `testdoc://${entry.name}`;
 }
 
 describe("InternalUrlFilesystem local://", () => {
@@ -213,7 +255,7 @@ describe("InternalUrlFilesystem read selectors", () => {
 
 	it("selects lines of local:// files and of rendered resources", async () => {
 		await Bun.write(path.join(localRoot, "rows.jsonl"), "a\nb\nc\n");
-		const url = await ompDocumentUrl(shellFs());
+		const url = await renderedDocumentUrl(shellFs());
 		const whole = await readUrl(url);
 
 		expect(await readUrl("local://rows.jsonl:raw:2")).toBe("b\n");
@@ -249,16 +291,16 @@ describe("InternalUrlFilesystem policy", () => {
 	});
 
 	it("refuses schemes whose read tier exceeds the command's approval tier", async () => {
-		const response = await shellFs("write").handle({ op: ShellFsOp.Metadata, path: "ssh://host/etc/hosts" });
+		const response = await shellFs("write").handle({ op: ShellFsOp.Metadata, path: "testexec://host/etc/hosts" });
 
 		expect(response.error?.code).toBe("EACCES");
 	});
 });
 
 describe("InternalUrlFilesystem rendered resources", () => {
-	it("serves omp:// as a read-only tree whose files hold the rendered bytes", async () => {
+	it("serves virtual rendered resources as a read-only tree whose files hold the rendered bytes", async () => {
 		const filesystem = shellFs();
-		const url = await ompDocumentUrl(filesystem);
+		const url = await renderedDocumentUrl(filesystem);
 
 		const opened = await filesystem.handle({ op: ShellFsOp.Open, path: url, open: READ });
 		const handle = opened.handle;

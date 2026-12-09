@@ -7,18 +7,8 @@
  * compaction item as replacement history.
  */
 
-import type { Api, CodexCompactionContext, FetchImpl, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
+import type { Api, FetchImpl, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
-import { createOpenAICodexCompactionRequestContext } from "@oh-my-pi/pi-ai/providers/openai-codex-compaction";
-import {
-	applyCodexResponsesLiteShape,
-	moveCodexInstructionsToInput,
-	withCodexRoutingFieldsFirst,
-} from "@oh-my-pi/pi-ai/providers/openai-codex/request-transformer";
-import type {
-	OpenAICodexCompactionBody,
-	OpenAICodexCompatibilityMetadata,
-} from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import {
 	getOpenAIPromptCacheKey,
 	getOpenAIResponsesRoutingSessionId,
@@ -39,7 +29,8 @@ import {
 } from "@oh-my-pi/pi-catalog/wire/codex";
 import { $env, isUnexpectedSocketCloseMessage, logger, ptree, stringifyJson, toError } from "@oh-my-pi/pi-utils";
 import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai-endpoint";
-import { prepareBedrockCompactionRequest } from "./bedrock";
+
+export type CompactionV2Body = Record<string, unknown> & { model: string; input: unknown[] };
 
 // ============================================================================
 // Types & Configuration
@@ -81,7 +72,7 @@ export interface ResponsesCompactionUsage {
 
 /** Provider-ready Responses body and local state needed for V2 compaction. */
 export interface CompactionV2Request {
-	body: OpenAICodexCompactionBody;
+	body: CompactionV2Body;
 	input: unknown[];
 	/** Serialized user-written turns to keep next to the compaction item; defaults to `input`. */
 	retainedUserItems: unknown[];
@@ -221,7 +212,7 @@ export function buildCompactionV2Request(
 ): CompactionV2Request {
 	const cacheOptions = { sessionId: options?.sessionId, promptCacheKey: options?.promptCacheKey };
 	const promptCacheKey = getOpenAIPromptCacheKey(cacheOptions);
-	const body: OpenAICodexCompactionBody = {
+	const body: CompactionV2Body = {
 		model: resolveCompactionV2Model(model),
 		input,
 		instructions,
@@ -236,18 +227,13 @@ export function buildCompactionV2Request(
 		...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
 		...(options?.tools && options.tools.length > 0 ? { tools: options.tools, tool_choice: "auto" } : {}),
 	};
-	if (model.useResponsesLite) {
-		applyCodexResponsesLiteShape(body);
-	} else {
-		moveCodexInstructionsToInput(body);
-	}
 	return buildCompactionV2RequestFromBody(model, body, options);
 }
 
 /** Wrap a body built by the normal Codex serializer for V2 compaction transport. */
 export function buildCompactionV2RequestFromBody(
 	model: Model,
-	body: OpenAICodexCompactionBody,
+	body: CompactionV2Body,
 	options?: {
 		sessionId?: string;
 		promptCacheKey?: string;
@@ -281,54 +267,23 @@ export async function requestCompactionV2Streaming(
 		timeoutMs?: number;
 		retryWait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
 		providerSessionState?: Map<string, ProviderSessionState>;
-		codexCompaction?: CodexCompactionContext;
 		preferWebsockets?: boolean;
-		codexAccessPrograms?: boolean;
 	},
 ): Promise<CompactionV2Response> {
 	model = await withResolvedHeaders(model, signal);
-	let fetchImpl: FetchImpl = options?.fetch ?? globalThis.fetch;
-	if (isBedrockOpenAIUrl(model.baseUrl)) {
-		({
-			model,
-			apiKey,
-			fetch: fetchImpl,
-		} = await prepareBedrockCompactionRequest(model, apiKey, options?.fetch, signal));
-	}
+	const fetchImpl: FetchImpl = options?.fetch ?? globalThis.fetch;
 	const endpoint = getCompactionV2Endpoint(model);
 	if (!endpoint) {
 		throw new Error(`Model ${model.id} does not support V2 streaming compaction`);
 	}
 
 	const retryWait = options?.retryWait ?? ((delayMs: number) => Bun.sleep(delayMs));
-	const isCodexResponses = compactionV2Api(model) === "openai-codex-responses" || model.provider === "openai-codex";
-	let codexMetadata: OpenAICodexCompatibilityMetadata | undefined;
-	if (isCodexResponses && !shouldUseCodexProviderTransport(model)) {
-		// Metadata generation is request work; importing compaction policy must not load the Codex transport.
-		const { createOpenAICodexCompatibilityMetadata } =
-			await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
-		codexMetadata = createOpenAICodexCompatibilityMetadata({
-			sessionId: request.sessionId,
-			providerSessionState: options?.providerSessionState,
-			requestKind: "compaction",
-			compaction: createOpenAICodexCompactionRequestContext({
-				context: options?.codexCompaction,
-				implementation: "responses_compaction_v2",
-			}),
-		});
-	}
 	let lastError: Error | undefined;
 
 	for (let attempt = 0; attempt <= V2_COMPACTION_MAX_RETRIES; attempt++) {
 		const timeoutSignal = ptree.combineSignals(signal, options?.timeoutMs ?? V2_COMPACTION_TIMEOUT_MS);
 		try {
-			return await attemptCompactionV2Streaming(endpoint, apiKey, model, request, fetchImpl, timeoutSignal, {
-				codexMetadata,
-				providerSessionState: options?.providerSessionState,
-				codexCompaction: options?.codexCompaction,
-				preferWebsockets: options?.preferWebsockets,
-				codexAccessPrograms: options?.codexAccessPrograms,
-			});
+			return await attemptCompactionV2Streaming(endpoint, apiKey, model, request, fetchImpl, timeoutSignal);
 		} catch (err) {
 			const error = toError(err);
 			if (signal?.aborted) throw error;
@@ -359,51 +314,21 @@ async function attemptCompactionV2Streaming(
 	request: CompactionV2Request,
 	fetchImpl: FetchImpl,
 	signal: AbortSignal | undefined,
-	options: {
-		codexMetadata?: OpenAICodexCompatibilityMetadata;
-		providerSessionState?: Map<string, ProviderSessionState>;
-		codexCompaction?: CodexCompactionContext;
-		preferWebsockets?: boolean;
-		codexAccessPrograms?: boolean;
-	},
 ): Promise<CompactionV2Response> {
-	// Faithful to Codex: append the compaction trigger as the final input item
-	// of an otherwise-normal Responses request. `store` remains false —
+	// Append the compaction trigger as the final input item of an
+	// otherwise-normal Responses request. `store` remains false —
 	// compaction must never persist a server-side response object.
-	const body: OpenAICodexCompactionBody = {
+	const body: CompactionV2Body = {
 		...request.body,
 		input: [...request.input, COMPACTION_TRIGGER_ITEM],
 		store: false,
 		stream: true,
 	};
-	if (options.codexMetadata) {
-		body.client_metadata = options.codexMetadata.clientMetadata;
-	}
-
-	if (shouldUseCodexProviderTransport(model)) {
-		// The native transport is only needed when sending a Codex compaction request.
-		const { openCodexCompactionEventStream } = await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
-		const eventStream = await openCodexCompactionEventStream(model, body, {
-			apiKey,
-			signal,
-			fetch: fetchImpl,
-			sessionId: request.sessionId,
-			providerSessionState: options.providerSessionState,
-			preferWebsockets: options.preferWebsockets,
-			codexAccessPrograms: options.codexAccessPrograms,
-			responsesLite: model.useResponsesLite,
-			codexCompaction: createOpenAICodexCompactionRequestContext({
-				context: options.codexCompaction,
-				implementation: "responses_compaction_v2",
-			}),
-		});
-		return collectCompactionV2Events(eventStream, request);
-	}
 
 	const response = await fetchImpl(endpoint, {
 		method: "POST",
-		headers: buildCompactionV2Headers(model, apiKey, request, options.codexMetadata),
-		body: stringifyJson(withCodexRoutingFieldsFirst(body)),
+		headers: buildCompactionV2Headers(model, apiKey, request),
+		body: stringifyJson(body),
 		signal,
 	});
 
@@ -428,12 +353,7 @@ async function attemptCompactionV2Streaming(
 	return collectCompactionV2Output(response, request);
 }
 
-function buildCompactionV2Headers(
-	model: Model,
-	apiKey: string,
-	request: CompactionV2Request,
-	codexMetadata?: OpenAICodexCompatibilityMetadata,
-): Record<string, string> {
+function buildCompactionV2Headers(model: Model, apiKey: string, request: CompactionV2Request): Record<string, string> {
 	const api = compactionV2Api(model);
 	const cacheOptions = { sessionId: request.sessionId, promptCacheKey: request.promptCacheKey };
 	const routingSessionId = getOpenAIResponsesRoutingSessionId(cacheOptions);
@@ -488,7 +408,6 @@ function buildCompactionV2Headers(
 			headers[OPENAI_HEADERS.RESPONSES_LITE] = "true";
 		}
 	}
-	if (codexMetadata) Object.assign(headers, codexMetadata.headers);
 
 	return headers;
 }

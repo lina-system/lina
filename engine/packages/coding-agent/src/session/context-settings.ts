@@ -4,7 +4,6 @@ import {
 } from "../config/compaction-threshold";
 import { combine, register, type SettingValueOf } from "../config/registry";
 import { COMPACTION_METHOD_CHOICES, DEFAULT_COMPACTION_METHOD_ORDER } from "./compaction-methods";
-import { SHAPE_VARIANT_NAMES } from "@oh-my-pi/snapcompact";
 
 const EMPTY_STRING_ARRAY: string[] = [];
 const EMPTY_MODEL_COMPACTION_THRESHOLDS: Record<string, AgentCompactionThresholdOverride> = {};
@@ -444,47 +443,6 @@ export const cfgCompaction = combine({
  */
 export type CompactionSettings = SettingValueOf<typeof cfgCompaction> & { baseWindowTokens?: number };
 
-// Experimental: snapcompact inline imaging (transient, per-request; never persisted)
-export const cfgSnapcompactSystemPrompt = register({
-	id: "snapcompact.systemPrompt",
-	type: "enum",
-	values: ["none", "agents-md", "all"] as const,
-	default: "none",
-	ui: {
-		tab: "context",
-		group: "Experimental",
-		label: "Snapcompact System Prompt",
-		description:
-			"Experimental: render selected system prompt text as dense PNG image(s) and attach to the first user message (vision models only). Saves tokens; loses prompt caching for imaged text.",
-		options: [
-			{ value: "none", label: "None", description: "Keep the system prompt as text." },
-			{
-				value: "agents-md",
-				label: "AGENTS.md",
-				description: "Only move loaded context-file instructions to images, when that saves tokens.",
-			},
-			{
-				value: "all",
-				label: "All",
-				description: "Move the full system prompt to images, when that saves tokens.",
-			},
-		],
-	},
-});
-
-export const cfgSnapcompactToolResults = register({
-	id: "snapcompact.toolResults",
-	type: "boolean",
-	default: false,
-	ui: {
-		tab: "context",
-		group: "Experimental",
-		label: "Snapcompact Tool Results",
-		description:
-			"Experimental: render large tool results, the newest one included, as dense PNG image(s) instead of text (vision models only). Saves tokens on accumulated search and command output; read results stay text unless the model is known to edit exactly from images.",
-	},
-});
-
 export const cfgToolsFormat = register({
 	id: "tools.format",
 	type: "enum",
@@ -528,112 +486,6 @@ export const cfgToolsFormat = register({
 			{ value: "gemini", label: "Gemini", description: "Use the Gemini owned dialect." },
 			{ value: "gemma", label: "Gemma", description: "Use the Gemma owned dialect." },
 			{ value: "minimax", label: "MiniMax", description: "Use the MiniMax owned dialect." },
-		],
-	},
-});
-
-export const cfgSnapcompactShape = register({
-	id: "snapcompact.shape",
-	type: "enum",
-	values: ["auto", ...SHAPE_VARIANT_NAMES] as const,
-	default: "auto",
-	ui: {
-		tab: "context",
-		group: "Experimental",
-		label: "Snapcompact Frame Layout",
-		description:
-			"Grid layout for compaction archives and inline images. Auto picks a layout tuned for the current model. Imaging requires one installed font that covers the text.",
-		options: [
-			{
-				value: "auto",
-				label: "Auto",
-				description: "Picks a shape tuned for the current model, falling back to its provider family.",
-			},
-			{
-				value: "8x8r-bw",
-				label: "8x8 repeated, black",
-				description: "Square cells in black ink; each line repeats on a pale highlight band.",
-			},
-			{
-				value: "8x8r-sent",
-				label: "8x8 repeated, sentence hues",
-				description: "Repeated grid with ink cycling six hues at sentence boundaries.",
-			},
-			{
-				value: "8x8u-bw",
-				label: "8x8, black",
-				description: "Square cells, single-printed lines, black ink.",
-			},
-			{
-				value: "8x8u-sent",
-				label: "8x8, sentence hues",
-				description: "Square cells with sentence-hue ink.",
-			},
-			{
-				value: "6x6u-bw",
-				label: "6x6 dense, black",
-				description: "Dense 6x6 cells fit more characters per frame, in black ink.",
-			},
-			{
-				value: "6x6u-sent",
-				label: "6x6 dense, sentence hues",
-				description: "Densest cell with sentence-hue ink.",
-			},
-			{
-				value: "5x8-bw",
-				label: "5x8 legacy, black",
-				description: "Original 5x8 grid on the 2576px frame, black ink.",
-			},
-			{
-				value: "5x8-sent",
-				label: "5x8 legacy, sentence hues",
-				description: "The original snapcompact shape (pre-shape-table sessions rendered this).",
-			},
-			{
-				value: "6x12-dim",
-				label: "6x12, dimmed stopwords",
-				description: "6x12 cells, black ink, function words dimmed gray.",
-			},
-			{
-				value: "8x13-bw",
-				label: "8x13, black",
-				description: "8x13 cells, black ink.",
-			},
-			{
-				value: "8on16-bw",
-				label: "8x16, black",
-				description: "8x16 cells with extra line spacing, black ink.",
-			},
-			{
-				value: "8on22-bw",
-				label: "8x22 with extra leading, black",
-				description: "8x22 cells with extra line spacing so rows don't crowd. Default for OpenAI/Google.",
-			},
-			{
-				value: "11on16-bw",
-				label: "11x16 with extra tracking, black",
-				description: "11x16 cells with extra spacing between characters. Default for Anthropic.",
-			},
-			{
-				value: "cjk16-bw",
-				label: "CJK 16x22, black",
-				description: "16px-wide cells with extra row spacing. Each wide character uses one cell.",
-			},
-			{
-				value: "doc-8on16-bw",
-				label: "Doc 8on16, black",
-				description: "Two word-wrapped columns of 8x16 cells, black ink.",
-			},
-			{
-				value: "doc-8on16-sent",
-				label: "Doc 8on16, sentence hues",
-				description: "Two-column doc layout with sentence-hue ink.",
-			},
-			{
-				value: "doc-8on16-sent-dim",
-				label: "Doc 8on16, sentence hues + dimmed stopwords",
-				description: "Two-column doc layout, sentence-hue ink, function words dimmed gray.",
-			},
 		],
 	},
 });

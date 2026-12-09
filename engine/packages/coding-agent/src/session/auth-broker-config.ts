@@ -20,31 +20,19 @@
  */
 
 import * as path from "node:path";
-import { AuthBrokerError } from "@oh-my-pi/pi-ai/error";
 import {
+	type AuthAccountPolicies,
 	type AuthAccountPolicyConfig,
-	type AuthBrokerClientConfig,
-	type AuthBrokerStartupRetry,
-	AuthBrokerStartupError,
-	type DiscoverAuthStorageOptions,
-	discoverAuthStorageWithConfig,
-	getAuthBrokerTokenFilePath,
-	loadAuthAccountPolicyConfig,
-	openAuthCredentialStore,
-	type PersistedAuthSettings,
-	readPersistedAuthSettings,
-	resolveAuthBrokerConfig as resolveAuthBrokerConfigShared,
-} from "@oh-my-pi/pi-ai/auth-broker/discover";
-import { SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
-import { MissingApiKeyError } from "@oh-my-pi/pi-ai/error";
+	type AuthStorageOptions,
+	DEFAULT_USAGE_RESERVE_PCT,
+} from "@oh-my-pi/pi-ai";
+import * as AIError from "@oh-my-pi/pi-ai/error";
 import { setUnpausedProviders } from "@oh-my-pi/pi-ai/oauth";
-import { providerDeviceBound } from "@oh-my-pi/pi-catalog/compat/auth";
-import { getAgentDbPath, getAgentDir, isInteractiveHost, logger } from "@oh-my-pi/pi-utils";
+import { getAgentDbPath, getAgentDir, logger } from "@oh-my-pi/pi-utils";
 import type { ModelRegistry } from "../config/model-registry";
 import { combine, effectsSettings, type ScopeLike } from "../config/registry";
-import { resolveConfigValue } from "../config/resolve-config-value";
 import { Settings } from "../config/settings";
-import type { AuthStorage } from "./auth-storage";
+import { AuthStorage } from "./auth-storage";
 
 import {
 	cfgAuthAccountPolicies,
@@ -54,38 +42,114 @@ import {
 } from "../config/model-settings";
 import { cfgRetryUsageReservePct } from "./settings";
 
-export { type AuthBrokerClientConfig, getAuthBrokerTokenFilePath };
-
-type AuthDiscoveryOptions = Omit<DiscoverAuthStorageOptions, "agentDir" | "configValueResolver">;
-
-interface OpenedAuthConfig {
-	agentDir: string;
-	brokerConfig: AuthBrokerClientConfig | null;
-	persistedSettings?: PersistedAuthSettings;
-	storeOptions?: Pick<AuthDiscoveryOptions, "accountPool" | "cachePath" | "sourceLabel">;
+export interface AuthBrokerClientConfig {
+	url: string;
+	token: string;
 }
 
-const AUTH_OPEN_CONFIG = Symbol("auth.openConfig");
-
-interface DiscoveredAuthStorage extends AuthStorage {
-	[AUTH_OPEN_CONFIG]?: OpenedAuthConfig;
+export function getAuthBrokerTokenFilePath(): string {
+	return path.join(getAgentDir(), "..", "auth-broker.token");
 }
 
-/** Never let an injected scope or a child overlay redirect a different agent directory's credentials. */
-function persistedRoot(settings: Settings, agentDir: string): Settings | undefined {
-	const parent = settings.overlayParent();
-	if (parent) return persistedRoot(parent, agentDir);
-	return path.resolve(settings.getAgentDir()) === path.resolve(agentDir) ? settings : undefined;
+function parseAuthAccountPolicies(value: unknown): AuthAccountPolicies {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) {
+		throw new AIError.ConfigurationError("auth.accountPolicies must be an array");
+	}
+	return value.map((entry, index) => {
+		const fieldPath = `auth.accountPolicies[${index}]`;
+		if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+			throw new AIError.ConfigurationError(`${fieldPath} must be an object`);
+		}
+		const policy = entry as Record<string, unknown>;
+		const unknownPolicyFields = Object.keys(policy).filter(
+			key =>
+				key !== "provider" &&
+				key !== "account" &&
+				key !== "priority" &&
+				key !== "reservePct" &&
+				key !== "reclaimAbovePct",
+		);
+		if (unknownPolicyFields.length > 0) {
+			throw new AIError.ConfigurationError(`${fieldPath} has unknown fields: ${unknownPolicyFields.join(", ")}`);
+		}
+		const provider = policy.provider;
+		if (typeof provider !== "string" || provider.length === 0) {
+			throw new AIError.ConfigurationError(`${fieldPath}.provider must be a non-empty string`);
+		}
+		if (provider.trim() !== provider) {
+			throw new AIError.ConfigurationError(`${fieldPath}.provider must not contain surrounding whitespace`);
+		}
+		if (policy.account === null || typeof policy.account !== "object" || Array.isArray(policy.account)) {
+			throw new AIError.ConfigurationError(`${fieldPath}.account must be an object`);
+		}
+		const accountPath = `${fieldPath}.account`;
+		const rawAccount = policy.account as Record<string, unknown>;
+		const selectorFields = ["email", "accountId", "projectId", "orgId"] as const;
+		const baseIdentityFields = ["email", "accountId", "projectId"] as const;
+		const unknownAccountFields = Object.keys(rawAccount).filter(
+			key => !selectorFields.includes(key as (typeof selectorFields)[number]),
+		);
+		if (unknownAccountFields.length > 0) {
+			throw new AIError.ConfigurationError(`${accountPath} has unknown fields: ${unknownAccountFields.join(", ")}`);
+		}
+		for (const field of selectorFields) {
+			const fieldValue = rawAccount[field];
+			if (fieldValue !== undefined && (typeof fieldValue !== "string" || fieldValue.length === 0)) {
+				throw new AIError.ConfigurationError(`${accountPath}.${field} must be a non-empty string`);
+			}
+		}
+		if (!baseIdentityFields.some(field => rawAccount[field] !== undefined)) {
+			throw new AIError.ConfigurationError(
+				`${accountPath} must include at least one of email, accountId, or projectId`,
+			);
+		}
+		if (policy.priority !== undefined && (typeof policy.priority !== "number" || !Number.isFinite(policy.priority))) {
+			throw new AIError.ConfigurationError(`${fieldPath}.priority must be a finite number`);
+		}
+		if (
+			policy.reservePct !== undefined &&
+			(typeof policy.reservePct !== "number" ||
+				!Number.isFinite(policy.reservePct) ||
+				policy.reservePct < 0 ||
+				policy.reservePct > 100)
+		) {
+			throw new AIError.ConfigurationError(`${fieldPath}.reservePct must be between 0 and 100`);
+		}
+		if (
+			policy.reclaimAbovePct !== undefined &&
+			(typeof policy.reclaimAbovePct !== "number" || !Number.isFinite(policy.reclaimAbovePct))
+		) {
+			throw new AIError.ConfigurationError(`${fieldPath}.reclaimAbovePct must be a finite number`);
+		}
+		return {
+			provider,
+			account: {
+				...(typeof rawAccount.email === "string" ? { email: rawAccount.email } : {}),
+				...(typeof rawAccount.accountId === "string" ? { accountId: rawAccount.accountId } : {}),
+				...(typeof rawAccount.projectId === "string" ? { projectId: rawAccount.projectId } : {}),
+				...(typeof rawAccount.orgId === "string" ? { orgId: rawAccount.orgId } : {}),
+			},
+			...(typeof policy.priority === "number" ? { priority: policy.priority } : {}),
+			...(typeof policy.reservePct === "number" ? { reservePct: policy.reservePct } : {}),
+			...(typeof policy.reclaimAbovePct === "number" ? { reclaimAbovePct: policy.reclaimAbovePct } : {}),
+		};
+	});
 }
 
-function readAuthSettings(root: Settings | undefined): PersistedAuthSettings | undefined {
-	const raw = root?.getPersistedGlobalSettings();
-	return raw && readPersistedAuthSettings(raw);
+function parseUsageReservePct(value: unknown): number {
+	const reservePct = value === undefined ? DEFAULT_USAGE_RESERVE_PCT : value;
+	if (typeof reservePct !== "number" || !Number.isFinite(reservePct)) {
+		throw new AIError.ConfigurationError("retry.usageReservePct must be a finite number");
+	}
+	return reservePct;
 }
 
-function sameBrokerSettings(previous: PersistedAuthSettings | undefined, next: PersistedAuthSettings | undefined) {
-	return previous?.url === next?.url && previous?.token === next?.token;
-}
+type AuthDiscoveryOptions = {
+	sourceLabel?: string;
+	accountPolicies?: AuthAccountPolicies;
+	authStorageOptions?: Omit<AuthStorageOptions, "accountPolicies" | "configValueResolver" | "sourceLabel">;
+};
 
 /** Where auth discovery reads effective settings from; see {@link loadEffectiveAuthAccountPolicyConfig}. */
 export interface EffectiveSettingsScope {
@@ -117,70 +181,22 @@ export async function resolveEffectiveSettings({
 	return Settings.loadReadOnly({ cwd, agentDir });
 }
 
-/** Resolve `auth.accountPolicies` + `retry.usageReservePct` from effective settings (SDK discovery, auth-gateway). */
 export async function loadEffectiveAuthAccountPolicyConfig(
 	scope: EffectiveSettingsScope = {},
 ): Promise<AuthAccountPolicyConfig> {
 	const settings = await resolveEffectiveSettings(scope);
-	return loadAuthAccountPolicyConfig({
-		accountPolicies: cfgAuthAccountPolicies.get(settings),
-		usageReservePct: cfgRetryUsageReservePct.get(settings),
-	});
+	return {
+		accountPolicies: parseAuthAccountPolicies(cfgAuthAccountPolicies.get(settings)),
+		defaultReservePct: parseUsageReservePct(cfgRetryUsageReservePct.get(settings)),
+	};
 }
 
-/**
- * Process-lifetime memo for {@link resolveAuthBrokerConfig}. Keyed on the env
- * inputs (plus agent dir, which decides which config.yml is read) so tests
- * that flip `OMP_AUTH_BROKER_*` between cases still observe the change, while
- * repeated resolution within one CLI invocation (startup, subagent sessions)
- * skips the config.yml read and any `!command` token resolution.
- */
-let cachedConfigKey: string | null = null;
-let cachedConfigPromise: Promise<AuthBrokerClientConfig | null> | null = null;
-
-/**
- * Read broker configuration. Returns null when the URL is missing
- * (broker disabled — local store is used). Throws when URL is set but no
- * token is available — the caller cannot fall back silently because the
- * user explicitly asked to use the broker.
- *
- * Successful resolutions (including "no broker configured") are memoized for
- * the process lifetime; failures are not, so a missing token can be fixed and
- * retried. Concurrent callers share one in-flight resolution.
- */
 export function resolveAuthBrokerConfig(): Promise<AuthBrokerClientConfig | null> {
-	const key = `${process.env.OMP_AUTH_BROKER_URL ?? ""}\u0000${process.env.OMP_AUTH_BROKER_TOKEN ?? ""}\u0000${getAgentDir()}`;
-	if (cachedConfigPromise && cachedConfigKey === key) return cachedConfigPromise;
-	const promise = resolveAuthBrokerConfigShared({
-		agentDir: getAgentDir(),
-		configValueResolver: resolveConfigValue,
-	});
-	cachedConfigKey = key;
-	cachedConfigPromise = promise;
-	promise.catch(() => {
-		if (cachedConfigPromise === promise) {
-			cachedConfigPromise = null;
-			cachedConfigKey = null;
-		}
-	});
-	return promise;
+	return Promise.resolve(null);
 }
 
-/**
- * Where `provider`'s (credential-store id) logins are stored, for the "Credentials saved to …" /
- * "Credential removed from …" lines after login and logout: the auth broker, or this machine's
- * agent.db without a broker, for a `device-bound` provider, or for a provider the broker would
- * not serve (see `HybridAuthCredentialStore`).
- */
-export async function credentialStoreLabel(provider: string): Promise<string> {
-	const broker = await resolveAuthBrokerConfig();
-	if (!broker || providerDeviceBound(provider)) return getAgentDbPath();
-	const local = await SqliteAuthCredentialStore.open(getAgentDbPath());
-	try {
-		return local.listBrokerLocalProviders().includes(provider) ? getAgentDbPath() : `auth broker ${broker.url}`;
-	} finally {
-		local.close();
-	}
+export async function credentialStoreLabel(_provider: string): Promise<string> {
+	return getAgentDbPath();
 }
 
 /** Settings a long-lived auth storage follows (see {@link createAuthStorageSettingsSync}). */
@@ -231,13 +247,6 @@ export function createAuthStorageSettingsSync(
 	modelRegistry?: Pick<ModelRegistry, "refreshProvider">,
 ): AuthStorageSettingsSync {
 	const settings = "settings" in scope ? scope.settings : scope;
-	const opened = (authStorage as DiscoveredAuthStorage)[AUTH_OPEN_CONFIG];
-	const agentDir = opened?.agentDir ?? settings.getAgentDir();
-	const root = persistedRoot(settings, agentDir);
-	const initialSettings = readAuthSettings(root);
-	let attemptedSettings = opened?.persistedSettings ?? initialSettings;
-	let observedSettings = attemptedSettings;
-	let activeBroker = opened?.brokerConfig;
 	let pending: Promise<void> = Promise.resolve();
 
 	const applyPolicies = async () => {
@@ -245,45 +254,6 @@ export function createAuthStorageSettingsSync(
 			authStorage.setAccountPolicies(await loadEffectiveAuthAccountPolicyConfig({ settings }));
 		} catch (error) {
 			logger.warn("Account policy change not applied; keeping the previous policy", { error: String(error) });
-		}
-	};
-
-	const applyBroker = async (source: Settings) => {
-		try {
-			// Persist a staged edit before using it. Flush may adopt newer disk values.
-			await source.flush();
-			const persistedSettings = readAuthSettings(source);
-			if (!persistedSettings || sameBrokerSettings(attemptedSettings, persistedSettings)) return;
-			attemptedSettings = persistedSettings;
-			// Drop the standalone CLI memo so later lookups see the committed edit.
-			cachedConfigPromise = null;
-			cachedConfigKey = null;
-			const next = await resolveAuthBrokerConfigShared({
-				agentDir,
-				persistedSettings,
-				configValueResolver: resolveConfigValue,
-			});
-			if (activeBroker !== undefined && activeBroker?.url === next?.url && activeBroker?.token === next?.token) {
-				if (opened) opened.persistedSettings = persistedSettings;
-				return;
-			}
-			const { store, sourceLabel } = await openAuthCredentialStore({
-				...opened?.storeOptions,
-				brokerConfig: next,
-				agentDir,
-				persistedSettings,
-			});
-			await authStorage.replaceStore(store, { sourceLabel });
-			activeBroker = next;
-			if (opened) {
-				opened.brokerConfig = next;
-				opened.persistedSettings = persistedSettings;
-			}
-			logger.info("Auth credential store switched after broker settings change", { source: sourceLabel });
-		} catch (error) {
-			logger.warn("Auth broker change not applied; keeping the current credential store", {
-				error: String(error),
-			});
 		}
 	};
 
@@ -296,24 +266,6 @@ export function createAuthStorageSettingsSync(
 			logger.warn("Model list refresh after unpausing a provider failed", { error: String(error) });
 		}
 	};
-
-	let active = true;
-	let brokerCheckQueued = false;
-	const queueBrokerCheck = () => {
-		if (!root || brokerCheckQueued) return;
-		brokerCheckQueued = true;
-		queueMicrotask(() => {
-			brokerCheckQueued = false;
-			if (!active) return;
-			const next = readAuthSettings(root);
-			if (sameBrokerSettings(observedSettings, next)) return;
-			observedSettings = next;
-			pending = pending.then(() => applyBroker(root));
-		});
-	};
-	// Watch the global layer even when a higher layer masks its effective setting value.
-	const stopLayers = initialSettings ? root?.onLayersChange(queueBrokerCheck) : undefined;
-	if (!sameBrokerSettings(observedSettings, initialSettings)) queueBrokerCheck();
 
 	authStorage.usage.setRefreshInterval(usageRefreshIntervalMs(settings));
 	const stopPolicies = cfgAuthStorageSettings.listen(settings, (next, previous) => {
@@ -332,121 +284,43 @@ export function createAuthStorageSettingsSync(
 		return pending;
 	});
 	const stop = () => {
-		active = false;
-		stopLayers?.();
 		stopPolicies();
 	};
 	if ("settings" in scope) scope.addDisposer?.(stop);
 	return { settled: () => pending, stop };
 }
 
-/**
- * Create an AuthStorage instance, using the broker when configured and falling
- * back to the local SQLite store otherwise. Delegates to the shared resolver in
- * pi-ai so the CLI, subagents, and the catalog generator all see the same
- * credentials.
- *
- * Default `agentDir` is the current configured agent directory. Interactive omp
- * fails at once when the broker is unreachable rather than hold the user for the
- * startup retry window; every other host retries and says so once on stderr.
- */
 export async function discoverAuthStorage(
 	agentDir: string = getAgentDir(),
 	options?: AuthDiscoveryOptions,
 ): Promise<AuthStorage> {
-	const interactive = isInteractiveHost();
-	const { storage, brokerConfig } = await discoverAuthStorageWithConfig({
-		retryUnreachableBroker: !interactive,
-		onBrokerRetry: interactive ? undefined : authBrokerWaitNotice(),
-		...options,
-		agentDir,
-		configValueResolver: resolveConfigValue,
+	return AuthStorage.create(getAgentDbPath(agentDir), {
+		...options?.authStorageOptions,
+		accountPolicies: options?.accountPolicies,
+		sourceLabel: options?.sourceLabel,
 	});
-	const config: OpenedAuthConfig = {
-		agentDir,
-		brokerConfig,
-		persistedSettings: options?.persistedSettings,
-		storeOptions: options && {
-			accountPool: options.accountPool,
-			cachePath: options.cachePath,
-			sourceLabel: options.sourceLabel,
-		},
-	};
-	Object.defineProperty(storage, AUTH_OPEN_CONFIG, { value: config });
-	return storage;
 }
 
-/**
- * Create an AuthStorage instance.
- *
- * Default: local SQLite store at `<agentDir>/agent.db`.
- *
- * Broker mode: when `OMP_AUTH_BROKER_URL` is set, credentials are pulled from
- * a remote auth-broker over the wire. Refresh tokens never leave the broker;
- * the client receives access tokens with `refresh = "__remote__"` and calls
- * back into the broker through the {@link AuthStorageOptions.refreshOAuthCredential}
- * override to re-mint access tokens when needed.
- *
- * Account routing (`auth.accountPolicies`, `retry.usageReservePct`) comes from
- * effective settings: `options.settings` when given, else the matching global
- * instance, else a read-only load for `options.cwd`; explicit option values win.
- */
 export async function discoverSessionAuthStorage(
 	agentDir: string = getAgentDir(),
-	options: Omit<AuthDiscoveryOptions, "persistedSettings"> & Omit<EffectiveSettingsScope, "agentDir"> = {},
+	options: AuthDiscoveryOptions & Omit<EffectiveSettingsScope, "agentDir"> = {},
 ): Promise<AuthStorage> {
 	const { settings, cwd, ...discoveryOptions } = options;
 	const effective = await resolveEffectiveSettings({ settings, cwd, agentDir });
 	applyUnpausedProviders(effective);
 	return discoverAuthStorage(agentDir, {
 		...discoveryOptions,
-		persistedSettings: readAuthSettings(persistedRoot(effective, agentDir)),
-		accountPolicies: discoveryOptions.accountPolicies ?? cfgAuthAccountPolicies.get(effective),
+		accountPolicies:
+			discoveryOptions.accountPolicies ?? parseAuthAccountPolicies(cfgAuthAccountPolicies.get(effective)),
 		authStorageOptions: {
 			...discoveryOptions.authStorageOptions,
 			defaultReservePct:
-				discoveryOptions.authStorageOptions?.defaultReservePct ?? cfgRetryUsageReservePct.get(effective),
+				discoveryOptions.authStorageOptions?.defaultReservePct ??
+				parseUsageReservePct(cfgRetryUsageReservePct.get(effective)),
 		},
 	});
 }
 
-/** Print the first retry of one startup to stderr; the retry is otherwise only in the log file. */
-function authBrokerWaitNotice(): (retry: AuthBrokerStartupRetry) => void {
-	let shown = false;
-	return ({ url, error, budgetMs }) => {
-		if (shown) return;
-		shown = true;
-		process.stderr.write(
-			`Waiting for auth broker at ${url} (${error.message}); retrying for up to ${budgetMs / 1000}s...\n`,
-		);
-	};
-}
-
-/**
- * Turn an auth-storage discovery failure raised at CLI startup into a clean,
- * actionable message, or return `null` when the error is unrelated to the
- * broker (so the caller rethrows it unchanged).
- *
- * A configured broker deliberately *replaces* the local credential store —
- * {@link discoverAuthStorage} never silently falls back to local SQLite once
- * `auth.broker.url` is set — so an unreachable broker is fatal. Without this,
- * the underlying `AuthBrokerError` (or missing-token `MissingApiKeyError`)
- * propagates as a raw uncaught exception and the CLI dies with a stack dump
- * instead of recovery guidance (issue #8096).
- */
-export async function describeAuthBrokerStartupError(error: unknown): Promise<string | null> {
-	if (error instanceof MissingApiKeyError) {
-		// resolveAuthBrokerConfig already built an actionable message naming the
-		// env var / config key / token-file path to set.
-		return error.message;
-	}
-	if (!(error instanceof AuthBrokerError)) return null;
-	const target = error instanceof AuthBrokerStartupError ? ` at ${error.url}` : "";
-	return (
-		`Auth broker${target} is unreachable (${error.message}). ` +
-		"omp is configured to use this broker for credentials and will not fall back to local credentials automatically.\n" +
-		"Start the broker with `omp auth-broker serve`, or disable it with " +
-		"`omp config reset auth.broker.url` and `omp config reset auth.broker.token` " +
-		"(or unset OMP_AUTH_BROKER_URL / OMP_AUTH_BROKER_TOKEN)."
-	);
+export async function describeAuthBrokerStartupError(_error: unknown): Promise<string | null> {
+	return null;
 }

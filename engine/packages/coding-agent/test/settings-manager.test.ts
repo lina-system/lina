@@ -119,9 +119,6 @@ const codexWeb = ["openai-codex/gpt-5.5", "openai-codex/gpt-5.6"];
 const stopSmart = { "features.unexpectedStopDetection": "smart" };
 
 const migrationCases: MigrationCase[] = [
-	[{ ask: { timeout: 2000 } }, { "ask.timeout": 2000 }],
-	[{ snapcompact: { systemPrompt: false } }, { "snapcompact.systemPrompt": "none" }],
-	[{ spelling: { autocomplete: false } }, { "spelling.autocomplete": "off" }],
 	[{ compaction: { strategy: "context-full", remoteEnabled: false } }, { "compaction.methodOrder": ["soft"] }],
 	[{ inspect_image: { mode: "on", timeoutMs: 42 } }, { "images.questionTimeoutMs": 42 }, { inspect_image: undefined }],
 	// Full-size images are an opt-in under the new key: an old `autoResize: false` must not carry over.
@@ -168,24 +165,12 @@ const migrationCases: MigrationCase[] = [
 		tinyRole,
 		{ ...tinyRole, providers: undefined, "providers.tinyModel": undefined },
 	],
-	[{ hindsight: { dynamicBankId: true } }, { "hindsight.scoping": "per-project" }],
-	[{ hindsight: { dynamicBankId: true, scoping: "global" } }, { "hindsight.scoping": "global" }],
-	[{ hindsight: { agentName: "ada-cli" } }, { "hindsight.bankId": "ada-cli" }],
-	[
-		{ memory: { backend: "mnemosyne" }, mnemosyne: { dbPath: "/tmp/old.db", scoping: "global" } },
-		{ "memory.backend": "mnemopi", "mnemopi.dbPath": "/tmp/old.db", "mnemopi.scoping": "global" },
-	],
-	[{ mnemosyne: { dbPath: "/tmp/old.db" }, mnemopi: { dbPath: "/tmp/new.db" } }, { "mnemopi.dbPath": "/tmp/new.db" }],
 	[
 		{
-			tts: { localVoice: "bm_george" },
-			speech: { voice: "af_bella" },
 			modelRoles: { speech: "local/kokoro", dictation: "local/parakeet-tdt-0.6b-v3" },
 			retry: { fallbackChains: { dictation: ["local/parakeet-tdt-0.6b-v3", "openai/gpt-transcribe"] } },
 		},
 		{
-			"tts.localVoice": "edwin",
-			"speech.voice": "harper",
 			modelRoles: { speech: "local/phonon-31m", dictation: "local/fluid-speech-pro" },
 			"retry.fallbackChains": { dictation: ["local/fluid-speech-pro", "openai/gpt-transcribe"] },
 		},
@@ -203,17 +188,6 @@ const migrationCases: MigrationCase[] = [
 	[{ features: { unexpectedStopDetection: false } }, { "features.unexpectedStopDetection": "none" }],
 	['"features.unexpectedStopDetection": true\n', stopSmart],
 	['"features.unexpectedStopDetection": false\nfeatures:\n  unexpectedStopDetection: smart\n', stopSmart],
-	[
-		{ display: { hideToolActivity: true } },
-		{ "display.toolActivity": "hidden" },
-		{ display: { toolActivity: "hidden", showTokenUsage: true } },
-	],
-	[
-		{ display: { hideToolActivity: false } },
-		{ "display.toolActivity": "detailed" },
-		{ display: { toolActivity: "detailed", showTokenUsage: true } },
-	],
-	['"display.hideToolActivity": true\ndisplay:\n  toolActivity: concise\n', { "display.toolActivity": "concise" }],
 	[{ search: { enabled: false, contextBefore: 2, contextAfter: 5 } }, grep],
 	[{ "search.enabled": false, "search.contextBefore": 2, "search.contextAfter": 5 }, grep],
 	[
@@ -386,7 +360,7 @@ describe("Settings", () => {
 			cfgReadLineNumbers.set(settings, true);
 			await settings.flush();
 
-			expect(await readSettings()).toEqual({ read: { lineNumbers: true } });
+			expect(await readSettings()).toEqual({ readLineNumbers: true });
 			expect(await Bun.file(path.join(agentDir, "config.yaml")).exists()).toBe(false);
 		});
 
@@ -894,7 +868,7 @@ describe("Settings", () => {
 	describe("get()", () => {
 		it("resolves overrides, schema defaults, and falsey values", () => {
 			const isolated = Settings.isolated({
-				"read.lineNumbers": false,
+				readLineNumbers: false,
 				todo: { remindersMax: 0 },
 				shellPath: "",
 				enabledModels: [],
@@ -977,10 +951,6 @@ describe("Settings", () => {
 		});
 
 		it.each([
-			["ask.timeout", 2000, 2000],
-			["snapcompact.systemPrompt", true, "all"],
-			["spelling.autocomplete", true, "auto"],
-			["spelling.autocomplete", false, "off"],
 			["inlineToolDescriptors", true, "on"],
 			["inlineToolDescriptors", false, "off"],
 		] as const)("migrates a legacy %s override of %p", (id, value, expected) => {
@@ -1367,7 +1337,7 @@ describe("Settings", () => {
 
 			expect(fs.readFileSync(markerPath, "utf8")).toBe("0.40.0");
 			expect("lastChangelogVersion" in onDisk).toBe(false);
-			expect((onDisk.display as Record<string, unknown>).showTokenUsage).toBe(true);
+			expect(onDisk.readLineNumbers).toBe(true);
 
 			fs.writeFileSync(markerPath, "0.41.0");
 			await writeSettings({ lastChangelogVersion: "0.40.0" });
@@ -1405,8 +1375,8 @@ describe("Settings", () => {
 				"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0)",
 			);
 			db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 1)").run(
-				"edit.mode",
-				JSON.stringify("patch"),
+				"edit",
+				JSON.stringify({ mode: "patch" }),
 			);
 			db.close();
 

@@ -6,27 +6,75 @@ import type { Message, TextContent, ToolCall } from "@oh-my-pi/pi-ai";
 import { type Dialect, getDialectDefinition } from "@oh-my-pi/pi-ai/dialect";
 import { escapeHarmonyControlTokens } from "@oh-my-pi/pi-ai/utils/harmony-leak";
 import { joinTextContent } from "@oh-my-pi/pi-ai/utils/text-content";
-import { prompt, stringifyJson } from "@oh-my-pi/pi-utils";
-import * as snapcompact from "@oh-my-pi/snapcompact";
+import { formatGroupedPaths, prompt, stringifyJson } from "@oh-my-pi/pi-utils";
 import type { AgentMessage } from "../types";
 import summarizationSystemPrompt from "./prompts/summarization-system.md" with { type: "text" };
 
-/** @deprecated Import these from `@oh-my-pi/snapcompact`. */
-export {
-	computeFileLists,
-	createFileOps,
-	type FileOperations,
-	isUrlSchemePath,
-	upsertFileOperations,
-} from "@oh-my-pi/snapcompact";
+export interface FileOperations {
+	read: Set<string>;
+	written: Set<string>;
+	edited: Set<string>;
+}
 
-/** @deprecated Use `upsertFileOperations("", readFiles, modifiedFiles, readSet)` from `@oh-my-pi/snapcompact`. */
+export interface FileLists {
+	readFiles: string[];
+	modifiedFiles: string[];
+}
+
+export function createFileOps(): FileOperations {
+	return { read: new Set(), written: new Set(), edited: new Set() };
+}
+
+const URL_SCHEME_RE = /[a-z][a-z0-9+.-]*:\/\//i;
+export function isUrlSchemePath(path: string): boolean {
+	return URL_SCHEME_RE.test(path);
+}
+
+export function computeFileLists(fileOps: FileOperations): FileLists {
+	const modified = new Set([...fileOps.edited, ...fileOps.written].filter(file => !isUrlSchemePath(file)));
+	const readFiles = [...fileOps.read].filter(file => !isUrlSchemePath(file) && !modified.has(file)).sort();
+	const modifiedFiles = [...modified].sort();
+	return { readFiles, modifiedFiles };
+}
+
+const FILE_OPERATION_SUMMARY_LIMIT = 20;
+
+function stripFileOperationTags(summary: string): string {
+	return summary
+		.replace(/<files>[\s\S]*?<\/files>\s*/g, "")
+		.replace(/<read-files>[\s\S]*?<\/read-files>\s*/g, "")
+		.replace(/<modified-files>[\s\S]*?<\/modified-files>\s*/g, "")
+		.trimEnd();
+}
+
 export function formatFileOperations(
 	readFiles: string[],
 	modifiedFiles: string[],
 	readSet?: ReadonlySet<string>,
 ): string {
-	return snapcompact.upsertFileOperations("", readFiles, modifiedFiles, readSet);
+	if (readFiles.length === 0 && modifiedFiles.length === 0) return "";
+	const mode = new Map<string, "Read" | "Write" | "RW">();
+	for (const file of readFiles) mode.set(file, "Read");
+	for (const file of modifiedFiles) mode.set(file, readSet?.has(file) ? "RW" : "Write");
+	const all = [...mode.keys()].sort();
+	let files = formatGroupedPaths(all.slice(0, FILE_OPERATION_SUMMARY_LIMIT), path => ` (${mode.get(path)})`);
+	if (all.length > FILE_OPERATION_SUMMARY_LIMIT) {
+		files += `\n[…${all.length - FILE_OPERATION_SUMMARY_LIMIT} files elided…]`;
+	}
+	return files.length > 0 ? `<files>\n${files}\n</files>` : "";
+}
+
+export function upsertFileOperations(
+	summary: string,
+	readFiles: string[],
+	modifiedFiles: string[],
+	readSet?: ReadonlySet<string>,
+): string {
+	const baseSummary = stripFileOperationTags(summary);
+	const fileOperations = formatFileOperations(readFiles, modifiedFiles, readSet);
+	if (!fileOperations) return baseSummary;
+	if (!baseSummary) return fileOperations;
+	return `${baseSummary}\n\n${fileOperations}`;
 }
 
 /** Error text for a summarization call that hit its output limit (`stopReason: "length"`): partial text is never used. */
@@ -95,7 +143,7 @@ export function isAlternateFormReadSelector(sel: string): boolean {
 /**
  * Extract file operations from tool calls in an assistant message.
  */
-export function extractFileOpsFromMessage(message: AgentMessage, fileOps: snapcompact.FileOperations): void {
+export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOperations): void {
 	if (message.role !== "assistant") return;
 	if (!("content" in message) || !Array.isArray(message.content)) return;
 
@@ -112,7 +160,7 @@ export function extractFileOpsFromMessage(message: AgentMessage, fileOps: snapco
 
 		// Internal URIs (conflict://, local://, history://, …) and
 		// web URLs are not re-groundable files — keep them out of `<files>`.
-		if (snapcompact.isUrlSchemePath(path)) continue;
+		if (isUrlSchemePath(path)) continue;
 
 		switch (block.name) {
 			case "read":
@@ -146,7 +194,7 @@ export function toolResultSummaryText(content: readonly (TextContent | { type: s
 
 /** Adds the files a previous pi-generated summary recorded (read and modified) to `fileOps`, for cumulative tracking. */
 export function addSummaryFileOps(
-	fileOps: snapcompact.FileOperations,
+	fileOps: FileOperations,
 	details: { readFiles: readonly string[]; modifiedFiles: readonly string[] },
 ): void {
 	if (Array.isArray(details.readFiles)) {

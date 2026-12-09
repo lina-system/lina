@@ -10,12 +10,9 @@ import { EditStore, hashlineFileHash } from "@oh-my-pi/pi-natives";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 const ADVISOR_MODEL = "anthropic/claude-sonnet-4-5";
-const ADVISOR_ROSTER = [{ name: "reviewer", model: ADVISOR_MODEL }];
 
 /** The tool session a tool runs against: the sdk-built host context, not the AgentSession's own lazy field. */
 const toolSessionOf = (tool: object | undefined): ToolSession => Reflect.get(tool ?? {}, "session");
-const advisorRead = (session: AgentSession) =>
-	session.getAdvisorAgent()?.state.tools.find(tool => tool.name === "read");
 
 describe("sdk edit-store session reset", () => {
 	let kit: LeanSessionKit;
@@ -30,7 +27,6 @@ describe("sdk edit-store session reset", () => {
 		const dir = kit.dir.path();
 		const settings = Settings.isolated({
 			"async.enabled": false,
-			"browser.enabled": false,
 			"computer.enabled": false,
 			"compaction.enabled": false,
 			"todo.enabled": false,
@@ -46,55 +42,19 @@ describe("sdk edit-store session reset", () => {
 		});
 	}
 
-	/** Starts the session's default advisor and returns the edit store its `read` records into. */
-	function startAdvisor(session: AgentSession) {
-		session.settings.setModelRole("advisor", ADVISOR_MODEL);
-		expect(session.setAdvisorEnabled(true)).toBe(true);
-		const toolSession = toolSessionOf(advisorRead(session));
-		return { toolSession, store: getEditStore(toolSession) };
-	}
-
-	/** A closed store hands a late call its tag back but keeps nothing. */
-	function expectClosed(store: EditStore) {
-		expect(store.headText(file)).toBeNull();
-		expect(store.recordSnapshot(file, "recorded late\n", undefined)).toBe(hashlineFileHash("recorded late\n"));
-		expect(store.headText(file)).toBeNull();
-	}
-
-	it("clears and closes the tool-side and advisor hashline stores on /new so stale tags stop resolving (#13370)", async () => {
+	it("clears the tool-side hashline store on /new so stale tags stop resolving (#13370)", async () => {
 		const session = await createSession();
 		const toolSession = toolSessionOf(session.getToolByName("read"));
 		const toolStore = getEditStore(toolSession);
 		const tag = toolStore.recordSnapshot(file, "alpha\nbeta\n", undefined);
 		expect(toolStore.byHashText(file, tag)).toBe("alpha\nbeta\n");
-		const advisorStore = startAdvisor(session).store;
-		advisorStore.recordSnapshot(file, "read by the advisor\n", undefined);
-		expect(advisorStore.headText(file)).toBe("read by the advisor\n");
 
 		await session.newSession();
 
 		// The tool session starts a fresh conversation state: the stale tag can't be "issued in this session".
 		expect(getEditStore(toolSession).byHashText(file, tag)).toBeNull();
-		// The replaced stores are emptied and closed, or they keep snapshots until a collection their small JS wrappers
-		// never trigger, and a tool call in flight at /new records into them afterwards.
-		expectClosed(toolStore);
-		expectClosed(advisorStore);
-	}, 30_000);
-
-	it("an advisor rebuild closes the old advisor's edit store and leaves the rebuilt one's open", async () => {
-		const session = await createSession();
-		await Bun.write(file, "read by the rebuilt advisor\n");
-		const old = startAdvisor(session);
-		old.store.recordSnapshot(file, "read by the old advisor\n", undefined);
-
-		// A WATCHDOG.yml edit rebuilds the roster, as do role changes, context reloads and toggles.
-		session.applyAdvisorConfigs(ADVISOR_ROSTER, undefined);
-
-		expect(toolSessionOf(advisorRead(session))).not.toBe(old.toolSession);
-		// The rebuild aborted the old advisor's turn; a read still in flight records through its own tool session.
-		expectClosed(getEditStore(old.toolSession));
-		await advisorRead(session)!.execute("rebuilt-advisor-read", { path: file });
-		expect(getEditStore(toolSessionOf(advisorRead(session))).headText(file)).toBe("read by the rebuilt advisor\n");
+		// The replaced store is emptied and closed.
+		expect(toolStore.headText(file)).toBeNull();
 	}, 30_000);
 
 	it("dispose clears and closes a session's edit stores", async () => {

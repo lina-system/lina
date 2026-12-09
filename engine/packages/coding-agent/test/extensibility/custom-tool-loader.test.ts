@@ -164,17 +164,6 @@ describe("custom tool loader", () => {
 });
 
 describe("custom tool host package imports", () => {
-	// Tools live outside any workspace, so `@oh-my-pi/*` and legacy scopes must resolve to the host copy.
-	it.each(["@oh-my-pi/pi-utils", "@mariozechner/pi-utils"])("resolves %s to the host copy", async specifier => {
-		const toolPath = await writeTool(
-			"host_import.ts",
-			esmTool("host_import_tool", '"logger is " + typeof logger.warn', [`import { logger } from "${specifier}";`]),
-		);
-		const result = await load(toolPath);
-		expect(result.errors).toEqual([]);
-		expect(result.tools[0]?.tool.description).toBe("logger is function");
-	});
-
 	it("evaluates a tool's modules once and shares them between tools and loads", async () => {
 		const counterKey = `__ompToolHelperEvaluations_${crypto.randomUUID().replaceAll("-", "")}`;
 		await writeTool(
@@ -206,24 +195,6 @@ describe("custom tool host package imports", () => {
 		const rebound = await load(entry);
 		expect(rebound.errors).toEqual([]);
 		expect(rebound.tools[0]?.tool.description).toBe("first");
-	});
-
-	it("rewrites an escaped global require in an otherwise standalone entry", async () => {
-		const entry = await writeTool(
-			"escaped.ts",
-			esmTool("escaped", "typeof logger.warn", ['const { logger } = re\\u0071uire("@oh-my-pi/pi-utils");']),
-		);
-		const result = await load(entry);
-		expect(result.errors).toEqual([]);
-		expect(result.tools[0]?.tool.description).toBe("function");
-	});
-
-	it("retries a corrected tool whose plain module preparation failed", async () => {
-		const entry = await writeTool("corrected.ts", 'import "@mariozechner/pi-tui";');
-		expect((await load(entry)).errors[0]?.error).toContain("@mariozechner/pi-tui");
-
-		await Bun.write(entry, VALID_TOOL_SOURCE);
-		expect(toolNames(await load(entry))).toEqual(["safe_custom_tool"]);
 	});
 
 	it("finishes each factory before evaluating the next configured module", async () => {

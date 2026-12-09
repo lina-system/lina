@@ -232,7 +232,6 @@
 		"@oh-my-pi/pi-natives": "catalog:",
 		"@oh-my-pi/pi-utils": "catalog:",
 		"@oh-my-pi/pi-wire": "catalog:",
-		"@oh-my-pi/snapcompact": "catalog:",
 		"yaml": "catalog:"
 	},
 	"devDependencies": {

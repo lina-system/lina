@@ -14,7 +14,9 @@ import { normalizeToLF } from "../edit/normalize";
 
 function splitMentionNamespace(body: string): { namespace: string; rest: string } {
 	const idx = body.indexOf(":");
-	return idx === -1 ? { namespace: "", rest: body } : { namespace: body.slice(0, idx), rest: body.slice(idx + 1) };
+	return idx === -1
+		? { namespace: "", rest: body }
+		: { namespace: body.slice(0, idx).toLowerCase(), rest: body.slice(idx + 1) };
 }
 import type { FileMentionMessage } from "../session/messages";
 import { formatHashlineHeader, formatNumberedLines, splitAddressableFileLines } from "../tools/hashline-format";

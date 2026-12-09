@@ -88,46 +88,6 @@ describe("branch summarization", () => {
 		expect(prompts[0]).not.toContain("NO_MATCH_SENTINEL_4076");
 	});
 
-	test("a Claude summarizer reads a compaction summary without its archived reasoning", async () => {
-		const summary = [
-			"- `¶user:`, `¶think:`, `¶ai:`, `¶call:`: user, assistant reasoning, assistant reply, tool call.",
-			"HISTORY",
-			"¶user: fix the build",
-			"¶think: PRIVATE-REASONING plan",
-			"",
-			"PRIVATE-REASONING continued",
-			"¶ai: BUILD_FIXED_4076",
-		].join("\n");
-		const entries: SessionEntry[] = [
-			{
-				type: "compaction",
-				id: "compaction-1",
-				parentId: null,
-				timestamp: new Date(0).toISOString(),
-				summary,
-				firstKeptEntryId: "user-1",
-				tokensBefore: 1000,
-			},
-			{
-				type: "message",
-				id: "user-1",
-				parentId: "compaction-1",
-				timestamp: new Date(1).toISOString(),
-				message: { role: "user", content: "Next step.", timestamp: 1 },
-			},
-		];
-		const { prompts, completeImpl } = recordingSummarizer();
-
-		for (const id of ["claude-opus-5-5", "gpt-5.4"])
-			await summarize(entries, { model: { ...MODEL, id }, completeImpl });
-
-		const [claude, gpt] = prompts;
-		expect(claude).toContain("BUILD_FIXED_4076");
-		expect(claude).not.toContain("¶think:");
-		expect(claude).not.toContain("PRIVATE-REASONING");
-		expect(gpt).toContain("PRIVATE-REASONING");
-	});
-
 	test("useless tool results do not consume the token budget", () => {
 		const entries = chain(
 			user("OLDER_USEFUL_FACT_4076"),

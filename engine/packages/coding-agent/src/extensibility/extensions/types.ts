@@ -2511,10 +2511,7 @@ export interface ExtensionAPI {
  * request adapter, image generation, grounded web search request, and roster
  * fetch, and set KDL rule directives for its models. Removed again when the extension unloads.
  */
-export interface ProviderConfig extends Pick<
-	ProviderConfigInput,
-	"stream" | "generateImage" | "webSearch" | "discoverModels" | "rules"
-> {
+export interface ProviderConfig extends Pick<ProviderConfigInput, "stream" | "webSearch" | "discoverModels" | "rules"> {
 	/** Base URL for the API endpoint. Required when defining models. */
 	baseUrl?: string;
 	/**

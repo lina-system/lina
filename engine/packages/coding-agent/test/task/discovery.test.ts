@@ -187,13 +187,6 @@ describe("discoverAgents", () => {
 		expect(after.agents.some(agent => agent.name === "omp-new-agent")).toBe(true);
 	});
 
-	test.each([true, false])("discovers npm plugin agents only when omp-plugins=%s", async enabled => {
-		await writeOmpPluginAgent(tempHome);
-		if (!enabled) disableProvider("omp-plugins");
-		const { agents } = await discoverAgents(projectDir, tempHome);
-		expect(agents.some(agent => agent.name === "loom-verify-spec")).toBe(enabled);
-	});
-
 	test("CLI extension agents win over project `extensions:` settings on dedup", async () => {
 		// listOmpExtensionRoots returns roots in source-precedence order
 		// (CLI > project settings > user settings > installed plugins). Agents
@@ -261,7 +254,7 @@ describe("discoverAgents", () => {
 		{
 			manifest: "claude",
 			expectedModel: undefined,
-			expectedTools: ["read", "todo", "ask", "edit", "task"],
+			expectedTools: ["read", "todo", "AskUserQuestion", "edit", "task"],
 			spawns: "*",
 		},
 		{

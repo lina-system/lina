@@ -163,7 +163,7 @@ export function resolveCliEntryCmd(): string[] {
  */
 export function resolveRestartCmd(): string[] {
 	if (!isCompiledBinary()) return resolveCliEntryCmd();
-	const argv0 = stripWindowsExtendedLengthPathPrefix(process.argv[0] ?? process.execPath);
+	const argv0 = stripWindowsExtendedLengthPathPrefix(process.argv0);
 	const isPath = argv0.includes("/") || argv0.includes("\\") || argv0.includes(":");
 	const launcher = isPath
 		? isFullyQualifiedPath(argv0)

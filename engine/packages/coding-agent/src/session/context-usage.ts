@@ -7,29 +7,6 @@ import { stripSchemaDescriptions, toolWireSchema } from "@oh-my-pi/pi-ai/utils/s
 
 type ContextTool = Pick<AiTool, "name" | "description" | "parameters" | "examples">;
 
-/** Savings computed by the host's inline-image planner, not by the renderer. */
-export interface ContextSavingsEstimate {
-	visionCapable: boolean;
-	systemPrompt?: {
-		applied: boolean;
-		reason?: "empty" | "margin" | "budget";
-		textTokens: number;
-		frames: number;
-		imageTokens: number;
-		savedTokens: number;
-		scope: "agents-md" | "all";
-	};
-	toolResults?: {
-		total: number;
-		swapped: number;
-		textTokens: number;
-		frames: number;
-		imageTokens: number;
-		savedTokens: number;
-	};
-	savedTokens: number;
-}
-
 /** Real sessions satisfy this view without wrapping or copying their state. */
 export interface ContextUsageSession extends NonMessageTokenSource {
 	readonly model: Model | undefined;
@@ -54,7 +31,6 @@ export interface ContextUsageSession extends NonMessageTokenSource {
 export interface ContextUsageOptions {
 	compaction: CompactionSettings;
 	sourceRevision?: number;
-	snapcompact?: ContextSavingsEstimate;
 }
 
 type CategoryId = "systemPrompt" | "systemContext" | "systemTools" | "instructionFiles" | "skills" | "messages";
@@ -74,8 +50,6 @@ export interface ContextBreakdown {
 	freeTokens: number;
 	/** Where auto-compaction fires, in tokens; undefined when compaction is off. */
 	thresholdTokens?: number;
-	/** Estimated snapcompact wire savings; set when requested and a snapcompact.* setting is enabled. */
-	snapcompact?: ContextSavingsEstimate;
 }
 
 /** Percent positions (0–100 of the context window) for the auto-compaction boundaries. */
@@ -85,7 +59,7 @@ export interface CompactionBoundaries {
 	/**
 	 * Where the background speculative summarizer starts (threshold − lead), or
 	 * `null` when no speculation will run (async compaction disabled, or the
-	 * first available method is local — snapcompact/shake — and thus instant).
+	 * first available method is local shake and thus instant).
 	 */
 	speculationPercent: number | null;
 }
@@ -600,6 +574,5 @@ export function computeContextBreakdown(session: ContextUsageSession, options: C
 		autoCompactBufferTokens,
 		freeTokens,
 		thresholdTokens,
-		snapcompact: options.snapcompact,
 	};
 }

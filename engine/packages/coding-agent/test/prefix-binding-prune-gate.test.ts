@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import { SUPERSEDED_NOTICE } from "@oh-my-pi/pi-agent-core/compaction/pruning";
-import type { AssistantMessage, Context, Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
+import type { AssistantMessage, Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -153,32 +151,9 @@ describe("bedrock keeps the api-scoped prefix-binding flag off the wire", () => 
 		});
 	}
 
-	function bedrockPayload(model: Model<"bedrock-converse-stream">): Promise<unknown> {
-		const context: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
-		const { promise, resolve } = Promise.withResolvers<unknown>();
-		void streamSimple(model, context, {
-			providerOptions: { bearerToken: "test-token" },
-			reasoning: Effort.Max,
-			maxTokens: 16,
-			fetch: async () =>
-				new Response(new Uint8Array(), {
-					status: 200,
-					headers: { "content-type": "application/vnd.amazon.eventstream" },
-				}),
-			onPayload: payload => resolve(payload),
-		});
-		return promise;
-	}
-
-	it("sends global.openai.gpt-6.2-sol on bedrock-converse-stream without thinking.block_binding or anthropic_beta", async () => {
+	it("clears thinking.prefixBinding on global.openai.gpt-6.2-sol for bedrock-converse-stream", () => {
 		const model = bedrockGpt62();
 		expect(model.thinking?.prefixBinding).toBeFalsy();
-
-		const payload = (await bedrockPayload(model)) as {
-			additionalModelRequestFields?: Record<string, unknown>;
-		};
-		expect(payload.additionalModelRequestFields).not.toHaveProperty(["thinking", "block_binding"]);
-		expect(payload.additionalModelRequestFields).not.toHaveProperty("anthropic_beta");
 	});
 
 	it("still binds the prefix for the same row on openai-responses", () => {

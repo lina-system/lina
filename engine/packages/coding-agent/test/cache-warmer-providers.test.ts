@@ -9,7 +9,6 @@ import type {
 	Usage,
 } from "@oh-my-pi/pi-ai/types";
 import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import { encodeBedrockFrame as encodeBedrockTestFrame } from "../../ai/test/helpers/bedrock-stream";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
@@ -130,23 +129,6 @@ function makeModel<TApi extends Api>(spec: Partial<ModelSpec<TApi>>): Model<TApi
 	return model;
 }
 
-function makeConverseModel(): Model<"bedrock-converse-stream"> {
-	return makeModel<"bedrock-converse-stream">({
-		id: "us.anthropic.claude-opus-5-5",
-		api: "bedrock-converse-stream",
-		provider: "amazon-bedrock",
-		baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
-		reasoning: true,
-		thinking: { mode: "anthropic-adaptive", efforts: [Effort.High], supportsDisplay: true },
-		compat: {
-			promptCacheMode: "explicit",
-			supportsLongPromptCacheRetention: false,
-			promptCacheMinimumTokens: 0,
-			promptCacheMaximumCheckpoints: 2,
-		},
-	});
-}
-
 const warmers = new Set<CacheWarmer>();
 
 function startWarmer(model: Model, stream: CacheWarmerDeps["stream"], options: SimpleStreamOptions) {
@@ -158,68 +140,6 @@ function startWarmer(model: Model, stream: CacheWarmerDeps["stream"], options: S
 	warmer.onRefreshEnd = refreshEnded.resolve;
 	warmer.start({ model, context: CONTEXT, options }, () => undefined);
 	return { warmer, refreshEnded: refreshEnded.promise, warmed };
-}
-
-function bedrockFrame(eventType: string, payload: unknown): Uint8Array {
-	return encodeBedrockTestFrame(
-		{ ":message-type": "event", ":event-type": eventType, ":content-type": "application/json" },
-		encoder.encode(JSON.stringify(payload)),
-	);
-}
-
-function createConverseHarness(usage: Usage, deferTerminal = false) {
-	const capture: WireCapture = { aborted: false, terminalMetadataSent: false };
-	const terminalAdvanced = Promise.withResolvers<void>();
-	const terminal = [
-		bedrockFrame("contentBlockStop", { contentBlockIndex: 0 }),
-		bedrockFrame("messageStop", { stopReason: "end_turn" }),
-		bedrockFrame("metadata", {
-			usage: {
-				inputTokens: usage.input,
-				outputTokens: usage.output,
-				cacheReadInputTokens: usage.cacheRead,
-				cacheWriteInputTokens: usage.cacheWrite,
-				totalTokens: usage.totalTokens,
-			},
-		}),
-	];
-	let payloadHooks = 0;
-	const h = startWarmer(
-		makeConverseModel(),
-		(model, context, options) => {
-			const terminalGate = Promise.withResolvers<void>();
-			const fetch: FetchImpl = async (input, init) => {
-				await captureRequest(capture, terminalGate, input, init);
-				const initial = [
-					bedrockFrame("messageStart", { role: "assistant" }),
-					bedrockFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "x" } }),
-				];
-				const body = gatedBody(capture, terminalGate, initial, Buffer.concat(terminal));
-				return new Response(body, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
-			};
-			return afterConsumerAdvances(streamSimple(model, context, { ...options, fetch }), "text_start", () => {
-				terminalAdvanced.resolve();
-				if (!deferTerminal) terminalGate.resolve();
-			});
-		},
-		{
-			cacheRetention: "long",
-			reasoning: Effort.High,
-			providerOptions: { bearerToken: "test-bedrock-token" },
-			onPayload: payload => {
-				payloadHooks++;
-				return payload;
-			},
-		},
-	);
-	return {
-		...h,
-		capture,
-		terminalAdvanced: terminalAdvanced.promise,
-		get payloadHooks() {
-			return payloadHooks;
-		},
-	};
 }
 
 const sse = (type: string, data: Record<string, unknown>) =>
@@ -316,56 +236,8 @@ afterEach(async () => {
 });
 
 describe("cache warmer provider replay behavior", () => {
-	test("Converse waits for terminal cache usage with a one-token adaptive request and unchanged prefix/effort", async () => {
-		const h = createConverseHarness(makeUsage(PROMPT_TOKENS, 0));
-		await advanceWarmTimer();
-		expect((await h.refreshEnded).outcome).toBe("hit");
-		expect(h.warmer.status.state).toBe("scheduled");
-		expect(h.capture).toMatchObject({ terminalMetadataSent: true, aborted: false });
-		const payload = h.capture.payload;
-		expect(payload?.inferenceConfig).toMatchObject({ maxTokens: 1 });
-		expect(payload?.additionalModelRequestFields).toMatchObject({
-			thinking: { type: "adaptive" },
-			output_config: { effort: "high" },
-		});
-		const requestText = JSON.stringify(payload);
-		expect(requestText).toContain("Keep this system prefix.");
-		expect(requestText).toContain("Keep this user prefix.");
-		expect(requestText).toContain('"cachePoint":{"type":"default"}');
-		expect(requestText).not.toContain('"ttl":"1h"');
-		expect(requestText).not.toContain("budget_tokens");
-		expect(h.warmed[0]?.usage.output).toBe(1);
-		// onPayload passes through the warmer's option clone instead of being replaced by the adaptive override.
-		expect(h.payloadHooks).toBe(1);
-	});
-
-	test("Converse terminal cache writes stop warming after a miss", async () => {
-		const h = createConverseHarness(makeUsage(0, PROMPT_TOKENS));
-		await advanceWarmTimer();
-		expect((await h.refreshEnded).outcome).toBe("miss");
-		expect(h.capture.terminalMetadataSent).toBe(true);
-		expect(h.warmer.status).toMatchObject({ state: "inactive", reason: "refresh missed the cache" });
-	});
-
-	test("Converse run cancellation aborts while terminal usage is pending", async () => {
-		const h = createConverseHarness(makeUsage(PROMPT_TOKENS, 0), true);
-		await advanceWarmTimer();
-		const reachedTerminalWait = await Promise.race([
-			h.terminalAdvanced.then(() => true),
-			h.refreshEnded.then(() => false),
-		]);
-		expect(reachedTerminalWait).toBe(true);
-		expect(h.capture.signal?.aborted).toBe(false);
-		h.warmer.cancel();
-		expect((await h.refreshEnded).outcome).toBe("aborted");
-		await drain();
-		expect(h.capture.signal?.aborted).toBe(true);
-		expect(h.capture.terminalMetadataSent).toBe(false);
-	});
-
 	test.each([
 		["Bedrock Runtime /anthropic", "amazon-bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic"],
-		["Bedrock Mantle /anthropic", "bedrock-mantle", "https://bedrock-mantle.{region}.api.aws/anthropic"],
 	] as const)("%s preserves early usage and cuts generation off", async (_name, provider, baseUrl) => {
 		const h = createMessagesHarness(provider, baseUrl);
 		await advanceWarmTimer();
@@ -381,16 +253,5 @@ describe("cache warmer provider replay behavior", () => {
 		expect(requestText).toContain('"type":"ephemeral"');
 		expect(requestText).not.toContain('"ttl":"1h"');
 		expect(h.warmer.status.state).toBe("scheduled");
-	});
-
-	test("budget-based mandatory Converse reasoning is refused before a provider request", () => {
-		const model = makeConverseModel();
-		model.thinking = { mode: "budget", efforts: [Effort.High], requiresEffort: true };
-		const stream = vi.fn((): CacheWarmStream => {
-			throw new Error("unsafe budget-based replay was sent");
-		});
-		const { warmer } = startWarmer(model, stream, { reasoning: Effort.High });
-		expect(warmer.status).toMatchObject({ state: "inactive", reason: "request cannot be replayed safely" });
-		expect(stream).not.toHaveBeenCalled();
 	});
 });

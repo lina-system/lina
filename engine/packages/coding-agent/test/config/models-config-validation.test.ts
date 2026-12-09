@@ -66,26 +66,6 @@ describe("ModelsConfigSchema model fields", () => {
 		expect(getModelsConfigSchema()(config("cl100k"))).not.toBeInstanceOf(OmpErrors);
 		expect(ModelsConfigSchema(config("cl200k"))).toBeInstanceOf(OmpErrors);
 	});
-
-	test("checks snapcompactShape variants and frame-size bounds in models and modelOverrides", () => {
-		const config = (snapcompactShape: unknown) =>
-			providerWith({
-				models: [{ id: "gemini-3.5-flash", api: "google-generative-ai", snapcompactShape }],
-				modelOverrides: { "gemini-3.5-pro": { snapcompactShape } },
-			});
-		expect(ModelsConfigSchema(config({ variant: "11on16-bw" }))).not.toBeInstanceOf(OmpErrors);
-		for (const frameSize of [64, 1932, 2576]) {
-			expect(ModelsConfigSchema(config({ variant: "11on16-bw", frameSize }))).not.toBeInstanceOf(OmpErrors);
-		}
-		const rejected = [63, 2577, 1932.5].map(frameSize => ({ variant: "11on16-bw", frameSize }));
-		for (const shape of [{ variant: "11on16" }, ...rejected]) {
-			const checked = ModelsConfigSchema(config(shape));
-			if (!(checked instanceof OmpErrors)) throw new Error(`expected ${JSON.stringify(shape)} to be rejected`);
-			expect(new Set(checked.map(error => error.path.slice(0, 4).join(".")))).toEqual(
-				new Set(["providers.p.models.0", "providers.p.modelOverrides.gemini-3.5-pro"]),
-			);
-		}
-	});
 });
 
 describe("model kind must match its api", () => {

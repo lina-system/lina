@@ -16,7 +16,7 @@
  */
 
 import type { AssistantMessage, Model, StopReason } from "@oh-my-pi/pi-ai";
-import type { Span } from "@opentelemetry/api";
+import type { Span } from "./telemetry";
 
 /** Terminal status reported by an `execute_tool` span. */
 export type ToolStatus = "ok" | "error" | "skipped" | "blocked" | "timeout" | "aborted";

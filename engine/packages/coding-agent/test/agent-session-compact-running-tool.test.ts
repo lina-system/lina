@@ -76,12 +76,6 @@ it("keeps the interrupted tool's result when /compact aborts it", async () => {
 	expect(sessionManager.getEntries().some(entry => entry.type === "compaction")).toBe(true);
 });
 
-it("does not record a rewind the interrupted turn never applied", async () => {
-	const { session, persisted } = await startAbortableTool("rewind");
-	await session.compact();
-	expect(await persisted()).toEqual(["assistant"]);
-});
-
 it("keeps the interrupted tool's result in the old session on /new and on a session switch", async () => {
 	const fresh = await startAbortableTool();
 	await fresh.session.newSession();

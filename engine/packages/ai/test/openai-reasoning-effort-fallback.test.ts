@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { streamAzureOpenAIResponses } from "@oh-my-pi/pi-ai/providers/azure-openai-responses";
 import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
 import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type { AssistantMessage, Context, FetchImpl, Model, ProviderSessionState } from "@oh-my-pi/pi-ai/types";
@@ -16,7 +15,7 @@ const effortCompat = {
 } as const;
 const LADDER = [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh];
 
-function model<A extends "openai-completions" | "openai-responses" | "azure-openai-responses">(
+function model<A extends "openai-completions" | "openai-responses">(
 	api: A,
 	id: string,
 	provider: string,
@@ -68,13 +67,6 @@ const maxLadderModel = model(
 	"custom-responses",
 	"https://responses.example.test/v1",
 	effortExtra([...LADDER, Effort.Max]),
-);
-const azureModel = model(
-	"azure-openai-responses",
-	"gpt-5.2-test",
-	"azure",
-	"https://azure.example.test/openai/v1",
-	effortExtra(LADDER),
 );
 /** Local Qwen 3.8 whose auto-compat routes effort onto the template kwarg. */
 const qwen = (provider: string, baseUrl: string) => model("openai-completions", "qwen3.8-27b", provider, baseUrl);
@@ -151,20 +143,6 @@ describe("OpenAI reasoning effort fallback retry", () => {
 					param: "reasoning.effort",
 				}),
 			["medium", "high"],
-		],
-		[
-			"Azure Responses xhigh as provider max",
-			"responses",
-			fetch =>
-				streamAzureOpenAIResponses(azureModel, testContext, {
-					apiKey: "test-key",
-					fetch,
-					azureBaseUrl: "https://azure.example.test/openai/v1",
-					azureApiVersion: "v1",
-					reasoning: "xhigh",
-				}).result(),
-			() => invalidValue("reasoning.effort", "xhigh"),
-			["xhigh", "max"],
 		],
 		[
 			"a rejected reasoning-off request at the lowest level the gateway allows",

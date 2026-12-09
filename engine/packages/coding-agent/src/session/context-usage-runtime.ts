@@ -5,7 +5,6 @@ import {
 	computeContextBreakdown,
 	type CompactionBoundaries,
 	type ContextBreakdown,
-	type ContextSavingsEstimate,
 } from "./context-usage";
 import type { ScopeLike } from "../config/registry";
 import type { AgentSession } from "./agent-session";
@@ -33,23 +32,10 @@ export function getSessionCompactionBoundaries(
 	);
 }
 
-/**
- * Run the provider's inline-image planner over the session's next request, for the
- * `/context` savings lines. Undefined when no snapcompact inline setting is on;
- * otherwise counting frames resolves an installed font on a native worker.
- */
-export function estimateSessionSnapcompactSavings(_session: AgentSession): Promise<ContextSavingsEstimate> | undefined {
-	return undefined;
-}
-
-/** Read host settings into the context breakdown, attaching a precomputed snapcompact savings estimate. */
-export function computeSessionContextBreakdown(
-	session: AgentSession,
-	snapcompact?: ContextSavingsEstimate,
-): ContextBreakdown {
+/** Read host settings into the context breakdown. */
+export function computeSessionContextBreakdown(session: AgentSession): ContextBreakdown {
 	return computeContextBreakdown(session, {
 		compaction: resolveModelCompactionSettings(session.settings, session.model),
 		sourceRevision: session.settings.revision,
-		snapcompact,
 	});
 }

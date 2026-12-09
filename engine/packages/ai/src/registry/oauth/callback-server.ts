@@ -10,14 +10,25 @@
  * - generateAuthUrl(): Build provider-specific authorization URL
  * - exchangeToken(): Exchange authorization code for tokens
  */
+import { timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
 import * as os from "node:os";
-import { logger } from "@oh-my-pi/pi-utils";
-import { timingSafeEqual } from "../../auth-gateway/http";
 import * as AIError from "../../error";
-import * as nativeSchemeCallback from "./native-scheme-callback";
-import type { NativeSchemeCallbackReceiver } from "./native-scheme-callback";
 import templateHtml from "./oauth.html" with { type: "text" };
 import type { OAuthController, OAuthCredentials } from "./types";
+
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length === b.length && typeof nodeTimingSafeEqual === "function") {
+		return nodeTimingSafeEqual(a, b);
+	}
+	const len = Math.max(a.length, b.length);
+	let diff = a.length ^ b.length;
+	for (let i = 0; i < len; i++) {
+		const av = (i < a.length ? a[i] : 0) | 0;
+		const bv = (i < b.length ? b[i] : 0) | 0;
+		diff |= av ^ bv;
+	}
+	return diff === 0;
+}
 
 const DEFAULT_TIMEOUT = 300_000;
 const DEFAULT_HOSTNAME = "localhost";
@@ -132,45 +143,8 @@ export interface OAuthCallbackFlowOptions {
 	fallbackPort?: number;
 	/** Skip the local callback server entirely; the user pastes the code or redirect URL back. */
 	manualInputOnly?: boolean;
-	/** Receive a custom-scheme redirect through the native OS handler when supported. */
-	nativeScheme?: boolean;
-	/** How long to wait for the browser callback, in ms; defaults to 5 minutes. */
+	/** Timeout in ms; defaults to 5 minutes. */
 	timeoutMs?: number;
-}
-
-function parseNativeCallback(input: string, redirectUri: string, expectedState: string): CallbackResult {
-	let callback: URL;
-	let expected: URL;
-	try {
-		callback = new URL(input);
-		expected = new URL(redirectUri);
-	} catch {
-		throw new AIError.OAuthError("OAuth application callback was not a valid URL", { kind: "device-auth" });
-	}
-	if (
-		callback.protocol !== expected.protocol ||
-		callback.host !== expected.host ||
-		callback.pathname !== expected.pathname
-	) {
-		throw new AIError.OAuthError("OAuth application returned an unexpected callback target", {
-			kind: "device-auth",
-		});
-	}
-	const state = callback.searchParams.get("state") ?? "";
-	if (expectedState && !stateMatches(state, expectedState)) {
-		throw new AIError.OAuthError("State mismatch - possible CSRF attack", { kind: "device-auth" });
-	}
-	const error = callback.searchParams.get("error");
-	if (error) {
-		const description = callback.searchParams.get("error_description") || error;
-		throw new AIError.OAuthError(`Authorization failed: ${description}`, { kind: "device-auth" });
-	}
-	const code = callback.searchParams.get("code") ?? callback.searchParams.get("authCode");
-	if (!code)
-		throw new AIError.OAuthError("OAuth application callback omitted the authorization code", {
-			kind: "device-auth",
-		});
-	return { code, state };
 }
 
 /**
@@ -186,7 +160,6 @@ export abstract class OAuthCallbackFlow {
 	timeoutMs: number;
 	fallbackPort?: number;
 	#manualInputOnly: boolean;
-	#nativeScheme: boolean;
 	#callbackResolve?: (result: CallbackResult) => void;
 	#callbackReject?: (error: Error) => void;
 	/**
@@ -211,7 +184,6 @@ export abstract class OAuthCallbackFlow {
 			this.allowPortFallback = true;
 			this.timeoutMs = DEFAULT_TIMEOUT;
 			this.#manualInputOnly = false;
-			this.#nativeScheme = false;
 			return;
 		}
 
@@ -223,7 +195,6 @@ export abstract class OAuthCallbackFlow {
 		this.timeoutMs = preferredPortOrOptions.timeoutMs ?? DEFAULT_TIMEOUT;
 		this.fallbackPort = preferredPortOrOptions.fallbackPort;
 		this.#manualInputOnly = preferredPortOrOptions.manualInputOnly ?? false;
-		this.#nativeScheme = preferredPortOrOptions.nativeScheme ?? false;
 	}
 
 	/**
@@ -275,40 +246,9 @@ export abstract class OAuthCallbackFlow {
 		const { server, redirectUri, launchUrl } = this.#manualInputOnly
 			? { server: undefined, redirectUri: this.#buildRedirectUri(), launchUrl: undefined }
 			: await this.#startCallbackServer(state);
-		const receiverAbort = new AbortController();
-		let receiver: NativeSchemeCallbackReceiver | undefined;
-		let nativeCallback: Promise<CallbackResult> | undefined;
 
 		try {
 			this.#throwIfCancelled();
-			if (this.#nativeScheme) {
-				const redirect = new URL(redirectUri);
-				if (redirect.protocol !== "http:" && redirect.protocol !== "https:") {
-					try {
-						receiver = await nativeSchemeCallback.createNativeSchemeCallbackReceiver(
-							redirect.protocol.slice(0, -1),
-							{ signal: this.ctrl.signal },
-						);
-					} catch (error) {
-						this.#throwIfCancelled();
-						this.#reportNativeWarning(
-							"Native OAuth callback setup failed; paste the authorization code instead",
-							error,
-						);
-					}
-				}
-			}
-			this.#throwIfCancelled();
-
-			// Attach rejection handling before invoking callbacks: onAuth and
-			// onProgress are allowed to cancel synchronously, which aborts the
-			// native waiter before #waitForCallback gets a chance to observe it.
-			if (receiver) {
-				nativeCallback = receiver
-					.waitForCallback(receiverAbort.signal)
-					.then(input => parseNativeCallback(input, redirectUri, state));
-				void nativeCallback.catch(() => undefined);
-			}
 
 			// Generate auth URL with the ACTUAL redirect URI (may differ from expected if port was busy)
 			const { url: authUrl, instructions } = await this.generateAuthUrl(state, redirectUri);
@@ -324,7 +264,7 @@ export abstract class OAuthCallbackFlow {
 			this.ctrl.onAuth?.({ url: authUrl, launchUrl, instructions });
 			this.#throwIfCancelled();
 			this.ctrl.onProgress?.(
-				receiver || !this.#manualInputOnly
+				!this.#manualInputOnly
 					? "Waiting for you to finish in the browser…"
 					: "Waiting for you to paste the address or code from your browser…",
 			);
@@ -332,7 +272,7 @@ export abstract class OAuthCallbackFlow {
 
 			let callback: CallbackResult;
 			try {
-				callback = await this.#waitForCallback(state, nativeCallback);
+				callback = await this.#waitForCallback(state);
 			} catch (error) {
 				// UI escape handlers commonly abort the controller and reject the
 				// active manual prompt in the same turn. Cancellation remains the
@@ -342,44 +282,13 @@ export abstract class OAuthCallbackFlow {
 			}
 			this.#throwIfCancelled();
 
-			receiverAbort.abort("OAuth callback received");
-			await nativeCallback?.catch(() => undefined);
 			this.ctrl.onProgress?.("Finishing sign-in…");
 			this.#throwIfCancelled();
 
 			return await this.exchangeToken(callback.code, state, redirectUri);
 		} finally {
 			this.#pendingAuthUrl = undefined;
-			receiverAbort.abort("OAuth login finished");
-			await nativeCallback?.catch(() => undefined);
-			if (receiver) {
-				try {
-					await receiver.dispose();
-				} catch (error) {
-					this.#reportNativeWarning(
-						"Native OAuth callback cleanup failed; recovery information was retained",
-						error,
-					);
-				}
-			}
 			server?.stop();
-		}
-	}
-
-	/**
-	 * Surface native callback failures without allowing reporting hooks to
-	 * replace the login result they are meant to describe.
-	 */
-	#reportNativeWarning(message: string, error: unknown): void {
-		const detail = error instanceof Error ? error.message : String(error);
-		const warning = `${message}: ${detail}`;
-		logger.warn(warning, { error });
-		try {
-			this.ctrl.onProgress?.(warning);
-		} catch (progressError) {
-			logger.warn("OAuth progress callback failed while reporting a native callback warning", {
-				error: progressError,
-			});
 		}
 	}
 
@@ -691,7 +600,7 @@ export abstract class OAuthCallbackFlow {
 	/**
 	 * Wait for OAuth callback or manual input (whichever comes first).
 	 */
-	#waitForCallback(expectedState: string, nativeCallback?: Promise<CallbackResult>): Promise<CallbackResult> {
+	#waitForCallback(expectedState: string): Promise<CallbackResult> {
 		const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
 		const settledSignal = new AbortController();
 		const signals = this.ctrl.signal
@@ -716,7 +625,6 @@ export abstract class OAuthCallbackFlow {
 		const callbackPromise = callback.promise;
 
 		const candidates = [callbackPromise];
-		if (nativeCallback) candidates.push(nativeCallback);
 		if (this.ctrl.onManualCodeInput) {
 			const requestManualInput = this.ctrl.onManualCodeInput;
 			const manualPromise = (async (): Promise<CallbackResult> => {

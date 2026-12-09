@@ -319,7 +319,7 @@ describe("SessionAnonymizer", () => {
 			}),
 			msg({
 				role: "toolResult",
-				toolName: "eval",
+				toolName: "bash",
 				details: {
 					cells: [
 						{

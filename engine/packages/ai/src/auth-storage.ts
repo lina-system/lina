@@ -25,7 +25,12 @@
  * const apiKey = await auth.keys.get("anthropic", sessionId, { modelId });
  */
 import { logger } from "@oh-my-pi/pi-utils";
-import type { AuthAccountPolicyConfig } from "./auth-broker/discover";
+import type { AuthAccountPolicies } from "./auth/types";
+
+export interface AuthAccountPolicyConfig {
+	accountPolicies: AuthAccountPolicies;
+	defaultReservePct: number;
+}
 import { SessionAffinity, type SessionRestrictions } from "./auth/affinity";
 import { BlockStoreHealth, CredentialBlocks } from "./auth/blocks";
 import { KeyCascade, KeyOverrides } from "./auth/cascade";

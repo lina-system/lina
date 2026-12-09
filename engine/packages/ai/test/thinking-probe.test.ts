@@ -325,23 +325,6 @@ describe("unknown-model thinking negotiation", () => {
 		expect(sent.output_config).toBeUndefined();
 	});
 
-	it("falls back from Google levels to thinkingBudget and sends the learned budget on the real turn", async () => {
-		await using temp = await TempDir.create("@thinking-probe-");
-		const test = probe(
-			temp,
-			body => {
-				const thinking = nested(nested(body, "generationConfig"), "thinkingConfig");
-				return thinking.thinkingLevel === undefined ? googleSuccess() : rejection();
-			},
-			"google-generative-ai",
-		);
-		const result = await test.run(Effort.Medium);
-		expect(result.stopReason).toBe("stop");
-		expect(test.saved()?.format).toBe("google-budget");
-		const sent = test.sent();
-		expect(nested(nested(sent, "generationConfig"), "thinkingConfig")).toMatchObject({ thinkingBudget: 8192 });
-	});
-
 	it("does not save a rate-limit failure as lack of thinking support", async () => {
 		await using temp = await TempDir.create("@thinking-probe-");
 		let calls = 0;

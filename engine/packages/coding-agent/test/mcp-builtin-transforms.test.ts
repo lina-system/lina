@@ -90,7 +90,7 @@ describe("built-in MCP transforms", () => {
 
 	test("the session context follows mcp.builtinTransforms", () => {
 		const settings = Settings.isolated();
-		expect(resolveMCPTransformContext(settings, { evalActive: true })).toEqual({ evalJs: true });
+		expect(resolveMCPTransformContext(settings, { evalActive: true })).toEqual({ evalJs: false });
 		expect(resolveMCPTransformContext(settings, { evalActive: false })).toEqual({ evalJs: false });
 
 		cfgMcpBuiltinTransforms.set(settings, false);

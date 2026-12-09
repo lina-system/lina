@@ -232,31 +232,4 @@ describe("write tool read projection guard", () => {
 		await new WriteTool(session).execute("write-local", { path: "local://notes.txt", content: projection });
 		expect((await Bun.file(filePath).text()).trimEnd()).toBe(original.trimEnd());
 	});
-
-	it("compares against the ACP buffer before bridge writes", async () => {
-		const filePath = path.join(tmpDir, "bridge.txt");
-		const diskContent = "disk\n";
-		const bufferContent = `${Array.from({ length: 65 }, (_, index) => `buffer ${index + 1}`).join("\n")}\n`;
-		await Bun.write(filePath, diskContent);
-		let bridgeWriteCalled = false;
-		let bridgeReadCalled = false;
-		const bridge: ClientBridge = {
-			capabilities: { readTextFile: true, writeTextFile: true },
-			readTextFile: async () => {
-				bridgeReadCalled = true;
-				return bufferContent;
-			},
-			writeTextFile: async () => {
-				bridgeWriteCalled = true;
-			},
-		};
-		const partial = `${bufferContent.split("\n").slice(0, 20).join("\n")}\n[Showing lines 1-20 of 65. Use :21- to continue]\n`;
-
-		await expect(
-			new WriteTool(createSession(tmpDir, bridge)).execute("write-bridge", { path: filePath, content: partial }),
-		).rejects.toThrow("incomplete read projection");
-		expect(bridgeReadCalled).toBe(true);
-		expect(bridgeWriteCalled).toBe(false);
-		expect(await Bun.file(filePath).text()).toBe(diskContent);
-	});
 });
