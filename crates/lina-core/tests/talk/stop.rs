@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use super::engine_images::{images, url};
 use super::{
     Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
-    read, requests, results, runs, send, stop, stored, talk, text_of, turns, workdir, written,
+    read, requests, results, runs, send, states, stop, stored, talk, text_of, turns, workdir,
+    written,
 };
 
 #[tokio::test]
@@ -215,12 +216,14 @@ fn holds(id: &str, log: &str) -> (String, String, Value) {
     )
 }
 
-/// A turn whose command has its result stored ends while its final answer streams, by a kill of the core or by a
-/// stop: the call and its result stay, the next request carries them, and the command ran once.
+/// A turn whose host tool call and command have their results stored ends while its final answer streams, by a kill
+/// of the core or by a stop: the calls and their results stay, the next request carries them, the command ran once,
+/// and the host tool's call keeps its `done` row.
 async fn a_stored_result_stays(name: &str, kill: bool) {
     let database = support::database(name);
     alpha(&database);
     let magpie = Magpie::start(vec![
+        Reply::Calls(vec![("call_list".into(), "work_list".into(), json!({}))]),
         Reply::Calls(vec![ran("call_run", "log")]),
         Reply::Hold(vec!["Half of ".into(), "an answer".into()]),
         Reply::Stream(vec!["A whole answer.".into()], None),
@@ -246,6 +249,8 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
                 "run.started",
                 "tool.started",
                 "tool.completed",
+                "tool.started",
+                "tool.completed",
                 "message.started",
                 "assistant.delta",
                 "run.cancelled",
@@ -269,34 +274,41 @@ async fn a_stored_result_stays(name: &str, kill: bool) {
     );
     assert_eq!(stored(&database).await.0, ["interrupted", "complete"]);
     let sent = requests(&magpie);
-    assert_eq!(sent.len(), 3);
-    // The request whose answer was cut: the owner's message, the call and its result.
-    let roles: Vec<&str> = sent[1][1..]
+    assert_eq!(sent.len(), 4);
+    // The request whose answer was cut: the owner's message, then each call and its result.
+    let roles: Vec<&str> = sent[2][1..]
         .iter()
         .map(|message| message["role"].as_str().unwrap())
         .collect();
-    assert_eq!(roles, ["user", "assistant", "tool"]);
-    assert_eq!(sent[1][2]["tool_calls"][0]["id"], "call_run");
-    assert_eq!(sent[1][3]["tool_call_id"], "call_run");
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "tool"]);
+    assert_eq!(sent[2][2]["tool_calls"][0]["id"], "call_list");
+    assert_eq!(sent[2][3]["tool_call_id"], "call_list");
+    assert_eq!(sent[2][4]["tool_calls"][0]["id"], "call_run");
+    assert_eq!(sent[2][5]["tool_call_id"], "call_run");
     // The engine adds how long a command took when that is over a second.
-    let printed = sent[1][3]["content"].as_str().unwrap();
+    let printed = sent[2][5]["content"].as_str().unwrap();
     assert_eq!(printed.lines().next(), Some("ok"), "{printed}");
     assert!(printed == "ok\n" || printed.contains("[took "), "{printed}");
-    assert_eq!(sent[2][..sent[1].len()], sent[1]);
+    assert_eq!(sent[3][..sent[2].len()], sent[2]);
     heard(
-        sent[2].last().unwrap(),
+        sent[3].last().unwrap(),
         &second[1].data["user_message"]["content"],
     );
     if kill {
         // A kill leaves the core no time to keep what the cut answer said.
-        assert_eq!(sent[2].len(), sent[1].len() + 1);
+        assert_eq!(sent[3].len(), sent[2].len() + 1);
     } else {
         // The answer the stop cut, as the person read it (lina#282).
-        assert_eq!(sent[2].len(), sent[1].len() + 2);
-        assert_eq!(sent[2][sent[1].len()]["role"], "assistant");
-        assert_eq!(text_of(&sent[2][sent[1].len()]), "Half of an answer");
+        assert_eq!(sent[3].len(), sent[2].len() + 2);
+        assert_eq!(sent[3][sent[2].len()]["role"], "assistant");
+        assert_eq!(text_of(&sent[3][sent[2].len()]), "Half of an answer");
     }
     assert_eq!(runs(&log), 1);
+    // Only a host tool's call has a row; the engine's own command has none (docs/core/engine.md).
+    assert_eq!(
+        states(&database).await,
+        [("call_list".into(), "done".into())]
+    );
 }
 
 #[tokio::test]

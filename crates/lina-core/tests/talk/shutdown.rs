@@ -29,8 +29,8 @@ async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
     let database = support::database(name);
     alpha(&database);
     let home = home(name);
-    // The command waits in the foreground, and leaves one child in the background that outlives its shell.
-    let command = r#"sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/waited"; wait $!"#;
+    // The command's shell waits in the foreground, and leaves one child in the background that outlives the shell.
+    let command = r#"echo $$ > "$TMPDIR/shell"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/waited"; wait $!"#;
     let magpie = Magpie::start(vec![Reply::Calls(vec![(
         "call_run".into(),
         "bash".into(),
@@ -38,11 +38,13 @@ async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
     )])]);
     let mut core = core_at(&database, &magpie, &home);
     let _stream = send(&core, "alpha", "Start it.").await;
+    let shell = pid(&home, "shell").await;
     let child = pid(&home, "child").await;
     let waited = pid(&home, "waited").await;
 
     core.terminate();
 
+    gone(&shell).await;
     gone(&waited).await;
     gone(&child).await;
 }

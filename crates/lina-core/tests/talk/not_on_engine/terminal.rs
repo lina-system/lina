@@ -12,7 +12,7 @@ use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
 use crate::{
-    alpha, core_at, events, gone, home, in_scratch, post, results, scratch, send, states, workdir,
+    alpha, core_at, gone, home, in_scratch, post, results, scratch, send, states, workdir,
 };
 
 /// The model's reply that calls terminal once with this command.
@@ -175,54 +175,6 @@ time.sleep(300)
     );
     let result: Value = serde_json::from_str(&tool_row(&database, "call_spawn").await).unwrap();
     assert_eq!(result["code"], "outcome_unknown");
-}
-
-/// lina#300: the core's --tool-limit does not end a command of the engine.
-#[tokio::test]
-async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed() {
-    let name = "terminal_limit";
-    let database = support::database(name);
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        calls("call_sleep", "echo $$; exec sleep 30"),
-        answers(),
-    ]);
-    let core = Core::start_with_args(&database, &magpie, &["--tool-limit", "2"]);
-    let began = Instant::now();
-
-    let frames = post(&core, "alpha", "Wait a while.").await;
-
-    assert!(began.elapsed() < Duration::from_secs(20));
-    let events = events(&frames).join(" ");
-    assert!(events.ends_with("run.completed done"), "{events}");
-    let result = result(&magpie, "call_sleep");
-    let pid = result["output"].as_str().unwrap();
-    assert!(pid.parse::<u32>().is_ok(), "{pid}");
-    let error = result["error"].as_str().unwrap();
-    for named in ["Timed out", "goal session", "worker"] {
-        assert!(error.contains(named), "{error}");
-    }
-    gone(pid).await;
-}
-
-/// lina#301: a child a command of the engine left running outlives the core's shutdown.
-#[tokio::test]
-async fn the_core_shutting_down_ends_a_running_command_and_its_child() {
-    let name = "terminal_shutdown";
-    let database = support::database(name);
-    alpha(&database);
-    let home = home(name);
-    let command = r#"echo $$ > "$TMPDIR/shell"; sleep 300 > /dev/null 2>&1 & echo $! > "$TMPDIR/child"; sleep 300"#;
-    let magpie = Magpie::start(vec![calls("call_run", command)]);
-    let mut core = core_at(&database, &magpie, &home);
-    let _stream = send(&core, "alpha", "Start it.").await;
-    let shell = written(&home, "shell").await;
-    let child = written(&home, "child").await;
-
-    core.terminate();
-
-    gone(&shell).await;
-    gone(&child).await;
 }
 
 /// lina#106: the engine cuts a long output by lines, at its own sizes and with a notice of its own, and keeps the whole

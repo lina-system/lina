@@ -49,7 +49,12 @@ async fn a_command_past_the_limit_is_ended_and_the_model_reads_what_it_printed()
         "{:?}",
         began.elapsed()
     );
-    assert_eq!(events(&frames).last(), Some(&"done"), "{frames:?}");
+    let events = events(&frames);
+    assert_eq!(
+        events[events.len() - 2..],
+        ["run.completed", "done"],
+        "{frames:?}"
+    );
     let sent = magpie.requests();
     let results = results(&sent.last().unwrap().body);
     let (_, output) = &results[0];
