@@ -1419,6 +1419,87 @@ async fn a_woken_goals_turn_plans_through_the_real_engine() {
     .await;
 }
 
+/// A need the plan does not take is an argument its schema does not allow. The engine would take it out of the call
+/// and plan the task without it (lina#304): the call is refused by the argument's name, and nothing is planned.
+#[tokio::test]
+async fn a_plan_with_a_need_it_does_not_take_is_refused_by_name_on_the_real_engine() {
+    bounded(async {
+        let database = support::database("contract_goal_needs");
+        let magpie = Magpie::answering(|request| {
+            let goals = request.body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "plan"));
+            if goals && tool_results(request).is_empty() {
+                Reply::Calls(vec![(
+                    "call-needs".to_owned(),
+                    "plan".to_owned(),
+                    json!({"add": [{
+                        "title": "Render the clip",
+                        "purpose": "A clip to show",
+                        "done_when": "RESULT.md names clip.md",
+                        "kind": "other",
+                        "brief": "Render one.",
+                        "tool": "claude",
+                        "needs": {"cpus": 8}
+                    }]}),
+                )])
+            } else {
+                Reply::Stream(vec!["Nothing is planned.".to_owned()], Some(usage()))
+            }
+        });
+        database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        let owner = owner_of(&database).await;
+        let conversation: Uuid = owner
+            .query_one(
+                "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.')
+                 RETURNING conversation_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+        store
+            .shared(async |transaction| {
+                let agent = AgentId::new("alpha");
+                lina_core::work::goal_open(
+                    transaction,
+                    &agent,
+                    conversation,
+                    "Render a clip",
+                    "A clip to watch.",
+                    None,
+                    None,
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _core = server::Core::start_with_args(&database, &magpie, server::GOAL_DRIVER_ON);
+
+        let refused = loop {
+            let answered = magpie
+                .requests()
+                .iter()
+                .find_map(|request| tool_results(request).into_iter().next());
+            if let Some(answered) = answered {
+                break answered;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(refused.contains("cpus"), "{refused}");
+        let tasks: i64 = owner
+            .query_one("SELECT count(*) FROM work.tasks", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(tasks, 0);
+    })
+    .await;
+}
+
 /// The (state of the turn, `failed` of each of its model calls) once the one turn ended.
 async fn attempts(database: &Database) -> (String, Vec<bool>) {
     let owner = owner_of(database).await;

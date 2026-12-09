@@ -341,6 +341,45 @@ describe("a turn crosses the wire", () => {
 		});
 	}, 90_000);
 
+	// The core refuses what a tool's schema does not allow. A call that reached it with the argument taken out would
+	// run as if the model had never sent it.
+	test("an argument a host tool's schema does not allow is refused by name, and the call never runs without it", async () => {
+		const layout = await makeLayout();
+		const engine = await start(layout);
+		const parameters = {
+			type: "object",
+			additionalProperties: false,
+			properties: {
+				query: { type: "string" },
+				needs: { type: "object", additionalProperties: false, properties: { os: { type: "string" } } },
+			},
+			required: ["query"],
+		};
+		engine.send(openFrame(recorder, { tools: [{ name: "search", description: "Searches the notes.", parameters }] }));
+		recorder.script(
+			{ toolCall: { name: "search", arguments: { query: "build status", needs: { cpus: 8 } } } },
+			{ toolCall: { name: "search", arguments: { query: "build status", depth: 2 } } },
+			{ text: "Both were refused." },
+		);
+		engine.send(say("Is the build green?"));
+		const reached: Frame[] = [];
+		for (;;) {
+			const frame = await engine.next();
+			if (frame.type === "settled") break;
+			if (frame.type !== "tool_call") continue;
+			reached.push(frame);
+			engine.send({ type: "tool_result", id: frame.id, text: "The last build passed.", is_error: false });
+		}
+
+		expect(reached).toEqual([]);
+		const refusals = recorder.chatBodies[2]!.messages
+			.filter(message => message.role === "tool")
+			.map(message => String(message.content));
+		expect(refusals).toHaveLength(2);
+		expect(refusals[0]).toContain("cpus");
+		expect(refusals[1]).toContain("depth");
+	}, 90_000);
+
 	test("the core's verdict decides whether one of the engine's own tools runs", async () => {
 		const layout = await makeLayout();
 		await Bun.write(path.join(layout.project, "notes.txt"), "CANARY-CONTENT\n");

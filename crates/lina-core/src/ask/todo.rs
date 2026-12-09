@@ -17,7 +17,7 @@ use crate::point;
 use crate::shells::Shells;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::tools::guard::canonical;
-use crate::work::{self, NewTodo, OpenedBy};
+use crate::work::{self, EndedBy, NewTodo, OpenedBy};
 
 /// The option that approves an approval's to-do.
 pub const APPROVE: &str = "approve";
@@ -312,4 +312,58 @@ pub async fn answered(
             .await?;
     }
     Ok(())
+}
+
+/// The questions the turn's calls asked that the person has not answered.
+const ASKED_IN: &str =
+    "SELECT DISTINCT conversation_id, question ->> 'kind', question ->> 'version'
+    FROM memory.tool_calls WHERE turn_id = $1 AND question IS NOT NULL AND answered_at IS NULL";
+
+/// Ends, as the core's and with no answer, each open to-do a call of the turn asked for: the person stopped the turn,
+/// so its cards no longer wait, and a later answer on one is refused before it starts a turn or gives a grant
+/// (crate::serve::items). The transaction is the keeper's.
+pub async fn withdraw(transaction: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    for asked in transaction.query(ASKED_IN, &[&turn]).await? {
+        let (kind, version): (&str, &str) = (asked.get(1), asked.get(2));
+        let once_key = format!("{}{kind}:{version}", prefix(asked.get(0)));
+        for todo in work::todos_raised(transaction, &once_key).await? {
+            work::todo_close(transaction, todo, None, EndedBy::Core, None).await?;
+        }
+    }
+    Ok(())
+}
+
+/// What the calls of the stopped turns just before the turn `$1` in its conversation asked, with no answer of the
+/// person's: every interrupted turn since the last one that ended another way.
+const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
+    FROM memory.turns AS mine
+        JOIN memory.turns AS stopped ON stopped.conversation_id = mine.conversation_id
+            AND stopped.seq < mine.seq AND stopped.state = 'interrupted'
+        JOIN memory.tool_calls AS calls ON calls.turn_id = stopped.turn_id
+    WHERE mine.turn_id = $1 AND calls.question IS NOT NULL AND calls.answered_at IS NULL
+        AND NOT EXISTS (SELECT FROM memory.turns AS later
+            WHERE later.conversation_id = mine.conversation_id AND later.seq > stopped.seq
+                AND later.seq < mine.seq AND later.state <> 'interrupted')
+    ORDER BY stopped.seq, calls.asked_at, calls.call_id";
+
+/// What the turn tells the model of the questions a stop withdrew ([`withdraw`]) since the conversation's last turn
+/// that was not stopped, or None when there is none. The result each of those calls got says a card asks the person
+/// and their answer comes as a new message, and after the stop no answer comes.
+pub async fn withdrawn(
+    transaction: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<Option<String>, StoreError> {
+    let asked = transaction.query(WITHDRAWN, &[&turn]).await?;
+    if asked.is_empty() {
+        return Ok(None);
+    }
+    let mut note = "The person stopped the turn while these questions were open, so they are withdrawn, no answer \
+                    to them will come, and their calls did not run. Do not ask them again unless the person brings \
+                    them up:"
+        .to_owned();
+    for row in &asked {
+        note.push_str("\n- ");
+        note.push_str(row.get(0));
+    }
+    Ok(Some(note))
 }

@@ -33,11 +33,11 @@ How a change reaches `dev`. GitHub enforces the required checks; the rest is the
 7. **Merge only when green**: every check on the head and the latest `dev` push CI. Then put it in the merge queue (`gh pr merge --merge`). The queue merges `dev`, the pull requests ahead of it and this one, and runs the Rust tests on Linux, the Linux slices when a Python-tree file changed, the macOS tests (Rust on the `macos` lane, Python on `macos_python`), and LINA Helper when `helper/` changed. It merges only what passes, as a merge commit. The branch is deleted. Never `--admin` (it bypasses the queue) or any other bypass. If Codex is down, `Codex review` stays pending: wait.
    - While `dev` is red, only the pull request that fixes it merges (label `dev-red-fix`: at least one check red on `dev` passes on its head, skipped is not passing, and nothing new is red). Every other pull request waits for `dev` to turn green; starting new work does not wait. The queue applies the same rule: the gate sets the pull request's `dev green` verdict on the queue commit too.
    - No intended red: a new check lands in the same pull request as the fix that makes it pass, or is switched on after that fix merged.
-   - The one exception, merging while `dev` stays red: before merging, show Jun why the red must stay, when it turns green and what it blocks meanwhile, and get his approval. He records it with the `dev-red-approved` label. Without it there is no merge over a red `dev` except `dev-red-fix`.
+   - The one exception, merging while `dev` stays red: before merging, show the owner why the red must stay, when it turns green and what it blocks meanwhile, and get the owner's approval. He records it with the `dev-red-approved` label. Without it there is no merge over a red `dev` except `dev-red-fix`.
 8. **After merge.** Follow-up bundle issues (`chore(<area>): review follow-ups`) are no longer filed. Unresolved P2/P3 findings follow the post-merge round below (the path itself is #539): fix or decline them in one small follow-up round, or file any remaining finding as one ordinary issue with a milestone, a kind and a size. If `dev` turns red, fix the cause or revert the pull request.
 9. **Sprint close.** The owner checks the sprint; only the owner opens the next one. Releases need the owner's approval.
 
-| Step | Now (hermes-ops) | From #63 |
+| Step | Now (operations scripts) | From #63 |
 | --- | --- | --- |
 | Pick what to open | `lina-next` | `lina work next` |
 | Small issue | `quick-issue` | |

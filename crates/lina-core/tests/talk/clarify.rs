@@ -111,10 +111,11 @@ async fn a_clarify_call_over_the_limits_gets_an_error_and_asks_nobody() {
     assert_eq!(on_person(&core).await, Vec::<Value>::new());
 }
 
-/// A card never waits inside a turn, so the stop comes while the turn that asked still writes. The next request carries
-/// the call with its result, the next message ends the card with the person's words, and a later pick is not taken.
+/// A card never waits inside a turn, so the stop comes while the turn that asked still writes. The stop ends the card
+/// with no answer (lina#305), the next request carries the call with its result, the next message is not the card's
+/// answer, and a later pick is not taken.
 #[tokio::test]
-async fn a_stop_after_the_question_leaves_the_next_words_to_end_its_card() {
+async fn a_stop_after_the_question_ends_its_card_and_the_next_words_are_not_its_answer() {
     let database = support::database("talk_clarify_stop");
     alpha(&database);
     let magpie = Magpie::start(vec![
@@ -152,7 +153,8 @@ async fn a_stop_after_the_question_leaves_the_next_words_to_end_its_card() {
     assert_asked(&results(&sent[2].body)[0].1);
     let done = item(&core, &card["id"]).await;
     assert_eq!(done["state"], "done");
-    assert_eq!(done["todo"]["answer"], "Never mind.");
+    assert_eq!(done["todo"]["answered_by"], "core");
+    assert!(done["todo"]["answer"].is_null(), "{done}");
     assert_eq!(
         answer(&core, &card["id"], json!({"text": "Friday"}))
             .await

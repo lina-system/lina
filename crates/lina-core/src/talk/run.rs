@@ -12,9 +12,9 @@
 //! The images sent with a message go with its `say`. A model that refuses them is asked again in the same turn without
 //! them and remembered (crate::model::Magpie).
 //!
-//! Not yet on this path: hooks and MCP tools.
+//! Not yet on this path: hooks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::future;
 use std::mem;
@@ -50,11 +50,13 @@ use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::tools::{Needs, Tools, secrets, terminal};
 use crate::turn::{AppTools, Services, backoff};
 use crate::wire::frame::{
-    self, Body, CommandEnv, Effort, Open, Outcome, Tier, UnknownEffort, Usage, When, Words,
+    self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
+    Words,
 };
 use crate::wire::kept;
 use crate::wire::lines::{self, Conversation, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
+use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
 
 /// The engine program `serve --engine` names, and its home: one folder for the install, `<LINA home>/engine`.
@@ -69,7 +71,7 @@ const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM work.person),
-        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner')
+        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -251,6 +253,11 @@ struct Setup {
     talk: bool,
     /// What the opening `say` puts before its messages: the calendar, the setup and the turn's note rows.
     notes: String,
+    /// The names of the MCP servers the agent may use.
+    mcp: Vec<String>,
+    /// The servers of `mcp` that `mcp.json` defines, read once at the start of the turn: an engine started again for
+    /// the turn is given the same ones.
+    servers: Vec<McpServer>,
 }
 
 /// What the app's stream has of the turn: the bubbles of the answer the engine writes now, and every bubble started.
@@ -451,6 +458,7 @@ pub async fn run(
         Some(Ok(Started {
             setup,
             tools,
+            servers,
             handle,
             reports,
             base,
@@ -466,6 +474,7 @@ pub async fn run(
                 tools,
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
+                servers,
                 scratch: (setup.kind == Kind::App).then(|| {
                     let folder = secrets::scratch(&services.home, turn.conversation);
                     fs::canonicalize(&folder).unwrap_or(folder)
@@ -539,6 +548,7 @@ pub async fn run(
 struct Started {
     setup: Setup,
     tools: Tools,
+    servers: BTreeMap<String, Access>,
     handle: Handle,
     reports: UnboundedReceiver<Report>,
     /// How many lines an app conversation held when the engine started: the turn's own come after them.
@@ -590,10 +600,17 @@ async fn start(
         turn,
         workdir: setup.workdir.clone(),
     });
+    // A goal's turn does no work itself, so it is given no server.
+    let granted = match setup.kind {
+        Kind::App => servers::read(&services.home, &setup.mcp),
+        Kind::Goal => Granted::default(),
+    };
+    setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
     Ok(Started {
         setup,
         tools,
+        servers: granted.access,
         handle,
         reports,
         base,
@@ -627,7 +644,7 @@ async fn launch(
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
-        mcp_servers: Vec::new(),
+        mcp_servers: setup.servers.clone(),
         // Read at each launch, as each turn starts its own engine: a value given since the last turn is there.
         env: CommandEnv(services.shells.given(turn.conversation)),
     };
@@ -734,6 +751,10 @@ async fn setup(
             .iter()
             .map(|row| row.get::<_, String>(0)),
     );
+    if kind == Kind::App {
+        // A goal's turn starts with no history, so it holds no call of a stopped one.
+        notes.extend(crate::ask::todo::withdrawn(transaction, turn.id).await?);
+    }
     Ok(Setup {
         kind,
         said: Words {
@@ -749,6 +770,8 @@ async fn setup(
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         notes: notes.join("\n\n"),
+        mcp: row.get(10),
+        servers: Vec::new(),
     })
 }
 
@@ -1333,6 +1356,9 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let interrupted = services
         .store
         .scoped(&turn.agent, async |transaction| {
+            // The cards the turn's calls opened end with it. Before the turn's row: a work change takes the events
+            // lock first.
+            crate::ask::todo::withdraw(transaction, turn.id).await?;
             if super::interrupted(transaction, turn).await? {
                 events::append(transaction, &turn.agent).await?;
             }
