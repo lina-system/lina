@@ -93,6 +93,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     "DEPLOY_TOKEN".to_owned(),
                     "invented-token".to_owned(),
                 )])),
+                ended_lines: 12,
             },
         },
         "say" => ToEngine::Say {
