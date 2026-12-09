@@ -218,3 +218,25 @@ async fn only_the_goals_own_agent_opens_a_file_its_proven_run_handed_in() {
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn a_digest_names_the_machine_each_run_worked_on() {
+    let database = support::database("goal_files_machine");
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goal-files-machine");
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    proven(&database, &home).await;
+    let magpie = Magpie::keyed(session, vec![("goal", text("Noted."))]);
+    let _core = Core::launch(
+        &database,
+        &magpie,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        GOAL_DRIVER_ON,
+    );
+    until("the goal session was not woken", async || {
+        !asked(&magpie, "goal").is_empty()
+    })
+    .await;
+    let digest = asked(&magpie, "goal")[0].body["messages"].to_string();
+    assert!(digest.contains("run 1: proven on box by "), "{digest}");
+}
