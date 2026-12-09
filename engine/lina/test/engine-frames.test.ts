@@ -612,6 +612,33 @@ describe("a turn crosses the wire", () => {
 		expect(JSON.stringify(recorder.chatBodies)).not.toContain("RAW-");
 	});
 
+	test("the image folder of a killed engine goes when the next one starts, and a running engine's stays", async () => {
+		// What the core would observe if it broke: a folder under `blobs/` for every engine it ever killed, or an
+		// image of a running conversation gone.
+		const layout = await makeLayout();
+		const blobs = path.join(layout.engineHome, "blobs");
+		const folders = async () => (await fs.readdir(blobs).catch(() => [])).sort();
+		// The folder is made right after `hello`.
+		const has = async (engine: EngineProcess) => {
+			for (let tries = 0; tries < 100 && !(await folders()).includes(String(engine.pid)); tries++) await Bun.sleep(50);
+			return (await folders()).includes(String(engine.pid));
+		};
+		const killed = await start(layout);
+		const running = await start(layout);
+		expect(await has(killed)).toBe(true);
+		expect(await has(running)).toBe(true);
+		await Bun.write(path.join(blobs, String(killed.pid), "left"), "an image");
+		await Bun.write(path.join(blobs, String(running.pid), "kept"), "an image");
+		process.kill(killed.pid, "SIGKILL");
+		await killed.exited;
+		expect(await folders()).toContain(String(killed.pid));
+
+		const next = await start(layout);
+		expect(await has(next)).toBe(true);
+		expect(await folders()).toEqual([String(running.pid), String(next.pid)].sort());
+		expect(await Bun.file(path.join(blobs, String(running.pid), "kept")).text()).toBe("an image");
+	});
+
 	test("a read of a missing path answers not found, never another file than the one the core judged", async () => {
 		// What the core would observe if it broke: the text of `sub/notes.md` in the answer to a read of `notes.md`.
 		const layout = await makeLayout();
