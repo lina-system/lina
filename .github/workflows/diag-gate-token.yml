@@ -1,0 +1,16 @@
+name: Diagnose the gate token
+# Temporary: shows whether the job token is refused for the merge gate's read. Deleted with its PR.
+on:
+  pull_request:
+    paths: [.github/workflows/diag-gate-token.yml]
+permissions:
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api rate_limit --jq '.resources.core, .rate' || true
+          gh api -i "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=dev&event=push&per_page=1" 2>&1 | head -30 || true
