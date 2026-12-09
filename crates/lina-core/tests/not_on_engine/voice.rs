@@ -217,7 +217,7 @@ fn requests_of(magpie: &Magpie, model: &str) -> Vec<magpie::Request> {
         .collect()
 }
 
-/// lina#NEW: the engine stores a prompt of 0 tokens for a reply that reports no usage, where this loop stores none,
+/// lina#369: the engine stores a prompt of 0 tokens for a reply that reports no usage, where this loop stores none,
 /// so the compaction trigger reads 0 instead of the last reported prompt and the long conversation compacts once, not
 /// twice.
 #[test]

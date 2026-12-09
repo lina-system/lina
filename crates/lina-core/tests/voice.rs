@@ -1000,7 +1000,7 @@ fn the_long_conversations_compressions_are_counted_with_the_turn_of_the_first() 
     );
     script.insert(FRESH + 1, said("Keeper counted the wicks."));
     // A turn on the engine stores zeros for a reply that reports no usage, so every later reply reports the prompt too,
-    // as a gateway does. tests/not_on_engine/voice.rs holds the replies without usage (lina#NEW).
+    // as a gateway does. tests/not_on_engine/voice.rs holds the replies without usage (lina#369).
     for reply in &mut script[FRESH + 2..] {
         if let Reply::Stream(_, usage @ None) = reply {
             *usage = Some(json!({"prompt_tokens": 1_600}));
