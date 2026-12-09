@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "releas
 from milestone_closed import problem
 
 MILESTONES = [
-    {"title": "M1 One engine", "open_issues": 0},
-    {"title": "M2 Conversation", "open_issues": 3},
-    {"title": "M12 Later", "open_issues": 0},
+    {"title": "M1 One engine (alpha.1)", "open_issues": 0},
+    {"title": "M2 Conversation (alpha.2)", "open_issues": 3},
+    {"title": "M12 Later (alpha.12)", "open_issues": 0},
 ]
 
 
@@ -24,8 +24,8 @@ def test_alpha_n_passes_only_when_its_milestone_has_no_open_issue() -> None:
 def test_the_title_matches_by_its_number_and_a_space_not_a_prefix_of_another_number() -> None:
     assert problem("0.0.1-alpha.12", MILESTONES) is None
     assert "0 milestones" in problem("0.0.1-alpha.3", MILESTONES)
-    # M1 must not match "M12 Later", nor M12 match "M1 One engine".
-    assert problem("0.0.1-alpha.1", [{"title": "M12 Later", "open_issues": 0}]) is not None
+    # M1 must not match "M12 Later (alpha.12)", nor M12 match "M1 One engine (alpha.1)".
+    assert problem("0.0.1-alpha.1", [{"title": "M12 Later (alpha.12)", "open_issues": 0}]) is not None
 
 
 def test_releases_that_close_no_milestone_pass() -> None:
