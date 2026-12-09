@@ -207,18 +207,37 @@ fn link_objects(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Git writes short-lived files among the objects while another git runs on the same folder, such as the
+/// `maintenance.lock` of the upkeep a fetch or a commit starts in the background (lina#449). One listed and then gone
+/// is no object, and is passed over. Any other failure names the path.
+fn gone<T>(path: &Path, result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        )),
+    }
+}
+
 fn link_path(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(from)?;
+    let Some(meta) = gone(from, fs::symlink_metadata(from))? else {
+        return Ok(());
+    };
     if meta.is_dir() {
         fs::create_dir_all(to)?;
-        for entry in fs::read_dir(from)? {
+        let Some(entries) = gone(from, fs::read_dir(from))? else {
+            return Ok(());
+        };
+        for entry in entries {
             let entry = entry?;
             link_path(&entry.path(), &to.join(entry.file_name()))?;
         }
         return Ok(());
     }
     if meta.is_file() {
-        link_or_copy(from, to)?;
+        gone(from, link_or_copy(from, to))?;
     }
     Ok(())
 }
@@ -332,14 +351,20 @@ fn replace_dir(from: &Path, to: &Path) -> io::Result<()> {
 
 fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
+    let Some(entries) = gone(from, fs::read_dir(from))? else {
+        return Ok(());
+    };
+    for entry in entries {
         let entry = entry?;
-        let meta = fs::symlink_metadata(entry.path())?;
+        // A ref's `.lock` while git rewrites it is listed and gone the same way.
+        let Some(meta) = gone(&entry.path(), fs::symlink_metadata(entry.path()))? else {
+            continue;
+        };
         let dest = to.join(entry.file_name());
         if meta.is_dir() {
             copy_dir(&entry.path(), &dest)?;
         } else if meta.is_file() {
-            fs::copy(entry.path(), &dest)?;
+            gone(&entry.path(), fs::copy(entry.path(), &dest))?;
         }
     }
     Ok(())
@@ -353,4 +378,45 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
         fs::copy(from, to)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    use super::*;
+
+    /// The objects of a checkout are linked while another git makes and removes a lock file among them, as the upkeep
+    /// a fetch starts in the background does: every link goes through, and the objects arrive.
+    #[test]
+    fn objects_are_linked_while_git_makes_and_removes_a_lock_among_them() {
+        let root = std::env::temp_dir().join(format!("seal-lock-{}", Uuid::new_v4()));
+        let from = root.join("from");
+        fs::create_dir_all(from.join("ab")).unwrap();
+        fs::write(from.join("ab/cdef"), "object").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let churn = {
+            let (lock, stop) = (from.join("maintenance.lock"), Arc::clone(&stop));
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = File::create(&lock);
+                    let _ = fs::remove_file(&lock);
+                }
+            })
+        };
+        let failed = (0..2000).find_map(|round| {
+            let to = root.join(format!("to-{round}"));
+            link_objects(&from, &to)
+                .err()
+                .map(|error| format!("round {round}: {error}"))
+        });
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        let linked = fs::read_to_string(root.join("to-0/ab/cdef"));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(failed, None);
+        assert_eq!(linked.unwrap(), "object");
+    }
 }
