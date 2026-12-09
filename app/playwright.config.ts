@@ -11,6 +11,8 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     trace: "off",
+    // A failed test keeps the page as it was drawn, in test-results/, which CI uploads (lina#79).
+    screenshot: "only-on-failure",
     locale: "ko-KR",
     // The captures open the mocked core as a device that already keeps a token (lina-app#298).
     storageState: "tests/kept-token.json",

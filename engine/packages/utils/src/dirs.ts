@@ -1188,6 +1188,8 @@ export function getSessionsDir(agentDir?: string): string {
 
 /** Get the content-addressed blob store directory (~/.omp/agent/blobs). */
 export function getBlobsDir(agentDir?: string): string {
+	// LINA: one folder for one engine process (`lina/blobs.ts`), so no process removes a file another needs.
+	if (process.env.LINA_ENGINE_BLOBS_DIR) return process.env.LINA_ENGINE_BLOBS_DIR;
 	return dirs.agentSubdir(agentDir, "blobs", "data");
 }
 
