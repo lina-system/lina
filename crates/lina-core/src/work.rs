@@ -42,7 +42,7 @@ pub(crate) use goal::goal_link;
 pub use goal::{
     AreaSet, GoalFolder, Marked, Renamed, goal_area, goal_area_by_person, goal_done,
     goal_done_by_person, goal_folders, goal_open, goal_rename, goal_rename_by_person, goal_resume,
-    goal_stop, goal_wake,
+    goal_stop, goal_wake, valid_area,
 };
 pub use line::line_set;
 pub use machine::{
