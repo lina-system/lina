@@ -27,6 +27,8 @@ mod compress;
 mod compress_order;
 #[path = "talk/desk_inbox.rs"]
 mod desk_inbox;
+#[path = "talk/ended.rs"]
+mod ended;
 #[path = "talk/engine_broken_arguments.rs"]
 mod engine_broken_arguments;
 #[path = "talk/engine_folder_gone.rs"]
@@ -41,6 +43,8 @@ mod engine_masks;
 mod engine_mcp_sources;
 #[path = "talk/engine_mentions.rs"]
 mod engine_mentions;
+#[path = "talk/engine_round_bound.rs"]
+mod engine_round_bound;
 #[path = "talk/engine_scratch.rs"]
 mod engine_scratch;
 #[path = "talk/engine_search.rs"]
@@ -57,6 +61,8 @@ mod engine_todo;
 mod engine_tool_limit;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
+#[path = "talk/engine_web_search.rs"]
+mod engine_web_search;
 #[path = "talk/external.rs"]
 mod external;
 #[path = "talk/failure.rs"]

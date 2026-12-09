@@ -108,6 +108,9 @@ jobs:
       - name: Agent-facing text is short and names files that exist
         run: bash scripts/ci/check_agent_text.sh
 
+      - name: Every inherited source has a row and a notice
+        run: python3 scripts/ci/check_ported_notices.py
+
       - name: Outside actions are pinned to a commit SHA
         run: bash scripts/ci/check_action_pins.sh
 
@@ -169,8 +172,8 @@ jobs:
 
   engine_contract:
     # The real core pump drives the real lina-engine, built from engine/, through a turn against a
-    # scripted model (crates/lina-core/tests/engine_contract.rs, docs/core/engine.md). Meant as a
-    # required check, so it lives here, in the workflow that also runs on merge_group; on the
+    # scripted model (crates/lina-core/tests/engine_contract.rs, docs/core/engine.md). A required
+    # check, so it lives here, in the workflow that also runs on merge_group; on the
     # `contract` lane (any change outside app/: a turn of the core runs on the engine), or when
     # detect failed (fail open), and a skip passes. Always on GitHub's
     # runner: the project's own runners have no bun (see engine.yml). The 75 minutes cover an add-on
@@ -224,7 +227,7 @@ jobs:
   engine_contract_goal:
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
     # contract, so that job's required list and its time stay as they are while these targets are
-    # new on the engine. Not a required check. Same lane, setup and add-on cache as Engine contract.
+    # new on the engine. A required check. Same lane, setup and add-on cache as Engine contract.
     name: Engine contract (goal)
     needs: detect
     if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
@@ -272,9 +275,10 @@ jobs:
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test channel_passes --test goal --test goal_answer --test goal_area --test goal_ask --test goal_card --test goal_close --test goal_close_source --test goal_decision --test goal_end --test goal_files --test goal_ground --test goal_no_machine --test goal_owner --test goal_proven_tool --test goal_purpose --test goal_read --test goal_reask --test goal_rename --test goal_title --test goal_watch --test goal_web --test handoff --test run_brief --test task_purpose --test task_secrets --test tick --test todo_ceiling --test todo_endable --test todo_twin --test tool_row_needs --test verify --test voice
 
   rust-arm64:
-    # Not a required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
+    # A required check. The `rust` job's Clippy and tests on arm64 Linux, on the `core` lane, so
     # that every change proves it still builds and passes there. No `cargo fmt`: it does not depend on
-    # the architecture, and `rust` runs it. The project's arm64 runner has 4 vCPUs, hence the longer limit.
+    # the architecture, and `rust` runs it. Runs on GitHub's ubuntu-24.04-arm unless `rust-arm64` is routed
+    # (docs/ci.md, "Runners"); the project's arm64 runner has 4 vCPUs, hence the longer limit.
     # The core's tests start their Postgres in Docker on GitHub's arm64 runner (the pgvector image is
     # multi-arch) and from a local initdb with pgvector on the project's runner.
     name: Rust tests (Linux arm64)
@@ -515,7 +519,7 @@ jobs:
           if-no-files-found: error
 
   app-arm64:
-    # Not a required check. The app's install, tests and build on arm64 Linux, on the `app` lane. No
+    # A required check. The app's install, tests and build on arm64 Linux, on the `app` lane. No
     # secrets and no Playwright: its `--with-deps` needs root, which the project's runners do not
     # have, so the captures stay in the `app` job.
     name: App build (Linux arm64)

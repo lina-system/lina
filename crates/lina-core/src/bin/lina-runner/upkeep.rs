@@ -21,6 +21,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::time;
 use uuid::Uuid;
 
+use crate::hold;
 use crate::protocol::Failing;
 use lina_core::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
 
@@ -491,7 +492,7 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         Brief::After(_) => Stdio::null(),
     };
     let output = File::create(folder.join("output.log"))?;
-    let mut command = Command::new(&job.binary);
+    let mut command = hold::command(&job.binary, job.tool, mode, &[folder])?;
     command
         .args(job.tool.args(mode, brief, false))
         .current_dir(folder)

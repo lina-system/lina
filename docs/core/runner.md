@@ -246,7 +246,12 @@ unprivileged user namespaces, for example) is found by the tool's proof: the too
 fails with kind `sandbox` and that line as its `tail`, so the tool takes no run and opens no to-do. Only a machine whose `state.json` has `"unconfined": true`
 proves such a tool again without its sandbox (cursor-agent `--force --sandbox disabled`, agy with
 `{"toolPermission":"always-proceed"}` for that session alone), runs it so, and names it in `facts.unconfined`. The
-runner changes no settings file of a tool.
+runner holds such a run itself, its proof too (lina#388): it changes only its folder, the runner's task folders and
+large-file store (a fetch it runs keeps a file there), the temporary folders and the tool's own state folders under the
+home folder (`state` in the tool's row: `.cursor` and `.local/share/cursor-agent` for cursor-agent, `.gemini` for agy,
+measured with a real run of each). On Linux Landlock holds it, on macOS a Seatbelt profile (`sandbox-exec`); a write
+anywhere else, the person's home folder among them, is refused by the system. Where neither holds, the proof fails and
+the tool takes no run. The runner changes no settings file of a tool.
 
 A run reads none of the machine user's own instruction files, memory or settings where the tool has a switch for that:
 only the brief, the task's folder and what the runner hands it (lina#1760). claude 2.1.332 starts with `--safe-mode`

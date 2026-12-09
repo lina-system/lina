@@ -233,7 +233,7 @@ pub fn start(
     // Kept until the engine has started: the engine inherits the descriptor and puts the rules on the threads its
     // shell runs on, which holds the shell and every program it starts.
     let ruleset = match &launch.tmp {
-        Some(tmp) if launch.held => landlock::ruleset(tmp)?,
+        Some(tmp) if launch.held => landlock::ruleset(&[tmp.as_path()])?,
         _ => None,
     };
     if let (Some(ruleset), Some(tmp)) = (&ruleset, &launch.tmp) {

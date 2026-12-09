@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { failingPairs, readTextLayers } from "./contrast.mjs";
 import { previewReady } from "./preview-log.mjs";
+import { readBuildVersion } from "../../../../scripts/version.ts";
 import { watchWorker } from "./worker-notes.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -157,7 +158,7 @@ async function launch(args) {
     { cwd: repo, detached: true, stdio: ["ignore", out, out] },
   );
   child.unref();
-  const state = { runId, pid: child.pid, port, url, version: packageVersion(), revision: gitHead(), startedAt: new Date().toISOString() };
+  const state = { runId, pid: child.pid, port, url, version: readBuildVersion(), revision: gitHead(), startedAt: new Date().toISOString() };
   writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
 
   try {
@@ -192,7 +193,7 @@ async function checkInstance(state) {
     await page.getByTestId("agent-talk").waitFor({ timeout: 10_000 });
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
     const version = await page.getByTestId("sidebar").first().getAttribute("data-version");
-    if (version !== packageVersion()) problems.push(`page shows version ${version}, package.json has ${packageVersion()}`);
+    if (version !== state.version) problems.push(`page shows version ${version}, the build of this run has ${state.version}`);
     const todos = (await page.getByTestId("nav-todos").getByTestId("nav-count").textContent())?.trim();
     const labels = [];
     for (const index of [0, 1, 2]) {

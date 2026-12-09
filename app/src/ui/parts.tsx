@@ -44,14 +44,28 @@ export function agentName(model: Model, id: string | null | undefined): string {
 const failedPictures = new Set<string>();
 let personPictureFailed = false;
 
-const pictureLoads = new Map<string, Promise<ReportImage>>();
+/** A picture's one read, shared by the marks that show it now. */
+const pictureLoads = new Map<string, { readonly image: Promise<ReportImage>; marks: number }>();
 
-function pictureOf(source: Store["source"], path: string): Promise<ReportImage> {
-  const pending = pictureLoads.get(path);
-  if (pending) return pending;
-  const next = source.picture(path);
-  pictureLoads.set(path, next);
-  return next;
+/**
+ * The path's picture for one mark, and what that mark calls when it goes. With its last mark gone the picture's object
+ * address is released and the next mark reads the path again, so a replaced picture is shown (lina#105).
+ */
+function pictureOf(source: Store["source"], path: string): { readonly image: Promise<ReportImage>; gone(): void } {
+  const load = pictureLoads.get(path) ?? { image: source.picture(path), marks: 0 };
+  pictureLoads.set(path, load);
+  load.marks += 1;
+  return {
+    image: load.image,
+    gone: () => {
+      load.marks -= 1;
+      if (load.marks > 0) return;
+      pictureLoads.delete(path);
+      void load.image.then((image) => {
+        if (image.ok) image.release();
+      });
+    },
+  };
 }
 
 function usePicture(path: string | null, fail: "agent" | "person", key: string): string | null {
@@ -62,7 +76,8 @@ function usePicture(path: string | null, fail: "agent" | "person", key: string):
     setUrl(null);
     if (!path) return;
     let live = true;
-    void pictureOf(store.source, path).then((image) => {
+    const picture = pictureOf(store.source, path);
+    void picture.image.then((image) => {
       if (!live) return;
       if (image.ok) {
         setUrl(image.url);
@@ -74,6 +89,7 @@ function usePicture(path: string | null, fail: "agent" | "person", key: string):
     });
     return () => {
       live = false;
+      picture.gone();
     };
   }, [path, store, fail, key]);
   return path ? url : null;

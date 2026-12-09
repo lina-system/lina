@@ -1576,13 +1576,15 @@ interface FlatIssue {
  * Two kinds of repair are applied:
  *  - **type**: when a value has a common LLM-produced shape mismatch, rewrite
  *    it only in the direction requested by the schema: parse JSON strings,
- *    accept boolean spellings, stringify non-null values for string fields,
- *    map booleans to numeric 0/1, and wrap singleton array values for non-union
- *    array expectations.
+ *    accept boolean spellings, stringify non-null values for string fields
+ *    (a list or object only when `keepUnknownKeys` is off), map booleans to
+ *    numeric 0/1, and wrap singleton array values for non-union array
+ *    expectations.
  *  - **unrecognized**: when a closed object received an extra key
  *    (`additionalProperties: false`), drop that key so re-validation succeeds.
  *    This effectively coerces object schemas to loose semantics recursively.
  *    Dropped root keys are recorded in `droppedRootKeys` when one is supplied.
+ *    With `keepUnknownKeys` the key is kept, so the call fails validation.
  *
  * The function is safe and conservative:
  *   - Only processes "type" and "unrecognized" issues
@@ -1607,7 +1609,8 @@ function coerceArgsFromIssues(
 	let nextArgs: unknown = args;
 	for (const issue of issues) {
 		// Failed union branches still contribute schema-directed type repairs.
-		// Container-to-string conversion remains enabled for string branches.
+		// Container-to-string conversion remains enabled for string branches,
+		// unless `keepUnknownKeys`.
 		if (issue.keyword === "unrecognized") {
 			if (issue.unionBranch || keepUnknownKeys) continue;
 			if (droppedRootKeys) {
@@ -1624,7 +1627,7 @@ function coerceArgsFromIssues(
 		if (issue.expectedTypes.length === 0) continue;
 
 		const currentValue = getValueAtPointer(nextArgs, issue.instancePath);
-		const result = tryCoerceForExpectedTypes(currentValue, issue.expectedTypes, true);
+		const result = tryCoerceForExpectedTypes(currentValue, issue.expectedTypes, !keepUnknownKeys);
 		let coercedValue = result.changed ? result.value : undefined;
 		if (
 			coercedValue === undefined &&
@@ -1964,9 +1967,13 @@ export interface ValidateToolArgumentsOptions {
 	 */
 	keepUnknownRootKeys?: boolean;
 	/**
-	 * Leave every key a closed schema does not allow where the model put it, at
-	 * any depth, so the call fails validation and its error names the key. Set
-	 * for tools whose owner must not run a call with an argument taken out
+	 * Make no repair that changes what the model sent, so the call fails
+	 * validation and its error names the argument: a key a closed schema does
+	 * not allow stays where the model put it, at any depth, and a list or object
+	 * where the schema wants text is not turned into its JSON text. Lossless
+	 * repairs (JSON text parsed where a container is expected, boolean
+	 * spellings, a number written where text is expected) still apply. Set for
+	 * tools whose owner must not run a call with a rewritten argument
 	 * (`refuseUnknownArgs`).
 	 */
 	keepUnknownKeys?: boolean;

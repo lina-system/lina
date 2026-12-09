@@ -1,5 +1,5 @@
-//! A command's writes, held by the operating system to its conversation's scratch folder: Landlock on Linux. Reads,
-//! runs and everything else stay as they were. The core makes the rules. Its own terminal puts them on its shell between
+//! A command's writes, held by the operating system to its conversation's scratch folder, or a run's to its folders
+//! (the runner's `hold`): Landlock on Linux. Reads, runs and everything else stay as they were. The core makes the rules. Its own terminal puts them on its shell between
 //! fork and exec; the engine inherits the ruleset as a descriptor ([`Ruleset::inherited`]) and puts it on the threads
 //! its shell runs on, so the shell and every program it starts are held.
 
@@ -61,8 +61,9 @@ mod linux {
     /// A ruleset made in the core, put on the shell between fork and exec.
     pub struct Ruleset(OwnedFd);
 
-    /// The rules that let the shell change only `scratch` and `/dev/null`, or None without Landlock.
-    pub fn ruleset(scratch: &Path) -> io::Result<Option<Ruleset>> {
+    /// The rules that let a process change only what is under `folders`, and write `/dev/null` and terminals, or None
+    /// without Landlock.
+    pub fn ruleset(folders: &[&Path]) -> io::Result<Option<Ruleset>> {
         if !available() {
             return Ok(None);
         }
@@ -81,8 +82,13 @@ mod linux {
             )
         };
         let ruleset = Ruleset(owned(fd)?);
-        ruleset.allow(scratch, handled)?;
-        ruleset.allow(Path::new("/dev/null"), handled & (WRITE_FILE | TRUNCATE))?;
+        for folder in folders {
+            ruleset.allow(folder, handled)?;
+        }
+        // A terminal a tool opens for its commands is written through these: the pty pair is a file write too.
+        for device in ["/dev/null", "/dev/tty", "/dev/ptmx", "/dev/pts"] {
+            ruleset.allow(Path::new(device), handled & (WRITE_FILE | TRUNCATE))?;
+        }
         Ok(Some(ruleset))
     }
 
@@ -168,7 +174,7 @@ mod other {
         }
     }
 
-    pub fn ruleset(_: &Path) -> io::Result<Option<Ruleset>> {
+    pub fn ruleset(_: &[&Path]) -> io::Result<Option<Ruleset>> {
         Ok(None)
     }
 }
