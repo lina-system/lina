@@ -175,29 +175,20 @@ fn masked(given: &[String], text: &str) -> String {
 const COLUMN_CUT: &str = "\u{2026}";
 
 /// `text` with the start of a given value that a line cut at the engine's column cap ends with masked too: the cap
-/// keeps the line's first bytes, so a value that crossed it shows only its start, which the exact mask does not match. A
-/// start counts where it begins a word, so the end of another word that a value starts the same way stays.
+/// keeps the line's first bytes, so a value that crossed it shows only its start, which the exact mask does not match.
+/// A start counts whatever stands before it, a letter or digit included, since a value glued to a word shows its start
+/// there as well. The cost: a start of one or two characters is masked wherever a line was cut right after those
+/// characters, which only replaces a few characters at the end of a cut line. The engine cuts on a character boundary
+/// and drops a character it would split, so a start always ends at one.
 fn cut_given(given: &[String], mut text: String) -> String {
     for value in given {
         let ends: Vec<usize> = value.char_indices().skip(1).map(|(end, _)| end).collect();
         // Longest first, so a shorter start that the longer one holds does not leave its rest.
         for start in ends.iter().rev().map(|&end| &value[..end]) {
-            let cut = format!("{start}{COLUMN_CUT}");
-            let mut kept = String::with_capacity(text.len());
-            let mut rest = text.as_str();
-            while let Some(at) = rest.find(&cut) {
-                let before = rest[..at].chars().next_back();
-                kept.push_str(&rest[..at]);
-                if before.is_some_and(char::is_alphanumeric) {
-                    kept.push_str(&cut);
-                } else {
-                    kept.push_str(redact::SECRET);
-                    kept.push_str(COLUMN_CUT);
-                }
-                rest = &rest[at + cut.len()..];
-            }
-            kept.push_str(rest);
-            text = kept;
+            text = text.replace(
+                &format!("{start}{COLUMN_CUT}"),
+                &format!("{}{COLUMN_CUT}", redact::SECRET),
+            );
         }
     }
     text
@@ -639,8 +630,41 @@ mod tests {
     fn the_start_of_a_given_value_a_line_cut_at_the_column_cap_shows_is_masked() {
         let given = ["invented-token-77".to_owned()];
         assert_eq!(
-            masked(&given, "x=invented-to\u{2026}\nplain\u{2026}"),
-            format!("x={}\u{2026}\nplain\u{2026}", redact::SECRET)
+            masked(&given, "x=invented-to\u{2026}\nplan\u{2026}"),
+            format!("x={}\u{2026}\nplan\u{2026}", redact::SECRET)
+        );
+    }
+
+    #[test]
+    fn a_cut_value_is_masked_whatever_stands_before_it() {
+        let given = ["invented-token-77".to_owned()];
+        let mask = format!("{}\u{2026}", redact::SECRET);
+        for before in ["", "x ", "abc", "123", "x=", "\u{e9}"] {
+            assert_eq!(
+                masked(&given, &format!("{before}invented-to\u{2026}")),
+                format!("{before}{mask}"),
+                "before {before:?}"
+            );
+        }
+        // A start of one character, and the longest start first so no rest of a longer one stays.
+        assert_eq!(
+            masked(&given, "ai\u{2026} an\u{2026}"),
+            format!("a{mask} an\u{2026}")
+        );
+        assert_eq!(masked(&given, "invented-token-7\u{2026}"), mask);
+    }
+
+    #[test]
+    fn a_value_of_multibyte_characters_cut_after_a_character_is_masked() {
+        let given = ["\u{c9}t\u{e9}-secret-\u{4e16}\u{754c}".to_owned()];
+        assert_eq!(
+            masked(&given, "ab\u{c9}t\u{e9}-secret-\u{4e16}\u{2026}"),
+            format!("ab{}\u{2026}", redact::SECRET)
+        );
+        // The engine drops a character it would split, so the line ends after the one before it.
+        assert_eq!(
+            masked(&given, "xx\u{c9}\u{2026}"),
+            format!("xx{}\u{2026}", redact::SECRET)
         );
     }
 
