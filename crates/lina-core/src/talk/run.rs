@@ -775,9 +775,14 @@ async fn setup(
     })
 }
 
-/// The folder the engine runs in: the agent's working folder, else the engine's home.
+/// The folder the engine runs in: the agent's working folder, else the engine's home. A working folder that is gone
+/// counts as none: no process starts in a folder that is not there, and the turn would end before the model is asked.
 fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
-    setup.workdir.clone().unwrap_or_else(|| engine.home.clone())
+    setup
+        .workdir
+        .clone()
+        .filter(|workdir| workdir.is_dir())
+        .unwrap_or_else(|| engine.home.clone())
 }
 
 /// What the turn keeps while an engine runs it.
