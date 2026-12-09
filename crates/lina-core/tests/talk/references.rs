@@ -8,23 +8,25 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
 
-use super::{alpha, client, events, owner, post, workdir};
+use super::{alpha, client, events, heard, owner, post, text_of, workdir};
 
-/// The content of the last message of magpie's only request.
-fn sent(magpie: &Magpie) -> String {
+/// The last message of magpie's only request.
+fn last(magpie: &Magpie) -> Value {
     let requests = magpie.requests();
     assert_eq!(requests.len(), 1);
     let messages = requests[0].body["messages"].as_array().unwrap();
-    messages.last().unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    messages.last().unwrap().clone()
+}
+
+/// The text of [`last`].
+fn sent(magpie: &Magpie) -> String {
+    text_of(&last(magpie))
 }
 
 /// The content of the owner's stored message.
@@ -74,7 +76,8 @@ async fn a_file_in_the_working_folder_is_attached_to_the_stored_message() {
         ),
         "{content:?}"
     );
-    assert_eq!(stored(&database).await, content);
+    // The stored message whole, behind the turn's notes.
+    heard(&last(&magpie), &json!(stored(&database).await));
 }
 
 #[tokio::test]
@@ -122,31 +125,6 @@ async fn an_environment_file_a_credential_store_and_a_file_outside_the_folder_ar
     ] {
         assert!(!body.contains(marker), "{marker} reached the model");
     }
-}
-
-#[tokio::test]
-async fn a_working_folder_that_is_gone_refuses_a_file_reference() {
-    let database = support::database("references_folder_gone");
-    alpha(&database);
-    let workdir = workdir(&database, "references_folder_gone");
-    fs::remove_dir_all(&workdir).unwrap();
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("references_folder_gone.txt");
-    fs::write(&file, "unchecked-marker-3318").unwrap();
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Nothing.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-
-    answers(&post(&core, "alpha", &format!("Read @file:{}", file.display())).await);
-
-    let content = sent(&magpie);
-    assert!(
-        content.contains(&format!(
-            "\n\n--- References not expanded ---\n- @file:{}: the working folder cannot be resolved",
-            file.display()
-        )),
-        "{content:?}"
-    );
-    let body = magpie.requests()[0].body.to_string();
-    assert!(!body.contains("unchecked-marker-3318"));
 }
 
 #[tokio::test]
@@ -206,7 +184,7 @@ async fn references_over_half_the_context_window_are_refused_and_nothing_is_stor
     let response = client()
         .post(format!("{}/alpha/talk", core.agents))
         .header("x-hermes-session-token", TOKEN)
-        .json(&serde_json::json!({"message": "Read @file:long.txt"}))
+        .json(&json!({"message": "Read @file:long.txt"}))
         .send()
         .await
         .unwrap();

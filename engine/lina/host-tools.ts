@@ -3,6 +3,7 @@
  * frame carries an id; the answer frame with the same id ends the wait.
  */
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
+import { prompt } from "@oh-my-pi/pi-utils";
 import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
 import type { TSchema } from "@oh-my-pi/pi-ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
@@ -12,6 +13,7 @@ import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-regis
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
+import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import {
 	type AskFrame,
@@ -24,6 +26,7 @@ import {
 } from "./frames";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
+import searchLeftOut from "./search-left-out.md" with { type: "text" };
 
 /** Requests sent to the core that wait for the frame with their id. */
 export class Replies<T> {
@@ -71,6 +74,9 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The core runs a host tool itself and decides whether it may run; the engine does not ask again.
 		approval: "read",
 		strict: false,
+		// The core refuses what its schema does not allow. The engine would otherwise take such an argument out and
+		// run the call without it, and the model would not be told.
+		refuseUnknownArgs: true,
 		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
 		// which the core's prompt replaces.
 		loadMode: "essential",
@@ -138,6 +144,39 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			if (answer.verdict === "allow") return undefined;
 			return { block: true, reason: answer.reason ?? "The core did not allow this tool call." };
 		});
+	};
+}
+
+/**
+ * The core judged the folder a search walks, and the search then read every file below it. Before the search shows
+ * anything, each file it found a match in goes to the core as the one target of an `ask` of the same call, as a read
+ * of that file would, and the matches of a file the core blocks stay out of the result. The files are asked about
+ * together first, since nearly every search finds none the core blocks, and a blocked group is halved until the
+ * blocked files are known.
+ */
+export function createSearchGate(verdicts: Replies<VerdictFrame>): SearchGate {
+	const blocked = async (request: SearchGateRequest, files: readonly string[]): Promise<string[]> => {
+		const answer = await verdicts.request(id => ({
+			type: "ask",
+			id,
+			call: request.call,
+			tool: request.tool,
+			arguments: request.input as Record<string, unknown>,
+			tier: "read",
+			targets: [...files],
+		}));
+		if (answer.verdict === "allow") return [];
+		if (files.length === 1) return [...files];
+		const half = files.length >> 1;
+		const halves = await Promise.all([blocked(request, files.slice(0, half)), blocked(request, files.slice(half))]);
+		return halves.flat();
+	};
+	return async request => {
+		const refused = new Set(await blocked(request, [...request.files.keys()]));
+		if (refused.size === 0) return { refused };
+		let matches = 0;
+		for (const file of refused) matches += request.files.get(file) ?? 0;
+		return { refused, note: prompt.render(searchLeftOut, { matches, files: refused.size }).trim() };
 	};
 }
 

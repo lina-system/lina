@@ -16,7 +16,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support::{self, Database};
 
-use super::{NO_EMBEDDINGS, owner, post, results};
+use super::{NO_EMBEDDINGS, owner, post, results, text_of};
 
 /// Rules the extract call's system prompt carries from Honcho's minimal deriver.
 const RULES: [&str; 3] = [
@@ -374,8 +374,9 @@ async fn a_conclusion_lands_by_what_it_is_about_cites_its_batch_when_it_cites_no
     );
 }
 
-fn user_text(request: &Request) -> &str {
-    request.body["messages"][1]["content"].as_str().unwrap()
+/// The first user message's text: a string from a refiner, text parts from a turn.
+fn user_text(request: &Request) -> String {
+    text_of(&request.body["messages"][1])
 }
 
 fn system_text(request: &Request) -> &str {

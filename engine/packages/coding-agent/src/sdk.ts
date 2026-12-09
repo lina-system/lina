@@ -1507,6 +1507,7 @@ export function customToolToDefinition(tool: CustomTool, sourcePath?: string): T
 		// Preserved through RegisteredToolAdapter so MCP-backed tools' explicit
 		// `strict: false` (#4336/#4340) survives the custom-tool → definition bridge.
 		strict: tool.strict,
+		refuseUnknownArgs: tool.refuseUnknownArgs,
 		mcpServerName: tool.mcpServerName,
 		mcpToolName: tool.mcpToolName,
 		mcpReadOnlyHint: tool.mcpReadOnlyHint,
@@ -1712,6 +1713,7 @@ const CAPTURE_ADVERTISED_KEYS = [
 	"deferrable",
 	"delegationGuidance",
 	"lenientArgValidation",
+	"refuseUnknownArgs",
 ] as const satisfies readonly (keyof AgentTool)[];
 
 /** `AgentTool` keys that run code or let a call reach an effect; a refused copy has none of them. */
