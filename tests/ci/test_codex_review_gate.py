@@ -9,6 +9,7 @@ Regression for #1572: a failed dev push that is being re-run stays red, and a fi
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
 Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md needs the approval label.
+Regression for #451: a dev push sweep sets dev green alone, from the open-list read.
 Regression for #83: an unchanged status is not posted again, a failed post logs gh's stderr,
 and one failure does not stop the other pull requests or queue entries.
 """
@@ -333,38 +334,54 @@ def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
     assert fix.state == "failure"
 
 
-@pytest.mark.parametrize("state,merged", [
-    ("closed", True),   # the sweep's fetch after a merge (#174 / #180)
-    ("closed", False),  # closed without merging: state != "open"
-    ("open", True),     # merged flag alone, even if state still says open
+def _listed(number: int, sha: str, labels: tuple[str, ...] = ()) -> dict[str, Any]:
+    """A pull request as the open-list read gives it."""
+    return {"number": number, "state": "open", "head": {"sha": sha, "ref": f"fix/{number}-ok"},
+            "labels": [{"name": name} for name in labels],
+            "html_url": f"https://github.com/lina-system/lina/pull/{number}"}
+
+
+@pytest.mark.parametrize("conclusion,labels,reads", [
+    ("success", (), {"status", "ci.yml/runs"}),
+    ("failure", (), {"status", "ci.yml/runs", "/jobs"}),
+    ("failure", ("dev-red-fix",), {"status", "ci.yml/runs", "/jobs", "/check-runs"}),
 ])
-def test_sweep_posts_nothing_when_the_fetched_pull_request_is_not_open(
-    monkeypatch, capsys, state, merged,
-):
-    """Listed as open, then no longer open at judging time: one skip line, no status."""
+def test_a_sweep_posts_only_dev_green_from_the_listed_pull_requests(monkeypatch, capsys, conclusion, labels, reads):
+    """Regression for #451: a finished dev push sets ``dev green`` alone. It reads no pull request,
+    review, comment, file or closing issue: their own events judge the other three statuses."""
     posted: list[tuple[str, ...]] = []
-    fetched = {"number": 174, "state": state, "merged": merged,
-               "head": {"sha": HEAD, "ref": "fix/166-gate"}, "labels": [],
-               "html_url": "https://github.com/lina-system/lina/pull/174"}
+    seen: set[str] = set()
 
     def fake_gh(*args: str) -> str:
         if "POST" in args:
             posted.append(args)
             return ""
+        if "graphql" in args:
+            assert "mergeQueue" in " ".join(args), args
+            return json.dumps({"data": {"repository": {"mergeQueue": None}}})
         path = next(arg for arg in args if arg.startswith("repos/"))
         if "pulls?state=open" in path:
-            return json.dumps({"number": 174, "state": "open"})
-        if path == f"repos/{REPO}/pulls/174":
-            return json.dumps(fetched)
-        if "/actions/workflows/ci.yml/runs" in path:
-            return json.dumps({"workflow_runs": []})
+            return json.dumps(_listed(31, HEAD, labels))
+        for read in ("ci.yml/runs", "/jobs", "/check-runs"):
+            if read in path:
+                seen.add(read)
+        if "ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": [
+                {"id": 7, "status": "completed", "conclusion": conclusion, "head_sha": "e" * 40}]})
+        if "/jobs" in path:
+            return "Lint\tfailure\n"
+        if "/check-runs" in path:
+            return ""
+        if path.endswith(f"/commits/{HEAD}/status"):
+            seen.add("status")
+            return ""
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
     assert gate.main(["--repo", REPO, "--all"]) == 0
-    assert posted == []
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert lines == ["#174 skipped: pull request is no longer open"]
+    assert seen == reads
+    assert [arg for args in posted for arg in args if arg.startswith("context=")] == ["context=dev green"]
+    assert all(f"statuses/{HEAD}" in " ".join(args) for args in posted)
 
 
 def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys):
@@ -626,12 +643,12 @@ def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
                 "closingIssuesReferences": {"nodes": []}}}}}))
         path = next((part for part in args if part.startswith("repos/")), "")
         if "pulls?state=open" in path:
-            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+            return _completed(json.dumps(_listed(11, good)) + "\n" + json.dumps(_listed(12, "f" * 40)))
         if "/actions/workflows/ci.yml/runs" in path:
             return _completed(json.dumps({"workflow_runs": [{
                 "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
             }]}))
-        if path == f"repos/{REPO}/pulls/12":
+        if path == f"repos/{REPO}/commits/{'f' * 40}/status":
             hits["bad"] += 1
             raise subprocess.CalledProcessError(1, cmd, stderr="gh: HTTP 502")
         if path == f"repos/{REPO}/pulls/11":
@@ -645,12 +662,12 @@ def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
     assert hits["bad"] == 3
     assert len(waits) == 2
     assert not any("/jobs" in part for args in calls for part in args)
-    assert len(posted) == 4
+    assert len(posted) == 1
     assert all(good in part for args in posted for part in args if part.startswith("repos/"))
     out = capsys.readouterr().out
     assert "Could not judge #12" in out
     assert "#12" not in out.replace("Could not judge #12", "")
-    assert f"#11 Codex review @ {good[:7]}:" in out
+    assert f"#11 dev green @ {good[:7]}:" in out
 
 
 def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeypatch, capsys):
@@ -680,7 +697,7 @@ def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeyp
                 "closingIssuesReferences": {"nodes": []}}}}}))
         path = next((part for part in args if part.startswith("repos/")), "")
         if "pulls?state=open" in path:
-            return _completed(json.dumps({"number": 11}) + "\n" + json.dumps({"number": 12}))
+            return _completed(json.dumps(_listed(11, first)) + "\n" + json.dumps(_listed(12, second)))
         if "/actions/workflows/ci.yml/runs" in path:
             return _completed(json.dumps({"workflow_runs": [{
                 "id": 7, "status": "completed", "conclusion": "success", "head_sha": "e" * 40,
@@ -695,8 +712,8 @@ def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeyp
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     assert gate.main(["--repo", REPO, "--all"]) == 1
-    assert writes["n"] == 5
-    assert len(posted) == 4
+    assert writes["n"] == 2
+    assert len(posted) == 1
     assert all(second in part for args in posted for part in args if part.startswith("repos/"))
     assert not any(first in part for args in posted for part in args)
     captured = capsys.readouterr()
@@ -796,3 +813,44 @@ def test_a_failed_queue_status_post_logs_stderr_and_continues(monkeypatch, capsy
     assert "Could not judge #10" in captured.out
     assert "gh: Validation Failed" in captured.err
     assert "#11 dev green @" in captured.out
+
+
+WORKFLOW = SCRIPT.parents[2] / ".github" / "workflows" / "codex-review-gate.yml"
+
+
+def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] | None:
+    """The real step of codex-review-gate.yml, rendered for a workflow_run event and run in bash
+    with a stand-in gate script: the arguments it is started with, or None when it starts none."""
+    from ruamel.yaml import YAML
+
+    from tests.ci import _gha_expr
+
+    step = YAML(typ="safe").load(WORKFLOW.read_text())["jobs"]["gates"]["steps"][1]
+    context = {"github": {"event": {"workflow_run": workflow_run}, "repository": REPO,
+                          "server_url": "https://github.com", "run_id": 1, "token": "t"}}
+    env = {name: _gha_expr.to_string(_gha_expr.render(value, context)) for name, value in step["env"].items()}
+    gate_dir = tmp_path / "scripts" / "ci"
+    gate_dir.mkdir(parents=True)
+    (gate_dir / "codex_review_gate.py").write_text("")
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "python3").write_text('#!/bin/sh\nshift\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n')
+    (stub / "python3").chmod(0o755)
+    args_file = tmp_path / "args"
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, env={
+        **env, "PATH": f"{stub}:/usr/bin:/bin", "ARGS_FILE": str(args_file)})
+    assert done.returncode == 0
+    return args_file.read_text().split("\n")[:-1] if args_file.exists() else None
+
+
+@pytest.mark.parametrize("event,branch,pulls,which", [
+    ("push", "dev", [], ["--all"]),
+    ("pull_request", "fix/7-x", [{"number": 7}], ["--pr", "7"]),
+    ("merge_group", "gh-readonly-queue/dev/pr-7-abc", [], None),
+    ("push", "main", [], None),
+])
+def test_only_a_dev_push_ci_run_sweeps_every_pull_request(tmp_path, event, branch, pulls, which):
+    """Regression for #451: every finished CI run swept every open pull request."""
+    run = {"name": "CI", "id": 9, "event": event, "head_branch": branch, "pull_requests": pulls}
+    started = _gate_arguments(tmp_path, run)
+    assert (started and started[2:-2]) == which

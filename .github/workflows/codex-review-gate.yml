@@ -14,9 +14,11 @@ name: Merge gates
 # public repositories. A pull request's opened, synchronize, reopened, edited, labeled and
 # unlabeled events start Merge gate signal, which has no token and runs nothing. This
 # workflow runs from the default branch when that signal completes, checks out the gate
-# script from the default branch, and judges that one pull request. A finished CI run (a
-# dev push, or a pull request's own checks) still changes "dev green" for every open pull
-# request, so that workflow_run rejudges them all. Codex edits one summary comment per
+# script from the default branch, and judges that one pull request. A finished dev push CI
+# run changes "dev green" for every open pull request, so it sets that one status on them
+# all. A pull request's own finished CI run judges that pull request alone, and a merge
+# group's CI run judges nothing here: its merge_group event does (#451: a sweep for every
+# CI run spent the job token's hourly API limit). Codex edits one summary comment per
 # pull request when it finishes a review without findings, hence issue_comment `edited`.
 
 on:
@@ -73,6 +75,9 @@ jobs:
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
           TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          # A dev push sweeps; a CI run of a pull request names it; any other CI run is neither.
+          CI_SWEEP: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'dev' }}
+          CI_PR: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.pull_requests[0].number || '' }}
           # Empty unless this run was started by Merge gate signal and the event named the pull request.
           SIGNAL_PR: ${{ github.event.workflow_run.name == 'Merge gate signal' && github.event.workflow_run.pull_requests[0].number || '' }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
@@ -101,6 +106,15 @@ jobs:
                 ;;
             esac
             PR=$SIGNAL_PR
+          fi
+          if [ -z "$PR" ] && [ "$TRIGGER_WORKFLOW" = "CI" ] && [ "$CI_SWEEP" != "true" ]; then
+            case "$CI_PR" in
+              ''|*[!0-9]*)
+                echo "::notice::CI run ${TRIGGER_RUN_ID} is neither a dev push nor a pull request's; no statuses posted"
+                exit 0
+                ;;
+            esac
+            PR=$CI_PR
           fi
           if [ -n "$QUEUE_REF" ]; then WHICH=(--merge-group "$QUEUE_REF" --sha "$QUEUE_SHA")
           elif [ -n "$PR" ]; then WHICH=(--pr "$PR"); else WHICH=(--all); fi
