@@ -48,9 +48,12 @@ fn entry() -> Entry {
                 secret: None,
             })
         }),
-        body: Box::new(|args, answer, _, _| {
+        body: Box::new(|args, _, _, _| {
             let result = match parse(&args) {
-                Ok((question, ..)) => json!({"question": question, "answer": answer}),
+                // The host answers every call that parses with its card (crate::host), so this arm never runs.
+                Ok(_) => {
+                    json!({"error": "clarify is answered by the host with its card; this body never runs."})
+                }
                 Err(reason) => json!({"error": reason}),
             };
             Box::pin(future::ready(result))
