@@ -293,7 +293,11 @@ It writes `hello`, reads `open`, and builds the session from that frame alone:
   (`todo.reminders` is off, and the mid-run reminder reads it too). The engine's other push to write a list, a hidden
   message before the first request, is off by the engine's default (`todo.eager` is `default`). A new `todo` list
   would also have a model name the session again, in two requests of the engine's own, though the entry asks for no
-  title (`title.refreshOnReplan` is off). A `say` with `now` during a turn is sent as the core wrote it, with no notice
+  title (`title.refreshOnReplan` is off). The engine's `task` agent runs at `auto`, which would ask a model which
+  level to run each subagent at before the subagent's first request: one request, or three when the answer does not
+  parse, for each model it tries, and `high` when none answers. The entry runs the `task` agent on the session's model
+  at the session's level (`task.agentModelOverrides`), so a subagent's requests carry the turn's effort. The `task`
+  tool offers no `effort` of its own (`task.enableEffort` is off by the engine's default). A `say` with `now` during a turn is sent as the core wrote it, with no notice
   wrapped around those bytes.
 - A process a command left running with `&` is killed, with what it started, when the session ends
   (`bash.reapBackground` stays on). One started with `nohup` is not: it runs on after the turn,

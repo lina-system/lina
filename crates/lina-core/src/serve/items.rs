@@ -442,6 +442,12 @@ async fn area(
         };
         return Err(bad_request("reserved_area", message));
     }
+    if !work::valid_area(&area) {
+        return Err(bad_request(
+            "invalid_area",
+            "the area must be a single repository name",
+        ));
+    }
     let item = app
         .services
         .store
@@ -458,6 +464,10 @@ async fn area(
                         StatusCode::CONFLICT,
                         "not_open",
                         "the goal is not open",
+                    )),
+                    AreaSet::Invalid => Err(bad_request(
+                        "invalid_area",
+                        "the area must be a single repository name",
                     )),
                 },
             )

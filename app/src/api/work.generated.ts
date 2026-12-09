@@ -2068,7 +2068,7 @@ export interface operations {
                     "application/json": components["schemas"]["Item"];
                 };
             };
-            /** @description `empty_area`: the area is empty. `reserved_area`: the area is `inbox` or `brain`. */
+            /** @description `empty_area`: the area is empty. `reserved_area`: the area is `inbox` or `brain`. `invalid_area`: the area is not one repository name: it starts with `.` or `-`, or holds `/`, `\`, `?`, `#`, `:`, a space or a control character. */
             400: {
                 headers: {
                     [name: string]: unknown;
