@@ -72,19 +72,13 @@ pub struct Core {
 
 /// `lina-core serve` against this database and magpie, with the goal driver off and nothing set on where its output
 /// goes. A later `--goal-driver on` wins. With the `engine` feature, on the real engine.
+///
+/// It passes no switch that keeps the core from writing into its home: the test that a fresh home gets no
+/// `mcp.json` (tests/home.rs) relies on that.
 pub fn command(database: &Database, magpie: &Magpie) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     command
-        // A test core never reaches the internet, so no home of a test gets the default web servers.
-        .args([
-            "serve",
-            "--listen",
-            "127.0.0.1:0",
-            "--web-seed",
-            "off",
-            "--goal-driver",
-            "off",
-        ])
+        .args(["serve", "--listen", "127.0.0.1:0", "--goal-driver", "off"])
         .env("LINA_HOME", home())
         .env("LINA_STORE_DSN", database.app_dsn())
         .env("LINA_STORE_OWNER_DSN", database.owner_dsn())

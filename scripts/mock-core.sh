@@ -110,7 +110,7 @@ mkdir "$dir/home"
 # "mock" would be masked out of every reply that says it.
 LINA_STORE_DSN="host=$dir user=lina_app dbname=lina" LINA_STORE_OWNER_DSN=$owner LINA_APP_TOKEN=$token \
     MAGPIE_API_KEY=$(secret) MAGPIE_BASE_URL=$magpie LINA_HOME="$dir/home" \
-    "$target/lina-core" serve --listen 127.0.0.1:0 --web-seed off --engine "$engine" >"$dir/core.out" &
+    "$target/lina-core" serve --listen 127.0.0.1:0 --engine "$engine" >"$dir/core.out" &
 core_pid=$!
 core="http://$(listening lina-core "$core_pid" "$dir/core.out")"
 

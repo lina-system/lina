@@ -85,8 +85,8 @@ the frames are those of the agent's talk route. `GET` on the same path answers t
 the same shape. An item that is unknown, or an id that is not a uuid, is answered `404 unknown_item`. The stop path
 of the agent ends these turns too.
 
-Shell hooks ([hooks.md](hooks.md)) and MCP tools ([mcp.md](mcp.md)) are not part of a turn on the engine yet
-([#115](https://github.com/lina-system/lina/issues/115)).
+A turn's MCP tools are the engine's, from the servers the agent may use ([mcp.md](mcp.md)). The core runs no shell
+hook and sends no webhook ([hooks.md](hooks.md)).
 
 ## The model calls
 

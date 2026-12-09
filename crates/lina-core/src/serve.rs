@@ -46,21 +46,16 @@ use tokio::time::Instant;
 use url::form_urlencoded;
 
 use crate::forge::Git;
-use crate::hooks::Hooks;
 use crate::large_files::LargeFiles;
-use crate::mcp::Servers;
 use crate::model::Magpie;
 use crate::refine;
 use crate::removal;
+use crate::services::{AppTools, Services};
 use crate::shells::Shells;
 use crate::store::{self, AgentId, OwnerStore, Store, StoreError};
+use crate::talk::run::Engine;
 use crate::talk::steer::Steers;
 use crate::work;
-
-/// Ends every running hook with its process group; `main` calls it as the core shuts down.
-pub use crate::process::end_terminals;
-use crate::services::{AppTools, Services};
-use crate::talk::run::Engine;
 use crate::work::secrets::Vault;
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
@@ -84,8 +79,6 @@ pub struct Core {
     pub hold: Duration,
     /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
-    /// The shell hooks of the home, read once when the core starts.
-    pub hooks: Hooks,
     /// Where a run's file over 8 MiB goes, straight from the work machine; None sends every file through the core.
     pub large_files: Option<LargeFiles>,
     /// How long a runner's claim holds its run without a poll.
@@ -97,8 +90,6 @@ pub struct Core {
     pub owner_store: OwnerStore,
     /// The install's vault; None answers every secrets operation `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The MCP servers of the home.
-    pub servers: Servers,
     /// The collectors' spool the keep job reads; None stores nothing.
     pub spool: Option<PathBuf>,
     pub store: Store,
@@ -216,11 +207,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             embed: core.model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
-            hooks: core.hooks,
             model: core.model.recording(core.store.clone()),
             refine: Notify::new(),
             secrets: core.secrets,
-            servers: core.servers,
             shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,

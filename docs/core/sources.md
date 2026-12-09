@@ -1,7 +1,7 @@
 # Sources
 
 No turn writes `memory.sources` yet: [#258](https://github.com/lina-system/lina/issues/258) keeps the originals a turn
-reads on the engine, and [#115](https://github.com/lina-system/lina/issues/115) covers MCP tools.
+reads on the engine.
 
 A source is an original an agent read outside the conversation: a web page, a file, a tool's result. The store keeps
 it whole, used in the answer or not, so a later answer can cite it, a figure can be checked against it, and a changed

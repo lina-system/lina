@@ -27,7 +27,7 @@ Storage is three addresses, so no single machine's disk limits LINA.
 
 Everything under `LINA_HOME` is staging (`artifacts/`, up to 4 GiB), cache (`desk/inbox/`, `status/`), scratch
 (`forge/`, emptied at start; `tool-results/` and `scratch/`, entries removed 30 days after their last write), or
-set-up (`hooks.json`, `mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/`). None of it is an original of a
+set-up (`mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/`). None of it is an original of a
 file.
 
 A work machine's local copy keeps its task folders (`tasks/`) and one shared folder of fetched large files
@@ -122,7 +122,6 @@ started without one of the two flags says so in one line on standard error:
 `lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error`, and
 `lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before`. `--hold <seconds>`
 (1,800 by default) sets the shortest hold for a silent work machine's run ([runner.md](runner.md)).
-`--safe-mode on` runs no shell hook and sends no webhook ([hooks.md](hooks.md)); it is `off` by default.
 `--engine <lina-engine>` is required. Every turn runs on that engine, with its home in `LINA_HOME/engine`
 ([engine.md](engine.md#a-turn-on-the-engine)).
 `--spool <spool file>` names the collectors' spool that the keep job reads every 5 minutes ([keep.md](keep.md)). The
@@ -159,7 +158,7 @@ Each part of the core has its own file. A new part adds its file and one line he
 - [devices.md](devices.md): what the owner asks of a work machine: a restart or a sign-in
 - [events.md](events.md): the events socket and the events the core appends
 - [goal.md](goal.md): the goal session, its digest and note, the driver's rules and limits, and the tools by kind
-- [hooks.md](hooks.md): the shell hooks and outbound webhooks of `LINA_HOME/hooks.json`, and when each fires
+- [hooks.md](hooks.md): the shell hooks and outbound webhooks of the core, deleted with no replacement
 - [verify.md](verify.md): verifying an ended run, the files of a run and the plain subagent
 - [keep.md](keep.md): `lina-core keep`, which stores the collectors' external messages raw, masked and once
 - [lock.md](lock.md): one core for each store, recovery at start, and the two Python paths that leave core rows alone

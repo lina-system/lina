@@ -10,8 +10,6 @@
 //!
 //! The images sent with a message go with its `say`. A model that refuses them is asked again in the same turn without
 //! them and remembered (crate::model::Magpie).
-//!
-//! Not yet on this path: hooks.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;

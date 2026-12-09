@@ -40,8 +40,7 @@ use crate::talk::{Kind, Turn};
 
 /// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
 /// where it leaves what it has so far, and the call's id, to the result object. It never fails: a refusal is an
-/// object with an "error" string. A result's `images` member, a list of data URLs, is what an MCP tool leaves, which
-/// no turn calls (issue #115).
+/// object with an "error" string.
 pub type Body =
     Box<dyn Fn(Value, Option<String>, Sofar, String) -> BoxFuture<'static, Value> + Send + Sync>;
 
@@ -89,7 +88,7 @@ pub enum Progress {
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
 pub struct Needs<'a> {
     pub agent: &'a AgentId,
-    /// The conversation the turn is in, whose MCP tools stay as it was first offered them.
+    /// The conversation the turn is in.
     pub conversation: Uuid,
     /// The turn's frames, where a tool puts the card it opens.
     pub frames: &'a UnboundedSender<Frame>,
@@ -105,8 +104,7 @@ pub struct Needs<'a> {
 pub struct Tools {
     /// The LINA home, where a result too large to read whole is saved.
     home: PathBuf,
-    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it;
-    /// the wait for a form an MCP server sends during its call is.
+    /// The longest a call may run. A question to the person is asked before the call runs, so its wait is not in it.
     limit: Duration,
     /// Ordered by name, so the definitions are the same on every request of a conversation.
     entries: BTreeMap<String, Entry>,
@@ -159,8 +157,8 @@ impl Tools {
     /// file; a new tool adds its file and one line here, in name order. An app conversation gets the record tools and
     /// the skill tools: the engine runs its own file, terminal and search tools, and asks before each call
     /// (crate::policy::rule). skill_view asks for a skill's variable as a card, and the person's answer reaches the
-    /// engine's commands (crate::shells). No MCP tool of the core's is offered there (issue #115). A goal's turn gets
-    /// no skill tool: its note lists the library skills (crate::skills::library_note).
+    /// engine's commands (crate::shells). A goal's turn gets no skill tool: its note lists the library skills
+    /// (crate::skills::library_note).
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut tools = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         match (needs.kind, needs.services.app_tools) {
@@ -509,11 +507,9 @@ mod tests {
                 .embedding(),
             forge: None,
             home: home.to_owned(),
-            hooks: crate::hooks::Hooks::read(home, true),
             model: crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap(),
             refine: tokio::sync::Notify::new(),
             secrets: None,
-            servers: crate::mcp::Servers::none(home),
             shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(),
             store: crate::store::Store::unconnected(),

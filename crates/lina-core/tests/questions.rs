@@ -507,8 +507,6 @@ async fn an_approvals_card_outlives_the_question_limit() {
     let scratch = home.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
-    let servers = lina_core::mcp::Servers::start(&home).await;
-    let hooks = lina_core::hooks::Hooks::read(&home, false);
     let core = lina_core::serve::Core {
         cors: None,
         engine: server::engine(),
@@ -516,7 +514,6 @@ async fn an_approvals_card_outlives_the_question_limit() {
         goal_driver: false,
         hold: Duration::from_secs(1800),
         home,
-        hooks,
         large_files: None,
         lease: Duration::from_secs(90),
         model,
@@ -533,7 +530,6 @@ async fn an_approvals_card_outlives_the_question_limit() {
         .await
         .unwrap(),
         secrets: None,
-        servers,
         spool: None,
         store,
         ticket_life: Duration::from_secs(30),

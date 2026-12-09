@@ -100,7 +100,7 @@ is an original of a file.
 | `desk/inbox/` | cache | the inbox at its head, for the agents' file tools | one commit, where a pointer stays a pointer |
 | `tool-results/`, `scratch/<conversation>/` | scratch | tool output and the terminal tool's folder | removed 30 days after the last write |
 | `status/` | cache | health files something else writes | 64 KiB a file (as today) |
-| `hooks.json`, `mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/<agent>/assets` | set-up | what the operator installs and signs in to | pictures 1 MB each (as today) |
+| `mcp.json`, `mcp-tokens/`, `skills/`, `person/`, `profiles/<agent>/assets` | set-up | what the operator installs and signs in to | pictures 1 MB each (as today) |
 
 Two limits in the table came with build issue 3: emptying `forge/` at start, since a crash can leave a clone behind,
 and the 30 days of the scratch folders, which nothing removed before. The set-up is small, does not grow with work, and is put back by

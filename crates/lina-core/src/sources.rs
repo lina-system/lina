@@ -1,10 +1,8 @@
 //! The originals an agent read in a turn (lina#1899): a web page, a file, a tool's result. On a turn on the engine the
 //! tools that read are the engine's own: its `read` frame says what one read, and crate::talk::run keeps it once the
 //! call's tool row is stored (docs/core/engine.md). So what was read is kept whole, whether an answer used it or not.
-//! The core's own MCP client leaves one on a result as a `source` member, which no turn reads (issue #115).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::large_files::POINTER_LIMIT;
@@ -21,8 +19,6 @@ const KEEP_REFERENCE: &str =
     "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT DO NOTHING";
-
-const MEMBER: &str = "source";
 
 /// What an original is; the other kinds of memory.sources are written where the person's words are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,18 +77,6 @@ pub struct Original {
     pub kind: Kind,
     pub origin: String,
     pub held: Held,
-}
-
-impl Original {
-    /// Leaves the original on a tool's result as its `source` member, which is not part of the result's text.
-    pub fn leave(self, result: &mut Value) {
-        if let Some(object) = result.as_object_mut() {
-            object.insert(
-                MEMBER.to_owned(),
-                serde_json::to_value(self).expect("an original is plain data"),
-            );
-        }
-    }
 }
 
 /// Keeps an original, linked to the stored message that carried it into the conversation. An original the turn kept

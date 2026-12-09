@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# The core's own turn loop was deleted for the engine (#106): every turn runs on the engine. None of its
-# modules comes back as a file, a folder or a `mod` line, and neither does the turn host crate.
+# The core's own turn loop, MCP client, hook runner and web seed were deleted for the engine (#106, #115): every
+# turn runs on the engine. None of their modules comes back as a file, a folder or a `mod` line, and neither does the turn host crate.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 src="$repo/crates/lina-core/src"
 # Module paths under src/, without ".rs".
 modules=(
-    turn round steer compress serve/questions
+    turn round steer compress serve/questions hooks mcp web
     tools/checklist tools/checkpoint tools/fuzzy tools/guard tools/patch tools/probe tools/read_file
     tools/search_files tools/terminal tools/v4a tools/write_file
 )
@@ -39,6 +39,6 @@ fi
 
 if (( ${#found[@]} )); then
     printf '%s\n' "${found[@]}" >&2
-    echo "the core's own turn loop stays deleted: a turn runs on the engine (docs/core/engine.md)" >&2
+    echo "the core's own turn loop, MCP client, hook runner and web seed stay deleted: a turn runs on the engine (docs/core/engine.md)" >&2
     exit 1
 fi

@@ -575,8 +575,7 @@ stored before the conversation's next turn reads the lines or a compaction repla
   ([One engine process for each turn](#one-engine-process-for-each-turn)).
 
 The turn row goes `running`, then `complete` when it settles completed, `failed` with the engine's message when it
-settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`. Not yet on this
-path: hooks.
+settles failed or the session ends, and `interrupted` after a stop, which the core passes on as `stop`.
 
 An app conversation's turn lists the agent's MCP servers in `open`, and the core answers each `ask` that names a
 `server` by that server's trust ([mcp.md](mcp.md)). A goal's turn lists none.
