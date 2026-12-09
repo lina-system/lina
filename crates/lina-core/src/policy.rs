@@ -765,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             lasting(
-                "timeout 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'",
+                "timeout --kill-after=5 -s9 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'",
                 Lasting::EveryRule
             )
             .as_deref(),
@@ -793,6 +793,9 @@ mod tests {
             "ssh -o Port=2202 build-host 'rm -rf ~/x'",
             "ssh -l other build-host 'rm -rf ~/x'",
             "ssh -J hop build-host 'rm -rf ~/x'",
+            // A redirection or an expansion of this machine inside a `timeout` option.
+            "timeout -k1>~/.bashrc 30 ssh build-host 'rm -rf ~/x'",
+            "timeout -k$(rm -rf ~/y) 30 ssh build-host 'rm -rf ~/x'",
             // A newline outside the quotes starts a command of this machine.
             "ssh\neval 'rm -rf ~/work/tmp/x'",
             "ssh build-host echo `rm -rf ~/work/tmp/x`",
