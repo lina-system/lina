@@ -1,16 +1,49 @@
-# LINA
+<p align="center">
+  <img src="app/public/icons/icon-512.png" alt="LINA" width="84">
+</p>
 
-*Lifelong Intelligent Navigator & Ally.*
+<h1 align="center">LINA</h1>
 
-**Your world. One connected mind.**
+<p align="center">
+  <b>Lifelong Intelligent Navigator &amp; Ally</b><br>
+  Your world. One connected mind.
+</p>
 
-Agents to think aloud with. LINA is the first of them. Your agents carry your shared history across conversations and devices, notice what needs doing, turn it into goals and to-dos, and follow through to verified outcomes.
+<p align="center">
+  <a href="https://github.com/lina-system/lina/actions/workflows/ci.yml"><img src="https://github.com/lina-system/lina/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="https://github.com/lina-system/lina/issues/1"><img src="https://img.shields.io/badge/status-alpha-amber.svg" alt="Status: Alpha"></a>
+</p>
 
-Why it exists: [MANIFESTO.md](MANIFESTO.md) ([Korean](MANIFESTO.ko.md)).
+<p align="center">
+  <a href="MANIFESTO.md">Manifesto</a> ·
+  <a href="MANIFESTO.ko.md">선언문 (한국어)</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#install">Install</a> ·
+  <a href="https://github.com/lina-system/lina/issues/1">Roadmap</a>
+</p>
 
-**The roadmap is [issue #1](https://github.com/lina-system/lina-next/issues/1).** Every wave, milestone and child issue starts there.
+> [!WARNING]
+> **Alpha: under active development.** LINA does not yet work reliably end to end for daily use. Expect breaking changes, unfinished flows, and rough edges while core milestones land on the [Roadmap (#1)](https://github.com/lina-system/lina/issues/1).
 
-> Alpha. Not ready for use yet. Expect rough edges and frequent changes.
+Personal agents that carry conversation, experience, and work through to verified outcomes. LINA is more than a single agent: inside it are agents with different names and voices that share one memory, turn conversations into goals, pick their own tools, and deliver proof rather than progress reports.
+
+- **Many voices, one shared memory.** Distinct agents build their own relationship with you while sharing one history across conversations and devices, isolated where needed by database row-level security.
+- **Legwork with proof.** Agents break goals into tasks, pick the tools and playbooks, coordinate workers across machines, and call nothing done until verified.
+- **Approval only where it counts.** Routine steps run without nagging. Actions that affect the outside, cost money, or cannot be undone ask first. Silence is never taken for consent.
+- **Outlives any device or model.** Decisions, files, and versions endure in the store and Git forge (`Desk`). Swap machines or upgrade the thinking model while keeping your memory intact.
+
+## Architecture
+
+| Path | What lives here |
+| --- | --- |
+| `crates/` | Rust core (`lina-core`), CLI entry (`lina-cli`), and store reader |
+| `engine/` | Agent execution engine, built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `app/` | Web, desktop, and mobile app, plus the smart-glasses lens |
+| `helper/macos/` | Native macOS helper and screen/accessibility driver |
+| `services/store/` | PostgreSQL + `pgvector` schema migrations and row-level security |
+| `library/` | Base agent rules and work skills (`pstack`, `paperthin`) |
+| `docs/` | [Core docs](docs/core/README.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
 
 ## Install
 
