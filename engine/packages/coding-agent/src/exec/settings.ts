@@ -160,6 +160,19 @@ export const cfgBashAutoBackgroundEnabled = register({
 	},
 });
 
+export const cfgBashRemindBackground = register({
+	id: "bash.remindBackground",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "shell",
+		group: "Bash",
+		label: "Remind About Background Processes",
+		description:
+			"With Reap Background Processes on, remind the agent about the processes its bash calls left running when it stops; off keeps the kill at session end and sends no reminder",
+	},
+});
+
 export const cfgBashReapBackground = register({
 	id: "bash.reapBackground",
 	type: "boolean",

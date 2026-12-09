@@ -4,7 +4,7 @@ import { formatDuration, logger, prompt } from "@oh-my-pi/pi-utils";
 import type { Settings } from "../config/settings";
 import type { AsyncJobManagerApi } from "../async";
 import { heldShellProcesses } from "../exec/bash-executor";
-import { cfgBashReapBackground } from "../exec/settings";
+import { cfgBashReapBackground, cfgBashRemindBackground } from "../exec/settings";
 import { killLeftoverProcesses, type LeftoverProcess, listLeftoverProcesses } from "../exec/session-processes";
 import { listServices } from "../launch/services";
 import leftoverProcessesPrompt from "../prompts/system/leftover-processes.md" with { type: "text" };
@@ -31,7 +31,8 @@ export interface LeftoverProcessHost {
  * omp process owns: its own, and those of an omp that ran the session and is gone. A reminder
  * when the main agent yields, and the `&` ones killed at session end. Another live omp holding
  * the same session id (a render of a live session's copy, a second resume) never touches them.
- * Both gated on `bash.reapBackground` (forced off in non-interactive runs and `omp render`).
+ * Both gated on `bash.reapBackground` (forced off in non-interactive runs and `omp render`); the
+ * reminder alone also on `bash.remindBackground`.
  */
 export class LeftoverProcessTracker {
 	readonly #host: LeftoverProcessHost;
@@ -48,6 +49,7 @@ export class LeftoverProcessTracker {
 	 */
 	async remind(): Promise<boolean> {
 		if (this.#host.agentKind() !== "main" || !cfgBashReapBackground.get(this.#host.settings)) return false;
+		if (!cfgBashRemindBackground.get(this.#host.settings)) return false;
 		const leftovers = await this.#list();
 		if (!leftovers) return false;
 		const fresh = leftovers.filter(proc => !this.#reported.has(`${proc.pid}:${proc.startedAt}`));
