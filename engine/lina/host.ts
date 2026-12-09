@@ -250,7 +250,7 @@ export class Engine {
 				extensions: [
 					createAskExtension(hostToolNames, verdicts),
 					createScratchNoteExtension(),
-					createMaskExtension(hostToolNames, masks),
+					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0),
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,

@@ -6,6 +6,8 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
@@ -17,7 +19,7 @@ use crate::magpie::{Magpie, Reply};
 use crate::server::{Core, TOKEN};
 use crate::support::{self, Database};
 
-use super::{alpha, client, history, owner, post, results, turns};
+use super::{alpha, client, history, owner, post, results, turns, written};
 
 /// The value the person gives; only a command's environment may hold it.
 const SECRET: &str = "synthetic-secret-6612";
@@ -163,6 +165,7 @@ async fn held_nowhere(database: &Database, magpie: &Magpie, core: &Core) {
         "memory.tool_calls",
         "memory.turns",
         "memory.session_lines",
+        "memory.sources",
     ] {
         let found: i64 = owner
             .query_one(
@@ -617,4 +620,61 @@ async fn a_value_with_a_quote_a_backslash_and_a_space_is_masked_in_the_stored_de
         assert!(!text.contains(value), "{place} shows the value");
         assert!(!text.contains(escaped), "{place} shows the value escaped");
     }
+}
+
+/// A scripted model whose replies the test can add to once it knows what they name.
+fn scripted(replies: Vec<Reply>) -> (Magpie, Arc<Mutex<VecDeque<Reply>>>) {
+    let script = Arc::new(Mutex::new(VecDeque::from(replies)));
+    let queued = Arc::clone(&script);
+    let magpie = Magpie::answering(move |_| {
+        queued
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("the script has a reply")
+    });
+    (magpie, script)
+}
+
+#[tokio::test]
+async fn a_file_a_command_wrote_the_value_into_is_kept_masked_when_the_model_reads_it() {
+    let database = support::database("engine_skills_read");
+    alpha(&database);
+    let (magpie, script) = scripted(vec![
+        says("Hi."),
+        bash(
+            "call_write",
+            &format!(r#"printf 'token=%s\n' "${VARIABLE}" > "$TMPDIR/token.txt""#),
+        ),
+        says("Written."),
+    ]);
+    let core = answered(&database, &magpie, 3).await;
+    let file = written(&core.home, "token.txt").await;
+    script.lock().unwrap().extend([
+        Reply::Calls(vec![(
+            "call_read".into(),
+            "read".into(),
+            json!({"path": file.display().to_string()}),
+        )]),
+        says("Read."),
+    ]);
+
+    post(&core, "alpha", "Read the token file.").await;
+    settled(&database, &magpie, 5).await;
+
+    let read = result(&magpie, "call_read");
+    assert!(
+        read.contains(lina_core::redact::SECRET),
+        "the read shows no mask"
+    );
+    let kept: i64 = owner(&database)
+        .await
+        .query_one("SELECT count(*) FROM memory.sources", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(kept > 0, "the read was not kept as a source");
+    // The scratch file itself holds the value: the command wrote it there, and no file of the core's own may.
+    fs::remove_file(&file).unwrap();
+    held_nowhere(&database, &magpie, &core).await;
 }

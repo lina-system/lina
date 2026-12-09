@@ -9,8 +9,8 @@ use std::mem;
 use crate::redact;
 
 use super::frame::{
-    Ask, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION, Verdict,
-    When, Words,
+    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, Settled, ToEngine, Usage, VERSION,
+    Verdict, When, Words,
 };
 
 /// The two deadlines of a session. The pump knows how long each one is.
@@ -253,7 +253,14 @@ impl Session {
             }
             FromEngine::Piece { answer, text } => vec![Act::Emit(Event::Piece { answer, text })],
             FromEngine::Usage(usage) => vec![Act::Emit(Event::Usage(usage))],
-            FromEngine::Read(read) => vec![Act::Emit(Event::Read(read))],
+            FromEngine::Read(mut read) => {
+                // What a tool read is kept as a source: a file a command wrote a given value into holds it.
+                read.source = redact::exact(&self.given, &read.source);
+                if let Body::Text { text } = &mut read.body {
+                    *text = redact::exact(&self.given, text);
+                }
+                vec![Act::Emit(Event::Read(read))]
+            }
             FromEngine::Held => vec![Act::Emit(Event::Held)],
             FromEngine::ToolCall(call) => {
                 self.calls.insert(call.id.clone());

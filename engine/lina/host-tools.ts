@@ -150,17 +150,21 @@ const NOT_MASKED = "The result of this call is not shown: the core did not redac
  * Every result of the engine's own tools reaches the model as the core redacted it, a subagent's too. A host
  * tool's result is the core's own text. A result the core did not redact is replaced whole.
  */
-export function createMaskExtension(hostToolNames: ReadonlySet<string>, masks: Replies<MaskedFrame>): ExtensionFactory {
+export function createMaskExtension(
+	hostToolNames: ReadonlySet<string>,
+	masks: Replies<MaskedFrame>,
+	given: boolean,
+): ExtensionFactory {
 	return pi => {
 		pi.on("tool_result", async event => {
 			if (hostToolNames.has(event.toolName)) return undefined;
 			const texts = event.content.flatMap(part => (part.type === "text" ? [part.text] : []));
 			if (texts.length === 0) return undefined;
-			// A command's details stay in the session's lines, which the core stores, and its trace there can hold
-			// what it printed, so each string in them is masked with the texts, as a text of its own: in the JSON of
-			// the details a value would be escaped and no longer match. Other tools' details are what the core's read
-			// frames are made from, and stay as they are.
-			const details = event.toolName === "bash" ? event.details : undefined;
+			// A tool's details stay in the session's lines, which the core stores: a command's trace can hold what it
+			// printed, and a read's what the file held, a value the session's commands were `given` among it. So each
+			// string in them is masked with the texts, as a text of its own: in the JSON of the details a value would
+			// be escaped and no longer match. Without given values only a command's details are, as before.
+			const details = event.toolName === "bash" || given ? event.details : undefined;
 			const leaves = details === undefined ? [] : strings(details);
 			const sent = [...texts, ...leaves];
 			try {
