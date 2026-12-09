@@ -35,7 +35,7 @@ const PUT: &str = "INSERT INTO memory.messages
 /// The current version the Python readers still follow. An archive replay never takes the head back from live.
 const PUT_HEAD: &str = "INSERT INTO memory.external_message_heads (uid, current_uid, ingest_path) VALUES ($1, $2, $3)
      ON CONFLICT (uid) DO UPDATE SET current_uid = EXCLUDED.current_uid, ingest_path = EXCLUDED.ingest_path
-     WHERE NOT (external_message_heads.ingest_path = 'archive' AND EXCLUDED.ingest_path = 'live')
+     WHERE NOT (external_message_heads.ingest_path = 'live' AND EXCLUDED.ingest_path = 'archive')
        AND (external_message_heads.current_uid, external_message_heads.ingest_path)
            IS DISTINCT FROM (EXCLUDED.current_uid, EXCLUDED.ingest_path)";
 

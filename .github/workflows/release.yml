@@ -272,6 +272,8 @@ jobs:
             # The store's first start (README, Install): roles, schemas and row-level security.
             mkdir -p "stage/$name/store"
             cp -R services/store/initdb "stage/$name/store/"
+            # The library skills, which the core reads from <LINA_HOME>/skills (README, Install).
+            cp -R library/skills "stage/$name/skills"
             chmod 755 "stage/$name"/lina-*
             pack "$name" lina-core
           done

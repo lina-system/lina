@@ -170,7 +170,7 @@ the person lifts it`. A channel with a held row gets no silence notice, since th
 before it reads. `lina-core keep channels lift <channel> <machine>` clears `held_at`, keeps the failed pass as told,
 sets `lifted`, and prints `lina-core: lifted the hold of <channel> on <machine>`. The kept failed pass is the mark a
 replay of that refusal is older than, so a replay neither holds the channel again nor is told again. The next failed
-pass after the lift is a new fault and is told once. A good pass clears `lifted`. A channel that is not on hold
+pass after the lift is a new fault and is told once. A good pass later than the failed pass clears `lifted`; a delayed report of an earlier good pass leaves it, so the next fault is still told. A channel that is not on hold
 fails with `<channel> on <machine> is not on hold` and nothing is written. Both run on the owner's connection.
 
 A channel is switched on by the setting `channels.<name>` set to `true` ([settings.md](settings.md#channels)). A channel

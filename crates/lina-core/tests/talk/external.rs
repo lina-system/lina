@@ -105,6 +105,77 @@ async fn a_second_read_stores_nothing_and_an_edit_is_a_new_version() {
 }
 
 #[tokio::test]
+async fn an_archive_replay_never_overwrites_a_live_head_while_live_updates_archive() {
+    let database = support::database("external_head_ingest_path");
+    let spool = spool("external_head_ingest_path");
+    let owner = owner(&database).await;
+    let head = async |base_uid: &str| -> (String, String) {
+        let row = owner
+            .query_one(
+                "SELECT current_uid, ingest_path FROM memory.external_message_heads WHERE uid = $1",
+                &[&base_uid],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+
+    // Live first, then an archive replay of an edited version: head stays on live.
+    let live_base = format!("messages:{}", uid("1"));
+    append(&spool, 1, message(json!({"ingest_path": "live"})));
+    keep(&database, &spool);
+    assert_eq!(
+        head(&live_base).await,
+        (live_base.clone(), "live".to_owned())
+    );
+
+    append(
+        &spool,
+        2,
+        message(json!({"ingest_path": "archive", "text": "archive replay"})),
+    );
+    keep(&database, &spool);
+    assert_eq!(head(&live_base).await, (live_base, "live".to_owned()));
+
+    // Archive first, then a live update: head advances to live.
+    let archive_uid = uid("2");
+    let archive_base = format!("messages:{archive_uid}");
+    append(
+        &spool,
+        3,
+        message(json!({
+            "native_id": "2",
+            "uid": archive_uid,
+            "ingest_path": "archive",
+            "text": "archive original",
+        })),
+    );
+    keep(&database, &spool);
+    assert_eq!(
+        head(&archive_base).await,
+        (archive_base.clone(), "archive".to_owned())
+    );
+
+    append(
+        &spool,
+        4,
+        message(json!({
+            "native_id": "2",
+            "uid": archive_uid,
+            "ingest_path": "live",
+            "text": "live update",
+        })),
+    );
+    keep(&database, &spool);
+    let (current_uid, ingest_path) = head(&archive_base).await;
+    assert!(
+        current_uid.starts_with(&format!("{archive_base}#")),
+        "{current_uid}"
+    );
+    assert_eq!(ingest_path, "live");
+}
+
+#[tokio::test]
 async fn a_secret_is_masked_before_the_row_is_stored() {
     let database = support::database("external_secret");
     let spool = spool("external_secret");
