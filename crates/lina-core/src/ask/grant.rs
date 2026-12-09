@@ -47,3 +47,19 @@ pub async fn take(
         .await?
         == 1)
 }
+
+const LASTS: &str =
+    "SELECT 1 FROM memory.call_grants WHERE conversation_id = $1 AND content_version = $2";
+
+/// Whether the person gave the grant `key` (crate::policy::lasting_key) in this conversation. It is not used up: it
+/// lasts until the conversation ends.
+pub async fn lasts(
+    transaction: &Transaction<'_>,
+    conversation: Uuid,
+    key: &str,
+) -> Result<bool, StoreError> {
+    Ok(transaction
+        .query_opt(LASTS, &[&conversation, &key])
+        .await?
+        .is_some())
+}

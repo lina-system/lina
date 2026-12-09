@@ -27,8 +27,9 @@ export function approvalTitle(approval: { readonly code?: string; readonly targe
 }
 
 /**
- * A secret approval's data as the card lays it out (lina#1670): the item's title, then the vault and, for a share, the
- * addresses, how long the link opens and whether it opens once. Only these keys are read, so no other value is drawn.
+ * An approval's data as the card lays it out: for a secret (lina#1670) the item's title, then the vault and, for a share,
+ * the addresses, how long the link opens and whether it opens once; for a command sent over ssh (lina#428) the machine
+ * and that a yes covers it until the conversation ends. Only these keys are read, so no other value is drawn.
  */
 export function approvalData(approval: { readonly data?: Record<string, unknown> }): { readonly title: string | null; readonly beside: readonly string[] } {
   const data = approval.data ?? {};
@@ -39,6 +40,8 @@ export function approvalData(approval: { readonly data?: Record<string, unknown>
     addresses.length ? addresses.join(", ") : null,
     typeof data.expires_in === "number" && data.expires_in > 0 ? W.linkFor(span(data.expires_in)) : null,
     data.once === true ? W.opensOnce : null,
+    text(data.host),
+    data.lasts === "conversation" ? W.untilConversationEnds : null,
   ];
   return { title: text(data.title), beside: beside.filter((part): part is string => part !== null) };
 }

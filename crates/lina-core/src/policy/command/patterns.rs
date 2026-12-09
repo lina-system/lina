@@ -608,7 +608,7 @@ pub(super) static DANGEROUS_RULES: LazyLock<Vec<Rule>> =
 /// holds a command's writes to its scratch folder, such a change outside it fails as it runs and one inside it is the
 /// conversation's own. `sudo_privilege` is here because that hold also sets no_new_privs, so sudo cannot raise it.
 /// Signals, services, databases, the network and file modes are not held, and their rows stay.
-const HELD: &[&str] = &[
+pub(super) const HELD: &[&str] = &[
     "delete_in_root",
     "recursive_delete",
     "find_delete",
@@ -640,6 +640,15 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         .filter(|row| !HELD.contains(&row.3))
         .collect();
     dangerous_rules(&rows)
+});
+
+/// One `ssh` call: its options, the host as written (a name, `user@name` or an address, never a variable), and the
+/// remote command, quoted or running to the end of the simple command.
+pub(super) static SSH_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"\bssh(?:\s+-(?:[oFiJlpbcDEeIiLmOQRSWw]\s+\S+|[^\s]+))*\s+(?P<host>[A-Za-z0-9_][\w.@-]*)(?:\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^;&|\n]+))?"#,
+    )
+    .expect("the ssh pattern compiles")
 });
 
 /// A command that hands its work to a process the hold does not reach: another machine, a container or VM, a

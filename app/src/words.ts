@@ -224,6 +224,7 @@ export const W = {
   /** A secret share's link: how long it opens, and that it opens once. */
   linkFor: (span: string) => `${span} 유효`,
   opensOnce: "한 번만 열림",
+  untilConversationEnds: "이 대화 끝까지",
   /** An archived secret the person can bring back. */
   restorable: "복원 가능",
 

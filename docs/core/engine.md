@@ -665,6 +665,16 @@ commit that ends the to-do. The next time the same call, same name and same argu
 while its summary is the one the to-do showed, the core marks the row used and lets the call through, once, after a
 restart too. No row is deleted.
 
+A card of a `bash` command whose danger the rule found only in what one `ssh` call sends to one machine, named as
+written, carries that machine: its `data` is `{"host": <machine>, "lasts": "conversation"}`, and the app's card shows
+the rule's label, the machine and "이 대화 끝까지" (lina#428).
+`approve` on it also writes the row `lasting:<code>@<machine>`, which is never marked used: in that conversation every
+later command the same rule asks about for that machine, over `ssh`, runs without a card. Another machine, another
+rule, another conversation and any command the rule asks about on this machine still card. A host held in a variable,
+two machines in one command, or a danger outside the `ssh` call give no such card. `policy::LASTING` narrows it to the
+rules that ask only about a change to files, so that a push, a database, a service, a signal or a secret ask on every
+call.
+
 A stop of the turn ends the cards its calls opened: each open to-do a call of that turn asked for ends as the core's
 (`ended_by` core), with no answer, in the commit that ends the turn as `interrupted`. It no longer waits for the
 person, and an answer sent for it afterwards is answered 409 `not_open`, so an `approve` writes no row of

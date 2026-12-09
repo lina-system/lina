@@ -84,6 +84,30 @@ fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
     }
 }
 
+/// The one machine a command sends its work to over `ssh`, when the rule `code` asked about that work alone: the
+/// command names one host as written, and the same command with the remote part of each `ssh` taken out is not asked
+/// about by `code`. A host held in a variable names no machine here.
+pub fn ssh_host(command: &str, code: &str) -> Option<String> {
+    let mut hosts = patterns::SSH_CALL
+        .captures_iter(command)
+        .map(|call| call["host"].to_owned());
+    let host = hosts.next()?;
+    if hosts.any(|other| other != host) {
+        return None;
+    }
+    let local = patterns::SSH_CALL.replace_all(command, "ssh $host");
+    match verdict(&local, &[]) {
+        Verdict::Asks(hit) if hit.code == code => None,
+        Verdict::Refused(_) => None,
+        _ => Some(host),
+    }
+}
+
+/// Whether the rule `code` asks only about a change to this machine's files, which a hold keeps in the scratch folder.
+pub fn changes_files(code: &str) -> bool {
+    patterns::HELD.contains(&code)
+}
+
 /// Whether `command` writes outside `scratch`, builds or installs, as far as its text shows. Like
 /// [`verdict`] it reads the text only and tries every variant, so a `bash -c '...'` payload counts.
 pub fn leaves_scratch(command: &str, scratch: &Path) -> bool {

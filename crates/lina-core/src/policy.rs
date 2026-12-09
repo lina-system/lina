@@ -131,7 +131,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     };
     match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
-        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit)),
+        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit, LASTING)),
         command::Verdict::Runs => match scratch {
             Some(scratch) if !held && command::leaves_scratch(text, scratch) => {
                 Rule::Card(Question::Approval {
@@ -146,14 +146,68 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
     }
 }
 
-/// The card of a command the danger rules ask about.
-pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
-    Question::Approval {
-        target: command.to_owned(),
-        summary: hit.why.to_owned(),
-        code: Some(hit.code),
-        data: None,
+/// Which rules a yes to a command sent over `ssh` covers on that machine until the conversation ends.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the owner's switch to the narrower grant (lina#428): set LASTING to it"
+    )
+)]
+pub(crate) enum Lasting {
+    /// Every rule: the owner's choice for now (lina#428).
+    EveryRule,
+    /// Only the rules that ask about a change to files; a push, a database, a service, a signal, the network or a
+    /// secret asks on every call.
+    FileChanges,
+}
+
+pub(crate) const LASTING: Lasting = Lasting::EveryRule;
+
+/// The card of a command the danger rules ask about. A command whose danger the rule found only in what it sends over
+/// `ssh` to one machine names that machine in `data.host`: a yes then covers the same rule on that machine until the
+/// conversation ends, and the card says so.
+pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
+    let host = command::ssh_host(command, hit.code).filter(|_| match lasting {
+        Lasting::EveryRule => true,
+        Lasting::FileChanges => command::changes_files(hit.code),
+    });
+    match host {
+        Some(host) => Question::Approval {
+            target: command.to_owned(),
+            summary: format!("{} on {host}, until this conversation ends", hit.why),
+            code: Some(hit.code),
+            data: Some(serde_json::json!({ "host": host, "lasts": "conversation" })),
+        },
+        None => Question::Approval {
+            target: command.to_owned(),
+            summary: hit.why.to_owned(),
+            code: Some(hit.code),
+            data: None,
+        },
     }
+}
+
+/// The key of the grant a yes to this card gives for the rest of its conversation, when it gives one.
+pub(crate) fn lasting_key(question: &Question) -> Option<String> {
+    let Question::Approval {
+        code: Some(code),
+        data: Some(data),
+        ..
+    } = question
+    else {
+        return None;
+    };
+    lasting_key_of(code, data)
+}
+
+/// The same key from a card's code and data as its to-do keeps them.
+pub(crate) fn lasting_key_of(code: &str, data: &Value) -> Option<String> {
+    (data["lasts"] == "conversation")
+        .then(|| data["host"].as_str())
+        .flatten()
+        .map(|host| format!("lasting:{code}@{host}"))
 }
 
 /// The card of a write the write rules ask about: `tool` creates or overwrites `raw`, with `bytes` bytes when known.
@@ -678,5 +732,68 @@ mod tests {
         );
         let exec = asked("read", json!({}), Tier::Exec, Some(&[at(&place.workdir)]));
         blocked(ruled(&place, &exec));
+    }
+
+    fn lasting(text: &str, lasting: Lasting) -> Option<String> {
+        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else {
+            panic!("the danger rules ask about {text}");
+        };
+        lasting_key(&command_card(text, hit, lasting))
+    }
+
+    #[test]
+    fn a_yes_over_ssh_lasts_for_its_rule_on_that_machine_only() {
+        assert_eq!(
+            lasting("ssh build-host 'rm -rf ~/work/tmp/x'", Lasting::EveryRule).as_deref(),
+            Some("lasting:recursive_delete@build-host")
+        );
+        assert_eq!(
+            lasting(
+                "timeout 30 ssh -o BatchMode=yes -p 2222 me@build-host rm -rf /srv/tmp/x",
+                Lasting::EveryRule
+            )
+            .as_deref(),
+            Some("lasting:delete_in_root@me@build-host")
+        );
+        for local in [
+            // Asked about on this machine: one yes, one call.
+            "rm -rf ~/work/tmp/x",
+            "git push --force origin main",
+            // The danger is not in what the ssh call sends.
+            "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
+            "rm -rf ~/work/tmp/x; ssh build-host true",
+            // No one machine as written.
+            "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
+            "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
+        ] {
+            assert_eq!(lasting(local, Lasting::EveryRule), None, "{local}");
+        }
+        let restart = "ssh build-host 'systemctl restart web'";
+        assert_eq!(
+            lasting(restart, Lasting::EveryRule).as_deref(),
+            Some("lasting:system_service@build-host")
+        );
+        assert_eq!(lasting(restart, Lasting::FileChanges), None);
+        assert!(lasting("ssh build-host 'rm -rf ~/x'", Lasting::FileChanges).is_some());
+    }
+
+    #[test]
+    fn a_lasting_card_names_the_machine_and_the_conversation() {
+        let text = "ssh build-host 'rm -rf ~/work/tmp/x'";
+        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else {
+            panic!("asks");
+        };
+        let asked = command_card(text, hit, LASTING).asked();
+        assert_eq!(asked.code, Some("recursive_delete"));
+        assert_eq!(
+            asked.data,
+            Some(json!({"host": "build-host", "lasts": "conversation"}))
+        );
+        assert!(asked.what.contains("on build-host"), "{}", asked.what);
+        assert!(
+            asked.what.contains("until this conversation ends"),
+            "{}",
+            asked.what
+        );
     }
 }
