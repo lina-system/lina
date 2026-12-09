@@ -190,8 +190,11 @@ const MASK_WAIT_MS = 20_000;
 
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 
-/** A file of the session that a result names, as the engine's tools name what they saved (`local://12.log`). */
-const SAVED = /local:\/\/([\w.\-/]+)/g;
+/**
+ * A saved output that a result names (`local://12.log`). The engine numbers these files and gives them no other name,
+ * so no other file of the session, a plan among them, is ever written back.
+ */
+const SAVED = /local:\/\/(\d+\.log)(?![\w\-/]|\.\w)/g;
 
 /** The largest saved file sent whole as one `mask`: a `bash` output is saved up to 20 MiB, a frame may be 64 MiB. */
 const SAVED_MAX_BYTES = 24 << 20;
