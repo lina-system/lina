@@ -34,9 +34,19 @@ const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancel
     WHERE a.large AND a.commit IS NULL
     GROUP BY a.sha256";
 
-/// Of the runs `$1`, those rejected or cancelled, and when.
-const ENDED: &str = "SELECT run_id, extract(epoch FROM state_at)::bigint FROM work.runs
-    WHERE run_id = ANY($1) AND state IN ('rejected', 'cancelled')";
+/// Status of each staged run folder `$1`: its run state and timestamp if known in `work.runs`, plus whether any
+/// uncommitted artifact row still points at staging.
+const STAGED_RUNS: &str = "SELECT u.run_id, r.state, extract(epoch FROM r.state_at)::bigint,
+        EXISTS (SELECT 1 FROM work.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
+    FROM unnest($1::uuid[]) AS u(run_id)
+    LEFT JOIN work.runs r USING (run_id)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StagedRun {
+    state: String,
+    state_at: i64,
+    has_uncommitted: bool,
+}
 
 /// What the rows name in the first bucket.
 #[derive(Default)]
@@ -79,9 +89,18 @@ pub async fn pass(
     let Some(forge) = forge else {
         return;
     };
+    // Reset pins and snapshot uncommitted artifact rows BEFORE reading the forge so a concurrent `forge::drive`
+    // commit or `using()` reuse cannot slip between the two reads.
+    let rows_res = match large_files {
+        Some(large_files) => {
+            large_files.begin_gc().await;
+            Some(rows(store).await)
+        }
+        None => None,
+    };
     let named = read_forge(store, forge).await;
-    if let Some(large_files) = large_files {
-        match rows(store).await {
+    if let (Some(large_files), Some(rows_res)) = (large_files, rows_res) {
+        match rows_res {
             Ok(rows) => {
                 remove_objects(large_files, Bucket::Files, named.files.clone(), &rows, now).await;
                 let brain = match &named.brain {
@@ -202,13 +221,15 @@ async fn remove_objects(
         if now - since < unnamed_for {
             continue;
         }
-        if let Err(error) = large_files.delete(bucket, &object.key).await {
+        if let Err(error) = large_files.delete_if_unpinned(bucket, &object.key).await {
             eprintln!("lina-core: removing {} from {name}: {error}", object.key);
         }
     }
 }
 
-/// Removes the staged folder of each run rejected or cancelled [`UNNAMED_FOR`] ago or more.
+/// Removes the staged folder of each run rejected or cancelled [`UNNAMED_FOR`] ago or more, and any orphan staging
+/// folder absent from `work.runs` (or finished with no uncommitted rows) whose modified time is at least
+/// [`UNNAMED_FOR`] older than `now`.
 async fn remove_staged(store: &Store, home: &Path, now: i64) {
     let staging = home.join("artifacts");
     let runs: Vec<Uuid> = match fs::read_dir(&staging) {
@@ -221,26 +242,75 @@ async fn remove_staged(store: &Store, home: &Path, now: i64) {
     if runs.is_empty() {
         return;
     }
-    let ended = match store
-        .shared(async |transaction| Ok(transaction.query(ENDED, &[&runs]).await?))
+    let rows = match store
+        .shared(async |transaction| Ok(transaction.query(STAGED_RUNS, &[&runs]).await?))
         .await
     {
-        Ok(ended) => ended,
+        Ok(rows) => rows,
         Err(error) => {
             return removed_nothing("staging", &format!("the store could not be read: {error}"));
         }
     };
-    let unnamed_for = UNNAMED_FOR.as_secs().cast_signed();
-    for row in ended {
-        let (run, at): (Uuid, i64) = (row.get(0), row.get(1));
-        if now - at < unnamed_for {
-            continue;
+    let mut known = HashMap::new();
+    for row in rows {
+        let run: Uuid = row.get(0);
+        let state: Option<String> = row.get(1);
+        let state_at: Option<i64> = row.get(2);
+        let has_uncommitted: bool = row.get(3);
+        if let (Some(state), Some(state_at)) = (state, state_at) {
+            known.insert(
+                run,
+                StagedRun {
+                    state,
+                    state_at,
+                    has_uncommitted,
+                },
+            );
         }
+    }
+    prune_staged_dirs(&staging, &runs, &known, now).await;
+}
+
+async fn prune_staged_dirs(
+    staging: &Path,
+    runs: &[Uuid],
+    known: &HashMap<Uuid, StagedRun>,
+    now: i64,
+) {
+    let unnamed_for = UNNAMED_FOR.as_secs().cast_signed();
+    for run in runs {
         let folder = staging.join(run.to_string());
-        if let Err(error) = tokio::fs::remove_dir_all(&folder).await {
+        let remove = match known.get(run) {
+            None => folder_modified(&folder)
+                .await
+                .is_some_and(|at| now - at >= unnamed_for),
+            Some(info) if matches!(info.state.as_str(), "rejected" | "cancelled") => {
+                now - info.state_at >= unnamed_for
+            }
+            Some(info)
+                if matches!(info.state.as_str(), "proven" | "accepted")
+                    && !info.has_uncommitted
+                    && now - info.state_at >= unnamed_for =>
+            {
+                folder_modified(&folder)
+                    .await
+                    .is_some_and(|at| now - at >= unnamed_for)
+            }
+            Some(_) => false,
+        };
+        if remove && let Err(error) = tokio::fs::remove_dir_all(&folder).await {
             eprintln!("lina-core: removing {}: {error}", folder.display());
         }
     }
+}
+
+async fn folder_modified(folder: &Path) -> Option<i64> {
+    tokio::fs::symlink_metadata(folder)
+        .await
+        .ok()?
+        .modified()
+        .ok()
+        .map(unix)
 }
 
 /// Removes each entry of the scratch folders whose last write, at any depth, is [`SCRATCH_FOR`] ago or more.
@@ -294,4 +364,125 @@ fn unix(time: SystemTime) -> i64 {
         .unwrap_or_default()
         .as_secs()
         .cast_signed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("lina-removal-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_staged_dir(staging: &Path, run: Uuid, modified: SystemTime) -> PathBuf {
+        let dir = staging.join(run.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("blob"), b"staged").unwrap();
+        fs::File::open(&dir)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn prune_staged_dirs_removes_old_orphans_and_preserves_live_or_fresh_ones() {
+        let root = TempDir::new();
+        let now_sys = SystemTime::now();
+        let now = unix(now_sys);
+        let old_time = now_sys - UNNAMED_FOR - Duration::from_secs(60);
+        let fresh_time = now_sys - Duration::from_secs(60);
+        let old_epoch = now - UNNAMED_FOR.as_secs().cast_signed() - 60;
+        let fresh_epoch = now - 60;
+
+        let orphan_old = Uuid::new_v4();
+        let orphan_fresh = Uuid::new_v4();
+        let live_old = Uuid::new_v4();
+        let cancelled_old = Uuid::new_v4();
+        let cancelled_fresh = Uuid::new_v4();
+        let proven_clean_old = Uuid::new_v4();
+        let proven_uncommitted_old = Uuid::new_v4();
+
+        let orphan_old_dir = make_staged_dir(&root.0, orphan_old, old_time);
+        let orphan_fresh_dir = make_staged_dir(&root.0, orphan_fresh, fresh_time);
+        let live_old_dir = make_staged_dir(&root.0, live_old, old_time);
+        let cancelled_old_dir = make_staged_dir(&root.0, cancelled_old, fresh_time);
+        let cancelled_fresh_dir = make_staged_dir(&root.0, cancelled_fresh, old_time);
+        let proven_clean_old_dir = make_staged_dir(&root.0, proven_clean_old, old_time);
+        let proven_uncommitted_old_dir = make_staged_dir(&root.0, proven_uncommitted_old, old_time);
+
+        let mut known = HashMap::new();
+        known.insert(
+            live_old,
+            StagedRun {
+                state: "running".to_owned(),
+                state_at: old_epoch,
+                has_uncommitted: false,
+            },
+        );
+        known.insert(
+            cancelled_old,
+            StagedRun {
+                state: "cancelled".to_owned(),
+                state_at: old_epoch,
+                has_uncommitted: false,
+            },
+        );
+        known.insert(
+            cancelled_fresh,
+            StagedRun {
+                state: "cancelled".to_owned(),
+                state_at: fresh_epoch,
+                has_uncommitted: false,
+            },
+        );
+        known.insert(
+            proven_clean_old,
+            StagedRun {
+                state: "proven".to_owned(),
+                state_at: old_epoch,
+                has_uncommitted: false,
+            },
+        );
+        known.insert(
+            proven_uncommitted_old,
+            StagedRun {
+                state: "proven".to_owned(),
+                state_at: old_epoch,
+                has_uncommitted: true,
+            },
+        );
+
+        let runs = vec![
+            orphan_old,
+            orphan_fresh,
+            live_old,
+            cancelled_old,
+            cancelled_fresh,
+            proven_clean_old,
+            proven_uncommitted_old,
+        ];
+        prune_staged_dirs(&root.0, &runs, &known, now).await;
+
+        assert!(!orphan_old_dir.exists());
+        assert!(orphan_fresh_dir.exists());
+        assert!(live_old_dir.exists());
+        assert!(!cancelled_old_dir.exists());
+        assert!(cancelled_fresh_dir.exists());
+        assert!(!proven_clean_old_dir.exists());
+        assert!(proven_uncommitted_old_dir.exists());
+    }
 }

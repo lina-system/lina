@@ -405,6 +405,7 @@ async fn save_large(
     let forge = forge(&app)?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let bucket = bucket(&repo);
+    let _pin = large_files.using(ask.sha256).await;
     let holds = large_files
         .holds(bucket, &ask.sha256, ask.size)
         .await
