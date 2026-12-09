@@ -34,14 +34,25 @@ function written(file: string, source: string): string[] {
     if (!ALLOWED.has(`${file}: ${text.trim()}`)) found.push(line);
   };
   const literal = (node: ts.Node): string | null => (ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? [node.head, ...node.templateSpans.map((span) => span.literal)].map((part) => part.text).join(" ") : null);
+  /** The literals a prop's value can come to: through brackets, either side of a choice or a join, and a template's parts. */
+  const reached = (node: ts.Node): ts.Node[] => {
+    if (ts.isStringLiteralLike(node)) return [node];
+    if (ts.isTemplateExpression(node)) return [node, ...node.templateSpans.flatMap((span) => reached(span.expression))];
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return reached(node.expression);
+    if (ts.isConditionalExpression(node)) return [...reached(node.whenTrue), ...reached(node.whenFalse)];
+    if (ts.isBinaryExpression(node)) return [...reached(node.left), ...reached(node.right)];
+    return [];
+  };
   const visit = (node: ts.Node): void => {
     if (ts.isJsxText(node)) {
       if (LETTER.test(node.text)) add(node, node.text);
     } else if (ts.isJsxAttribute(node) && TEXT_PROPS.has(node.name.getText(tree)) && node.initializer) {
       const value = ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer;
-      const text = value ? literal(value) : null;
-      if (text !== null && LETTER.test(text)) add(node, text);
-      return;
+      // A Korean literal is found below wherever it stands; here, the other text a text prop holds.
+      for (const each of value ? reached(value) : []) {
+        const text = literal(each)!;
+        if (LETTER.test(text) && !HANGUL.test(text)) add(each, text);
+      }
     } else {
       const text = literal(node);
       if (text !== null && HANGUL.test(text)) add(node, text);
@@ -58,8 +69,18 @@ test("the parser finds text between tags, a text prop's literal and a Korean lit
     "export const A = () => <p>저장했습니다</p>;",
     "export const B = () => <button aria-label=\"Close\" title={`닫기 ${kind.bar}`}>×</button>;",
     "export const C = () => <p class=\"note\" data-testid=\"saved\">{W.saved} · 3 − 1</p>;",
+    "export const D = () => <button aria-label={open ? \"닫기\" : (\"Open\")} title={(\"열기\")} placeholder={W.find(\"id\") ?? `Find ${count}`} />;",
   ].join("\n");
-  expect(written("sample.tsx", source)).toEqual(["sample.tsx:1: 막대", "sample.tsx:2: 저장했습니다", "sample.tsx:3: Close", "sample.tsx:3: 닫기"]);
+  expect(written("sample.tsx", source)).toEqual([
+    "sample.tsx:1: 막대",
+    "sample.tsx:2: 저장했습니다",
+    "sample.tsx:3: Close",
+    "sample.tsx:3: 닫기",
+    "sample.tsx:5: Open",
+    "sample.tsx:5: 닫기",
+    "sample.tsx:5: 열기",
+    "sample.tsx:5: Find",
+  ]);
 });
 
 test("no component holds screen text of its own", () => {
