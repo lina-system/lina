@@ -40,7 +40,7 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
             FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
-                LEFT JOIN memory.turns AS asked ON asked.turn_id::text = messages.native ->> 'asked_in'
+                LEFT JOIN memory.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.native ?| array['skills', 'machines', 'hook', 'ended']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
