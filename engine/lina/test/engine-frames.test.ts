@@ -26,8 +26,12 @@ afterEach(() => {
 	recorder.reset();
 });
 
-async function start(layout: Layout, env: Record<string, string | undefined> = {}): Promise<EngineProcess> {
-	const engine = new EngineProcess(layout, recorder, env);
+async function start(
+	layout: Layout,
+	env: Record<string, string | undefined> = {},
+	options?: { preload?: string },
+): Promise<EngineProcess> {
+	const engine = new EngineProcess(layout, recorder, env, options);
 	started.push(engine);
 	expect(await engine.next()).toEqual({ type: "hello", version: 1 });
 	return engine;
@@ -1174,6 +1178,45 @@ describe("the core can name a turn's rows from the frames", () => {
 			expect(frame.first_token_ms).toBeGreaterThanOrEqual(0);
 			expect(frame.duration_ms).toBeGreaterThanOrEqual(Number(frame.first_token_ms));
 		}
+	}, 90_000);
+
+	test("backward clock steps during a model call clamp usage durations to 0", async () => {
+		const layout = await makeLayout();
+		const preload = path.join(layout.tmp, "clock-step-back.ts");
+		await Bun.write(
+			preload,
+			[
+				"const realNow = Date.now.bind(Date);",
+				"const realFetch = globalThis.fetch;",
+				"let offsetMs = 0;",
+				"Date.now = () => realNow() - offsetMs;",
+				"globalThis.fetch = Object.assign(",
+				"	((input, init) => {",
+				'		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;',
+				'		if (url.endsWith("/chat/completions")) offsetMs = 60_000;',
+				"		return realFetch(input, init);",
+				"	}) as typeof fetch,",
+				"	{ preconnect: realFetch.preconnect },",
+				");",
+				"",
+			].join("\n"),
+		);
+		const engine = await start(layout, {}, { preload });
+		engine.send(openFrame(recorder));
+		recorder.script({ text: "Backward clock." });
+		engine.send(say("hello"));
+		expect((await engine.untilSettled()).outcome).toBe("completed");
+
+		const usage = engine.seen.filter(frame => frame.type === "usage");
+		expect(usage).toHaveLength(1);
+		expect(usage[0]).toMatchObject({
+			type: "usage",
+			duration_ms: 0,
+			first_token_ms: 0,
+			failed: false,
+		});
+		expect(Number.isSafeInteger(usage[0]!.duration_ms)).toBe(true);
+		expect(Number.isSafeInteger(usage[0]!.first_token_ms)).toBe(true);
 	}, 90_000);
 
 	test("a failed call and a stopped one still send their usage, and only the failed one is failed", async () => {

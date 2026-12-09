@@ -1,7 +1,7 @@
 /** Wire-frame timing helpers keep durations and retry delays as non-negative integers for the core's `u64` decoder. */
 import { describe, expect, test } from "bun:test";
 import { extractRetryHint } from "../../packages/utils/src/fetch-retry";
-import { nonNegativeMs, retryAfterMs, type SettledError, type UsageFrame } from "../frames";
+import { nonNegativeMs, retryAfterMs, type SettledError } from "../frames";
 
 function isNonNegativeInteger(value: unknown): boolean {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -53,25 +53,5 @@ describe("wire frame timing", () => {
 		expect(clamped).toBe(expected);
 		expect(Object.is(clamped, expected)).toBe(true);
 		expect(isNonNegativeInteger(clamped)).toBe(true);
-	});
-
-	test("backward clock deltas on usage frames serialize as 0", () => {
-		const usage: UsageFrame = {
-			type: "usage",
-			model: "recorded-model",
-			input: 10,
-			output: 5,
-			cache_read: 0,
-			cache_write: 0,
-			started_at: 1_700_000_000_000,
-			duration_ms: nonNegativeMs(-50),
-			first_token_ms: nonNegativeMs(-12.3),
-			failed: false,
-		};
-		const parsed = JSON.parse(JSON.stringify(usage)) as { duration_ms: unknown; first_token_ms: unknown };
-		expect(parsed.duration_ms).toBe(0);
-		expect(parsed.first_token_ms).toBe(0);
-		expect(isNonNegativeInteger(parsed.duration_ms)).toBe(true);
-		expect(isNonNegativeInteger(parsed.first_token_ms)).toBe(true);
 	});
 });
