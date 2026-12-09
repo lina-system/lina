@@ -88,8 +88,8 @@ fn length(magpie: &Magpie) -> Value {
     output["output"].clone()
 }
 
-/// lina#106: on the engine a question never waits inline, it is a card at once; the engine's case is engine_talk's
-/// engine_skill_view. The test goes with the core's own loop.
+/// lina#106: on the engine the question is a card at once, with no inline wait; the engine's case is engine_talk's
+/// engine_skill_view::skill_view_asks_for_a_missing_variable_as_a_card_and_its_value_is_shown_nowhere.
 #[tokio::test]
 async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store() {
     let database = support::database("talk_secret_todo");
@@ -175,8 +175,8 @@ async fn a_secret_question_that_became_a_todo_keeps_its_answer_out_of_the_store(
     assert_eq!(length(&magpie), "21");
 }
 
-/// lina#106: on the engine a question never waits inline, it is a card at once; the engine's case is engine_talk's
-/// engine_skill_view. The test goes with the core's own loop.
+/// lina#106: on the engine the question is a card at once, with no inline wait; the engine's case is engine_talk's
+/// engine_skill_view::words_typed_to_the_conversation_answer_other_questions_and_leave_a_secret_one_open.
 #[tokio::test]
 async fn words_typed_to_the_conversation_answer_other_questions_and_leave_a_secret_one_open() {
     let database = support::database("talk_secret_typed");
@@ -241,8 +241,8 @@ async fn words_typed_to_the_conversation_answer_other_questions_and_leave_a_secr
     assert_eq!(length(&magpie), "0", "typed words set the variable");
 }
 
-/// lina#106: on the engine a question never waits inline, it is a card at once; the engine's case is engine_talk's
-/// engine_skill_view. The test goes with the core's own loop.
+/// lina#106: on the engine the question is a card at once, with no inline wait; the engine's case is engine_talk's
+/// engine_skill_view::a_secret_answer_too_short_to_mask_is_refused_and_the_card_stays_open.
 #[tokio::test]
 async fn a_secret_answer_too_short_to_mask_is_refused_and_the_card_stays_open() {
     let database = support::database("talk_secret_short");
