@@ -280,7 +280,7 @@ takes the md5 of the text that was read, and writes nothing when the row's text 
 stays due for the next pass. A deleted message, summary, line or page loses its vector, and so does a forgotten
 message. Migration `0157_vector_leg.sql` adds `vec.put` and these rules.
 
-The model is `LINA_EMBEDDING_MODEL`, and `qwen3-embedding-8b` when that variable is unset. The name keys every row of `vec.embeddings`, so a store that changes it embeds its rows again. At start the core reads the gateway's model list. When the name is not listed, this refiner does not run and the core writes one line that names `LINA_EMBEDDING_MODEL`. A name the gateway refuses as unknown is reported once, and this refiner does not ask again until the core starts again. A failure that is not the name leaves the rows for the next wake.
+The model is `LINA_EMBEDDING_MODEL`, and `qwen3-embedding-8b` when that variable is unset. The name keys every row of `vec.embeddings`, so a store that changes it embeds its rows again. At start the core makes one real embeddings call with one short text, and does not use the gateway's model list: a name that answers is accepted whether or not the list names it. A name the gateway refuses as unknown (HTTP 404) is reported once with the gateway's own error and a line that names `LINA_EMBEDDING_MODEL`, and this refiner does not ask again until the core starts again; so is a name that answers a vector narrower than 1,024 values. A start-up call that fails for another reason (the gateway unreachable, HTTP 5xx, a limit, no answer within 5 seconds) is reported in one line and leaves this refiner to try. Any failure of a later call that is not the name leaves the rows for the next wake.
 
 ## The tables
 

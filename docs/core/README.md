@@ -96,7 +96,7 @@ INSERT INTO memory.schema_migrations (version, name) VALUES ('0117', '0117_todo_
 [refine.md](refine.md#the-embed-refiner)) and `LINA_HOME`, where the core's credential stores live
 (default `~/.lina`); a missing or empty one of the first three stops it with a message that names the variable.
 
-With `LINA_EMBEDDING_MODEL` unset, the core uses `qwen3-embedding-8b`. That name keys every stored vector. At start the core reads the gateway's model list, and when the name is not on it the embed refiner does not run. The core writes one line that names the variable.
+With `LINA_EMBEDDING_MODEL` unset, the core uses `qwen3-embedding-8b`. That name keys every stored vector. At start the core asks the gateway to embed one short text with that name. A name that answers is used, listed or not. A name the gateway refuses as unknown, or that answers a vector narrower than the store's 1,024 values, turns the embed refiner off, and the core writes one line with the gateway's own error that names the variable. A gateway that cannot be reached at start leaves the refiner to try.
 
 It reads `LINA_PUSH_VAPID_PRIVATE_KEY`, the VAPID key it pushes with, once when it starts; without one push is off
 ([push.md](push.md)). The flags `--owner-agents <a,b>`, `--owner-devices <a,b>`, `--owner-login <login>` and
