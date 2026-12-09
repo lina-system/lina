@@ -27,7 +27,8 @@ A field has a `label` and a `source`, where its value comes from:
 
 The scratch folder is `scratch/<conversation>` in the LINA home, the `TMPDIR` of the engine and each command it runs
 for a turn of an app conversation ([engine.md](../engine.md#the-engines-environment)), so a
-command writes a credential it got from a service there and the next call stores it. `path` is resolved in that folder
+command writes a credential it got from a service there and the next call stores it, also when both are in one reply
+of the model: the call waits for the commands and writes before it in that reply. `path` is resolved in that folder
 with its symlinks followed, and a path that ends outside it is refused: the tool reads and removes no other file. A
 call with a `file` source reads from it. The core removes the file once the backend has made the write; a
 removal that fails leaves it in the folder, which the core removes 30 days after its last write. After a refusal the

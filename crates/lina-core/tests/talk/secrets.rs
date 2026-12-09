@@ -221,17 +221,19 @@ async fn an_item_is_added_listed_changed_and_archived_and_no_value_reaches_a_res
         {"label": "pin", "source": "text", "text": TYPED, "concealed": true}
     ]);
     let magpie = Magpie::start(vec![
-        // The command writes the file in a reply of its own: the add of the same reply does not wait for it (lina#340).
-        calls(&[(
-            "call_write",
-            "bash",
-            json!({"command": format!(r#"printf '{FROM_FILE}\n' > "$TMPDIR/token.txt""#)}),
-        )]),
-        calls(&[(
-            "call_add",
-            "secrets",
-            json!({"action": "add", "title": "mail", "fields": fields}),
-        )]),
+        // The add runs after the command of its own reply that writes its file.
+        calls(&[
+            (
+                "call_write",
+                "bash",
+                json!({"command": format!(r#"printf '{FROM_FILE}\n' > "$TMPDIR/token.txt""#)}),
+            ),
+            (
+                "call_add",
+                "secrets",
+                json!({"action": "add", "title": "mail", "fields": fields}),
+            ),
+        ]),
         secrets("call_titles", json!({"action": "list"})),
         secrets("call_labels", json!({"action": "list", "title": "mail"})),
         secrets(

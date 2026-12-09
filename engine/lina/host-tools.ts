@@ -13,6 +13,7 @@ import { AgentRegistry } from "../packages/coding-agent/src/registry/agent-regis
 import { isAgentViewSession } from "../packages/coding-agent/src/session/agent-session-handle";
 import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath } from "../packages/coding-agent/src/tools/details/read";
+import { earlierCalls, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import {
@@ -80,7 +81,11 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
 		// which the core's prompt replaces.
 		loadMode: "essential",
-		async execute(toolCallId, params, _onUpdate, _ctx, signal) {
+		async execute(toolCallId, params, _onUpdate, ctx, signal) {
+			// The core runs the call, and a call may read what a command or write of the same reply leaves (a `file`
+			// source of `secrets`), so it is ordered after them as the engine's own reads are. Calls that only read
+			// start at once. A steer that skips waiting calls or a stop ends the wait before the frame is sent.
+			await earlierCalls(ctx, signal, OBSERVED_BY.read);
 			const result = await results.request(
 				id => ({
 					type: "tool_call",
