@@ -537,13 +537,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.merge_group and not args.sha:
         parser.error("--merge-group needs --sha")
-    if args.merge_group:
-        numbers = [queue_pull_request(args.merge_group)]
-    elif args.pr:
-        numbers = [args.pr]
-    else:
-        numbers = [p["number"] for p in gh_list(f"repos/{args.repo}/pulls?state=open&base=dev&per_page=100")]
-    dev = latest_dev_run(args.repo)
+    # Every pull request needs these reads, so a failure judges none, and gh's own words say why.
+    try:
+        if args.merge_group:
+            numbers = [queue_pull_request(args.merge_group)]
+        elif args.pr:
+            numbers = [args.pr]
+        else:
+            numbers = [p["number"] for p in gh_list(f"repos/{args.repo}/pulls?state=open&base=dev&per_page=100")]
+        dev = latest_dev_run(args.repo)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        _log_gh_failure(exc)
+        print("Could not read the open pull requests or dev's CI runs; judged none")
+        return 1
     missed: list[int] = []
     for number in numbers:
         posted: dict[str, Status] = {}
