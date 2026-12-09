@@ -129,9 +129,13 @@ function trackedFiles(cwd: string): string[] {
   return output.split("\0").filter((file) => file.length > 0);
 }
 
-/** Scan every tracked text file in the checkout. */
-export function scanRepository(cwd = process.cwd(), extraNames?: string): ScanReport {
-  const files = trackedFiles(cwd);
+/** Scan every tracked text file in the checkout, or exactly the given files (relative to cwd). */
+export function scanRepository(
+  cwd = process.cwd(),
+  extraNames?: string,
+  given?: readonly string[],
+): ScanReport {
+  const files = given ?? trackedFiles(cwd);
   const findings: Finding[] = [];
   let scanned = 0;
   for (const file of files) {
@@ -158,7 +162,10 @@ export function renderFindings(report: ScanReport): string[] {
   return report.findings.map((finding) => `personal-data: ${finding.file}:${finding.line}: ${finding.rule}`);
 }
 
-const USAGE = `Usage: node scripts/check-personal-data.ts
+const USAGE = `Usage: node scripts/check-personal-data.ts [--files <file>...]
+
+With --files, scans exactly those files (paths relative to the current directory,
+inside or outside app/) with the same rules, instead of the tracked files.
 
 Scans tracked text files for home paths, machine host names, email addresses,
 personal accounts and the names in PERSONAL_DATA_NAMES (comma separated, from a
@@ -171,8 +178,9 @@ export function main(argv: string[] = process.argv.slice(2), cwd = process.cwd()
     console.log(USAGE);
     return 0;
   }
-  if (argv.length > 0) {
-    console.error("check-personal-data: it reads git ls-files and takes no arguments");
+  const [flag, ...given] = argv;
+  if (argv.length > 0 && (flag !== "--files" || given.length === 0)) {
+    console.error("check-personal-data: the only argument is --files followed by one or more paths");
     return 2;
   }
   try {
@@ -184,7 +192,7 @@ export function main(argv: string[] = process.argv.slice(2), cwd = process.cwd()
           "the pattern rules still run",
       );
     }
-    const report = scanRepository(cwd, names.join(","));
+    const report = scanRepository(cwd, names.join(","), flag ? given : undefined);
     for (const line of renderFindings(report)) console.error(line);
     if (report.findings.length > 0) {
       console.error(
@@ -193,7 +201,7 @@ export function main(argv: string[] = process.argv.slice(2), cwd = process.cwd()
       );
       return 1;
     }
-    console.log(`check-personal-data: ${report.files} tracked files, no findings`);
+    console.log(`check-personal-data: ${report.files} ${flag ? "given" : "tracked"} files, no findings`);
     return 0;
   } catch (error) {
     console.error(`check-personal-data: ${error instanceof Error ? error.message : String(error)}`);

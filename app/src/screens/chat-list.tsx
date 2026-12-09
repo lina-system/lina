@@ -66,7 +66,7 @@ function found(model: Model, goals: AgentGoals, text: string): readonly Found[] 
 
 /**
  * The search (lina-app#514): a palette over the app. Choosing a row opens it and closes the palette; Escape or a press
- * outside closes it. With nothing found it draws no row.
+ * outside closes it. With text typed and nothing found it says so.
  */
 function SearchPalette({ onClose }: { onClose: () => void }) {
   const { model, store } = useApp();
@@ -115,6 +115,10 @@ function SearchPalette({ onClose }: { onClose: () => void }) {
               </li>
             ))}
           </ul>
+        ) : text.trim() ? (
+          <p class="empty" data-testid="search-none">
+            {W.searchNone}
+          </p>
         ) : null}
       </div>
     </div>,
