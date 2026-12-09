@@ -2,16 +2,14 @@
 //! unused one of the request's key, or what a function answers to it, and records every request
 //! for the test to read. Each connection carries one request, so a client that restarts or goes
 //! away mid-request does not disturb the next one. A request for embeddings takes no scripted reply
-//! and is not recorded: [`Magpie::embeddings`] says what answers it. The first `GET /models` is the
-//! core's startup read of the list, so it also takes no scripted reply and is not recorded. A later
+//! and is not recorded: [`Magpie::embeddings`] says what answers it, the core's one call at start too. A
 //! `GET /models` takes the next scripted reply only when that reply is a model list, which is how the
-//! app's model reads are played. Any other later read is a core that started again: it is not recorded
-//! and takes no chat step. After [`Magpie::models`], every `GET /models` answers with that list the same way.
+//! app's model reads are played. Any other read of the list is not recorded and takes no chat step. After [`Magpie::models`], every `GET /models` answers with that list the same way.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -139,7 +137,7 @@ impl Magpie {
 
     /// A mock whose reply to each request is what `answer` says to it.
     pub fn answering(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
-        // The closure answers chat. A core that starts again reads the model list, and that read is not a chat step.
+        // The closure answers chat. A read of the model list is not a chat step.
         Self::serve(LaterModels::Unread, answer)
     }
 
@@ -157,8 +155,6 @@ impl Magpie {
         let embeds = Arc::clone(&embedder);
         let catalog = Arc::new(Mutex::new(None));
         let listed = Arc::clone(&catalog);
-        let probed = Arc::new(AtomicBool::new(false));
-        let startup = Arc::clone(&probed);
         let later = script;
         std::thread::spawn(move || {
             let mut held = Vec::new();
@@ -172,7 +168,7 @@ impl Magpie {
                     let _ = write_reply(socket, embedded(&embeds, &request));
                     continue;
                 }
-                if let Some(reply) = models_reply(&request.path, &listed, &startup, &later) {
+                if let Some(reply) = models_reply(&request.path, &listed, &later) {
                     let _ = write_reply(socket, reply);
                     continue;
                 }
@@ -207,15 +203,14 @@ impl Magpie {
         let embedder = Arc::new(Mutex::new(None));
         let embeds = Arc::clone(&embedder);
         let catalog = Arc::new(Mutex::new(None));
-        let probed = Arc::new(AtomicBool::new(false));
-        let (listed, startup) = (Arc::clone(&catalog), Arc::clone(&probed));
+        let listed = Arc::clone(&catalog);
         let later = LaterModels::Unread;
         std::thread::spawn(move || {
             for socket in listener.incoming() {
                 let (recorded, count) = (Arc::clone(&recorded), Arc::clone(&count));
                 let (replies, held) = (Arc::clone(&replies), Arc::clone(&held));
                 let embeds = Arc::clone(&embeds);
-                let (listed, startup) = (Arc::clone(&listed), Arc::clone(&startup));
+                let listed = Arc::clone(&listed);
                 let later = later.clone();
                 std::thread::spawn(move || {
                     let Ok((socket, request)) = socket.and_then(read_request) else {
@@ -225,7 +220,7 @@ impl Magpie {
                         let _ = write_reply(socket, embedded(&embeds, &request));
                         return;
                     }
-                    if let Some(reply) = models_reply(&request.path, &listed, &startup, &later) {
+                    if let Some(reply) = models_reply(&request.path, &listed, &later) {
                         let _ = write_reply(socket, reply);
                         return;
                     }
@@ -306,20 +301,19 @@ impl Magpie {
     }
 }
 
-/// What a `GET /models` after the startup read does.
+/// What a `GET /models` does when no list is set.
 #[derive(Clone)]
 enum LaterModels {
-    /// Not recorded. A core that started again is reading the list, which is not a chat step.
+    /// Not recorded. A read of the list is not a chat step.
     Unread,
     /// Recorded when the next scripted reply is a model list. Otherwise the same as [`Unread`](Self::Unread).
     Queue(Arc<Mutex<VecDeque<Reply>>>),
 }
 
-/// The startup `GET /models`, or every one of them once [`Magpie::models`] is set. None leaves the request to the script.
+/// What answers a `GET /models`: the list of [`Magpie::models`] when one is set. None leaves the request to the script.
 fn models_reply(
     path: &str,
     catalog: &Mutex<Option<Vec<Listed>>>,
-    probed: &AtomicBool,
     later: &LaterModels,
 ) -> Option<Reply> {
     let path = path.split('?').next().unwrap_or(path);
@@ -342,21 +336,17 @@ fn models_reply(
             json!({"object": "list", "data": data}).to_string(),
         ));
     }
-    // The core reads the list before it listens, and again when it starts over. Neither read is a chat step.
-    // A model list left in the script is the app's own read, so that one is played.
-    if probed.swap(true, Ordering::SeqCst) {
-        return match later {
-            LaterModels::Unread => Some(models_unread()),
-            LaterModels::Queue(script) => {
-                if script.lock().unwrap().front().is_some_and(model_list) {
-                    None
-                } else {
-                    Some(models_unread())
-                }
+    // A model list left in the script is the app's own read, so that one is played. Any other read is not a chat step.
+    match later {
+        LaterModels::Unread => Some(models_unread()),
+        LaterModels::Queue(script) => {
+            if script.lock().unwrap().front().is_some_and(model_list) {
+                None
+            } else {
+                Some(models_unread())
             }
-        };
+        }
     }
-    Some(models_unread())
 }
 
 fn models_unread() -> Reply {
