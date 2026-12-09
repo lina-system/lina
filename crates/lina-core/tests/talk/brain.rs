@@ -374,6 +374,51 @@ async fn a_conclusion_lands_by_what_it_is_about_cites_its_batch_when_it_cites_no
     );
 }
 
+/// The agent keeps a fact in the turn with `remember`, in its own words. The refiner that reads that turn is shown
+/// the kept line and told to state none of it again, so the page holds the fact once (lina#131).
+#[tokio::test]
+async fn the_extract_request_holds_the_line_the_agent_kept_in_the_turn() {
+    const FACT: &str = "저는 옥상에서 벌을 키워요.";
+    const KEPT: &str = "주인은 옥상에서 벌을 키운다";
+    let database = support::database("talk_brain_kept");
+    agents(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Calls(vec![(
+            "call_keep".into(),
+            "remember".into(),
+            json!({"text": KEPT}),
+        )]),
+        said("네, 적어 뒀어요."),
+        said(r#"{"conclusions": []}"#),
+    ]);
+    let core = Core::start(&database, &magpie);
+
+    post(&core, "a", &told(FACT, 1_600)).await;
+    refined(&database).await;
+    drop(core);
+
+    let sent = magpie.requests();
+    let extract = sent
+        .iter()
+        .find(|request| is_extract(request))
+        .expect("the extract request");
+    assert!(
+        system_text(extract).contains("State none of them again"),
+        "{}",
+        system_text(extract)
+    );
+    let asked = user_text(extract);
+    assert!(
+        asked.contains(&format!("</message>\n\nAlready kept:\n- {KEPT}\n\n")),
+        "{asked}"
+    );
+    let stored = lines(&database).await;
+    let [(_, page, _, text, _)] = &stored[..] else {
+        panic!("{stored:?}");
+    };
+    assert_eq!((page.as_str(), text.as_str()), ("person:owner", KEPT));
+}
+
 /// The first user message's text: a string from a refiner, text parts from a turn.
 fn user_text(request: &Request) -> String {
     text_of(&request.body["messages"][1])

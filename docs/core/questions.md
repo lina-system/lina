@@ -92,7 +92,10 @@ conversation's shell in the core's memory only, which that conversation's comman
 ([engine.md](engine.md#the-engines-environment)); a restart forgets it. Only the answer on the card (the items route)
 sets it. A value shorter than 8 characters is refused on the card with `400 secret_too_short`, which says why, nothing
 is stored and the card stays open: the rule and its reason are the ones a vault item's value has
-([the secrets design](../design/secrets.md#a-run)). The choice `Skip` gives no value, and the skill is not asked for it
-again until a restart. Words the person types into the conversation never answer a secret question: they answer the
+([the secrets design](../design/secrets.md#a-run)). The choice `Skip` gives no value, and a skill viewed again does not open its card
+until a restart, unless the call names the variable in `ask`, a list of the skill's variable names: a skipped variable
+named there is asked on its card again, an answer sets it and `Skip` keeps it skipped. The note a skipped variable
+adds to the skill's result says so, so a person who wants to give the value later tells the agent, which views the
+skill again with `ask`. A name that is not one of the skill's variables, or is already given, changes nothing. Words the person types into the conversation never answer a secret question: they answer the
 conversation's other open questions as before, and the secret one stays open on its card. A value typed there is the
 person's message, stored as any message is, and sets nothing.

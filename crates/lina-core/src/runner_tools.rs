@@ -17,7 +17,8 @@ pub enum Brief {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Confined,
-    /// Without the sandbox, which this machine cannot start; only on a machine joined with `--unconfined`.
+    /// Without the sandbox, which this machine cannot start; only on a machine joined with `--unconfined`, and held by
+    /// the runner to the run's folders instead.
     Unconfined,
 }
 
@@ -28,6 +29,9 @@ pub struct Unconfined {
     pub refused: &'static str,
     /// Whether this run reads the public web.
     web: bool,
+    /// The folders under the home folder the tool keeps its own state in: with the run's folder and the temporary
+    /// folders, the only places such a run may change (lina#388). Measured with a real run of each tool.
+    pub state: &'static [&'static str],
 }
 
 pub struct Tool {
@@ -167,8 +171,8 @@ pub const TOOLS: &[Tool] = &[
         ],
         web: false,
         unconfined: Some(Unconfined {
-            // --force runs every command the person's rules do not deny, anywhere on the machine, and the tool's
-            // web search and fetch.
+            // --force runs every command the person's rules do not deny, and the tool's web search and fetch. The
+            // runner holds what it changes to the run's folders (`state`).
             args: &[
                 "-p",
                 "--trust",
@@ -180,6 +184,7 @@ pub const TOOLS: &[Tool] = &[
             ],
             refused: "Sandbox mode is enabled but not available on this system",
             web: true,
+            state: &[".cursor", ".local/share/cursor-agent"],
         }),
         reads_user: true,
         brief: Brief::After("-p"),
@@ -207,8 +212,9 @@ pub const TOOLS: &[Tool] = &[
         ],
         web: true,
         unconfined: Some(Unconfined {
-            // always-proceed for this session only, never saved: commands run unasked anywhere on the machine, while
-            // file writes outside the folder are still refused, and page reads run unasked.
+            // always-proceed for this session only, never saved: commands run unasked, held by the runner to the
+            // run's folders (`state`), file writes outside the folder are refused by the tool too, and page reads run
+            // unasked.
             args: &[
                 "-p",
                 "--print-timeout",
@@ -218,6 +224,7 @@ pub const TOOLS: &[Tool] = &[
             ],
             refused: "--mode auto is not available",
             web: true,
+            state: &[".gemini"],
         }),
         reads_user: true,
         brief: Brief::After("-p"),

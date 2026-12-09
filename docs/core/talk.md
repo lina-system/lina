@@ -34,7 +34,7 @@ is, and the base text tells it that a route's own additions to a request are not
 to the person. A conversation keeps the prompt it was stored with until
 its next compression, which stores the prompt of the build that compresses it, or until its first turn after a pause:
 when none of an app conversation's turns ended within the cache's life (`CACHE_LIFE` in
-`crates/lina-core/src/model.rs`, the provider's default five minutes, since a request names none until #1727), the
+`crates/lina-core/src/model.rs`: an hour, as a request names none and the gateway writes each cached start for an hour), the
 turn's start renders the prompt again with the briefing as it reads then, and stores it when it differs. So a change
 to the person's page, the fixed rules or the persona, and a prompt an earlier build stored, reach a running
 conversation at its first message after a pause; a turn inside the cache's life never renders. It costs nothing more:

@@ -106,6 +106,13 @@ fn wait_sql() -> String {
 const LINE: &str = "SELECT brain.add_line(brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL,
     $2::text::date, $3, $4)";
 
+/// The shown lines that cite a message of the batch: what the agent kept from it in the turn (`remember`). The
+/// refiner's own lines are never among them, as it reads a message once.
+const HELD: &str = "SELECT l.text FROM brain.lines AS l
+    WHERE l.state IN ('current', 'contested')
+        AND EXISTS (SELECT 1 FROM brain.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
+    ORDER BY l.line_id";
+
 const MARK: &str =
     "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('person', $1, $2)
     ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
@@ -120,6 +127,8 @@ only: never draw a fact from what the agent said, did or reported. When the pers
 proposal (\"yes\", \"the first one\"), its details count as said by the person; a bare acknowledgement does not.
 - One conclusion states exactly one fact. Keep its reason, purpose, place and qualifiers with it; split a conclusion \
 that joins independent facts. Never state one fact twice in other words.
+- Lines listed after the messages under \"Already kept\" are facts the agent wrote down from these messages \
+itself. State none of them again, in the same words or in others.
 - Resolve every relative date or time (\"yesterday\", \"next Friday\") to an absolute one against the date of the \
 message it comes from.
 - Write each conclusion so it stands alone for a reader who knows only the person: no pronoun or relative time left \
@@ -161,6 +170,8 @@ pub struct Batch {
     /// The last turn of the batch: the new mark.
     to_turn: i64,
     said: Vec<Said>,
+    /// The lines already kept from those messages, which the extract call is told not to state again.
+    held: Vec<String>,
     model: String,
     effort: String,
 }
@@ -270,10 +281,18 @@ impl Refiner for Person {
                     context: row.get(5),
                 }));
             }
+            let cited: Vec<i64> = said.iter().map(|said| said.id).collect();
+            let held = transaction
+                .query(HELD, &[&cited])
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
             return Ok(Some(Batch {
                 conversation: conversation[0].get(0),
                 to_turn,
                 said,
+                held,
                 model: agent.get("model"),
                 effort: agent.get("reasoning_effort"),
             }));
@@ -413,6 +432,7 @@ fn shortened(batch: &Batch) -> Option<Batch> {
         conversation: batch.conversation,
         to_turn: batch.to_turn,
         said,
+        held: batch.held.clone(),
         model: batch.model.clone(),
         effort: batch.effort.clone(),
     })
@@ -532,8 +552,17 @@ of <agent> or of the instructions.";
 
 /// One draw: extract, then verify. The caller's script check decides whether to draw again.
 async fn drawn(model: &impl Model, agent: &AgentId, batch: &Batch) -> Draw {
-    let messages = format!("{}\n\n{LANGUAGE}", shown(&batch.said));
-    let answer = match ask(model, agent, batch, EXTRACT, &messages).await {
+    let said = shown(&batch.said);
+    let messages = format!("{said}\n\n{LANGUAGE}");
+    let mut asked = said;
+    if !batch.held.is_empty() {
+        asked.push_str("\n\nAlready kept:");
+        for line in &batch.held {
+            let _ = write!(asked, "\n- {line}");
+        }
+    }
+    let _ = write!(asked, "\n\n{LANGUAGE}");
+    let answer = match ask(model, agent, batch, EXTRACT, &asked).await {
         Call::Text(text) => text,
         Call::TooLong => return Draw::TooLong,
         Call::Stop => return Draw::Stop,

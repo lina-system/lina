@@ -1,8 +1,12 @@
 //! The client contract the core serves (lina#1365, design on lina#1099): the real `lina-core serve`, each turn on the
 //! real engine, against a test store and a mock magpie. These tests drive the item read's boxes and the reads, and
-//! check each answer against the operation the `docs/api/*-client.yaml` files declare. The one test that held every
-//! operation of those files went with the core's own loop (lina#314).
+//! check each answer against the operation the `docs/api/*-client.yaml` files declare. One test holds every operation of
+//! those files (`every.rs`).
 
+#[path = "contract/desk.rs"]
+mod desk;
+#[path = "contract/every.rs"]
+mod every;
 #[path = "contract/local.rs"]
 mod local;
 #[path = "contract/no_machine.rs"]
@@ -87,7 +91,7 @@ fn json_schema(node: &Value) -> Value {
     }
 }
 
-/// One of the seven files by its short name, nullable turned into JSON Schema.
+/// One of the six files by its short name, nullable turned into JSON Schema.
 fn contract(file: &str) -> &'static Value {
     static CONTRACTS: OnceLock<Vec<(&str, Value)>> = OnceLock::new();
     let contracts = CONTRACTS.get_or_init(|| {

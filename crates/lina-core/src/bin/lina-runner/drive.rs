@@ -22,6 +22,7 @@ use lina_core::run_result::RunResult;
 
 use crate::PAUSE;
 use crate::folder::{Checkout, Folder, SetUp, note};
+use crate::hold;
 use crate::large::{self, Large, LargeError};
 use crate::limit;
 use crate::notes;
@@ -152,6 +153,13 @@ fn inside(work: &Path, name: &str) -> Option<PathBuf> {
     (path.starts_with(work.canonicalize().ok()?) && path.is_file()).then_some(path)
 }
 
+/// Whether `path`, from [`inside`], is work/RESULT.md itself, however the run spelled its name.
+fn is_result(work: &Path, path: &Path) -> bool {
+    work.join("RESULT.md")
+        .canonicalize()
+        .is_ok_and(|result| result == path)
+}
+
 /// Whether the core is away: it cannot be reached or answers a server error, so the same call may go through later.
 fn away(error: &CallError) -> bool {
     match error {
@@ -224,7 +232,8 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
     }
 }
 
-/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. A
+/// Uploads each file the run's result names under `artifacts:`, so the core has them when it reads the end report. The
+/// result itself is the run's report to the core, not a file for the person, so a name that is RESULT.md is skipped. A
 /// file that is not sent is only logged: the end report goes on, and the core verifies the run without that file. A run
 /// with secrets sends a copy of each file, taken once beside work/ and searched as it is taken, so a process the tool
 /// left running cannot write to what is sent after the search. A copy that holds a value is the leak, and no file goes
@@ -245,6 +254,13 @@ async fn upload(
             );
             continue;
         };
+        if is_result(&folder.work, &path) {
+            note(
+                &folder.log,
+                format_args!("{name} is the run's result, not an artifact; not uploaded"),
+            );
+            continue;
+        }
         if secrets.is_empty() {
             send(core, held, folder, name, &path).await;
             continue;
@@ -365,7 +381,8 @@ async fn start(
         Brief::Stdin => Stdio::from(File::open(folder.brief())?),
         Brief::After(_) => Stdio::null(),
     };
-    let mut command = Command::new(binary);
+    let [tasks, files] = folder.shared();
+    let mut command = hold::command(&binary, tool, mode, &[&folder.work, &tasks, &files])?;
     command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
         .args(tool.notes.unwrap_or_default())

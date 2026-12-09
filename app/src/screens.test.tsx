@@ -2,7 +2,7 @@ import { act, fireEvent, render, waitFor, within } from "@testing-library/preact
 import { render as renderPreact } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { AgentTalkEvent, RouteName } from "./api/client";
+import type { AgentTalkEvent, RouteName, Routes } from "./api/client";
 import { App } from "./app";
 import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import type { ReadResult, Source } from "./data/source";
@@ -47,7 +47,7 @@ function screenText(root: Element): string {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (!version?.contains(node)) texts.push(node.textContent ?? "");
   }
-  const labels = [...root.querySelectorAll("[aria-label]")].map((element) => element.getAttribute("aria-label"));
+  const labels = [...root.querySelectorAll("[aria-label]")].filter((element) => !version?.contains(element)).map((element) => element.getAttribute("aria-label"));
   return [...texts, ...labels].join("\n");
 }
 
@@ -392,11 +392,25 @@ describe("agent talk", () => {
     expect([0, 1, 2].map((index) => shape(phone.getByTestId(`nav-talk-${index}`)))).toEqual(sidebar);
   });
 
-  test("no sidebar shows the build string, on any screen (lina-app#207)", async () => {
+  test("settings show the app's version and the version of the core that answers", async () => {
+    class OtherCore extends SyntheticSource {
+      override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+        const read = await super.read(name, id);
+        if (name !== "status" || read.kind !== "data") return read;
+        return { ...read, data: { ...read.data, core_version: "0.0.1-alpha.1+dev.3.abc1234567" } as Routes[N] };
+      }
+    }
+    const view = await open("#/settings", { wide: true, source: new OtherCore({ now: Math.floor(Date.now() / 1000) }) });
+    await waitFor(() => expect(view.getByTestId("version-core").textContent).toContain("0.0.1-alpha.1+dev.3.abc1234567"));
+    expect(view.getByTestId("version-app").textContent).toContain(APP_VERSION);
+    view.unmount();
+  });
+
+  test("no sidebar shows the build string, on any screen; only the settings' version group does (lina-app#207)", async () => {
     for (const hash of ["#/inbox", "#/talk", "#/status"]) {
       const view = await open(hash, { wide: true });
       expect(view.getByTestId("sidebar").textContent).not.toContain(APP_VERSION);
-      expect(view.container.textContent).not.toContain(APP_VERSION);
+      expect(screenText(view.container)).not.toContain(APP_VERSION);
       view.unmount();
     }
   });

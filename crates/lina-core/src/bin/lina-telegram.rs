@@ -356,6 +356,10 @@ async fn run(config: Config) -> Result<Infallible, Error> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("lina-telegram {}", lina_core::VERSION);
+        return ExitCode::SUCCESS;
+    }
     match config(&args) {
         Ok(config) => {
             let Err(error) = run(config).await;

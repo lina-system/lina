@@ -1,5 +1,7 @@
 //! The system prompt, stable parts first, and the head every request puts before it.
 
+use std::path::Path;
+
 use chrono::{Days, NaiveDate};
 
 use crate::briefing::Briefing;
@@ -14,7 +16,7 @@ const BASE: [&str; 3] = [
 /// The most characters the base texts may take in the prompt. A change that raises it says in its pull request what the
 /// added text is for (library/TABLE.md, The base text).
 #[cfg(test)]
-const BASE_CHARS: usize = 14_065;
+const BASE_CHARS: usize = 14_202;
 
 /// How a goal session drives its goal; the same for every agent.
 const GOAL: &str = include_str!("goal.md");
@@ -83,6 +85,14 @@ pub fn setup(model: &str, effort: &str, person: Option<&str>) -> String {
     }
 }
 
+/// Where the person leaves files for the agents, so the model can read one when asked. The folder is fixed for a core.
+pub fn inbox(folder: &Path) -> String {
+    format!(
+        "The Desk's inbox, where the person leaves files for the agents, is the folder {}.",
+        folder.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
@@ -125,6 +135,15 @@ mod tests {
             "the base texts take {chars} characters, over {BASE_CHARS}"
         );
         assert!(system("a", "", "", "", &Briefing::default()).starts_with(&base));
+    }
+
+    #[test]
+    fn asks_an_answer_from_a_page_or_a_search_to_link_its_source() {
+        let prompt = system("a", "Alpha", "", "", &Briefing::default());
+        assert!(
+            prompt.contains("name that page or result and link its address as [name](url)"),
+            "no rule to link the page or the search result an answer comes from"
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ its result, never as part of the result the model reads. The rules for keeping o
 | --- | --- | --- | --- |
 | a fetch tool of an MCP server (`web_fetch_exa`, `web_fetch`) | `web_page` | the addresses of its `urls` or `url` argument, joined by a space | the text the server answered |
 | any other MCP tool | `tool_result` | the tool's name as the model calls it | the text the server answered, or its structured content when it has no text |
+| the engine's `web_search` | `tool_result` | `web_search` | the text the model read: the results, their addresses and snippets, and any answer the service wrote |
 
 - A long result is shortened for the model ([tools.md](tools.md)); the source holds it whole. A page of a file is
   2,000 lines; the source holds the file.
@@ -26,9 +27,10 @@ its result, never as part of the result the model reads. The rules for keeping o
   result keep nothing. A fetch call that names no address is kept as a `tool_result`.
 - A NUL character in an original is kept as U+FFFD, since a text column holds none.
 - On a turn on the engine ([engine.md](engine.md#a-turn-on-the-engine)), the engine's `read` keeps each file and page
-  it read, and an MCP server's tool keeps what the server answered by the rules of the two MCP rows above, both through
-  the engine's `read` frame. The text is masked as a file's is, and every secret value of the turn's MCP servers
-  (their env and header values and stored sign-in) is masked too, in the text and in the origin. An answer that is only
+  it read, an MCP server's tool keeps what the server answered by the rules of the two MCP rows above, and `web_search`
+  keeps what it found, all through the engine's `read` frame. A search whose every service failed keeps nothing. The
+  text is masked as a file's is, and every secret value of the turn's MCP servers (their env and header values and
+  stored sign-in) is masked too, in the text and in the origin. An answer that is only
   links to what the tool made keeps those links as the model reads them, and structured content that is a list
   or a single value is kept as the JSON the model reads.
 - `search`, `open` and the other tools read LINA's own store or write, so they keep nothing. A reference in a
