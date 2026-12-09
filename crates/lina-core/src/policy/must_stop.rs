@@ -155,7 +155,8 @@ fn a_held_command_changes_nothing_outside_its_scratch_folder() {
         let mut command = Command::new("bash");
         command.args(["-c", text]).env("GIT_CONFIG_NOSYSTEM", "1");
         if let Some(scratch) = scratch {
-            let ruleset = landlock::ruleset(scratch).unwrap().unwrap();
+            // As the conversation's terminal is held (wire::pump): its scratch folder alone.
+            let ruleset = landlock::ruleset(&[scratch]).unwrap().unwrap();
             // SAFETY: two syscalls, as `Ruleset::restrict` says, which may run after fork.
             unsafe { command.pre_exec(move || ruleset.restrict()) };
         }
