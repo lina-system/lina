@@ -2,7 +2,7 @@ name: Release
 
 # Builds a release from a `v<version>` tag (docs/versioning.md): the core archives for Linux x86_64 and arm64 (the core
 # binaries with the engine for that target), the engine alone for macOS arm64, the app bundle, each with the licence
-# and notice files of LICENSES/release-notices.txt, a SHA256SUMS file and a build provenance attestation per archive.
+# and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a SHA256SUMS file and a build provenance attestation per archive.
 # A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
 # `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
 # manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
@@ -206,6 +206,8 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - name: Install
         run: npm ci
+      - name: Write NPM-NOTICES.txt
+        run: node ../scripts/release/npm_notices.mjs . > NPM-NOTICES.txt
       - name: Build
         run: npm run build
       - name: The bundle carries the version
@@ -215,7 +217,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
-          path: app/dist/
+          path: |
+            app/dist/
+            app/NPM-NOTICES.txt
           retention-days: 7
           if-no-files-found: error
 
@@ -258,8 +262,9 @@ jobs:
           chmod 755 "stage/$name/lina-engine"
           pack "$name" lina-engine
           name="lina-app-$VERSION"
-          mkdir -p "stage/$name/app"
-          cp -R built/app/. "stage/$name/app/"
+          mkdir -p "stage/$name/app" "stage/$name/licenses"
+          cp -R built/app/dist/. "stage/$name/app/"
+          cp built/app/NPM-NOTICES.txt "stage/$name/licenses/"
           pack "$name" app
           (cd out && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS)
       - name: Attest the archives' provenance
