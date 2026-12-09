@@ -1,5 +1,7 @@
 //! The system prompt, stable parts first, and the head every request puts before it.
 
+use std::path::Path;
+
 use chrono::{Days, NaiveDate};
 
 use crate::briefing::Briefing;
@@ -81,6 +83,14 @@ pub fn setup(model: &str, effort: &str, person: Option<&str>) -> String {
         Some(name) => format!("{line} The person: {name}."),
         None => line,
     }
+}
+
+/// Where the person leaves files for the agents, so the model can read one when asked. The folder is fixed for a core.
+pub fn inbox(folder: &Path) -> String {
+    format!(
+        "The Desk's inbox, where the person leaves files for the agents, is the folder {}.",
+        folder.display()
+    )
 }
 
 #[cfg(test)]

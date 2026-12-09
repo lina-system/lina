@@ -477,8 +477,9 @@ stored before the conversation's next turn reads the lines or a compaction repla
   the conversation was not told of and the goals that changed. Those rows are how the next turn knows what was told.
   The opening `say` carries the text of the turn's opening message as the stored user row holds it, its images apart
   in `images` (the `[image]` lines of the row's content stand for them and are not sent), and as `notes`
-  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), then each note row of
-  the turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
+  today's calendar in the agent's time zone, the setup line (model, effort, the person's name), on a core with a forge
+  the folder of the Desk's inbox, where the person leaves files for the agents (lina#321), then each note row of the
+  turn, joined by blank lines. The system prompt stays the stored prompt alone, so its bytes do not change from
   one turn to the next. The skills note says to load a skill with `skill_view`, which a turn of an app conversation
   is offered, and tells each skill once.
 - **Steers.** A message the person sends while the turn runs is stored as a user row of the running turn, sent as a
@@ -593,8 +594,8 @@ goal's session. It differs from an app conversation's turn in this:
 
 - **What it hears.** The opening `say` is the turn's user rows as they were admitted, joined by a blank line: the digest,
   and after it the person's message when they opened the turn.
-- **Notes.** The calendar and the setup line, the library skills, and what the person said about the goal elsewhere. The
-  stored prompt is rendered again only when its fixed rules changed.
+- **Notes.** The calendar, the setup line and the inbox folder, the library skills, and what the person said about the
+  goal elsewhere. The stored prompt is rendered again only when its fixed rules changed.
 - **Words during the turn.** What the person says about the goal elsewhere while its turn runs reaches the model at
   the turn's next step. Each time a tool call or an `ask` of the turn has its answer, the core
   reads those words; when there are new ones it stores them as a note row of the turn, marks them told by it, and
