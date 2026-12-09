@@ -57,6 +57,8 @@ mod engine_todo;
 mod engine_tool_limit;
 #[path = "talk/engine_variants.rs"]
 mod engine_variants;
+#[path = "talk/engine_web_search.rs"]
+mod engine_web_search;
 #[path = "talk/external.rs"]
 mod external;
 #[path = "talk/failure.rs"]
