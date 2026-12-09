@@ -37,6 +37,8 @@ mod references;
 mod round;
 #[path = "not_on_engine/search_files.rs"]
 mod search_files;
+#[path = "not_on_engine/secret_todo.rs"]
+mod secret_todo;
 #[path = "not_on_engine/secrets.rs"]
 mod secrets;
 #[path = "not_on_engine/sources.rs"]
