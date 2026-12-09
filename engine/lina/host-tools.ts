@@ -74,8 +74,8 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 		// The core runs a host tool itself and decides whether it may run; the engine does not ask again.
 		approval: "read",
 		strict: false,
-		// The core refuses what its schema does not allow. The engine would otherwise take such an argument out and
-		// run the call without it, and the model would not be told.
+		// The core refuses what its schema does not allow. The engine would otherwise take such an argument out, or
+		// turn a list or object into its JSON text for a string, and run the call, and the model would not be told.
 		refuseUnknownArgs: true,
 		// The model is offered it in every request: a discoverable tool is named only by the engine's own system prompt,
 		// which the core's prompt replaces.

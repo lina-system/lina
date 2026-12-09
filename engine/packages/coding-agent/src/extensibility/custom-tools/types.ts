@@ -203,7 +203,7 @@ export interface CustomTool<TParams extends TSchema = TSchema, TDetails = any> {
 	label: string;
 	/** If true, tool is strictly typed and validated against the parameters schema before execution */
 	strict?: boolean;
-	/** If true, an argument the schema does not allow fails the call's validation, by name, instead of being taken out. */
+	/** If true, an argument the schema does not allow, or a list or object where it wants text, fails the call's validation, by name, instead of being taken out or turned into text. */
 	refuseUnknownArgs?: boolean;
 	/** Description for LLM */
 	description: string;
