@@ -55,7 +55,7 @@ const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
     WHERE g.goal_id = $1";
 
 /// The digest's read of the tasks in plan order, each with its runs in order. `no_machine` is the item read's, then
-/// the run and its files when the run is proven or accepted.
+/// the run and its files when the run is proven or accepted, then the machine the run worked on.
 static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after,
@@ -64,8 +64,10 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         coalesce(({}), false),
         r.run_id,
         CASE WHEN r.state IN ('proven', 'accepted')
-            THEN ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END
+            THEN ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END,
+        m.name
     FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
+        LEFT JOIN work.machines m ON m.machine_id = r.machine_id
         LEFT JOIN work.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1
     ORDER BY t.n, r.attempt",
@@ -855,6 +857,9 @@ fn plan(rows: &[Row]) -> Vec<String> {
             (row.get(6), row.get(7), row.get(8), row.get(9));
         let no_machine: bool = row.get(13);
         let mut line = format!("   run {attempt}: {state}");
+        if let Some(machine) = row.get::<_, Option<&str>>(16) {
+            line += &format!(" on {machine}");
+        }
         if let Some(verified_by) = verified_by {
             line += &format!(" by {verified_by}");
         }
