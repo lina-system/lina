@@ -680,6 +680,15 @@ syntax of the engine: the tool resolved its paths as it will run them.
 | Tier `exec` with `targets` | Blocked: a read that runs a program on its file (an `ssh://` address, an image inside a PDF). |
 | Any other call | Blocked: the tool is not available here, as it did not say which files the call touches. A read of a public web page is one: the engine's read reports no target for it. |
 
+### A call whose arguments are not JSON
+
+When a model's tool call carries arguments that are not JSON, the engine does not run the call and does not ask the
+model again for the reply. The call's result is an error that says the arguments are not valid JSON, with the parse
+error and the text as sent, and the turn goes on with the broken call and that result in its history. The model reads
+why and can send the call again. The core's own loop asked again and stored nothing of the broken reply; that is not
+done here, since the reply is parsed inside the engine's loop and the result already tells the model what to repair.
+`crates/lina-core/tests/talk/engine_broken_arguments.rs` holds it.
+
 ### A search, file by file
 
 A search (`grep`, `ast_grep`) asks about the folder it walks, and then reads every file below it. So when it has run,
@@ -837,7 +846,11 @@ GitHub's runners: the project's own runners have no bun and no build tools for t
   coding-agent singleton, UI, runtime and native buckets, the last in three shards. Run as one job, the buckets go one
   after another and stop at the first failing chunk. A few of upstream's tests fail one run in a few on GitHub's runners and skip
   themselves there only, when the lane sets `LINA_HOSTED_RUNNER`, each with the reason next to it: the eval file-change
-  tracker tests, the image question timeout and a browser relay PDF download.
+  tracker tests, the image question timeout, a browser relay PDF download, a browser fill, the crashed-renderer
+  browser tabs, an extension hook test whose bash result is not the hook's text one run in a few,
+  a process stop and a cancelled bash job whose grace a loaded runner outlasts, the eval touch hook's
+  nested-checkout tests, whose report waits 2 s for its answer, and a shell interrupt its program handles. The native bucket's shards run two
+  chunks at a time, so a shard's browser chunks do not all run at once on the runner's four CPUs.
 
 `.github/workflows/ci.yml` also has **Engine contract** (job `engine_contract`). It builds `lina-engine` from the tree
 and runs the test targets of `lina-core` that need the `engine` feature ([ci.md](../ci.md) names them).
