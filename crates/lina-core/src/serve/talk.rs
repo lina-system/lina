@@ -289,7 +289,8 @@ async fn stop(State(app): State<Arc<App>>, Path(agent): Path<String>) -> StatusC
 /// admitted as a turn and queued behind the earlier turns of its conversation, starting the conversation's task when it
 /// has none; 'after this' only queues. An answer is words alone, so a message with images never answers. The lock is
 /// held from before the admission to the push, so a queue's order is `seq` order and a steer is pushed only while the
-/// task lives that takes it.
+/// task lives that takes it. Admission and pushing run in a detached task so a client disconnect after commit still
+/// pushes the turn.
 async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
@@ -299,55 +300,68 @@ async fn enqueue(
     after_this: bool,
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
-    let mut waiting = app.waiting.lock().await;
-    let conversation = match target.conversation {
-        Some(conversation) => conversation,
-        None => talk::conversation(&app.services.store, &agent)
+    let app = Arc::clone(app);
+    let words = words.to_owned();
+    tokio::spawn(async move {
+        let mut waiting = app.waiting.lock().await;
+        let conversation = match target.conversation {
+            Some(conversation) => conversation,
+            None => talk::conversation(&app.services.store, &agent)
+                .await
+                .map_err(Refusal::store)?
+                .ok_or_else(|| Refusal::unknown_agent(&agent))?,
+        };
+        let session_id = conversation.to_string();
+        let started = |message_id, delivery| Frame::TalkStarted {
+            agent: agent.as_str().to_owned(),
+            session_id: session_id.clone(),
+            message_id,
+            delivery,
+        };
+        let (frames, receiver) = mpsc::unbounded_channel();
+        let alive = waiting.contains_key(&conversation);
+        if !after_this && alive {
+            let steer = Steer {
+                agent: agent.clone(),
+                target,
+                id: Uuid::new_v4(),
+                words,
+                images,
+                frames,
+                stops,
+            };
+            let message = talk::opening(&agent, steer.id);
+            talk::send(
+                &steer.frames,
+                started(Some(message), Some(Delivery::Steered)),
+            );
+            let envelope = Envelope::new(session_id.clone(), steer.id.to_string());
+            app.services.steers.push(conversation, steer);
+            return Ok((receiver, envelope));
+        }
+        let id = Uuid::new_v4();
+        let turn = match talk::admit(&app.services.store, &agent, target, id, &words, &images)
             .await
             .map_err(Refusal::store)?
-            .ok_or_else(|| Refusal::unknown_agent(&agent))?,
-    };
-    let session_id = conversation.to_string();
-    let started = |message_id, delivery| Frame::TalkStarted {
-        agent: agent.as_str().to_owned(),
-        session_id: session_id.clone(),
-        message_id,
-        delivery,
-    };
-    let (frames, receiver) = mpsc::unbounded_channel();
-    let alive = waiting.contains_key(&conversation);
-    if !after_this && alive {
-        let steer = Steer {
-            agent: agent.clone(),
-            target,
-            id: Uuid::new_v4(),
-            words: words.to_owned(),
-            images,
-            frames,
-            stops,
+        {
+            Admission::Admitted(turn) => turn,
+            Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
         };
-        let message = talk::opening(&agent, steer.id);
-        talk::send(
-            &steer.frames,
-            started(Some(message), Some(Delivery::Steered)),
-        );
-        let envelope = Envelope::new(session_id.clone(), steer.id.to_string());
-        app.services.steers.push(conversation, steer);
-        return Ok((receiver, envelope));
-    }
-    let id = Uuid::new_v4();
-    let turn = match talk::admit(&app.services.store, &agent, target, id, words, &images)
-        .await
-        .map_err(Refusal::store)?
-    {
-        Admission::Admitted(turn) => turn,
-        Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
-    };
-    let delivery = alive.then_some(Delivery::Queued);
-    talk::send(&frames, started(Some(turn.message.clone()), delivery));
-    let envelope = Envelope::new(session_id.clone(), id.to_string());
-    push(app, &mut waiting, (turn, frames, stops));
-    Ok((receiver, envelope))
+        let delivery = alive.then_some(Delivery::Queued);
+        talk::send(&frames, started(Some(turn.message.clone()), delivery));
+        let envelope = Envelope::new(session_id.clone(), id.to_string());
+        push(&app, &mut waiting, (turn, frames, stops));
+        Ok((receiver, envelope))
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("lina-core: talk admission failed: {error}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "talk_admission_failed",
+            "talk admission failed",
+        )
+    })?
 }
 
 /// Queues a turn behind the earlier turns of its conversation, starting the conversation's task when it has none.

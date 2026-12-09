@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::engine_images::{images, url};
 use super::{
-    Frame, WAIT, alpha, data, events, frames, gone, heard, held, history, hold, owner, pid, post,
-    read, requests, results, runs, send, states, stop, stored, talk, text_of, turns, workdir,
+    Frame, WAIT, alpha, client, data, events, frames, gone, heard, held, history, hold, owner, pid,
+    post, read, requests, results, runs, send, states, stop, stored, talk, text_of, turns, workdir,
     written,
 };
 
@@ -805,4 +805,49 @@ async fn a_stop_ends_the_turn_while_its_answer_waits_to_be_stored() {
         .map(|message| message["role"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["user", "user"]);
+}
+
+/// A client disconnecting right after sending a talk request never leaves a committed turn stuck in `queued`.
+#[tokio::test]
+async fn a_client_disconnect_during_admission_does_not_leave_a_queued_turn_stranded() {
+    let database = support::database("talk_disconnect_admit");
+    alpha(&database);
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["First.".into()], None),
+        Reply::Stream(vec!["Second.".into()], None),
+        Reply::Stream(vec!["Third.".into()], None),
+    ]);
+    let core = Core::start(&database, &magpie);
+    let url = format!("{}/alpha/talk", core.agents);
+
+    for delay in [Duration::from_millis(1), Duration::from_millis(10)] {
+        let request = client()
+            .post(&url)
+            .header("x-hermes-session-token", TOKEN)
+            .json(&json!({"message": "Run even if I leave.", "after_this": true}))
+            .send();
+        tokio::pin!(request);
+        let _ = tokio::time::timeout(delay, &mut request).await;
+    }
+
+    tokio::time::timeout(WAIT, async {
+        while turns(&database)
+            .await
+            .iter()
+            .any(|state| state == "queued" || state == "running")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no turn stays queued or running after client disconnect");
+
+    let next = post(&core, "alpha", "Next.").await;
+    assert_eq!(events(&next).last(), Some(&"done"));
+    assert!(
+        turns(&database)
+            .await
+            .iter()
+            .all(|state| state == "complete")
+    );
 }
