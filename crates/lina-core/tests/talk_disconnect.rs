@@ -4,7 +4,6 @@ use lina_mock_magpie as magpie;
 mod support;
 
 use std::fs;
-use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant};
 use lina_core::store::{AgentId, Store};
 use magpie::Magpie;
 use serde_json::json;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_postgres::{Client, NoTls};
 
@@ -97,12 +96,20 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         .await
         .unwrap();
     tokio::spawn(connection);
+    // The admission's commit waits on the lock. A dropped store future cancels its statement; the wait outlasts the
+    // cancel, as a commit the server finished before the cancel arrived does, so the turn is committed either way.
     owner
         .batch_execute(
             "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN IF NEW.role = 'user' THEN PERFORM pg_advisory_xact_lock(1089); END IF; RETURN NEW; END $$;
-            CREATE TRIGGER hold BEFORE INSERT ON memory.messages FOR EACH ROW
-                EXECUTE FUNCTION memory.hold();
+                BEGIN
+                    IF NEW.role = 'user' THEN
+                        BEGIN PERFORM pg_advisory_xact_lock(1089);
+                        EXCEPTION WHEN query_canceled THEN PERFORM pg_advisory_xact_lock(1089); END;
+                    END IF;
+                    RETURN NULL;
+                END $$;
+            CREATE CONSTRAINT TRIGGER hold AFTER INSERT ON memory.messages
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION memory.hold();
             SELECT pg_advisory_lock(1089);",
         )
         .await
@@ -126,14 +133,14 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
 
     held(&owner).await;
 
-    let mut buf = [0u8; 64];
-    match stream.try_read(&mut buf) {
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-        other => panic!("expected no response bytes before disconnect, got {other:?}"),
-    }
-    drop(stream);
-
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The client leaves; the server closing the connection unanswered shows it dropped the request's handler.
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(WAIT, stream.read_to_end(&mut answer))
+        .await
+        .expect("the server kept the connection")
+        .unwrap();
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
 
     owner
         .batch_execute("SELECT pg_advisory_unlock(1089); DROP TRIGGER hold ON memory.messages;")
