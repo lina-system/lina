@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { bootstrapLabel, HttpSource } from "./http-source";
 import { chooseSource } from "./select";
 import { Store } from "./store";
+import { headerToken } from "./token";
 import { BOARD_BASE, type ChangeMessage, type ItemTalkEvent, type TalkEvent } from "../api/client";
 import { STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS, TALK_REPLY_DELTAS } from "./synthetic-source";
 
@@ -525,6 +526,13 @@ describe("a report image", () => {
       expect(created).toHaveBeenCalledTimes(1);
     } finally {
       created.mockRestore();
+    }
+  });
+
+  test("refuses ASCII control characters in headerToken", () => {
+    expect(headerToken("valid-token-123")).toBe(true);
+    for (const bad of ["abc\ndef", "abc\rdef", "abc\0def", "abc\x7fdef"]) {
+      expect(headerToken(bad)).toBe(false);
     }
   });
 });

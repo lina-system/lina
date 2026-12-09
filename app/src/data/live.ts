@@ -193,6 +193,7 @@ export class Live {
       this.healNow();
       return;
     }
+    this.turnedAway = false;
     this.store.credentialTaken();
     this.clearTimer();
     this.attempt = 0;
