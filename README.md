@@ -70,7 +70,7 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
    cd ~/lina-server && ./lina-core --version
    ```
 
-3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the roles, schemas, and row-level security once on an empty volume. Pick two passwords.
+3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the app's login role, the schemas, and row-level security once on an empty volume. Pick two passwords.
 
    ```sh
    docker run -d --name lina-server-db --restart unless-stopped -p 127.0.0.1:54320:5432 \

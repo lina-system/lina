@@ -14,10 +14,12 @@ const SEED: &str = "
     INSERT INTO brain.roots (path, mapping) VALUES ('notes', '{\"people\": \"person\"}');
     INSERT INTO reports.report (report_id, agent_id, title, summary, card)
         VALUES ('rep_000000000001', 'ada', 'Weekly review', 'What moved this week.', 'card-1'), ('rep_000000000002', 'ben', 'Trip plan', 'Trains and a ferry.', NULL);
-    INSERT INTO ctx.metadata (agent_id, key, value) VALUES ('ada', 'k1', 'one'), ('ben', 'k1', 'two'), ('cy', 'k1', 'three'), ('cy', 'k2', 'four');
+    CREATE SCHEMA sample;
+    CREATE TABLE sample.metadata (agent_id text NOT NULL, key text NOT NULL, value text NOT NULL, PRIMARY KEY (agent_id, key));
+    INSERT INTO sample.metadata (agent_id, key, value) VALUES ('ada', 'k1', 'one'), ('ben', 'k1', 'two'), ('cy', 'k1', 'three'), ('cy', 'k2', 'four');
     INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ada', '{1,2}', 'We met at the station.'), ('messages', 'ben', '{3}', 'Lunch at noon.');
-    CREATE TABLE ltm.documents (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, agent_id text NOT NULL, content text NOT NULL, weight real NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
-    INSERT INTO ltm.documents (agent_id, content, weight) VALUES ('ada', 'Likes tea.', 0.1), ('ben', 'Runs on Sundays.', 2.5), ('cy', 'Moved in May.', 1e-7);";
+    CREATE TABLE sample.documents (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, agent_id text NOT NULL, content text NOT NULL, weight real NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+    INSERT INTO sample.documents (agent_id, content, weight) VALUES ('ada', 'Likes tea.', 0.1), ('ben', 'Runs on Sundays.', 2.5), ('cy', 'Moved in May.', 1e-7);";
 
 fn file(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("data_report");
@@ -55,25 +57,25 @@ async fn new_tables_columns_and_rows_are_only_additions() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["schema"] == "ltm" && t["table"] == "documents")
+        .find(|t| t["schema"] == "sample" && t["table"] == "documents")
         .unwrap();
     eq! { (&doc["rows"], &doc["columns"]), (&json!(3), &json!(["agent_id", "content", "created_at", "id", "weight"])) };
     let c = connect_pg(&db.owner_dsn()).await;
     batch! { c, "CREATE TABLE work.extra (id int, note text); INSERT INTO work.extra VALUES (1, 'new'); ALTER TABLE reports.report ADD COLUMN note text;
-    INSERT INTO ctx.metadata (agent_id, key, value) VALUES ('ada', 'k2', 'five'), ('ben', 'k2', 'six'); INSERT INTO ltm.documents (agent_id, content, weight) VALUES ('cy', 'Has a cat.', 3);" };
+    INSERT INTO sample.metadata (agent_id, key, value) VALUES ('ada', 'k2', 'five'), ('ben', 'k2', 'six'); INSERT INTO sample.documents (agent_id, content, weight) VALUES ('cy', 'Has a cat.', 3);" };
     let after = file("data_report_add_after");
     ok! { cli_ok(&report(&db.owner_dsn(), &after, Some(&before))).contains("verdict: only additions") };
     let cmp = &read_json(&after)["compared"];
     eq! { (&cmp["verdict"], &cmp["missing"], &cmp["changed"], &cmp["added_tables"]), (&json!("only additions"), &json!([]), &json!([]), &json!(["work.extra"])) };
     eq! { cmp["added_columns"], json!([{"table": "reports.report", "columns": ["note"]}]) };
-    eq! { cmp["added_rows"], json!([{"table": "ctx.metadata", "rows": 2}, {"table": "ltm.documents", "rows": 1}]) };
+    eq! { cmp["added_rows"], json!([{"table": "sample.documents", "rows": 1}, {"table": "sample.metadata", "rows": 2}]) };
 }
 
 #[rustfmt::skip]
 const LOSS: &[(&str, &str, &str, &str)] = &[
-    ("update", "UPDATE ctx.metadata SET value = 'ONE' WHERE agent_id = 'ada' AND key = 'k1'", "changed", r#"[{"table":"ctx.metadata","before_rows":4,"rows":4}]"#),
+    ("update", "UPDATE sample.metadata SET value = 'ONE' WHERE agent_id = 'ada' AND key = 'k1'", "changed", r#"[{"table":"sample.metadata","before_rows":4,"rows":4}]"#),
     ("swap", "DELETE FROM vec.chunks WHERE agent_id = 'ben'; INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ben', '{4}', 'Dinner at eight.')", "changed", r#"[{"table":"vec.chunks","before_rows":2,"rows":2}]"#),
-    ("delete", "DELETE FROM ltm.documents WHERE agent_id = 'cy'", "changed", r#"[{"table":"ltm.documents","before_rows":3,"rows":2}]"#),
+    ("delete", "DELETE FROM sample.documents WHERE agent_id = 'cy'", "changed", r#"[{"table":"sample.documents","before_rows":3,"rows":2}]"#),
     ("drop_column", "ALTER TABLE reports.report DROP COLUMN card", "missing", r#"[{"table":"reports.report","columns":["card"]}]"#),
     ("drop_table", "DROP TABLE brain.roots CASCADE", "missing", r#"[{"table":"brain.roots","columns":[]}]"#),
 ];

@@ -10,8 +10,6 @@ const ROOM: &str = "conversation";
 const STMT: &str = "Always use short reports";
 const OFFER: &str = "SELECT offer_id, question FROM memory.make_rule_offer($1, $2, 'conversation', (SELECT statement FROM memory.rule_offer_input($1, $2)))";
 const ANSWER: &str = "SELECT a.status, a.rule_id FROM memory.rule_offers AS o, memory.answer_rule_offer(o.offer_id, $2, 'conversation', (SELECT statement FROM memory.rule_offer_input(o.anchor_rule, o.pattern_uid))) AS a WHERE o.offer_id = $1";
-const HONCHO_META: &str = "CREATE TABLE ltm.message_meta (message_id bigint PRIMARY KEY REFERENCES memory.messages (message_id) ON DELETE CASCADE); ALTER TABLE ltm.message_meta OWNER TO honcho;";
-const HELD_TEXT: &str = "INSERT INTO memory.messages (uid, source, agent_id, content, content_sha256) VALUES ($1, 'agent', $2, 'synthetic held text', 'x') RETURNING message_id";
 const TASTE: &str = "INSERT INTO memory.tastes (agent_id, target_kind, label, status, valence, strength, origin) VALUES ($1, 'method', $2, $3::text, 'like', 0.6, 'outcome') RETURNING id";
 
 #[allow(clippy::too_many_arguments)]
@@ -169,56 +167,6 @@ async fn a_heart_row_whose_evidence_is_only_from_outside_is_refused() {
     seq! { run(&o, h, &[&"heart:p:h2", &vec!["agent:p:u1", "agent:p:t1"]]).await; run(&o, h, &[&"heart:p:h3", &vec!["agent:p:u1"]]).await; }
     let q = "SELECT uid, grade, source_id FROM memory.messages WHERE source = 'heart' ORDER BY uid";
     check! { msg.contains("cites only external items") => true; q3::<String, String, String>(&o, q, &[]).await => [("heart:p:h2".into(), "external".into(), "msg:agent:p:u1 msg:agent:p:t1".into()), ("heart:p:h3".into(), "owner".into(), "msg:agent:p:u1".into())]; }
-}
-
-#[tokio::test]
-async fn a_summary_has_the_lowest_grade_of_every_message_under_it() {
-    let (db, o) = open_owner("heart_grade_summaries").await;
-    exec(&o, "INSERT INTO memory.messages (uid, source, agent_id, role, tool_name, content, content_sha256) VALUES ('agent:p:u1', 'agent', 'p', 'user', NULL, 'x', 'x'), ('agent:p:a1', 'agent', 'p', 'assistant', NULL, 'x', 'x'), ('agent:p:t1', 'agent', 'p', 'tool', 'web_search', 'x', 'x');
-        UPDATE memory.messages SET speaker = 'owner' WHERE uid = 'agent:p:u1';
-        INSERT INTO ctx.lcm_messages (agent_id, store_id, session_id, text_uid, content_sha256, timestamp) VALUES ('p', 1000, 's', 'agent:p:u1', 'x', 0), ('p', 1001, 's', 'agent:p:u1', 'x', 0), ('p', 1002, 's', 'agent:p:a1', 'x', 0), ('p', 1003, 's', 'agent:p:a1', 'x', 0), ('p', 1004, 's', 'agent:p:t1', 'x', 0);
-        INSERT INTO ctx.summary_nodes (agent_id, node_id, session_id, depth, summary, source_ids, source_type, created_at) VALUES ('p', 10, 's', 0, 'x', '[1000]', 'messages', 0), ('p', 11, 's', 0, 'x', '[1001, 1002]', 'messages', 0), ('p', 12, 's', 0, 'x', '[1003, 1004]', 'messages', 0), ('p', 13, 's', 1, 'x', '[10, 11]', 'nodes', 0);").await;
-    let p = app(&db, "p").await;
-    let row =
-        |n: i64, g: &str, s: &[&str]| (n, g.to_owned(), s.iter().map(|x| x.to_string()).collect());
-    let q = "SELECT node_id, grade, source_ids FROM ctx.summary_grades ORDER BY node_id";
-    check! { q3::<i64, String, Vec<String>>(&p, q, &[]).await => [row(10, "owner", &["msg:agent:p:u1"]), row(11, "agent", &["msg:agent:p:a1", "msg:agent:p:u1"]), row(12, "external", &["msg:agent:p:a1", "msg:agent:p:t1"]), row(13, "agent", &["msg:agent:p:a1", "msg:agent:p:u1"])]; }
-}
-
-#[tokio::test]
-async fn an_agent_learns_whether_honcho_holds_a_message_but_never_reads_honchos_metadata() {
-    let (db, o) = open_owner("heart_honcho_holder").await;
-    exec(&o, HONCHO_META).await;
-    let held: i64 = one(&o, HELD_TEXT, &[&"agent:harbor:held", &"harbor"]).await;
-    let unheld: i64 = one(&o, HELD_TEXT, &[&"agent:harbor:unheld", &"harbor"]).await;
-    let c = app(&db, "harbor").await;
-    let h = "SELECT memory.honcho_holds_message($1)";
-    seq! {
-        run(&o, "INSERT INTO ltm.message_meta VALUES ($1)", &[&held]).await;
-        assert!(one::<bool>(&c, h, &[&held]).await);
-        assert!(!one::<bool>(&c, h, &[&unheld]).await);
-        assert_refused(&c, "SELECT message_id FROM ltm.message_meta", SqlState::INSUFFICIENT_PRIVILEGE).await;
-    }
-}
-
-#[tokio::test]
-async fn honcho_holds_no_message_before_its_table_or_its_schema_exists() {
-    let (db, o) = open_owner("heart_honcho_before_table").await;
-    let msg: i64 = one(&o, HELD_TEXT, &[&"agent:harbor:before-honcho", &"harbor"]).await;
-    let c = app(&db, "harbor").await;
-    let q = "SELECT memory.honcho_holds_message($1)";
-    seq! { assert!(!one::<bool>(&c, q, &[&msg]).await); exec(&o, "DROP SCHEMA ltm").await; assert!(!one::<bool>(&c, q, &[&msg]).await); }
-}
-
-#[tokio::test]
-async fn honcho_reads_the_messages_of_every_agent() {
-    let (_db, o) = open_owner("heart_honcho_reads_all").await;
-    seq! {
-        run(&o, HELD_TEXT, &[&"agent:harbor:one", &"harbor"]).await;
-        run(&o, HELD_TEXT, &[&"agent:lighthouse:two", &"lighthouse"]).await;
-        exec(&o, "SET ROLE honcho").await;
-        assert_eq!(query_strs(&o, "SELECT agent_id FROM memory.messages ORDER BY agent_id").await, ["harbor", "lighthouse"]);
-    }
 }
 
 #[tokio::test]

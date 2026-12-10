@@ -50,7 +50,7 @@ listening() {
 store=1
 "$bin/pg_ctl" -w -D "$dir/data" -l "$dir/postgres.log" -o "-c listen_addresses='' -c unix_socket_directories='$dir' -c fsync=off" start >/dev/null
 "$bin/createdb" --host "$dir" --username lina lina
-POSTGRES_USER=lina POSTGRES_DB=lina LINA_APP_PASSWORD=mock HONCHO_DB_PASSWORD=mock \
+POSTGRES_USER=lina POSTGRES_DB=lina LINA_APP_PASSWORD=mock \
     PGHOST="$dir" PATH="$bin:$PATH" sh "$root/services/store/initdb/10-lina-store.sh" >/dev/null
 owner="host=$dir user=lina dbname=lina"
 LINA_STORE_OWNER_DSN=$owner "$target/lina-core" migrate >/dev/null

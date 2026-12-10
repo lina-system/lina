@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -285,7 +285,6 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
             ("POSTGRES_USER", "lina"),
             ("POSTGRES_DB", "lina"),
             ("LINA_APP_PASSWORD", APP_PASSWORD),
-            ("HONCHO_DB_PASSWORD", "honcho"),
             ("PGHOST", "127.0.0.1"),
             ("PGPORT", &store.port),
             ("PATH", &path),
@@ -294,7 +293,9 @@ fn start_local(bin: PathBuf, name: &str) -> Store {
 }
 
 fn start_container(name: String) -> Store {
-    reap_dead_containers();
+    // Once for the process: a later store's reaping would take this process's earlier container for a dead run's.
+    static REAPED: Once = Once::new();
+    REAPED.call_once(reap_dead_containers);
     let watchdog = watchdog(r#"cat >/dev/null; docker rm --force "$1""#, &[&name]);
 
     run(docker(&["run", "--detach", "--rm", "--name", &name])
@@ -303,7 +304,6 @@ fn start_container(name: String) -> Store {
         .args(["-e", "POSTGRES_USER=lina", "-e", "POSTGRES_DB=lina"])
         .args(["-e", &format!("POSTGRES_PASSWORD={OWNER_PASSWORD}")])
         .args(["-e", &format!("LINA_APP_PASSWORD={APP_PASSWORD}")])
-        .args(["-e", "HONCHO_DB_PASSWORD=honcho"])
         .arg("--volume")
         .arg(format!(
             "{}:/docker-entrypoint-initdb.d:ro",
@@ -352,19 +352,69 @@ fn start_container(name: String) -> Store {
     }
 }
 
+/// A store as an install's first start leaves it, before any migration.
+fn start() -> Store {
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let name = format!("lina-core-test-{}-{}", process::id(), started.as_nanos());
+    match local_postgres() {
+        Some(bin) => start_local(bin, &name),
+        None => start_container(name),
+    }
+}
+
+fn migrate(store: &Store, database: &str) {
+    run(Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .arg("migrate")
+        .env("LINA_STORE_OWNER_DSN", owner_dsn(&store.port, database)));
+}
+
 fn store() -> &'static Store {
     STORE.get_or_init(|| {
-        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let name = format!("lina-core-test-{}-{}", process::id(), started.as_nanos());
-        let store = match local_postgres() {
-            Some(bin) => start_local(bin, &name),
-            None => start_container(name),
-        };
-        run(Command::new(env!("CARGO_BIN_EXE_lina-core"))
-            .arg("migrate")
-            .env("LINA_STORE_OWNER_DSN", owner_dsn(&store.port, "lina")));
+        let store = start();
+        migrate(&store, "lina");
         store
     })
+}
+
+/// A store of its own that no migration has run on: what an install's first `lina-core migrate` meets. It is
+/// removed when the test process ends.
+#[allow(dead_code)]
+pub struct Unmigrated(Store);
+
+#[allow(dead_code)]
+pub fn unmigrated() -> Unmigrated {
+    Unmigrated(start())
+}
+
+#[allow(dead_code)]
+impl Unmigrated {
+    pub fn owner_dsn(&self, database: &str) -> String {
+        owner_dsn(&self.0.port, database)
+    }
+
+    /// Runs `lina-core migrate` on one of this store's databases; it must succeed.
+    pub fn migrate(&self, database: &str) {
+        migrate(&self.0, database);
+    }
+
+    /// Runs a shell line where this store's client tools are, connecting as the superuser lina; it must succeed.
+    pub fn sh(&self, line: &str) {
+        let mut command = match &self.0.postgres {
+            Postgres::Local { bin } => {
+                let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
+                let mut command = Command::new("/bin/sh");
+                command
+                    .args(["-c", line])
+                    .envs([("PATH", path.as_str()), ("PGPORT", self.0.port.as_str())])
+                    .envs([("PGHOST", "127.0.0.1"), ("PGUSER", "lina")]);
+                command
+            }
+            Postgres::Container { name } => {
+                docker(&["exec", "--env", "PGUSER=lina", name, "sh", "-c", line])
+            }
+        };
+        run(&mut command);
+    }
 }
 
 /// A fresh database holding the migrated store, with nothing written to it.
