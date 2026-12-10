@@ -165,7 +165,7 @@ async fn a_digest_says_which_proven_tool_reads_the_web_on_which_machine() {
         ("desk", &["claude"][..], &[][..]),
         ("open", &["cursor"][..], &["cursor"][..]),
         ("shut", &["cursor"][..], &[][..]),
-        ("side", &["aside"][..], &["aside"][..]),
+        ("side", &["transcribe"][..], &["transcribe"][..]),
     ] {
         join_machine(&s, name, tools, web).await;
     }
@@ -187,7 +187,7 @@ async fn a_digest_says_which_proven_tool_reads_the_web_on_which_machine() {
         "- claude on desk, reads the web",
         "- cursor on open, reads the web",
         "- cursor on shut",
-        "- aside on side",
+        "- transcribe on side",
     ];
     assert_eq!(tools, exp, "{body}");
 }

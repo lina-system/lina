@@ -748,9 +748,9 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
 
 #[tokio::test]
 async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_named() {
-    const ASIDE: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$2\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
+    const CODEX: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$(cat)\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
     let h = Harness::with_args("runner_user_setup", &["--lease", LEASE]).await;
-    h.install("aside", ASIDE);
+    h.install("codex", CODEX);
     let home = h.dir("home");
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::write(home.join(".claude/CLAUDE.md"), "brindle\n").unwrap();
@@ -803,7 +803,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
         )
     );
 
-    let named = eventually("aside is not named in the machine's facts", async || {
+    let named = eventually("codex is not named in the machine's facts", async || {
         let setup = h
             .shared(async |tx| {
                 Ok(work::machines(tx)
@@ -814,10 +814,10 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
                     .user_setup)
             })
             .await;
-        setup.iter().any(|t| t == "aside").then_some(setup)
+        setup.iter().any(|t| t == "codex").then_some(setup)
     })
     .await;
-    assert_eq!(named, ["aside"]);
+    assert_eq!(named, ["codex"]);
 }
 
 async fn planted_git_is_not_run(name: &str, unconfined: bool) {
