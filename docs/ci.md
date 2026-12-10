@@ -28,7 +28,7 @@ Skipped checks count as passed so unrelated diffs do not block.
 
 ## Other checks in `ci.yml`
 
-- **Library script tests** (on `ubuntu-24.04`) runs when `library/` or `.github/` change. It runs `check_library_tests.py`, which fails when a script under `library/skills` has no test and is not listed with a reason. It then runs the tests of the skills' scripts: `node --test` for the `.mjs` tests, `bun test` for `follow-playbook`, and `npm test` for `statechart`, with the TLC that `statechart` pins.
+- **Library script tests** (on `ubuntu-24.04`) runs when `library/` or `.github/` change. It runs `check_library_tests.py`, which fails when a script under `library/skills` has no test and is not listed with a reason. It then runs the tests of the skills' scripts: `node --test` for the `.mjs` tests, `bun test` for `follow-playbook`, and `npm test` for `statechart`, with the TLC and the Lean that `statechart` pins.
 
 ## Runners & toolchain
 

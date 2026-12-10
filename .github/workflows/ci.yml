@@ -340,7 +340,7 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
     # Never routed: the statechart tests run TLC on the Java of GitHub's runner image.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       BUN_VERSION: 1.4.5
     steps:
@@ -367,20 +367,32 @@ jobs:
         run: bun test watch-pr
 
       - name: Fetch the TLC that statechart pins
-        # run.ts holds the one pin: the release URL and its checksum.
+        # run.ts holds the pin: the release URL and its checksum.
         uses: ./.github/actions/retry
-        env:
-          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
         with:
           command: >-
             pin="$(grep -o 'url=[^,]*,checksum=sha256:[0-9a-f]*' library/skills/statechart/scripts/run.ts)" &&
-            url="${pin#url=}" && curl -fsSL -o "$TLA2TOOLS" "${url%%,*}" &&
-            echo "${pin##*sha256:}  $TLA2TOOLS" | sha256sum -c -
+            url="${pin#url=}" && curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" "${url%%,*}" &&
+            echo "${pin##*sha256:}  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c - &&
+            echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+
+      - name: Fetch the Lean that statechart pins
+        # lean/toolchain.ts holds the pin per platform: the release URL and its checksum.
+        uses: ./.github/actions/retry
+        with:
+          command: >-
+            pin="$(node --input-type=module -e 'const t = await import("./library/skills/statechart/scripts/lean/toolchain.ts");
+            console.log(t.miseLeanTool({ version: Object.keys(t.SUPPORTED_RELEASES)[0], platform: t.platformKeyOf(process) }))')" &&
+            url="${pin#*url=}" && curl -fsSL -o "$RUNNER_TEMP/lean.zip" "${url%%,*}" &&
+            sum="${pin##*sha256:}" && echo "${sum%%]*}  $RUNNER_TEMP/lean.zip" | sha256sum -c -
+
+      - name: Unpack Lean
+        run: |
+          unzip -q "$RUNNER_TEMP/lean.zip" -d "$RUNNER_TEMP/lean"
+          echo "LEAN_SYSROOT=$(echo "$RUNNER_TEMP"/lean/*)" >> "$GITHUB_ENV"
 
       - name: statechart
         working-directory: library/skills/statechart/scripts
-        env:
-          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
         run: npm install --no-audit --no-fund --no-package-lock && npm test
 
       - name: Check the checkout is clean
