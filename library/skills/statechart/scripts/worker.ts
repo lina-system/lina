@@ -17,11 +17,13 @@ try {
   let exit: number, outputs: Iterable<[string, string | Iterable<string | Uint8Array>]>;
   if (mode === "lean") {
     const [leanFile, theorem, tacticsFlag, viewFile] = rest;
-    const compiled = compileLean(await extractFacts({ file: leanFile, theorem }), { view: checkLeanView(await loadView(viewFile), inspect), tactics: tacticsFlag === "1" });
+    const view = checkLeanView(await loadView(viewFile), inspect);
+    const compiled = compileLean(await extractFacts({ file: leanFile, theorem }), { view, tactics: tacticsFlag === "1" });
     exit = compiled.exit; outputs = compiled.files;
   } else {
     const [specFile, configFile, viewFile] = rest;
-    const compiled = compile(await check(specFile, configFile), checkView(await loadView(viewFile), inspect));
+    const view = checkView(await loadView(viewFile), inspect);
+    const compiled = compile(await check(specFile, configFile), view);
     exit = compiled.exit; outputs = compiled.files;
   }
   fs.mkdirSync(draft);

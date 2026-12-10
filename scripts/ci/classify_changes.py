@@ -11,6 +11,7 @@ _APP, _ENGINE = "app/", "engine/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _SCAN_EXTS = (".py", ".pth")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+_LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", ".github/")
 DEV_RED_FIX_LABEL = "dev-red-fix"
 _MACOS_PREFIXES = ("helper/", ".github/workflows/ci.yml", ".github/actions/", "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
@@ -27,6 +28,7 @@ def classify(files: list[str]) -> dict[str, bool]:
         "core": every or any(not f.startswith((_APP, _ENGINE)) for f in files),
         "app": every or any(f.startswith((_APP, ".github/")) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files),
         "contract": every or any(not f.startswith(_APP) for f in files),
+        "library": every or any(f.startswith(_LIBRARY_PATHS) for f in files),
     }
 
 def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:
