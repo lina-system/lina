@@ -97,7 +97,10 @@ impl StandIn {
     }
 
     fn sent(&self) -> Vec<Value> {
-        self.sent_raw()
+        let raw = self.sent_raw();
+        // The stand-in may be writing the last line while this reads: only a line with its newline is whole.
+        let whole = raw.rfind('\n').map_or("", |end| &raw[..end]);
+        whole
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
