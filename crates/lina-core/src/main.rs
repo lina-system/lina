@@ -1,22 +1,15 @@
-mod data_lines;
 mod data_report;
 mod keep;
-mod machine_invite;
-mod migrate;
-mod person;
 mod read_back;
 mod roster;
-mod routine_set;
-mod secrets_check;
 mod storage_backup;
 mod storage_check;
-mod turn_failure;
 
 use std::error::Error as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
@@ -24,14 +17,18 @@ use lina_core::agent;
 use lina_core::forge::Git;
 use lina_core::large_files::{Address, LargeFiles};
 use lina_core::model::Magpie;
-use lina_core::routine::RoutineError;
+use lina_core::routine::{self, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
-use lina_core::store::{CoreLock, OwnerStore, Store, StoreError};
+use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::work::secrets::{Account, Op, Secret, SecretsError, Vault};
+use lina_core::wire::{before, lines};
+use lina_core::work::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::work::{self, RoutineChange};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
+use uuid::Uuid;
 
 const USAGE: &str = "usage: lina-core --version
        lina-core migrate
@@ -70,14 +67,9 @@ const USAGE: &str = "usage: lina-core --version
                                [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
 
-const DEFAULT_MAGPIE_BASE_URL: &str = "http://127.0.0.1:3425/v1";
-const POOL_SIZE: usize = 8;
-const OWNER_POOL_SIZE: usize = 2;
-const DEFAULT_HOLD: Duration = Duration::from_secs(1800);
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
-const DEFAULT_LEASE: Duration = Duration::from_secs(90);
-const DEFAULT_TICKET_LIFE: Duration = Duration::from_secs(30);
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
+const MIGRATIONS: &[(&str, &str, &str)] = &include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -141,109 +133,72 @@ enum Error {
 
 fn owner_config() -> Result<Config, Error> {
     let dsn = env::var("LINA_STORE_OWNER_DSN").map_err(|_| Error::OwnerDsn)?;
-    let mut config: Config = dsn.trim().parse().map_err(|_| Error::OwnerDsn)?;
-    config.connect_timeout(Duration::from_secs(10));
-    Ok(config)
+    let mut cfg: Config = dsn.trim().parse().map_err(|_| Error::OwnerDsn)?;
+    cfg.connect_timeout(Duration::from_secs(10));
+    Ok(cfg)
+}
+
+async fn pg_connect(mut cfg: Config) -> Result<(Client, JoinHandle<()>), Error> {
+    cfg.connect_timeout(Duration::from_secs(10));
+    let (client, conn) = cfg.connect(NoTls).await.map_err(|_| Error::Connect)?;
+    Ok((
+        client,
+        tokio::spawn(async {
+            let _ = conn.await;
+        }),
+    ))
 }
 
 async fn owner_client() -> Result<Client, Error> {
-    let (client, connection) = owner_config()?
-        .connect(NoTls)
-        .await
-        .map_err(|_| Error::Connect)?;
-    tokio::spawn(connection);
-    Ok(client)
+    Ok(pg_connect(owner_config()?).await?.0)
 }
 
-/// The owner's connection as the work functions take it, whose transactions are deadpool's.
 async fn owner_store() -> Result<ClientWrapper, Error> {
-    let (client, connection) = owner_config()?
-        .connect(NoTls)
-        .await
-        .map_err(|_| Error::Connect)?;
-    let task = tokio::spawn(async {
-        let _ = connection.await;
-    });
-    Ok(ClientWrapper::new(client, task))
+    let (c, t) = pg_connect(owner_config()?).await?;
+    Ok(ClientWrapper::new(c, t))
+}
+
+async fn query_strings(client: &Client, sql: &str) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(sql, &[])
+        .await?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+async fn area_repos(client: &Client) -> Result<(Vec<String>, Vec<String>), Error> {
+    let current = query_strings(
+        client,
+        "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL",
+    )
+    .await?;
+    Ok((
+        current,
+        query_strings(client, lina_core::work::AREA_REPOS).await?,
+    ))
 }
 
 fn required(name: &'static str) -> Result<String, Error> {
     env::var(name)
         .ok()
-        .filter(|value| !value.is_empty())
+        .filter(|v| !v.is_empty())
         .ok_or(Error::Unset(name))
 }
 
-fn magpie() -> Result<Magpie, Error> {
-    let key = required("MAGPIE_API_KEY")?;
-    let base_url =
-        env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| DEFAULT_MAGPIE_BASE_URL.to_owned());
-    let magpie =
-        Magpie::new(&base_url, &key).map_err(|error| Error::Model(error.into_message()))?;
-    Ok(match env::var("LINA_EMBEDDING_MODEL") {
-        Ok(model) => magpie.with_embedding_model(model),
-        Err(_) => magpie,
-    })
+fn parse_pairs<'a>(
+    flags: &[&'a str],
+    mut f: impl FnMut(&'a str, &'a str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for pair in flags.chunks(2) {
+        let &[flag, value] = pair else {
+            return Err(Error::Usage);
+        };
+        f(flag, value)?;
+    }
+    Ok(())
 }
 
-/// The gateway's model list, when it can be read. Unread, `agent set` refuses nothing about the model or its effort.
-async fn levels() -> agent::Levels {
-    let Ok(magpie) = magpie() else {
-        return agent::Levels::default();
-    };
-    magpie.read("/models").await.map_or_else(
-        |_| agent::Levels::default(),
-        |listing| agent::Levels::read(&listing),
-    )
-}
-
-/// The LINA home: `LINA_HOME`, else `~/.lina`.
-fn home() -> Result<PathBuf, Error> {
-    env::var_os("LINA_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".lina")))
-        .ok_or(Error::Unset("LINA_HOME"))
-}
-
-/// The flags of `lina-core serve`, in name order: a new flag has its own place here and in [`serve_flags`].
-struct ServeFlags<'a> {
-    /// The one origin CORS answers for.
-    cors: Option<Origin>,
-    /// The engine program every turn and subagent run runs on.
-    engine: &'a str,
-    /// The git URL of each area's repository, with `{repo}` for its name.
-    forge: Option<&'a str>,
-    /// Whether the core drives the goals (crate::drive).
-    goal_driver: bool,
-    /// How long a silent machine's run waits for it before another machine may take it.
-    hold: Duration,
-    /// The large-file store's address: a file over 8 MiB goes there, not through the core.
-    large_files: Option<Address>,
-    /// The same bucket as the app reaches it; without it the app is given the first address.
-    large_files_app: Option<Address>,
-    /// The region name S3 signing needs.
-    large_files_region: &'a str,
-    lease: Duration,
-    listen: &'a str,
-    owner: Owner,
-    /// The install's one vault.
-    secrets: Option<&'a str>,
-    /// The collectors' spool the keep job reads.
-    spool: Option<&'a str>,
-    ticket_life: Duration,
-    tool_limit: Duration,
-}
-
-/// The device names of a comma-separated list, lower-cased as whois's are.
-fn names(list: &str) -> Vec<String> {
-    list.split(',')
-        .map(|name| name.trim().to_lowercase())
-        .filter(|name| !name.is_empty())
-        .collect()
-}
-
-/// The value of an `on|off` flag.
 fn switch(value: &str) -> Result<bool, Error> {
     match value {
         "on" => Ok(true),
@@ -252,51 +207,137 @@ fn switch(value: &str) -> Result<bool, Error> {
     }
 }
 
-fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
-    let mut cors = None;
-    let mut engine = None;
-    let mut forge = None;
-    let mut goal_driver = true;
-    let mut hold = DEFAULT_HOLD;
-    let mut large_files = None;
-    let mut large_files_app = None;
-    let mut large_files_region = DEFAULT_LARGE_FILES_REGION;
-    let mut lease = DEFAULT_LEASE;
-    let mut listen = None;
-    let mut owner = Owner {
-        agents: Vec::new(),
-        devices: Vec::new(),
-        login: String::new(),
-        tailscale: "tailscale".to_owned(),
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn large_files(
+    address: Option<Address>,
+    app: Option<Address>,
+    region: &str,
+) -> Result<Option<LargeFiles>, Error> {
+    let Some(addr) = address else { return Ok(None) };
+    Ok(Some(LargeFiles::new(
+        addr,
+        app,
+        region,
+        required("LINA_LARGE_FILES_KEY_ID")?,
+        required("LINA_LARGE_FILES_SECRET")?,
+    )))
+}
+
+fn magpie() -> Result<Magpie, Error> {
+    let key = required("MAGPIE_API_KEY")?;
+    let url = env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425/v1".into());
+    let m = Magpie::new(&url, &key).map_err(|e| Error::Model(e.into_message()))?;
+    Ok(match env::var("LINA_EMBEDDING_MODEL") {
+        Ok(e) => m.with_embedding_model(e),
+        Err(_) => m,
+    })
+}
+
+async fn levels() -> agent::Levels {
+    let Ok(m) = magpie() else {
+        return agent::Levels::default();
     };
-    let mut secrets = None;
-    let mut spool = None;
-    let mut ticket_life = DEFAULT_TICKET_LIFE;
-    let mut tool_limit = DEFAULT_TOOL_LIMIT;
-    for pair in flags.chunks(2) {
-        let &[flag, value] = pair else {
-            return Err(Error::Usage);
-        };
+    m.read("/models")
+        .await
+        .map_or_else(|_| agent::Levels::default(), |l| agent::Levels::read(&l))
+}
+
+fn home() -> Result<PathBuf, Error> {
+    env::var_os("LINA_HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|h| h.join(".lina")))
+        .ok_or(Error::Unset("LINA_HOME"))
+}
+
+fn names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|n| n.trim().to_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'static str> {
+    match (vault, token.filter(|t| !t.is_empty())) {
+        (None, _) => Err("lina-core: no --secrets: every secrets operation answers secrets_off"),
+        (Some(_), None) => {
+            Err("lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off")
+        }
+        (Some(v), Some(t)) => Ok(Account {
+            vault: v.to_owned(),
+            token: Secret::from(t),
+        }),
+    }
+}
+
+async fn set_agent(tx: &tokio_postgres::Transaction<'_>, agent: &str) -> Result<(), Error> {
+    tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+        .await?;
+    Ok(())
+}
+
+fn op(account: Account) -> Op {
+    Op::new(
+        account,
+        env::var_os("PATH").unwrap_or_default(),
+        env::var_os("HOME").unwrap_or_default(),
+    )
+}
+
+fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
+    #[cfg(feature = "test-tools")]
+    if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
+        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
+        return Ok(Some(Vault::StandIn {
+            name: name.to_owned(),
+            items,
+        }));
+    }
+    Ok(account(name, env::var("LINA_SECRETS_TOKEN").ok())
+        .inspect_err(|line| eprintln!("{line}"))
+        .ok()
+        .map(|acc| Vault::Op(op(acc))))
+}
+
+async fn end_engines() -> Result<(), Error> {
+    tokio::task::spawn_blocking(lina_core::serve::end_engines)
+        .await
+        .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+async fn serve(flags: &[&str]) -> Result<(), Error> {
+    let (mut cors, mut engine, mut forge, mut lf_addr, mut lf_app) = (None, None, None, None, None);
+    let (mut listen, mut secrets, mut spool) = (None, None, None);
+    let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
+    let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
+    let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut owner = Owner {
+        agents: vec![],
+        devices: vec![],
+        login: String::new(),
+        tailscale: "tailscale".into(),
+    };
+    let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
+    parse_pairs(flags, |flag, value| {
         match flag {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
-            "--hold" => {
-                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
-                hold = Duration::from_secs(seconds);
-            }
-            "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
-            "--large-files-app" => {
-                large_files_app = Some(Address::parse(value).ok_or(Error::Usage)?);
-            }
-            "--large-files-region" => large_files_region = value,
+            "--hold" => hold = secs(value)?,
+            "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-app" => lf_app = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-region" => region = value,
             "--lease" => {
                 lease = value
                     .parse::<f64>()
                     .ok()
-                    .filter(|seconds| *seconds > 0.0)
-                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                    .filter(|s| *s > 0.0)
+                    .and_then(|s| Duration::try_from_secs_f64(s).ok())
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
@@ -306,139 +347,62 @@ fn serve_flags<'a>(flags: &'a [&'a str]) -> Result<ServeFlags<'a>, Error> {
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--tailscale" => value.clone_into(&mut owner.tailscale),
-            "--ticket-life" => {
-                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
-                ticket_life = Duration::from_secs(seconds);
-            }
-            "--tool-limit" => {
-                let seconds: u64 = value.parse().map_err(|_| Error::Usage)?;
-                tool_limit = Duration::from_secs(seconds);
-            }
+            "--ticket-life" => ticket_life = secs(value)?,
+            "--tool-limit" => tool_limit = secs(value)?,
             _ => return Err(Error::Usage),
         }
-    }
-    Ok(ServeFlags {
-        cors,
-        engine: engine.ok_or(Error::Usage)?,
-        forge,
-        goal_driver,
-        hold,
-        large_files,
-        large_files_app,
-        large_files_region,
-        lease,
-        listen: listen.ok_or(Error::Usage)?,
-        owner,
-        secrets,
-        spool,
-        ticket_life,
-        tool_limit,
-    })
-}
+        Ok(())
+    })?;
+    let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
 
-/// Secrets are on with both the vault and its token. Without one, the line that says which.
-fn account(vault: Option<&str>, token: Option<String>) -> Result<Account, &'static str> {
-    match (vault, token.filter(|token| !token.is_empty())) {
-        (None, _) => Err("lina-core: no --secrets: every secrets operation answers secrets_off"),
-        (Some(_), None) => {
-            Err("lina-core: no LINA_SECRETS_TOKEN: every secrets operation answers secrets_off")
-        }
-        (Some(vault), Some(token)) => Ok(Account {
-            vault: vault.to_owned(),
-            token: Secret::from(token),
-        }),
-    }
-}
-
-/// The vault the core's secrets operations run on; None once the line that says why is printed.
-fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
-    // The integration tests' seam, as LINA_CORE_PROBE is: the variable holds a path, the file the values.
-    #[cfg(feature = "test-tools")]
-    if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
-        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
-        let name = name.to_owned();
-        return Ok(Some(Vault::StandIn { name, items }));
-    }
-    let account = account(name, env::var("LINA_SECRETS_TOKEN").ok());
-    Ok(account
-        .inspect_err(|line| eprintln!("{line}"))
-        .ok()
-        .map(|account| {
-            let path = env::var_os("PATH").unwrap_or_default();
-            let home = env::var_os("HOME").unwrap_or_default();
-            Vault::Op(Op::new(account, path, home))
-        }))
-}
-
-/// A shut-down core ends each engine with the commands it runs: they are its children, and a default SIGTERM or SIGINT
-/// would leave them running with nobody to stop them.
-async fn end_engines() -> Result<(), Error> {
-    // The call blocks while the groups end, so it keeps a thread of its own.
-    tokio::task::spawn_blocking(lina_core::serve::end_engines)
-        .await
-        .map_err(std::io::Error::other)?;
-    Ok(())
-}
-
-async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     let dsn = required("LINA_STORE_DSN")?;
-    let large_files = match flags.large_files {
-        Some(address) => Some(LargeFiles::new(
-            address,
-            flags.large_files_app,
-            flags.large_files_region,
-            required("LINA_LARGE_FILES_KEY_ID")?,
-            required("LINA_LARGE_FILES_SECRET")?,
-        )),
-        None => {
-            eprintln!(
-                "lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before"
-            );
-            None
+    let large_files = large_files(lf_addr, lf_app, region)?;
+    for (absent, msg) in [
+        (
+            large_files.is_none(),
+            "no --large-files: a file of up to 64 MiB goes through the core into git, as before",
+        ),
+        (
+            forge.is_none(),
+            "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
+        ),
+        (spool.is_none(), "no --spool: the keep job stores nothing"),
+    ] {
+        if absent {
+            eprintln!("lina-core: {msg}");
         }
-    };
-    if flags.forge.is_none() {
-        eprintln!(
-            "lina-core: no --forge: the files of runs stay staged and the Desk answers 502 forge_error"
-        );
     }
-    if flags.spool.is_none() {
-        eprintln!("lina-core: no --spool: the keep job stores nothing");
-    }
-    let secrets = vault(flags.secrets)?.map(Arc::new);
+    let secrets = vault(secrets)?.map(Arc::new);
     let token = required("LINA_APP_TOKEN")?;
     let model = magpie()?;
-    // Before the listening line, so a test that waits for it cannot take the gateway's first reply, and the embed
-    // refiner already knows whether its model answers.
+    // Probe before printing listening so tests and the embed refiner do not race the first request.
     model.probe_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
-    let store = Store::connect(&dsn, POOL_SIZE).await?;
-    let owner_store = OwnerStore::connect(owner_config()?, OWNER_POOL_SIZE).await?;
-    let listener = TcpListener::bind(flags.listen).await?;
-    // Both streams exist before the listening line, so a signal sent once the line is read never meets the default
-    // action, which would leave a running engine behind.
+    let store = Store::connect(&dsn, 8).await?;
+    let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
+    let listener = TcpListener::bind(listen).await?;
+    // Register signal streams before printing listening so a stop right after startup still ends engines.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     println!("lina-core: listening on {}", listener.local_addr()?);
-    let forge = flags.forge.map(|url| Git::new(url, &home));
     let core = Core {
-        cors: flags.cors,
-        engine: PathBuf::from(flags.engine),
-        forge,
-        goal_driver: flags.goal_driver,
-        hold: flags.hold,
+        cors,
+        engine: PathBuf::from(engine),
+        forge: forge.map(|u| Git::new(u, &home)),
+        goal_driver,
+        hold,
         home,
         large_files,
-        lease: flags.lease,
+        lease,
         model,
-        owner: flags.owner,
+        owner,
         owner_store,
         secrets,
-        spool: flags.spool.map(PathBuf::from),
+        spool: spool.map(PathBuf::from),
         store,
-        ticket_life: flags.ticket_life,
-        tool_limit: flags.tool_limit,
+        ticket_life,
+        tool_limit,
         token,
     };
     serve_until_stop(
@@ -450,81 +414,38 @@ async fn serve(flags: ServeFlags<'_>) -> Result<(), Error> {
     .await
 }
 
-async fn serve_until_stop<S, L, T, I>(
-    served: S,
-    lost: L,
-    terminate: T,
-    interrupt: I,
-) -> Result<(), Error>
-where
-    S: Future<Output = std::io::Result<()>>,
-    L: Future<Output = StoreError>,
-    T: Future<Output = Option<()>>,
-    I: Future<Output = Option<()>>,
-{
+async fn serve_until_stop(
+    served: impl Future<Output = std::io::Result<()>>,
+    lost: impl Future<Output = StoreError>,
+    terminate: impl Future<Output = Option<()>>,
+    interrupt: impl Future<Output = Option<()>>,
+) -> Result<(), Error> {
     tokio::select! {
         served = served => Ok(served?),
-        lost = lost => {
-            let _ = end_engines().await;
-            Err(lost.into())
-        }
+        lost = lost => { let _ = end_engines().await; Err(lost.into()) }
         _ = terminate => end_engines().await,
         _ = interrupt => end_engines().await,
     }
 }
 
-struct VoiceFlags<'a> {
-    set: &'a str,
-    output: &'a str,
-    transcripts: bool,
-    all_tools: bool,
-    vault: Option<&'a str>,
-    engine: &'a str,
-}
-
-fn voice_args<'a>(args: &'a [&'a str]) -> Result<VoiceFlags<'a>, Error> {
-    let mut engine = None;
-    let mut transcripts = false;
-    let mut all_tools = false;
-    let mut vault = None;
+async fn voice_check(args: &[&str]) -> Result<(), Error> {
+    let (mut engine, mut vault_name, mut transcripts, mut all_tools) = (None, None, false, false);
     let mut folders = Vec::new();
-    let mut args = args.iter().copied();
-    while let Some(arg) = args.next() {
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
         match arg {
             "--transcripts" => transcripts = true,
-            "--all-tools" => all_tools = switch(args.next().ok_or(Error::Usage)?)?,
-            "--secrets" => vault = Some(args.next().ok_or(Error::Usage)?),
-            "--engine" => engine = Some(args.next().ok_or(Error::Usage)?),
+            "--all-tools" => all_tools = switch(it.next().ok_or(Error::Usage)?)?,
+            "--secrets" => vault_name = Some(it.next().ok_or(Error::Usage)?),
+            "--engine" => engine = Some(it.next().ok_or(Error::Usage)?),
             other => folders.push(other),
         }
     }
-    match folders.as_slice() {
-        [set, output] => Ok(VoiceFlags {
-            set,
-            output,
-            transcripts,
-            all_tools,
-            vault,
-            engine: engine.ok_or(Error::Usage)?,
-        }),
-        _ => Err(Error::Usage),
-    }
-}
-
-/// `lina-core voice check`: the environment and `--secrets` as `serve` reads them, and the owner's connection as
-/// `agent set` reads it.
-async fn voice_check(flags: VoiceFlags<'_>) -> Result<(), Error> {
-    let VoiceFlags {
-        set,
-        output,
-        transcripts,
-        all_tools,
-        vault: name,
-        engine,
-    } = flags;
-    // Without the flag a check is the plain one, so only a flag with no token has a line to say.
-    let secrets = match name {
-        Some(_) => vault(name)?,
+    let ([set, output], Some(engine)) = (folders.as_slice(), engine) else {
+        return Err(Error::Usage);
+    };
+    let secrets = match vault_name {
+        Some(_) => vault(vault_name)?,
         None => None,
     };
     let run = voice::Run {
@@ -543,43 +464,226 @@ async fn voice_check(flags: VoiceFlags<'_>) -> Result<(), Error> {
     Ok(voice::check(run).await?)
 }
 
+async fn migrate_run(client: &mut Client) -> Result<(), Error> {
+    let ledger = "CREATE TABLE IF NOT EXISTS memory.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());";
+    client.batch_execute(ledger).await?;
+    let applied = query_strings(client, "SELECT version FROM memory.schema_migrations").await?;
+    let pending = MIGRATIONS
+        .iter()
+        .filter(|(v, ..)| !applied.iter().any(|d| d == v));
+    if let Some(highest) = applied.iter().max()
+        && let Some((_, name, _)) = pending.clone().find(|(v, ..)| *v < highest.as_str())
+    {
+        return Err(Error::MigrationBelow(name, highest.clone()));
+    }
+    for &(version, name, sql) in pending {
+        let tx = client.transaction().await?;
+        tx.batch_execute(sql).await?;
+        tx.execute(
+            "INSERT INTO memory.schema_migrations (version, name) VALUES ($1, $2)",
+            &[&version, &name],
+        )
+        .await?;
+        tx.commit().await?;
+        // Reset session state such as search_path so migrations match separate psql runs.
+        client.batch_execute("RESET ALL").await?;
+        println!("Applied store migration {name}.");
+    }
+    Ok(())
+}
+
+async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
+    if flags.is_empty() {
+        return Err(Error::Usage);
+    }
+    let (mut lina_agent, mut watch_agent, mut name) = (None, None, None);
+    parse_pairs(flags, |flag, value| {
+        if value.is_empty() {
+            return Err(Error::Usage);
+        }
+        match flag {
+            "--lina-agent" => lina_agent = Some(value),
+            "--watch-agent" => watch_agent = Some(value),
+            "--name" => name = Some(value),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let tx = client.transaction().await?;
+    for id in [lina_agent, watch_agent].into_iter().flatten() {
+        let sql = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1 AND model IS NOT NULL)";
+        if !tx.query_one(sql, &[&id]).await?.get::<_, bool>(0) {
+            return Err(Error::NoAgent(id.to_owned()));
+        }
+    }
+    let sql = "INSERT INTO work.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
+        ON CONFLICT (singleton) DO UPDATE SET lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent), \
+        watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent), name = coalesce(EXCLUDED.name, p.name)";
+    tx.execute(sql, &[&lina_agent, &watch_agent, &name]).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn data_lines(owner: &mut ClientWrapper) -> Result<(), Error> {
+    let sql = "SELECT c.agent_id, c.conversation_id FROM memory.conversations AS c \
+        WHERE NOT EXISTS (SELECT FROM memory.session_lines AS l WHERE l.conversation_id = c.conversation_id) \
+        ORDER BY c.agent_id, c.created_at, c.conversation_id";
+    let (mut written, mut stale) = (0, 0);
+    for row in &owner.query(sql, &[]).await? {
+        let session = lines::Conversation {
+            agent: AgentId::new(row.get::<_, String>(0)),
+            id: row.get(1),
+        };
+        let tx = owner.transaction().await?;
+        set_agent(&tx, session.agent.as_str()).await?;
+        let img = before::image(&tx, session.id, None).await?;
+        let seeded = lines::seed(&tx, &session, &img.lines).await?;
+        tx.commit().await?;
+        if !seeded {
+            continue;
+        }
+        written += 1;
+        stale += usize::from(img.stale);
+        let emptied = match img.emptied {
+            0 => String::new(),
+            n => format!(", {n} call arguments not a JSON object sent as {{}}"),
+        };
+        println!(
+            "{} {} {}: {} lines, {}{emptied}",
+            session.agent.as_str(),
+            session.id,
+            if img.goal { "goal" } else { "app" },
+            img.lines.len(),
+            if img.summary {
+                "from the summary block"
+            } else {
+                "from the start"
+            },
+        );
+    }
+    println!(
+        "{written} conversations written, {stale} of them with a stale summary block left out"
+    );
+    Ok(())
+}
+
+async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
+    let (mut keeper, mut core) = (None, None);
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--keeper" => keeper = Some(value),
+            "--core" => core = Some(value),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system random source");
+    let code = hex(&bytes);
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let keeper = AgentId::new(keeper);
+    store
+        .shared(async |tx| {
+            work::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
+        })
+        .await?;
+    println!("lina-runner join {core} {code}");
+    Ok(())
+}
+
+async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Error> {
+    let mut change = RoutineChange::default();
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--cron" => change.cron = Some(value),
+            "--zone" => change.zone = Some(value),
+            "--prompt" => change.prompt = Some(value),
+            "--state" => change.on = Some(switch(value)?),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    routine::set(
+        &store,
+        &AgentId::new(agent),
+        name,
+        change,
+        SystemTime::now().into(),
+    )
+    .await??;
+    Ok(())
+}
+
+async fn secrets_check(flags: &[&str]) -> Result<(), Error> {
+    let &["--secrets", vault] = flags else {
+        return Err(Error::Usage);
+    };
+    let op = op(Account {
+        vault: vault.to_owned(),
+        token: Secret::from(required("LINA_SECRETS_TOKEN")?),
+    });
+    println!("items {}", op.list(None).await?.len());
+    let vaults = op.vaults().await?;
+    if vaults > 1 {
+        println!("vaults {vaults}");
+    }
+    Ok(())
+}
+
+async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
+    let missing = || Error::NoFailedTurn(id.to_owned());
+    let turn = Uuid::parse_str(id).map_err(|_| missing())?;
+    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM memory.turns WHERE turn_id = $1 AND state = 'failed'";
+    let row = client.query_opt(sql, &[&turn]).await?.ok_or_else(missing)?;
+    println!("{}: {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
+    Ok(())
+}
+
 async fn run(args: &[&str]) -> Result<(), Error> {
     match args {
         ["--version"] => {
             println!("lina-core {}", lina_core::VERSION);
             Ok(())
         }
-        ["data", "lines"] => data_lines::run(&mut owner_store().await?).await,
+        ["data", "lines"] => data_lines(&mut owner_store().await?).await,
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
-        ["machine", "invite", name, flags @ ..] => machine_invite::invite(name, flags).await,
-        ["migrate"] => migrate::run(&mut owner_client().await?).await,
+        ["machine", "invite", name, flags @ ..] => machine_invite(name, flags).await,
+        ["migrate"] => migrate_run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {
             let settings = agent::Settings::parse(flags).ok_or(Error::Usage)?;
-            let levels = if settings.sets_model_or_effort() {
+            let lv = if settings.sets_model_or_effort() {
                 levels().await
             } else {
                 agent::Levels::default()
             };
-            let mut client = owner_client().await?;
-            agent::set(&mut client, id, &settings, &levels, agent::Apply::Upsert).await?;
+            agent::set(
+                &mut owner_client().await?,
+                id,
+                &settings,
+                &lv,
+                agent::Apply::Upsert,
+            )
+            .await?;
             Ok(())
         }
-        ["keep", "channels", "pass", channel, machine, at, messages] => {
-            keep::passes::good(&owner_client().await?, channel, machine, at, messages).await
+        ["keep", "channels", "pass", c, m, at, n] => {
+            keep::passes::good(&owner_client().await?, c, m, at, n).await
         }
-        ["keep", "channels", "failed", channel, machine, at, code] => {
-            keep::passes::failed(&owner_client().await?, channel, machine, at, code).await
+        ["keep", "channels", "failed", c, m, at, code] => {
+            keep::passes::failed(&owner_client().await?, c, m, at, code).await
         }
-        ["keep", "channels", "held", channel, machine] => {
-            keep::passes::held(&owner_client().await?, channel, machine).await
+        ["keep", "channels", "held", c, m] => {
+            keep::passes::held(&owner_client().await?, c, m).await
         }
-        ["keep", "channels", "lift", channel, machine] => {
-            keep::passes::lift(&owner_client().await?, channel, machine).await
+        ["keep", "channels", "lift", c, m] => {
+            keep::passes::lift(&owner_client().await?, c, m).await
         }
-        ["keep", "channels", "leave-out", channel, account, room] => {
-            keep::channels::leave_out(&mut owner_client().await?, channel, account, room).await
+        ["keep", "channels", "leave-out", c, a, r] => {
+            keep::channels::leave_out(&mut owner_client().await?, c, a, r).await
         }
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
@@ -587,25 +691,24 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             roster::propose(&mut owner).await
         }
         ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
-        ["person", "set", flags @ ..] => {
-            let set = person::Set::parse(flags)?;
-            person::set(&mut owner_client().await?, &set).await
-        }
+        ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;
-            let answer = roster::Answer::parse(answer)?;
-            roster::answer(&mut owner_store().await?, pair, answer).await
+            roster::answer(
+                &mut owner_store().await?,
+                pair,
+                roster::Answer::parse(answer)?,
+            )
+            .await
         }
-        ["roster", "split", channel, account] => {
-            roster::split(&mut owner_store().await?, channel, account).await
-        }
-        ["routine", "set", agent, name, flags @ ..] => routine_set::set(agent, name, flags).await,
-        ["secrets", "check", flags @ ..] => secrets_check::run(flags).await,
-        ["serve", flags @ ..] => serve(serve_flags(flags)?).await,
+        ["roster", "split", c, a] => roster::split(&mut owner_store().await?, c, a).await,
+        ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
+        ["secrets", "check", flags @ ..] => secrets_check(flags).await,
+        ["serve", flags @ ..] => serve(flags).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
-        ["turn", "failure", id] => turn_failure::print(&owner_client().await?, id).await,
-        ["voice", "check", args @ ..] => voice_check(voice_args(args)?).await,
+        ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
+        ["voice", "check", args @ ..] => voice_check(args).await,
         _ => Err(Error::Usage),
     }
 }
@@ -614,21 +717,19 @@ async fn run(args: &[&str]) -> Result<(), Error> {
 async fn main() -> ExitCode {
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
-        .map(|arg| arg.into_string().ok())
+        .map(|a| a.into_string().ok())
         .collect();
-    let result = match args {
+    let res = match args {
         Some(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await,
         None => Err(Error::Usage),
     };
-    match result {
+    match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            // tokio-postgres keeps the server's message in the source, not in its own text.
-            let message = iter::successors(error.source(), |&cause| cause.source())
-                .fold(error.to_string(), |message, cause| {
-                    format!("{message}: {cause}")
-                });
-            eprintln!("lina-core: {message}");
+            // tokio-postgres keeps the server's message in the source chain.
+            let msg = iter::successors(error.source(), |&c| c.source())
+                .fold(error.to_string(), |m, c| format!("{m}: {c}"));
+            eprintln!("lina-core: {msg}");
             ExitCode::FAILURE
         }
     }
@@ -668,56 +769,41 @@ mod tests {
     }
 
     fn gone(pid: i32) -> bool {
-        let killed = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rsplit(')')
+        let zombie = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rsplit(')')
                 .next()
-                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+                .is_some_and(|r| r.trim_start().starts_with('Z'))
         });
-        killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
-    }
-
-    fn test_open() -> Open {
-        Open {
-            system_prompt: String::new(),
-            tools: Vec::new(),
-            models: Vec::new(),
-            model: String::new(),
-            effort: Effort::None,
-            session: "lock-loss-test".to_owned(),
-            mcp_servers: Vec::new(),
-            tool_limit: 60,
-            env: CommandEnv::default(),
-            ended_lines: 0,
-        }
+        zombie || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
     }
 
     #[test]
     fn secrets_are_on_only_with_the_vault_and_its_token() {
-        let off =
-            |line: &str| format!("lina-core: {line}: every secrets operation answers secrets_off");
-        let token = || Some("a-token".to_owned());
+        for (vault, token, missing) in [
+            (None, Some("a-token"), "no --secrets"),
+            (None, None, "no --secrets"),
+            (Some("vault"), None, "no LINA_SECRETS_TOKEN"),
+            (Some("vault"), Some(""), "no LINA_SECRETS_TOKEN"),
+        ] {
+            let expected =
+                format!("lina-core: {missing}: every secrets operation answers secrets_off");
+            assert_eq!(
+                account(vault, token.map(str::to_owned)).err(),
+                Some(expected.as_str())
+            );
+        }
         assert_eq!(
-            account(None, token()).err(),
-            Some(off("no --secrets").as_str())
+            account(Some("vault"), Some("a-token".into()))
+                .unwrap()
+                .vault,
+            "vault"
         );
-        assert_eq!(
-            account(None, None).err(),
-            Some(off("no --secrets").as_str())
-        );
-        let no_token = off("no LINA_SECRETS_TOKEN");
-        assert_eq!(account(Some("vault"), None).err(), Some(no_token.as_str()));
-        assert_eq!(
-            account(Some("vault"), Some(String::new())).err(),
-            Some(no_token.as_str())
-        );
-        assert_eq!(account(Some("vault"), token()).unwrap().vault, "vault");
     }
 
     #[tokio::test]
     async fn losing_core_lock_terminates_running_engine_trees() {
         let dir = std::env::temp_dir().join(format!("lina-core-lock-loss-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
         let home = dir.join("home");
         fs::create_dir_all(&home).unwrap();
         let pid_file = dir.join("child.pid");
@@ -729,31 +815,35 @@ mod tests {
         let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir, home);
         launch.args = vec![
             "-c".into(),
-            concat!(
-                "sleep 60 </dev/null >/dev/null 2>&1 & ",
-                "printf '%s\\n' \"$!\" > \"$1.tmp\" && ",
-                "mv \"$1.tmp\" \"$1\" && ",
-                "printf '{\"type\":\"hello\",\"version\":1}\\n' && ",
-                "printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && ",
-                "while IFS= read -r _; do :; done",
-            )
-            .into(),
+            "sleep 60 </dev/null >/dev/null 2>&1 & printf '%s\\n' \"$!\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && printf '{\"type\":\"hello\",\"version\":1}\\n' && printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && while IFS= read -r _; do :; done".into(),
             "dummy-engine".into(),
             pid_file.clone().into_os_string(),
         ];
-
-        let (handle, mut reports) = start(test_open(), Vec::new(), launch).unwrap();
+        let open = Open {
+            system_prompt: String::new(),
+            tools: vec![],
+            models: vec![],
+            model: String::new(),
+            effort: Effort::None,
+            session: "lock-loss-test".into(),
+            mcp_servers: vec![],
+            tool_limit: 60,
+            env: CommandEnv::default(),
+            ended_lines: 0,
+        };
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();
         cleanup.pids.push(engine_pid);
 
         tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                match reports.recv().await.expect("engine emits ready line") {
-                    Report::Event(Event::Line(line)) if line == "ready" => break,
+            while let Some(report) = reports.recv().await {
+                match report {
+                    Report::Event(Event::Line(l)) if l == "ready" => return,
                     Report::Event(_) => {}
                     Report::End(end) => panic!("engine ended before lock loss: {}", end.name()),
                 }
             }
+            panic!("engine emits ready line");
         })
         .await
         .expect("engine did not become ready in time");

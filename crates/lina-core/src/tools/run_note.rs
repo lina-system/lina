@@ -1,18 +1,12 @@
-//! run_note: words the goal session passes to the worker of a task's running run (crate::work::run_note). The run goes
-//! on and keeps its claim, and no message is written.
+//! run_note: passes words from the goal session to a task's running run.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
-use uuid::Uuid;
+use serde_json::json;
 
-use super::{Entry, Needs, Step, Tools, parse_args, store_err};
-use crate::goal;
-use crate::store::{StoreError, Transaction};
+use super::{Ctx, Needs, Step, Tools, conv_goal, goal_task, parse_args, refuse};
 use crate::work::{self, Noted, RunId};
 
-/// Every result is the task's number or one short refusal.
 const BUDGET: usize = 1_000;
-
 const RUNNING: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'running'";
 
 #[derive(Deserialize)]
@@ -22,68 +16,33 @@ struct Arguments {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent, conversation) = (
-        needs.services.store.clone(),
-        needs.agent.clone(),
-        needs.conversation,
-    );
-    tools.register(
+    tools.add(
         "run_note",
-        Entry::plain(
-            "Pass a note to the worker of a task's running run, which takes it at its next step while \
-                the run goes on. It is for words that do not change the task; a task whose words change it is dropped \
-                and added again.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "task": {"type": "integer", "description": "The task's number"},
-                    "words": {"type": "string", "description": "The note, as the worker reads it"}
-                },
-                "required": ["task", "words"]
-            }),
-            Step::Goal,
-            Some(BUDGET),
-            |args| format!("task {}", args["task"]),
-            Box::new(move |args, _| {
-                let (store, agent) = (store.clone(), agent.clone());
-                Box::pin(async move {
-                    let arguments = match parse_args::<Arguments>("run_note", args) {
-                        Ok(arguments) => arguments,
-                        Err(error) => return error,
-                    };
-                    store
-                        .scoped(&agent, async |transaction| {
-                            note(transaction, conversation, &arguments).await
-                        })
-                        .await
-                        .unwrap_or_else(store_err)
-                })
-            }),
-        ),
+        "Pass a note to the worker of a task's running run, which takes it at its next step while the run goes on. It is for words that do not change the task; a task whose words change it is dropped and added again.",
+        obj!({
+            "task": {"type": "integer", "description": "The task's number"},
+            "words": {"type": "string", "description": "The note, as the worker reads it"}
+        }, "task", "words"),
+        Step::Goal,
+        Some(BUDGET),
+        |args| format!("task {}", args["task"]),
+        Ctx::new(needs),
+        |ctx, args, _| async move {
+            let arguments = parse_args::<Arguments>("run_note", args)?;
+            Ok(ctx.tx(async |tx| {
+                let n = arguments.task;
+                let goal = conv_goal(tx, ctx.conv).await?;
+                let task = goal_task(tx, goal.id, n).await?;
+                let noted = match tx.query_opt(RUNNING, &[&task.0]).await? {
+                    Some(row) => work::run_note(tx, RunId(row.get(0)), &arguments.words).await?,
+                    None => Noted::NotRunning,
+                };
+                match noted {
+                    Noted::Left => Ok(json!({"noted": n})),
+                    Noted::NotRunning => refuse(format!("task {n} has no running run")),
+                    Noted::NoNotes(tool) => refuse(format!("the tool {tool} cannot take a note while it runs: to change the work, drop task {n} and add it again")),
+                }
+            }).await)
+        },
     );
-}
-
-async fn note(
-    transaction: &Transaction<'_>,
-    conversation: Uuid,
-    arguments: &Arguments,
-) -> Result<Value, StoreError> {
-    let n = arguments.task;
-    let Some(goal) = goal::of_conversation(transaction, conversation).await? else {
-        return Ok(json!({"error": "this conversation holds no goal"}));
-    };
-    let Some(task) = goal::task(transaction, goal.id, n).await? else {
-        return Ok(json!({"error": format!("the goal has no task {n}")}));
-    };
-    let noted = match transaction.query_opt(RUNNING, &[&task.0]).await? {
-        Some(row) => work::run_note(transaction, RunId(row.get(0)), &arguments.words).await?,
-        None => Noted::NotRunning,
-    };
-    Ok(match noted {
-        Noted::Left => json!({"noted": n}),
-        Noted::NotRunning => json!({"error": format!("task {n} has no running run")}),
-        Noted::NoNotes(tool) => json!({"error": format!(
-            "the tool {tool} cannot take a note while it runs: to change the work, drop task {n} and add it again"
-        )}),
-    })
 }

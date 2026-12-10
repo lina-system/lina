@@ -1,5 +1,4 @@
-//! Routines: the time rule, the next instant a five-field cron expression matches a zone's wall clock, and the set of
-//! an agent's routine in its app conversation.
+//! Routines: cron slot calculation and per-agent routine updates.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -22,9 +21,6 @@ pub enum RoutineError {
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
-/// croner owns the DST rule. A job whose minute and hour hold no `*` and no step runs once in
-/// a repeated hour, at the first pass, and at the end of a skipped hour. Any other job matches
-/// both passes of a repeated hour and nothing inside a skipped one.
 pub fn next_slot(
     cron: &str,
     zone: &str,
@@ -38,8 +34,7 @@ pub fn next_slot(
     let pattern = CronParser::builder()
         .seconds(Seconds::Disallowed)
         .year(Year::Disallowed)
-        // The default counts `30 1,13 * * *` as an interval job, so it would run twice at 01:30
-        // on a fall-back day. Vixie cron runs it once.
+        // FixedTimeRule::NoWildcard matches Vixie cron (one pass at 01:30 on fall-back day).
         .fixed_time_rule(FixedTimeRule::NoWildcard)
         .build()
         .parse(cron)
@@ -53,7 +48,7 @@ pub fn next_slot(
         .map_err(|e| bad(e.to_string()))
 }
 
-/// Sets the agent's routine `name` in its app conversation, made when the agent has none.
+/// Sets the agent's routine `name` in its app conversation, creating one when the agent has none.
 pub async fn set(
     store: &Store,
     agent: &AgentId,
@@ -62,18 +57,16 @@ pub async fn set(
     now: DateTime<Utc>,
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     store
-        .scoped(agent, async |transaction| {
-            let Some(row) = talk::agent(transaction, agent).await? else {
+        .scoped(agent, async |tx| {
+            let Some(row) = talk::agent(tx, agent).await? else {
                 return Ok(Err(RoutineError::Agent(agent.as_str().to_owned())));
             };
-            // A refused set must not leave the conversation it made: the conversation would keep the system prompt of
-            // an agent whose settings may still change before its first turn.
-            transaction.batch_execute("SAVEPOINT unset").await?;
-            let conversation = talk::app_conversation(transaction, agent, &row).await?;
-            let set =
-                work::routine_set(transaction, agent, conversation, name, change, now).await?;
+            // Roll back any newly created app conversation if routine_set refuses the change.
+            tx.batch_execute("SAVEPOINT unset").await?;
+            let conv = talk::app_conversation(tx, agent, &row).await?;
+            let set = work::routine_set(tx, agent, conv, name, change, now).await?;
             if set.is_err() {
-                transaction.batch_execute("ROLLBACK TO unset").await?;
+                tx.batch_execute("ROLLBACK TO unset").await?;
             }
             Ok(set)
         })

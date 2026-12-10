@@ -1,6 +1,3 @@
-//! `lina-core storage backup`, which the install's timer runs (docs/design/storage-by-address.md, "Backup and
-//! restore"): the DB's dump and a bundle of each Desk repository, in a folder of the day.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -15,106 +12,70 @@ use tokio::process::Command;
 use tokio_postgres::Config;
 use tokio_postgres::config::Host;
 
-use crate::Error;
+use crate::{Error, area_repos, owner_client, owner_config, parse_pairs};
 
-/// The DB's dump and the brain's bundle are never kept longer, whatever `--keep` says: what was forgotten out of the
-/// brain is gone by then (the design's "Forgetting").
+/// DB dumps and brain bundles are pruned after 30 days to enforce forgetting regardless of `--keep`.
 const FORGET_DAYS: i64 = 30;
 
-const CURRENT: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL";
-
-/// The forge's URL and how many days a day's folder is kept.
-fn parse<'a>(flags: &[&'a str]) -> Result<(&'a str, i64), Error> {
-    let mut forge = None;
-    let mut keep = FORGET_DAYS;
-    for pair in flags.chunks(2) {
-        let &[flag, value] = pair else {
-            return Err(Error::Usage);
-        };
+pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
+    let (mut url, mut keep) = (None, FORGET_DAYS);
+    parse_pairs(flags, |flag, value| {
         match flag {
-            "--forge" => forge = Some(value),
-            "--keep" => {
-                keep = value
-                    .parse()
-                    .ok()
-                    .filter(|days| *days > 0)
-                    .ok_or(Error::Usage)?;
-            }
+            "--forge" => url = Some(value),
+            "--keep" => keep = value.parse().ok().filter(|d| *d > 0).ok_or(Error::Usage)?,
             _ => return Err(Error::Usage),
         }
-    }
-    Ok((forge.ok_or(Error::Usage)?, keep))
-}
-
-/// With the owner's connection string: lina_app does not see every row.
-pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
-    let (url, keep) = parse(flags)?;
-    let config = crate::owner_config()?;
+        Ok(())
+    })?;
+    let url = url.ok_or(Error::Usage)?;
+    let config = owner_config()?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let folder = Path::new(folder);
     let partial = folder.join(format!("{today}.partial"));
     absent_is_removed(fs::remove_dir_all(&partial))?;
     fs::create_dir_all(&partial)?;
 
-    // The dump first: the bundles taken after it hold every commit its rows name.
+    // Dump DB before bundling repos so bundles contain every commit named by dumped rows.
     dump(&config, &partial.join("db.dump")).await?;
-    let client = crate::owner_client().await?;
-    let current: Vec<String> = client
-        .query(CURRENT, &[])
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    let areas = client.query(lina_core::work::AREA_REPOS, &[]).await?;
-    for area in &areas {
-        let name: String = area.get(0);
-        bundle(url, &name, &partial, current.iter().any(|one| one == &name)).await?;
+    let client = owner_client().await?;
+    let (current, areas) = area_repos(&client).await?;
+    for name in &areas {
+        bundle(url, name, &partial, current.iter().any(|c| c == name)).await?;
     }
     bundle(url, forge::INBOX, &partial, true).await?;
     bundle(url, forge::BRAIN, &partial, false).await?;
 
-    // The day's own name only for a complete folder, so an interrupted backup is never taken for one.
     let day = folder.join(today.to_string());
     absent_is_removed(fs::remove_dir_all(&day))?;
     fs::rename(&partial, &day)?;
     Ok(prune(folder, today, keep)?)
 }
 
-/// `pg_dump` in the custom format. The password goes by the environment: every user of the machine can read argv.
 async fn dump(config: &Config, file: &Path) -> Result<(), Error> {
-    let mut command = Command::new("pg_dump");
-    command
-        .args(["--format=custom", "--no-password", "--file"])
+    let mut cmd = Command::new("pg_dump");
+    cmd.args(["--format=custom", "--no-password", "--file"])
         .arg(file);
     match config.get_hosts().first() {
-        Some(Host::Tcp(host)) => {
-            command.args(["--host", host]);
-        }
-        Some(Host::Unix(socket)) => {
-            command.arg("--host").arg(socket);
-        }
+        Some(Host::Tcp(h)) => _ = cmd.args(["--host", h]),
+        Some(Host::Unix(s)) => _ = cmd.arg("--host").arg(s),
         None => {}
     }
-    if let Some(port) = config.get_ports().first() {
-        command.arg("--port").arg(port.to_string());
+    if let Some(p) = config.get_ports().first() {
+        cmd.arg("--port").arg(p.to_string());
     }
-    if let Some(user) = config.get_user() {
-        command.args(["--username", user]);
+    if let Some(u) = config.get_user() {
+        cmd.args(["--username", u]);
     }
-    if let Some(dbname) = config.get_dbname() {
-        command.args(["--dbname", dbname]);
+    if let Some(db) = config.get_dbname() {
+        cmd.args(["--dbname", db]);
     }
-    if let Some(password) = config.get_password() {
-        command.env("PGPASSWORD", OsStr::from_bytes(password));
+    if let Some(pw) = config.get_password() {
+        cmd.env("PGPASSWORD", OsStr::from_bytes(pw));
     }
-    finish(&mut command)
-        .await
-        .map_err(|stderr| failed("pg_dump", &stderr))?;
+    finish(&mut cmd).await.map_err(|e| failed("pg_dump", &e))?;
     Ok(())
 }
 
-/// Writes `<repo>.bundle` with every ref of the repository into `into`, by way of a mirror clone that then goes. A
-/// repository with no ref has nothing to bundle.
 async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<(), Error> {
     if repo != forge::INBOX && repo != forge::BRAIN && !lina_core::work::valid_area(repo) {
         return Err(Error::Storage(format!(
@@ -123,73 +84,62 @@ async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<()
     }
     let clone = into.join("clone");
     let url = url.replace("{repo}", repo);
-    let cloned = finish(
-        git()
-            .args(["clone", "--quiet", "--mirror", "--", &url])
-            .arg(&clone),
-    )
-    .await;
-    if let Err(stderr) = cloned {
-        // A forge need not have a brain, nor an area repository that was never created. One a goal names now must
-        // be there.
-        let error = ForgeError::Git("clone".to_owned(), stderr.clone());
-        if forge::repository_absent(&error) && (repo == forge::BRAIN || !required) {
+    let mut c = git();
+    c.args(["clone", "--quiet", "--mirror", "--", &url])
+        .arg(&clone);
+    if let Err(stderr) = finish(&mut c).await {
+        let err = ForgeError::Git("clone".to_owned(), stderr.clone());
+        if forge::repository_absent(&err) && (repo == forge::BRAIN || !required) {
             return Ok(());
         }
         return Err(failed(&format!("git clone of {repo}"), &stderr));
     }
     let refs = finish(git().arg("--git-dir").arg(&clone).arg("for-each-ref"))
         .await
-        .map_err(|stderr| failed(&format!("git for-each-ref of {repo}"), &stderr))?;
+        .map_err(|e| failed(&format!("git for-each-ref of {repo}"), &e))?;
     if !refs.is_empty() {
-        finish(
-            git()
-                .arg("--git-dir")
-                .arg(&clone)
-                .args(["bundle", "create"])
-                .arg(into.join(format!("{repo}.bundle")))
-                .arg("--all"),
-        )
-        .await
-        .map_err(|stderr| failed(&format!("git bundle of {repo}"), &stderr))?;
+        let mut b = git();
+        b.arg("--git-dir")
+            .arg(&clone)
+            .args(["bundle", "create"])
+            .arg(into.join(format!("{repo}.bundle")))
+            .arg("--all");
+        finish(&mut b)
+            .await
+            .map_err(|e| failed(&format!("git bundle of {repo}"), &e))?;
     }
     Ok(fs::remove_dir_all(&clone)?)
 }
 
-/// Git that never waits for somebody to type a password.
 fn git() -> Command {
-    let mut command = Command::new("git");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd
 }
 
-/// Runs a tool to its end, with no time limit since a big store takes long: its stdout, or what went wrong.
 async fn finish(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = command
+    let out = command
         .stdin(Stdio::null())
         .output()
         .await
-        .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(output.stdout)
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(out.stdout)
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
     }
 }
 
-/// One line for what failed. Git and pg_dump may follow their error with advice, so it is not always the last line.
 fn failed(what: &str, stderr: &str) -> Error {
     let lines = stderr.trim().lines();
     let line = lines
         .clone()
-        .find(|line| line.contains("fatal:") || line.contains("error:"))
+        .find(|l| l.contains("fatal:") || l.contains("error:"))
         .or_else(|| lines.last())
         .unwrap_or("no message");
     Error::Storage(format!("{what} failed: {line}"))
 }
 
-/// Removes every partial folder, every day older than `keep`, and from a day older than [`FORGET_DAYS`] the dump and
-/// the brain's bundle. What is not named as this command names its folders is left alone.
 fn prune(folder: &Path, today: NaiveDate, keep: i64) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -201,11 +151,10 @@ fn prune(folder: &Path, today: NaiveDate, keep: i64) -> io::Result<()> {
             Some(day) => (day, true),
             None => (name, false),
         };
-        // The parse also takes `2026-1-5`, which is not a name of this command's.
         let Some(date) = day
             .parse::<NaiveDate>()
             .ok()
-            .filter(|date| date.to_string() == day)
+            .filter(|d| d.to_string() == day)
         else {
             continue;
         };
@@ -221,10 +170,9 @@ fn prune(folder: &Path, today: NaiveDate, keep: i64) -> io::Result<()> {
     Ok(())
 }
 
-/// A removal of what is not there has done its work: a rerun converges.
 fn absent_is_removed(removed: io::Result<()>) -> io::Result<()> {
     match removed {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
 }

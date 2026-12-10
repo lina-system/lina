@@ -1,6 +1,4 @@
-//! The skills a run needs, as the claim's answer carries them: the files of each skill its task names, and of each
-//! skill those call, read from the core's skills folder (`<LINA home>/skills`). One version names the whole folder, so
-//! every tool that renders a skill renders the same text.
+//! Skills shipped in a run claim (`<LINA home>/skills`), versioned as one folder hash.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -13,17 +11,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
+use crate::skills::frontmatter_yaml;
 use crate::work::{Needs, TaskNeeds};
 
-/// The skills of one run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skills {
-    /// The version of the core's skills folder the files were read from.
     pub version: String,
     pub skills: Vec<Skill>,
 }
 
-/// One skill: a folder that holds a SKILL.md, named by the folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skill {
     pub name: String,
@@ -32,10 +28,8 @@ pub struct Skill {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillFile {
-    /// Relative to the skill's folder, with `/` between its parts.
     pub path: String,
-    /// Whether any execute bit is set on the file in the core's skills folder. The runner never sees that folder, so
-    /// the claim carries the bit and sets it on the file it writes.
+    /// Preserved across the runner boundary because the runner never sees the core's skills folder.
     pub executable: bool,
     #[serde(serialize_with = "encode", deserialize_with = "decode")]
     pub content: Vec<u8>,
@@ -46,11 +40,11 @@ pub(crate) fn encode<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok
 }
 
 pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    STANDARD.decode(text).map_err(serde::de::Error::custom)
+    STANDARD
+        .decode(String::deserialize(deserializer)?)
+        .map_err(serde::de::Error::custom)
 }
 
-/// Why a run cannot be given its skills.
 #[derive(Debug, thiserror::Error)]
 pub enum GatherError {
     #[error("the skill {0} is not in the core's skills folder")]
@@ -65,15 +59,12 @@ pub enum GatherError {
     Frontmatter(String),
 }
 
-/// The core's skills folder as one read saw it: every skill by its name, each with its files in path order, and the
-/// version of the whole.
 pub struct Folder {
     pub version: String,
     all: BTreeMap<String, Vec<SkillFile>>,
 }
 
 impl Folder {
-    /// Reads every skill under `folder`. A folder that does not exist holds no skill.
     pub fn read(folder: &Path) -> Result<Self, GatherError> {
         let mut all = BTreeMap::new();
         if folder.try_exists()? {
@@ -85,36 +76,32 @@ impl Folder {
         })
     }
 
-    /// The skills `names` names, in that order, then those they call, breadth first, each once. `may_start` sees the
-    /// skill's name and its SKILL.md. A skill it refuses is not given, and neither is a skill that one calls.
+    /// Breadth-first closure of `names` and their `related_skills`, checking `may_start` on every skill.
     pub fn gather(
         &self,
         names: &[String],
         may_start: impl Fn(&str, &str) -> bool,
     ) -> Result<Skills, GatherError> {
-        let mut wanted: Vec<String> = Vec::new();
+        let mut wanted = Vec::new();
         for name in names {
-            if !wanted.contains(name) {
-                wanted.push(name.clone());
-            }
+            push_unique(&mut wanted, name);
         }
         let mut skills = Vec::new();
         while let Some(name) = wanted.get(skills.len()).cloned() {
-            let Some(files) = self.all.get(&name) else {
-                return Err(GatherError::Missing(name));
-            };
+            let files = self
+                .all
+                .get(&name)
+                .ok_or_else(|| GatherError::Missing(name.clone()))?;
             let text = files
                 .iter()
-                .find(|file| file.path == "SKILL.md")
-                .map(|file| String::from_utf8_lossy(&file.content))
+                .find(|f| f.path == "SKILL.md")
+                .map(|f| String::from_utf8_lossy(&f.content))
                 .unwrap_or_default();
             if !may_start(&name, &text) {
                 return Err(GatherError::Role(name));
             }
             for called in calls(&name, files)? {
-                if !wanted.contains(&called) {
-                    wanted.push(called);
-                }
+                push_unique(&mut wanted, &called);
             }
             skills.push(Skill {
                 files: files.clone(),
@@ -128,7 +115,12 @@ impl Folder {
     }
 }
 
-/// Adds the skills under `folder`. A skill's own folders are its files, never more skills.
+fn push_unique(wanted: &mut Vec<String>, name: &str) {
+    if !wanted.iter().any(|w| w == name) {
+        wanted.push(name.to_owned());
+    }
+}
+
 fn scan(folder: &Path, all: &mut BTreeMap<String, Vec<SkillFile>>) -> Result<(), GatherError> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -151,7 +143,6 @@ fn scan(folder: &Path, all: &mut BTreeMap<String, Vec<SkillFile>>) -> Result<(),
     Ok(())
 }
 
-/// Adds the regular files under `folder`, their paths led by `prefix`.
 fn read(folder: &Path, prefix: &str, files: &mut Vec<SkillFile>) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -164,73 +155,55 @@ fn read(folder: &Path, prefix: &str, files: &mut Vec<SkillFile>) -> io::Result<(
         if kind.is_dir() {
             read(&entry.path(), &format!("{path}/"), files)?;
         } else if kind.is_file() {
-            let path_on_disk = entry.path();
+            let on_disk = entry.path();
             files.push(SkillFile {
                 path,
-                executable: fs::metadata(&path_on_disk)?.permissions().mode() & 0o111 != 0,
-                content: fs::read(path_on_disk)?,
+                executable: fs::metadata(&on_disk)?.permissions().mode() & 0o111 != 0,
+                content: fs::read(on_disk)?,
             });
         }
     }
     Ok(())
 }
 
-/// The skills a skill calls: `metadata.hermes.related_skills` of its SKILL.md's frontmatter.
 fn calls(name: &str, files: &[SkillFile]) -> Result<Vec<String>, GatherError> {
     let front = front(name, files).map_err(GatherError::Frontmatter)?;
     Ok(front["metadata"]["hermes"]["related_skills"]
         .as_sequence()
         .into_iter()
         .flatten()
-        .filter_map(|called| called.as_str().map(str::to_owned))
+        .filter_map(|c| c.as_str().map(str::to_owned))
         .collect())
 }
 
-/// The YAML frontmatter of a skill's SKILL.md; null when it has none.
 fn front(name: &str, files: &[SkillFile]) -> Result<Value, String> {
-    let Some(file) = files.iter().find(|file| file.path == "SKILL.md") else {
+    let Some(file) = files.iter().find(|f| f.path == "SKILL.md") else {
         return Ok(Value::Null);
     };
-    let text = String::from_utf8_lossy(&file.content);
-    let mut lines = text.lines();
-    if lines.next() != Some("---") {
+    let Some(yaml) = frontmatter_yaml(&String::from_utf8_lossy(&file.content)) else {
         return Ok(Value::Null);
-    }
-    let mut yaml = String::new();
-    loop {
-        match lines.next() {
-            Some("---") => break,
-            Some(line) => {
-                yaml.push_str(line);
-                yaml.push('\n');
-            }
-            None => return Ok(Value::Null),
-        }
-    }
+    };
     serde_norway::from_str(&yaml)
-        .map_err(|error| format!("the frontmatter of the skill {name} does not parse: {error}"))
+        .map_err(|e| format!("the frontmatter of the skill {name} does not parse: {e}"))
 }
 
-/// The task's `own` needs joined with the row of its tool and the `needs` of the frontmatter of each skill it is given,
-/// at the version those were read at (docs/design/work-machines.md#what-a-task-needs). The refusal names the tool or the
-/// skill: a need or a value the core does not know, or an `os` other than one the join already holds.
 pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeeds, String> {
     let mut joined = own.with_tool(tool)?;
     for skill in &skills.skills {
         let front = front(&skill.name, &skill.files)?;
-        let needs = match &front["needs"] {
-            Value::Null => continue,
-            needs => serde_norway::from_value::<Needs>(needs.clone())
-                .map_err(|error| format!("the needs of the skill {}: {error}", skill.name))?,
+        let Value::Null = &front["needs"] else {
+            let needs = serde_norway::from_value::<Needs>(front["needs"].clone())
+                .map_err(|e| format!("the needs of the skill {}: {e}", skill.name))?;
+            joined = joined.with(&needs).map_err(|(held, os)| {
+                format!(
+                    "the skill {} needs os {}, and the task already needs os {}",
+                    skill.name,
+                    os.as_str(),
+                    held.as_str()
+                )
+            })?;
+            continue;
         };
-        joined = joined.with(&needs).map_err(|(held, os)| {
-            format!(
-                "the skill {} needs os {}, and the task already needs os {}",
-                skill.name,
-                os.as_str(),
-                held.as_str()
-            )
-        })?;
     }
     Ok(TaskNeeds {
         own: own.clone(),
@@ -239,35 +212,26 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
     })
 }
 
-/// The first 8 bytes, in hex, of a sha256 over every skill of the folder: one folder state is one version, whatever
-/// the task.
 fn version(all: &BTreeMap<String, Vec<SkillFile>>) -> String {
     let mut hash = Sha256::new();
     for (name, files) in all {
-        for file in files {
+        for f in files {
             hash.update(name.as_bytes());
             hash.update([0]);
-            hash.update(file.path.as_bytes());
-            hash.update([0]);
-            hash.update([u8::from(file.executable)]);
-            hash.update((file.content.len() as u64).to_le_bytes());
-            hash.update(&file.content);
+            hash.update(f.path.as_bytes());
+            hash.update([0, u8::from(f.executable)]);
+            hash.update((f.content.len() as u64).to_le_bytes());
+            hash.update(&f.content);
         }
     }
-    hash.finalize()[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    format!("{:x}", hash.finalize())[..16].to_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
-    /// A skills folder in which `plan` calls `review`.
-    fn folder(review: bool) -> PathBuf {
+    fn test_gather(review: bool) -> Result<Skills, GatherError> {
         let folder = std::env::temp_dir().join(format!(
             "lina-core-skills-{}",
             uuid::Uuid::new_v4().simple()
@@ -283,29 +247,28 @@ mod tests {
         if review {
             write("review", "# Review\n");
         }
-        folder
+        let res = Folder::read(&folder)
+            .unwrap()
+            .gather(&["plan".to_owned()], |_, _| true);
+        fs::remove_dir_all(folder).unwrap();
+        res
     }
 
     #[test]
     fn a_called_skill_comes_with_its_caller() {
-        let folder = folder(true);
-        let given = Folder::read(&folder)
+        let names: Vec<_> = test_gather(true)
             .unwrap()
-            .gather(&["plan".to_owned()], |_, _| true)
-            .unwrap();
-        let names: Vec<_> = given.skills.iter().map(|skill| &skill.name).collect();
+            .skills
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
         assert_eq!(names, ["plan", "review"]);
-        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn a_called_skill_that_is_not_there_is_missing() {
-        let folder = folder(false);
-        let error = Folder::read(&folder)
-            .unwrap()
-            .gather(&["plan".to_owned()], |_, _| true)
-            .unwrap_err();
-        assert!(matches!(error, GatherError::Missing(name) if name == "review"));
-        fs::remove_dir_all(folder).unwrap();
+        assert!(
+            matches!(test_gather(false).unwrap_err(), GatherError::Missing(n) if n == "review")
+        );
     }
 }

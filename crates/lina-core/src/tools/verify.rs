@@ -1,29 +1,18 @@
-//! verify: the goal session's verdict on a run the core could not prove, or a retry of a task with a new brief. An
-//! accepted run makes its task done, and the goal's item shows it; a retry is one more attempt, started by the goal's
-//! agent (`StartedBy::Agent`), within the task's attempts and the goal's runs on their way.
+//! verify: records the goal session's verdict on an unverified run or retries the task.
 
-use serde::Deserialize;
-use serde_json::{Value, json};
-use uuid::Uuid;
-
-use super::{Entry, Needs, Step, Tools, parse_args, store_err};
+use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, goal_task, parse_args};
 use crate::drive::{self, LIMITS, Rejected};
 use crate::events;
-use crate::goal::{self, Goal};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::goal::Goal;
+use crate::store::Transaction;
 use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-/// Every result is the task's number or one short refusal.
 const BUDGET: usize = 1_000;
-
 const UNVERIFIED: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'unverified'";
-
-/// A lost machine's run is no attempt of the task's.
 const ATTEMPTS: &str = "SELECT count(*) FROM work.runs WHERE task_id = $1 AND cause <> 'lost'";
-
 const TASK: &str = "SELECT brief, tool FROM work.tasks WHERE task_id = $1";
-
-/// The task's last run, which a retry follows.
 const LAST: &str =
     "SELECT state, cause, result FROM work.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
@@ -45,159 +34,104 @@ enum Verdict {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let (store, agent, conversation) = (
-        needs.services.store.clone(),
-        needs.agent.clone(),
-        needs.conversation,
-    );
-    tools.register(
+    tools.add(
         "verify",
-        Entry::plain(
-            "Verify a task's run that the core could not prove (its result says blocked, or it left no \
-                readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to \
-                plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. \
-                Read the run's result in the digest before you verify.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "task": {"type": "integer", "description": "The task's number"},
-                    "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
-                    "note": {"type": "string", "description": "Why: the facts you verified by, kept with the run"},
-                    "brief": {"type": "string", "description": "For retry: the new brief, with what the last run missed; left out, the task's own brief"},
-                    "line": {"type": "string", "description": "One sentence on where the goal stands now, in the person's terms and language; name no tool, machine, path or command"}
-                },
-                "required": ["task", "verdict", "note"]
-            }),
-            Step::Goal,
-            Some(BUDGET),
-            |args| format!("task {} {}", args["task"], args["verdict"].as_str().unwrap_or_default()),
-            Box::new(move |args, _| {
-                let (store, agent) = (store.clone(), agent.clone());
-                Box::pin(async move {
-                    let arguments = match parse_args::<Arguments>("verify", args) {
-                        Ok(arguments) => arguments,
-                        Err(error) => return error,
-                    };
-                    store
-                        .scoped(&agent, async |transaction| {
-                            verify(transaction, &agent, conversation, &arguments).await
-                        })
-                        .await
-                        .unwrap_or_else(store_err)
-                })
-            }),
-        ),
+        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. Read the run's result in the digest before you verify.",
+        obj!({
+            "task": {"type": "integer", "description": "The task's number"},
+            "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
+            "note": {"type": "string", "description": "Why: the facts you verified by, kept with the run"},
+            "brief": {"type": "string", "description": "For retry: the new brief, with what the last run missed; left out, the task's own brief"},
+            "line": {"type": "string", "description": "One sentence on where the goal stands now, in the person's terms and language; name no tool, machine, path or command"}
+        }, "task", "verdict", "note"),
+        Step::Goal,
+        Some(BUDGET),
+        |args| format!("task {} {}", args["task"], args["verdict"].as_str().unwrap_or_default()),
+        Ctx::new(needs),
+        |ctx, args, _| async move {
+            let arguments = parse_args::<Arguments>("verify", args)?;
+            Ok(ctx.tx(async |tx| verify(tx, &ctx, &arguments).await).await)
+        },
     );
 }
 
-async fn verify(
-    transaction: &Transaction<'_>,
-    agent: &AgentId,
-    conversation: Uuid,
-    arguments: &Arguments,
-) -> Result<Value, StoreError> {
-    let n = arguments.task;
-    let Some(goal) = goal::of_conversation(transaction, conversation).await? else {
-        return Ok(json!({"error": "this conversation holds no goal"}));
-    };
-    let Some(task) = goal::task(transaction, goal.id, n).await? else {
-        return Ok(json!({"error": format!("the goal has no task {n}")}));
-    };
-    let unverified = transaction
+async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Value, ToolErr> {
+    let n = args.task;
+    let goal = conv_goal(tx, ctx.conv).await?;
+    let task = goal_task(tx, goal.id, n).await?;
+    let unverified = tx
         .query_opt(UNVERIFIED, &[&task.0])
         .await?
-        .map(|row| RunId(row.get(0)));
-    let verdict = match arguments.verdict {
+        .map(|r| RunId(r.get(0)));
+    let verdict = match args.verdict {
         Verdict::Accept => work::Verdict::Accepted,
         Verdict::Reject => work::Verdict::Rejected,
-        Verdict::Retry => {
-            return retry(transaction, agent, &goal, task, unverified, arguments).await;
-        }
+        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args).await,
     };
     let verified = match unverified {
-        Some(run) => work::run_verdict(transaction, run, agent, verdict, &arguments.note).await?,
+        Some(run) => work::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
         None => false,
     };
-    if !verified {
-        return Ok(json!({"error": format!("task {n} has no run that waits for a verdict")}));
+    ensure!(
+        verified,
+        format!("task {n} has no run that waits for a verdict")
+    );
+    if let Some(line) = &args.line {
+        work::line_set(tx, goal.id.0, line).await?;
     }
-    line(transaction, &goal, arguments).await?;
     Ok(json!({"verified": n}))
 }
 
-/// Rejects the run that waits for a verdict, if any, and queues the task's next attempt, started by the goal's agent.
 async fn retry(
-    transaction: &Transaction<'_>,
-    agent: &AgentId,
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
     goal: &Goal,
     task: TaskId,
     unverified: Option<RunId>,
-    arguments: &Arguments,
-) -> Result<Value, StoreError> {
-    // The driver queues under this lock too, so the count of runs on their way holds until this commits.
-    transaction.execute(events::LOCK, &[]).await?;
-    let n = arguments.task;
-    let attempts: i64 = transaction.query_one(ATTEMPTS, &[&task.0]).await?.get(0);
-    if attempts >= LIMITS.attempts {
-        return Ok(json!({"error": format!(
-            "task {n} already had {} attempts: drop it, plan it anew, or ask the person",
-            LIMITS.attempts
-        )}));
-    }
-    if goal.state != "open" {
-        return Ok(
-            json!({"error": format!("the goal is {}: resume it with goal_set first", goal.state)}),
-        );
-    }
-    let live = drive::live(transaction, goal.id).await?;
-    if live >= LIMITS.live {
-        return Ok(json!({"error": format!(
-            "the goal has {live} runs on their way, the most at once: retry task {n} when one of them has ended; if \
-             its run waits for your verdict, reject it now"
-        )}));
-    }
+    args: &Arguments,
+) -> Result<Value, ToolErr> {
+    // Share the driver lock so the live-run count stays valid until commit.
+    tx.execute(events::LOCK, &[]).await?;
+    let n = args.task;
+    let attempts: i64 = tx.query_one(ATTEMPTS, &[&task.0]).await?.get(0);
+    let max_att = LIMITS.attempts;
+    let att_msg = format!(
+        "task {n} already had {max_att} attempts: drop it, plan it anew, or ask the person"
+    );
+    ensure!(attempts < max_att, att_msg);
+    ensure!(
+        goal.state == "open",
+        format!("the goal is {}: resume it with goal_set first", goal.state)
+    );
+    let live = drive::live(tx, goal.id).await?;
+    let live_msg = format!(
+        "the goal has {live} runs on their way, the most at once: retry task {n} when one of them has ended; if its run waits for your verdict, reject it now"
+    );
+    ensure!(live < LIMITS.live, live_msg);
     if let Some(run) = unverified {
-        work::run_verdict(
-            transaction,
-            run,
-            agent,
-            work::Verdict::Rejected,
-            &arguments.note,
-        )
-        .await?;
+        work::run_verdict(tx, run, &ctx.agent, work::Verdict::Rejected, &args.note).await?;
     }
-    let row = transaction.query_one(TASK, &[&task.0]).await?;
-    let last = transaction.query_opt(LAST, &[&task.0]).await?;
-    let rejected = last
-        .as_ref()
-        .filter(|last| last.get::<_, &str>(0) == "rejected")
-        .map(|last| Rejected {
-            cause: last.get(1),
-            result: last.get(2),
-        });
-    let base = arguments.brief.as_deref().unwrap_or(row.get(0));
-    let brief = drive::brief(transaction, task, base, rejected).await?;
+    let (row, last) = (
+        tx.query_one(TASK, &[&task.0]).await?,
+        tx.query_opt(LAST, &[&task.0]).await?,
+    );
+    let rej = last.as_ref().filter(|l| l.get::<_, &str>(0) == "rejected");
+    let rejected = rej.map(|l| Rejected {
+        cause: l.get(1),
+        result: l.get(2),
+    });
+    let raw = args.brief.as_deref().unwrap_or(row.get(0));
+    let brief = drive::brief(tx, task, raw, rejected).await?;
     let new = NewRun {
         brief: &brief,
         started_by: StartedBy::Agent,
         tool: row.get(1),
     };
-    if work::run_queue(transaction, task, new).await?.is_none() {
-        return Ok(
-            json!({"error": format!("task {n} has a run on its way, is handed to an agent or is no longer planned")}),
-        );
+    let msg =
+        format!("task {n} has a run on its way, is handed to an agent or is no longer planned");
+    ensure!(work::run_queue(tx, task, new).await?.is_some(), msg);
+    if let Some(line) = &args.line {
+        work::line_set(tx, goal.id.0, line).await?;
     }
-    line(transaction, goal, arguments).await?;
     Ok(json!({"queued": n}))
-}
-
-async fn line(
-    transaction: &Transaction<'_>,
-    goal: &Goal,
-    arguments: &Arguments,
-) -> Result<(), StoreError> {
-    if let Some(line) = &arguments.line {
-        work::line_set(transaction, goal.id.0, line).await?;
-    }
-    Ok(())
 }

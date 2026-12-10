@@ -3,9 +3,6 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use tokio_postgres::Client;
 
-/// The gateway's `GET /models`, when it could be read, and the reasoning efforts each listed model names.
-/// `listed` is `None` when the list could not be read, so nothing is refused for being unlisted and every effort is
-/// taken. A model the list names with no levels takes any effort.
 #[derive(Default)]
 pub struct Levels {
     listed: Option<HashSet<String>>,
@@ -13,23 +10,19 @@ pub struct Levels {
 }
 
 impl Levels {
-    /// The ids and `reasoning_levels` of each entry of a list that was read.
     pub fn read(listing: &Value) -> Self {
-        let mut listed = HashSet::new();
-        let mut efforts = HashMap::new();
-        for model in listing["data"].as_array().into_iter().flatten() {
-            let Some(id) = model["id"].as_str() else {
-                continue;
-            };
+        let (mut listed, mut efforts) = (HashSet::new(), HashMap::new());
+        for m in listing["data"].as_array().into_iter().flatten() {
+            let Some(id) = m["id"].as_str() else { continue };
             listed.insert(id.to_owned());
-            let levels: Vec<String> = model["reasoning_levels"]
+            let lv: Vec<String> = m["reasoning_levels"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|level| level.as_str().map(str::to_owned))
+                .filter_map(|l| l.as_str().map(str::to_owned))
                 .collect();
-            if !levels.is_empty() {
-                efforts.insert(id.to_owned(), levels);
+            if !lv.is_empty() {
+                efforts.insert(id.to_owned(), lv);
             }
         }
         Self {
@@ -38,11 +31,10 @@ impl Levels {
         }
     }
 
-    /// The levels `model` takes when `effort` is not one of them.
     fn refusing(&self, model: &str, effort: &str) -> Option<&[String]> {
         self.efforts
             .get(model)
-            .filter(|levels| !levels.iter().any(|level| level == effort))
+            .filter(|l| !l.iter().any(|x| x == effort))
             .map(Vec::as_slice)
     }
 
@@ -51,7 +43,6 @@ impl Levels {
     }
 }
 
-/// The columns a write was given; a column not given keeps its stored value, or the table's default.
 #[derive(Default)]
 pub struct Settings<'a> {
     pub model: Option<&'a str>,
@@ -63,81 +54,57 @@ pub struct Settings<'a> {
     pub workdir: Option<&'a str>,
     pub role: Option<&'a str>,
     pub color: Option<&'a str>,
-    /// Names in mcp.json, separated by commas; empty for none.
     pub mcp_servers: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
-    /// The settings of `agent set`'s flags; None when a flag is unknown or has no value.
     pub fn parse(flags: &[&'a str]) -> Option<Self> {
-        let mut settings = Settings::default();
+        let mut s = Settings::default();
         for pair in flags.chunks(2) {
-            let &[flag, value] = pair else {
-                return None;
-            };
-            let column = match flag {
-                "--model" => &mut settings.model,
-                "--reasoning-effort" => &mut settings.reasoning_effort,
-                "--persona" => &mut settings.persona,
-                "--display-name" => &mut settings.display_name,
-                "--specialty" => &mut settings.specialty,
-                "--timezone" => &mut settings.timezone,
-                "--workdir" => &mut settings.workdir,
-                "--role" => &mut settings.role,
-                "--color" => &mut settings.color,
-                "--mcp-servers" => &mut settings.mcp_servers,
+            let &[flag, value] = pair else { return None };
+            let col = match flag {
+                "--model" => &mut s.model,
+                "--reasoning-effort" => &mut s.reasoning_effort,
+                "--persona" => &mut s.persona,
+                "--display-name" => &mut s.display_name,
+                "--specialty" => &mut s.specialty,
+                "--timezone" => &mut s.timezone,
+                "--workdir" => &mut s.workdir,
+                "--role" => &mut s.role,
+                "--color" => &mut s.color,
+                "--mcp-servers" => &mut s.mcp_servers,
                 _ => return None,
             };
-            *column = Some(value);
+            *col = Some(value);
         }
-        Some(settings)
+        Some(s)
     }
 
-    /// Whether the gateway's model list bears on this write.
     pub fn sets_model_or_effort(&self) -> bool {
         self.model.is_some() || self.reasoning_effort.is_some()
     }
 
     fn is_empty(&self) -> bool {
-        let Self {
-            model,
-            reasoning_effort,
-            persona,
-            display_name,
-            specialty,
-            timezone,
-            workdir,
-            role,
-            color,
-            mcp_servers,
-        } = self;
-        [
-            model,
-            reasoning_effort,
-            persona,
-            display_name,
-            specialty,
-            timezone,
-            workdir,
-            role,
-            color,
-            mcp_servers,
-        ]
-        .iter()
-        .all(|column| column.is_none())
+        let s = self;
+        s.model.is_none()
+            && s.reasoning_effort.is_none()
+            && s.persona.is_none()
+            && s.display_name.is_none()
+            && s.specialty.is_none()
+            && s.timezone.is_none()
+            && s.workdir.is_none()
+            && s.role.is_none()
+            && s.color.is_none()
+            && s.mcp_servers.is_none()
     }
 }
 
-/// What a write does when the agent has no row.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Apply {
-    /// Adds the row, as `agent set` does.
     Upsert,
-    /// Changes a row that exists and is not deleted, and refuses with [`Fault::Missing`] otherwise.
     Existing,
 }
 
-/// A value a write refuses, as `agent set` and `PATCH /agents/{agent}` both name it.
 #[derive(Debug, thiserror::Error)]
 pub enum Fault {
     #[error("the display name must not be empty")]
@@ -161,7 +128,6 @@ pub enum Fault {
 }
 
 impl Fault {
-    /// The name the route's body gives the value this refuses.
     pub fn field(&self) -> &'static str {
         match self {
             Fault::EmptyName => "display_name",
@@ -182,98 +148,75 @@ pub enum SetError {
     Postgres(#[from] tokio_postgres::Error),
 }
 
-fn is_color(color: &str) -> bool {
-    color.len() == 7
-        && color.starts_with('#')
-        && color[1..].bytes().all(|digit| digit.is_ascii_hexdigit())
-}
-
-const EVENT: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('agents', 'agents', $1)";
-
-/// A committed write. `event` means an `agents` event was appended.
 pub struct Committed {
     pub event: bool,
 }
 
-/// Checks and writes `settings` in one transaction that a fault rolls back.
 pub async fn set(
     client: &mut Client,
     agent: &str,
-    settings: &Settings<'_>,
+    s: &Settings<'_>,
     levels: &Levels,
     apply: Apply,
 ) -> Result<Committed, SetError> {
-    if settings.display_name == Some("") {
+    if s.display_name == Some("") {
         return Err(Fault::EmptyName.into());
     }
-    if settings.reasoning_effort.is_some_and(|effort| {
+    if s.reasoning_effort.is_some_and(|e| {
         !matches!(
-            effort,
+            e,
             "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
         )
     }) {
         return Err(Fault::EffortWord.into());
     }
-    if settings.color.is_some_and(|color| !is_color(color)) {
+    if s.color.is_some_and(|c| {
+        c.len() != 7 || !c.starts_with('#') || !c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
         return Err(Fault::Color.into());
     }
-    let event = !settings.is_empty();
-    let transaction = client.transaction().await?;
+    let event = !s.is_empty();
+    let tx = client.transaction().await?;
     if event {
-        transaction.execute(crate::events::LOCK, &[]).await?;
+        tx.execute(crate::events::LOCK, &[]).await?;
     }
-    if let Some(zone) = settings.timezone {
-        let known: bool = transaction
-            .query_one(
-                "SELECT EXISTS (SELECT FROM pg_timezone_names WHERE name = $1)",
-                &[&zone],
-            )
-            .await?
-            .get(0);
-        if !known {
+    if let Some(zone) = s.timezone {
+        let sql = "SELECT EXISTS (SELECT FROM pg_timezone_names WHERE name = $1)";
+        if !tx.query_one(sql, &[&zone]).await?.get::<_, bool>(0) {
             return Err(Fault::TimeZone(zone.to_owned()).into());
         }
     }
     let upsert = apply == Apply::Upsert;
     if upsert {
-        transaction
-            .execute(
-                "INSERT INTO memory.agents (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING",
-                &[&agent],
-            )
-            .await?;
+        let sql =
+            "INSERT INTO memory.agents (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING";
+        tx.execute(sql, &[&agent]).await?;
     }
-    let servers: Option<Vec<&str>> = settings.mcp_servers.map(|names| {
-        names
-            .split(',')
+    let servers: Option<Vec<&str>> = s.mcp_servers.map(|n| {
+        n.split(',')
             .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .filter(|x| !x.is_empty())
             .collect()
     });
-    let changed = transaction
+    let sql = "UPDATE memory.agents SET model = coalesce($2, model), reasoning_effort = coalesce($3, reasoning_effort),
+        persona = coalesce($4, persona), display_name = coalesce($5, display_name), specialty = coalesce($6, specialty),
+        timezone = coalesce($7, timezone), workdir = coalesce($8, workdir), role = coalesce($9, role),
+        color = coalesce($10, color), mcp_servers = coalesce($11, mcp_servers)
+        WHERE agent_id = $1 AND ($12 OR deleted_at IS NULL)";
+    let changed = tx
         .execute(
-            "UPDATE memory.agents SET model = coalesce($2, model),
-                 reasoning_effort = coalesce($3, reasoning_effort),
-                 persona = coalesce($4, persona),
-                 display_name = coalesce($5, display_name),
-                 specialty = coalesce($6, specialty),
-                 timezone = coalesce($7, timezone),
-                 workdir = coalesce($8, workdir),
-                 role = coalesce($9, role),
-                 color = coalesce($10, color),
-                 mcp_servers = coalesce($11, mcp_servers)
-             WHERE agent_id = $1 AND ($12 OR deleted_at IS NULL)",
+            sql,
             &[
                 &agent,
-                &settings.model,
-                &settings.reasoning_effort,
-                &settings.persona,
-                &settings.display_name,
-                &settings.specialty,
-                &settings.timezone,
-                &settings.workdir,
-                &settings.role,
-                &settings.color,
+                &s.model,
+                &s.reasoning_effort,
+                &s.persona,
+                &s.display_name,
+                &s.specialty,
+                &s.timezone,
+                &s.workdir,
+                &s.role,
+                &s.color,
                 &servers,
                 &upsert,
             ],
@@ -282,13 +225,9 @@ pub async fn set(
     if changed == 0 {
         return Err(Fault::Missing.into());
     }
-    if settings.sets_model_or_effort() {
-        let row = transaction
-            .query_one(
-                "SELECT model, reasoning_effort FROM memory.agents WHERE agent_id = $1",
-                &[&agent],
-            )
-            .await?;
+    if s.sets_model_or_effort() {
+        let sql = "SELECT model, reasoning_effort FROM memory.agents WHERE agent_id = $1";
+        let row = tx.query_one(sql, &[&agent]).await?;
         let (model, effort): (Option<&str>, &str) = (row.get(0), row.get(1));
         if let Some(model) = model {
             if levels.unlisted(model) {
@@ -296,8 +235,8 @@ pub async fn set(
             }
             if let Some(taken) = levels.refusing(model, effort) {
                 return Err(Fault::Effort {
-                    model: model.to_owned(),
-                    effort: effort.to_owned(),
+                    model: model.into(),
+                    effort: effort.into(),
                     levels: taken.join(", "),
                 }
                 .into());
@@ -305,32 +244,25 @@ pub async fn set(
         }
     }
     if event {
-        transaction.execute(EVENT, &[&agent]).await?;
+        let sql = "INSERT INTO memory.events (source, kind, id) VALUES ('agents', 'agents', $1)";
+        tx.execute(sql, &[&agent]).await?;
     }
-    transaction.commit().await?;
+    tx.commit().await?;
     Ok(Committed { event })
 }
 
-/// `lina-core agent list`: each agent that is not deleted, with its model and effort. A fourth field marks a model the
-/// gateway does not list, or the levels its model takes when it does not take the stored effort.
 pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres::Error> {
-    let rows = client
-        .query(
-            "SELECT agent_id, model, reasoning_effort FROM memory.agents
-             WHERE deleted_at IS NULL ORDER BY agent_id",
-            &[],
-        )
-        .await?;
-    for row in rows {
+    let sql = "SELECT agent_id, model, reasoning_effort FROM memory.agents WHERE deleted_at IS NULL ORDER BY agent_id";
+    for row in client.query(sql, &[]).await? {
         let (agent, model, effort): (&str, Option<&str>, &str) =
             (row.get(0), row.get(1), row.get(2));
-        let mark = if model.is_some_and(|model| levels.unlisted(model)) {
+        let mark = if model.is_some_and(|m| levels.unlisted(m)) {
             "\tnot listed by the gateway".to_owned()
         } else {
             model
-                .and_then(|model| levels.refusing(model, effort))
-                .map_or(String::new(), |taken| {
-                    format!("\tnot taken by its model, which takes {}", taken.join(", "))
+                .and_then(|m| levels.refusing(m, effort))
+                .map_or(String::new(), |t| {
+                    format!("\tnot taken by its model, which takes {}", t.join(", "))
                 })
         };
         println!("{agent}\t{}\t{effort}{mark}", model.unwrap_or("-"));

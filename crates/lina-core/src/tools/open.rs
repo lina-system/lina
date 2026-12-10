@@ -1,16 +1,4 @@
-//! open: the text behind a search hit's reference, in pages of at most [`PAGE_CHARS`] characters. A position counts
-//! characters of the text, and a message never changes, so the pages join to the whole text. A summary's text is
-//! rendered by the store from what is under it, and a brain page's from its compiled truth and its lines, so a page is
-//! one `substr` of it too. Opening a person's shared page names the caller's own page about the same person when it
-//! exists, and opening the caller's own page names the shared one. A goal, a to-do and a decision are the text search
-//! indexes, and every agent may open every one of them. The agent's rights read a message, a summary or a brain row,
-//! so another agent's private row is not readable, and a line lists only the sources the agent may open.
-//! A message or a line from outside gives its page of text inside the quoted block ([`crate::quoted`]) under
-//! 'external', never as 'text', and a brain page lists such a line without its text. A line that was replaced or ended
-//! still opens, with its state and its successor, and a brain page lists it by its state in place of its text.
-//! A `goal:` ref may carry a title instead of an id: one goal of that title opens as its id would, and several answer
-//! with their refs. A `file:<run>/<name>` ref is a file a proven or accepted run of a goal of the agent's own handed in,
-//! by the name its result gives; its text is paged like a message's, and no other agent may open it.
+//! open: paged text reader for search-hit references (`msg:`, `sum:`, `line:`, `page:`, `goal:`, `todo:`, `decision:`, `file:`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,14 +6,13 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Step, Tools};
+use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::quoted::{self, Quoted};
-use crate::store::{AgentId, Store, StoreError, stored};
+use crate::store::{AgentId, Store};
 use crate::work::{self, RunId};
 
-/// A quarter of the default result budget: JSON escaping can double a text, and a round may open a few.
 const PAGE_CHARS: i32 = 25_000;
 
 const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -35,8 +22,6 @@ const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZO
                CASE WHEN source = 'messages' THEN ' in ' || conversation_id END) AS origin
     FROM memory.messages WHERE uid = $1 AND forgotten_at IS NULL";
 
-/// A leaf's text is the messages under it, each behind its ref and role, with the calls it made; a node's is the
-/// summaries one depth down inside its range, each behind its ref. Oldest first, a blank line between.
 const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
     FROM memory.summaries AS s, LATERAL (SELECT coalesce(CASE WHEN s.depth = 0 THEN
@@ -56,8 +41,6 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
         END, '') AS text) AS body
     WHERE s.summary_id = $1";
 
-/// A line with its page's ref, the refs of its sources, and its state: when replaced, its successor and that
-/// successor's text; when ended, when and why; when contested, with which line.
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
         ARRAY(SELECT 'msg:' || m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
@@ -69,10 +52,6 @@ const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
     FROM brain.lines AS l LEFT JOIN brain.lines AS successor ON successor.line_id = l.replaced_by
     WHERE l.line_id = $1";
 
-/// A page's text is its compiled truth, then each of its lines behind its ref, date and grade, oldest first. A line
-/// from outside shows no text: its own ref opens it inside the quoted block. A replaced or ended line shows its state
-/// in place of its text, and a contested one names its partner before its text.
-/// `other` is the caller's own page about the same person, or the shared one, when that page exists.
 const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
         p.agent_id = '*' AS is_shared,
         (SELECT 'page:' || other.slug FROM brain.pages AS other
@@ -92,7 +71,6 @@ const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, lengt
              FROM brain.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
     WHERE p.slug = $1";
 
-/// The text search indexes, paged like a message. Date is UTC, as a message's is.
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         'agent', substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
     FROM work.goals AS g, LATERAL (SELECT concat_ws(' ', g.title, g.direction, nullif(g.line, '')) AS text) AS body
@@ -111,14 +89,10 @@ const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"
     FROM work.decisions AS d, LATERAL (SELECT coalesce(d.sentence, d.data::text) AS text) AS body
     WHERE d.decision_id = $1";
 
-/// The goals of this exact title, oldest first.
 const TITLED: &str = "SELECT goal_id FROM work.goals WHERE title = $1 ORDER BY created_at, goal_id";
-
-/// The prefixes a caller can pass. The description, the parameter and the refusal name the same list.
 const REFS: &str =
     "msg:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
 
-/// What a ref names.
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Message(&'a str),
@@ -126,48 +100,35 @@ enum Target<'a> {
     Line(i64),
     Page(&'a str),
     Goal(Uuid),
-    /// A goal named by its title, not yet resolved to an id.
     Title(&'a str),
     Todo(Uuid),
     Decision(i64),
-    /// A file of a run: its id and the name its result gives.
     File(Uuid, &'a str),
 }
 
 impl<'a> Target<'a> {
     fn parse(reference: &'a str) -> Option<Self> {
-        if let Some(uid) = reference.strip_prefix("msg:") {
-            return Some(Self::Message(uid));
+        let (prefix, rest) = reference.split_once(':')?;
+        match prefix {
+            "msg" => Some(Self::Message(rest)),
+            "page" => Some(Self::Page(rest)),
+            "line" => rest.parse().ok().map(Self::Line),
+            "sum" => rest.parse().ok().map(Self::Summary),
+            "decision" => rest.parse().ok().map(Self::Decision),
+            "todo" => Uuid::parse_str(rest).ok().map(Self::Todo),
+            "goal" => {
+                let id = rest.trim();
+                Some(Uuid::parse_str(id).map_or(Self::Title(id), Self::Goal))
+            }
+            "file" => {
+                let (run, name) = rest.split_once('/')?;
+                Some(Self::File(Uuid::parse_str(run).ok()?, name))
+            }
+            _ => None,
         }
-        if let Some(slug) = reference.strip_prefix("page:") {
-            return Some(Self::Page(slug));
-        }
-        if let Some(id) = reference.strip_prefix("line:") {
-            return id.parse().ok().map(Self::Line);
-        }
-        if let Some(id) = reference.strip_prefix("goal:") {
-            let id = id.trim();
-            return Some(Uuid::parse_str(id).map_or(Self::Title(id), Self::Goal));
-        }
-        if let Some(id) = reference.strip_prefix("todo:") {
-            return Uuid::parse_str(id).ok().map(Self::Todo);
-        }
-        if let Some(id) = reference.strip_prefix("decision:") {
-            return id.parse().ok().map(Self::Decision);
-        }
-        if let Some(file) = reference.strip_prefix("file:") {
-            let (run, name) = file.split_once('/')?;
-            return Some(Self::File(Uuid::parse_str(run).ok()?, name));
-        }
-        reference
-            .strip_prefix("sum:")?
-            .parse()
-            .ok()
-            .map(Self::Summary)
     }
 }
 
-/// Where a run's files are read from (crate::artifacts::read).
 #[derive(Clone)]
 struct Disk {
     home: PathBuf,
@@ -179,193 +140,101 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         home: needs.services.home.clone(),
         forge: needs.services.forge.clone(),
     };
-    tools.register(
+    let ctx = (needs.turn.agent.clone(), needs.services.store.clone(), disk);
+    let desc = format!(
+        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
+    );
+    tools.add(
         "open",
-        entry(needs.turn.agent.clone(), needs.services.store.clone(), disk),
+        desc,
+        obj!({
+            "ref": {"type": "string", "description": format!("The ref of a search hit: {REFS}")},
+            "at": {"type": "integer", "minimum": 0, "description": "The character position to start at (default 0); pass the 'next' of the page before."}
+        }, "ref"),
+        Step::Memory,
+        None,
+        |args| arg_str(args, "ref").to_owned(),
+        ctx,
+        |(agent, store, disk), args, _| async move { open(&store, &agent, &disk, &args).await },
     );
 }
 
-fn entry(agent: AgentId, store: Store, disk: Disk) -> Entry {
-    Entry {
-        description: format!(
-            "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. \
-             A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries \
-             under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and \
-             the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each \
-             behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or \
-             decision ref is a row of the work record, and every agent may open every one of them. Its text is the \
-             text search indexes. A decision's grade says who made it: \
-             owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's \
-             title instead of its id: one goal of that title opens, several answer with their refs. A \
-             file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result \
-             gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' \
-             is a number, call again with at=next for the rest. A person's shared page and your own page about the \
-             same person are two pages, and opening one names the other when it exists."
-        ),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "ref": {"type": "string", "description": format!("The ref of a search hit: {REFS}")},
-                "at": {"type": "integer", "minimum": 0, "description": "The character position to start at (default 0); pass the 'next' of the page before."}
-            },
-            "required": ["ref"]
-        }),
-        step: Step::Memory,
-        preview: Box::new(|args| args["ref"].as_str().unwrap_or_default().to_owned()),
-        budget: None,
-        ask: Box::new(|_| None),
-        body: Box::new(move |args, _| {
-            let (agent, store, disk) = (agent.clone(), store.clone(), disk.clone());
-            Box::pin(async move { open(&store, &agent, &disk, &args).await })
-        }),
-    }
-}
-
-async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Value {
-    let reference = args["ref"].as_str().unwrap_or_default().trim();
-    let Some(target) = Target::parse(reference) else {
-        return json!({"error": format!("{reference:?} is not a reference open knows; pass the ref of a search hit ({REFS}).")});
+async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Result<Value, Value> {
+    let reference = arg_str(args, "ref").trim();
+    let bad = || {
+        err(format!(
+            "{reference:?} is not a reference open knows; pass the ref of a search hit ({REFS})."
+        ))
     };
-    let Ok(at) = i32::try_from(args["at"].as_i64().unwrap_or(0)) else {
-        return json!({"error": "at must be a character position, 0 or more."});
-    };
-    if at < 0 {
-        return json!({"error": "at must be a character position, 0 or more."});
-    }
+    let target = Target::parse(reference).ok_or_else(bad)?;
+    let raw_at = args["at"].as_i64().unwrap_or(0);
+    let at = i32::try_from(raw_at)
+        .ok()
+        .filter(|&n| n >= 0)
+        .ok_or_else(|| err("at must be a character position, 0 or more."))?;
     if let Target::File(run, name) = target {
         return file(store, agent, disk, reference, (run, name), at).await;
     }
-    let (target, resolved) = match titled(store, agent, reference, target).await {
-        Ok(found) => found,
-        Err(answer) => return answer,
-    };
-    let reference = resolved.as_deref().unwrap_or(reference);
-    let row = store
-        .scoped(agent, async |transaction| {
-            Ok(match target {
-                Target::Message(uid) => {
-                    transaction
-                        .query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS])
-                        .await?
+    Ok(scoped_tx(store, agent, async |tx| {
+        let (target, resolved) = match target {
+            Target::Title(title) => {
+                let rows = tx.query(TITLED, &[&title]).await?;
+                let goals: Vec<Uuid> = rows.iter().map(|r| r.get(0)).collect();
+                match goals.as_slice() {
+                    [] => return refuse(format!("{reference} is not readable.")),
+                    [id] => (Target::Goal(*id), Some(format!("goal:{id}"))),
+                    _ => {
+                        let list: Vec<_> = goals.iter().map(|id| format!("goal:{id}")).collect();
+                        return Err(json!({"ref": reference, "goals": list}).into());
+                    }
                 }
-                Target::Summary(id) => {
-                    transaction
-                        .query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS])
-                        .await?
-                }
-                Target::Line(id) => {
-                    transaction
-                        .query_opt(LINE, &[&id, &at, &PAGE_CHARS])
-                        .await?
-                }
-                Target::Page(slug) => {
-                    transaction
-                        .query_opt(PAGE, &[&slug, &at, &PAGE_CHARS])
-                        .await?
-                }
-                Target::Goal(id) => {
-                    transaction
-                        .query_opt(GOAL, &[&id, &at, &PAGE_CHARS])
-                        .await?
-                }
-                Target::Todo(id) => {
-                    transaction
-                        .query_opt(TODO, &[&id, &at, &PAGE_CHARS])
-                        .await?
-                }
-                Target::Decision(id) => {
-                    transaction
-                        .query_opt(DECISION, &[&id, &at, &PAGE_CHARS])
-                        .await?
-                }
-                Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
-            })
-        })
-        .await;
-    let row = match row {
-        Ok(Some(row)) => row,
-        Ok(None) => return json!({"error": format!("{reference} is not readable.")}),
-        Err(error) => return json!({"error": stored(error)}),
-    };
-    let text: String = row.get("text");
-    let end = at + text.chars().count() as i32;
-    let next = (end < row.get::<_, i32>("length")).then_some(end);
-    let mut answer = match target {
-        Target::Message(_) => json!({
-            "ref": reference,
-            "kind": "msg",
-            "role": row.get::<_, Option<String>>(0),
-            "date": row.get::<_, String>(1),
-            "grade": row.get::<_, String>(2),
-            "text": text,
-            "next": next,
-        }),
-        Target::Summary(_) => json!({
-            "ref": reference,
-            "kind": "sum",
-            "depth": row.get::<_, i32>(0),
-            "date": row.get::<_, String>(1),
-            "grade": row.get::<_, String>(2),
-            "text": text,
-            "next": next,
-        }),
-        Target::Line(_) => line_open(reference, &row, &text, next),
-        Target::Page(_) => page_open(reference, &row, &text, next),
-        Target::Goal(_) => work_page(reference, "goal", &row, &text, next),
-        Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
-        Target::Todo(_) => work_page(reference, "todo", &row, &text, next),
-        Target::Decision(_) => work_page(reference, "decision", &row, &text, next),
-    };
-    let (kind, grade) = (answer["kind"].as_str(), answer["grade"].as_str());
-    if quoted::external(kind.unwrap_or_default(), grade.unwrap_or_default()) {
-        let item = Quoted {
-            source: reference,
-            date: answer["date"].as_str().unwrap_or_default(),
-            origin: row.get("origin"),
-            text: &text,
+            }
+            other => (other, None),
         };
-        let block = quoted::block(&[item]);
-        let fields = answer.as_object_mut().expect("an answer is an object");
-        fields.remove("text");
-        fields.insert("external".to_owned(), json!(block));
-    }
-    answer
+        let reference = resolved.as_deref().unwrap_or(reference);
+        let row = match target {
+            Target::Message(uid) => tx.query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS]).await?,
+            Target::Summary(id) => tx.query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
+            Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
+        }
+        .ok_or_else(|| err(format!("{reference} is not readable.")))?;
+        let text: String = row.get("text");
+        let end = at + text.chars().count() as i32;
+        let next = (end < row.get::<_, i32>("length")).then_some(end);
+        let mut answer = match target {
+            Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
+            Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
+            Target::Line(_) => line_open(reference, &row, &text, next),
+            Target::Page(_) => {
+                let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": text, "next": next});
+                if let Some(other) = row.get::<_, Option<String>>("other") {
+                    p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
+                }
+                p
+            }
+            Target::Goal(_) | Target::Todo(_) | Target::Decision(_) => {
+                let kind = match target { Target::Goal(_) => "goal", Target::Todo(_) => "todo", _ => "decision" };
+                json!({"ref": reference, "kind": kind, "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next})
+            }
+            Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
+        };
+        let (k, g) = (answer["kind"].as_str().unwrap_or_default(), answer["grade"].as_str().unwrap_or_default());
+        if quoted::external(k, g) {
+            let date = answer["date"].as_str().unwrap_or_default();
+            let q = [Quoted { source: reference, date, origin: row.get("origin"), text: &text }];
+            answer["external"] = json!(quoted::block(&q));
+            answer.as_object_mut().expect("an answer is an object").remove("text");
+        }
+        Ok(answer)
+    }).await)
 }
 
-/// The goal a title names, as the ref that opens it; every other target as it is. Several goals of one title answer with
-/// their refs, and none is not readable, as a missing row is.
-async fn titled<'a>(
-    store: &Store,
-    agent: &AgentId,
-    reference: &str,
-    target: Target<'a>,
-) -> Result<(Target<'a>, Option<String>), Value> {
-    let Target::Title(title) = target else {
-        return Ok((target, None));
-    };
-    let goals = store
-        .scoped(agent, async |transaction| {
-            let rows = transaction.query(TITLED, &[&title]).await?;
-            Ok::<_, StoreError>(
-                rows.iter()
-                    .map(|row| row.get::<_, Uuid>(0))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .await
-        .map_err(|error| json!({"error": stored(error)}))?;
-    match goals.as_slice() {
-        [] => Err(json!({"error": format!("{reference} is not readable.")})),
-        [id] => Ok((Target::Goal(*id), Some(format!("goal:{id}")))),
-        _ => Err(json!({
-            "ref": reference,
-            "goals": goals.iter().map(|id| format!("goal:{id}")).collect::<Vec<_>>(),
-        })),
-    }
-}
-
-/// One page of a run's file. The row says whether the agent may read it; the bytes are read outside the transaction,
-/// as a forge read may be slow.
+/// Reads the artifact outside the DB transaction because forge fetches may be slow.
 async fn file(
     store: &Store,
     agent: &AgentId,
@@ -373,34 +242,27 @@ async fn file(
     reference: &str,
     (run, name): (Uuid, &str),
     at: i32,
-) -> Value {
+) -> Result<Value, Value> {
     let run = RunId(run);
-    let kept = store
-        .scoped(agent, async |transaction| {
-            work::artifact_kept(transaction, agent, run, name).await
+    let art = store
+        .scoped(agent, async |tx| {
+            work::artifact_kept(tx, agent, run, name).await
         })
         .await;
-    let artifact = match kept {
-        Ok(Some(artifact)) => artifact,
-        Ok(None) => return json!({"error": format!("{reference} is not readable.")}),
-        Err(error) => return json!({"error": stored(error)}),
-    };
-    if artifact.large {
-        return json!({"error": format!(
-            "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
-            artifact.bytes
-        )});
-    }
-    let forge = disk.forge.as_deref();
-    let bytes = match artifacts::read_settled(store, &disk.home, forge, run, name, &artifact).await
-    {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(unread)) => return json!({"error": format!("{reference} cannot be read: {unread}")}),
-        Err(error) => return json!({"error": stored(error)}),
-    };
-    let Ok(whole) = String::from_utf8(bytes) else {
-        return json!({"error": format!("{reference} is not text.")});
-    };
+    let art = art
+        .map_err(store_err)?
+        .ok_or_else(|| err(format!("{reference} is not readable.")))?;
+    let big = format!(
+        "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
+        art.bytes
+    );
+    ensure!(!art.large, big);
+    let res =
+        artifacts::read_settled(store, &disk.home, disk.forge.as_deref(), run, name, &art).await;
+    let bytes = res
+        .map_err(store_err)?
+        .map_err(|u| err(format!("{reference} cannot be read: {u}")))?;
+    let whole = String::from_utf8(bytes).map_err(|_| err(format!("{reference} is not text.")))?;
     let text: String = whole
         .chars()
         .skip(at as usize)
@@ -408,35 +270,22 @@ async fn file(
         .collect();
     let end = at as usize + text.chars().count();
     let next = (end < whole.chars().count()).then_some(end);
-    json!({
-        "ref": reference,
-        "kind": "file",
-        "goal": format!("goal:{}", artifact.goal),
-        "bytes": artifact.bytes,
-        "text": text,
-        "next": next,
-    })
+    let goal = format!("goal:{}", art.goal);
+    Ok(
+        json!({"ref": reference, "kind": "file", "goal": goal, "bytes": art.bytes, "text": text, "next": next}),
+    )
 }
 
-/// A line with its state: a replaced one names its successor and gives the successor's text unless it came from
-/// outside, whose own ref opens it inside the quoted block.
 fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {
     let state: String = row.get("state");
     let mut line = json!({
-        "ref": reference,
-        "kind": "line",
-        "date": row.get::<_, String>(0),
-        "grade": row.get::<_, String>(1),
-        "page": row.get::<_, Option<String>>(2),
-        "state": state,
-        "text": text,
-        "next": next,
-        "sources": row.get::<_, Vec<String>>(5),
+        "ref": reference, "kind": "line", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1),
+        "page": row.get::<_, Option<String>>(2), "state": state, "text": text, "next": next, "sources": row.get::<_, Vec<String>>(5),
     });
     match state.as_str() {
         "replaced" => {
-            if let Some(successor) = row.get::<_, Option<i64>>("replaced_by") {
-                line["replaced_by"] = json!(format!("line:{successor}"));
+            if let Some(s) = row.get::<_, Option<i64>>("replaced_by") {
+                line["replaced_by"] = json!(format!("line:{s}"));
                 if row.get::<_, Option<String>>("successor_grade").as_deref() != Some("external") {
                     line["now"] = json!(row.get::<_, Option<String>>("successor_text"));
                 }
@@ -447,45 +296,9 @@ fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Optio
             line["end_reason"] = json!(row.get::<_, Option<String>>("end_reason"));
         }
         "contested" => {
-            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")));
+            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")))
         }
         _ => {}
     }
     line
-}
-
-fn page_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {
-    let mut page = json!({
-        "ref": reference,
-        "kind": "page",
-        "title": row.get::<_, String>(0),
-        "text": text,
-        "next": next,
-    });
-    if let Some(other) = row.get::<_, Option<String>>("other") {
-        let key = if row.get::<_, bool>("is_shared") {
-            "own"
-        } else {
-            "shared"
-        };
-        page[key] = json!(other);
-    }
-    page
-}
-
-fn work_page(
-    reference: &str,
-    kind: &str,
-    row: &tokio_postgres::Row,
-    text: &str,
-    next: Option<i32>,
-) -> Value {
-    json!({
-        "ref": reference,
-        "kind": kind,
-        "date": row.get::<_, String>(0),
-        "grade": row.get::<_, String>(1),
-        "text": text,
-        "next": next,
-    })
 }
