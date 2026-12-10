@@ -18,7 +18,7 @@ prompt does not carry (lina#1863).
   states and no figure: not started, going, passed.
 - The status line holds the next line, the now line or the result line. On the person's to-do the app may add the due
   day and the keeper agent.
-- The ring shows one real figure from the work record: the goal's tasks that passed verification out of its planned
+- The ring shows one real figure from the goals record: the goal's tasks that passed verification out of its planned
   tasks. It is empty before a plan exists, and never an estimate. A stuck card keeps its ring where it stands, and no
   badge is added.
 - A tap on the checkbox ends only a to-do that is the person's own doing. A decision or an approval ends only by one of

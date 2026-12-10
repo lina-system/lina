@@ -23,7 +23,7 @@
 ## Parts
 
 - [agents.md](agents.md): agent configuration and `lina-core agent set`
-- [brain.md](brain.md): brain wiki index, pages, lines, and person refiner
+- [pages.md](pages.md): memory pages: the wiki index, pages, lines, and person refiner
 - [channels.md](channels.md): `keep channels`, passes, and roster linking
 - [compress.md](compress.md): turn compaction triggers and summaries
 - [desk.md](desk.md): Desk forge APIs and draft/final workflows
@@ -54,4 +54,4 @@
 - [tools.md](tools.md): host tool table and contracts
 - [verify.md](verify.md): run verification, artifact storage, and plain subagent
 - [voice.md](voice.md): `lina-core voice check` persona evaluation
-- [work.md](work.md): `work.*` record tables, functions, and `goals.items`
+- [goals.md](goals.md): the goals record: `goals.*` tables, functions, and `goals.items`

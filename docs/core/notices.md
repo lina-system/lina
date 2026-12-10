@@ -1,6 +1,6 @@
 # Notices
 
-One-line informational entries in `talk.notices` (`0153_work_notices.sql`, `crates/lina-core/src/work/notice.rs`) — never a to-do, card, or goal state change.
+One-line informational entries in `talk.notices` (`0153_work_notices.sql`, `crates/lina-core/src/talk/notice.rs`) — never a to-do, card, or goal state change.
 
 ## Kinds & writers
 

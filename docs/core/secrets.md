@@ -1,6 +1,6 @@
 # Secrets: `op` backend and `secrets check`
 
-Implements `Secrets` (`crates/lina-core/src/work/secrets.rs`): `Op` (child `op >= 2.23.0` with `PATH`, `HOME`, `OP_SERVICE_ACCOUNT_TOKEN` and `--vault`, 30s timeout, JSON over stdin for writes, no caching) and `StandIn` (`test-tools` + `LINA_CORE_STAND_IN`). Enabled by `--secrets <vault>` + `LINA_SECRETS_TOKEN`; `use` rejects values `< 8` chars.
+Implements `Secrets` (`crates/lina-core/src/permissions/secrets.rs`): `Op` (child `op >= 2.23.0` with `PATH`, `HOME`, `OP_SERVICE_ACCOUNT_TOKEN` and `--vault`, 30s timeout, JSON over stdin for writes, no caching) and `StandIn` (`test-tools` + `LINA_CORE_STAND_IN`). Enabled by `--secrets <vault>` + `LINA_SECRETS_TOKEN`; `use` rejects values `< 8` chars.
 
 ## How `op` runs
 

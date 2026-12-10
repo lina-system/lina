@@ -12,7 +12,8 @@ CREATE EXTENSION IF NOT EXISTS btree_gin;
 -- lina_app: what agents connect as; never a table owner, so row-level security always applies.
 CREATE ROLE lina_app LOGIN PASSWORD :'app_password';
 
--- ctx is where the early migrations make the tables of the earlier context engine; a later migration drops it.
+-- The early migrations expect these three schemas. Later ones drop ctx, move the tables to one schema per domain
+-- (talk, goals, memory, world, permissions) and drop vec.
 CREATE SCHEMA memory;
 CREATE SCHEMA ctx;
 CREATE SCHEMA vec;

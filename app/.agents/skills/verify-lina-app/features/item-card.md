@@ -1,6 +1,6 @@
 # Item card
 
-Every item of the work record (a goal, the person's to-do, a question) shows as one card in the chat where it was born: a full-width row with a mark on the left, a large title and one status line, and a question's options as tiles under the row. The card is drawn from the item as the store holds it, so a change of the item redraws the card in place. A report in the chat is the same row (reports.md).
+Every item of the goals record (a goal, the person's to-do, a question) shows as one card in the chat where it was born: a full-width row with a mark on the left, a large title and one status line, and a question's options as tiles under the row. The card is drawn from the item as the store holds it, so a change of the item redraws the card in place. A report in the chat is the same row (reports.md).
 
 ## Platforms
 
