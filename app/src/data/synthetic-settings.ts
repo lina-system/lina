@@ -61,8 +61,8 @@ const isCap = (value: unknown) => value === undefined || (Number.isInteger(value
 
 export function validate(settings: Settings): { path: string; message: string }[] {
   const errors: { path: string; message: string }[] = [], err = (path: string, message: string) => errors.push({ path, message });
-  for (const [name, device] of Object.entries(settings.devices?.workers ?? {})) {
-    const at = `devices.workers.${name}`, role = device.role ?? "work";
+  for (const [name, device] of Object.entries(settings.devices?.nodes ?? {})) {
+    const at = `devices.nodes.${name}`, role = device.role ?? "work";
     if (!["work", "files", "person"].includes(role)) err(`${at}.role`, "must be work, files or person");
     if (role === "person") {
       for (const key of PERSON_KEYS) if (device[key] !== undefined) err(`${at}.${key}`, "a person device takes no work");

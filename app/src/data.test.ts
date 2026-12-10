@@ -240,12 +240,12 @@ describe("HttpSource, SyntheticSource and Store", () => {
   });
 
   test("settings HTTP + synthetic patches, rollbacks, models view and ensure healing", async () => {
-    const written = { ok: true, changes: [{ path: "devices.workers.machine-a.cap", from: 1, to: 2 }], revision: { id: "r4", at: 1, base: "r3", by: { kind: "app", principal: "owner", device: "laptop-a" } } };
+    const written = { ok: true, changes: [{ path: "devices.nodes.machine-a.cap", from: 1, to: 2 }], revision: { id: "r4", at: 1, base: "r3", by: { kind: "app", principal: "owner", device: "laptop-a" } } };
     let tag = '"r3-aaa"';
     const rec = recordingFetch(() => (rec.calls.at(-1)?.method === "GET" ? new Response(JSON.stringify({ settings: {} }), { status: 200, headers: { ETag: tag } }) : new Response(JSON.stringify(written), { status: 200 })));
     const http = new HttpSource({ fetch: rec.fetchImpl, token: () => "token-a" });
     await http.read("settings");
-    const patch = { devices: { workers: { "machine-a": { cap: 2, fast: null } } } };
+    const patch = { devices: { nodes: { "machine-a": { cap: 2, fast: null } } } };
     expect(await http.patchSettings(patch, "r3")).toEqual({ ok: true, data: written });
     tag = '"r4-bbb"';
     await http.read("settings");
@@ -269,7 +269,7 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(await syn.patchSettings({ worker: { default_runner: "codex" } }, "r3")).toMatchObject({ ok: false, status: 428 });
     await syn.read("settings");
     expect(await syn.patchSettings({ worker: { routing: [{ name: "docs", runner: "nobody" }] } }, "r3")).toEqual({ ok: false, status: 422, detail: "worker.routing[0].runner: unknown runner 'nobody'" });
-    expect(await syn.patchSettings({ devices: { workers: { 나침반: { cap: 2 } } } }, "r3")).toMatchObject({ ok: false, status: 422, detail: "devices.workers.나침반.cap: a person device takes no work" });
+    expect(await syn.patchSettings({ devices: { nodes: { 나침반: { cap: 2 } } } }, "r3")).toMatchObject({ ok: false, status: 422, detail: "devices.nodes.나침반.cap: a person device takes no work" });
     expect(await syn.patchSettings({ worker: { default_runner: "codex" } }, "r3")).toMatchObject({ ok: true, data: { changes: [{ path: "worker.default_runner", from: "claude", to: "codex" }], revision: { id: "r4", base: "r3", by: { kind: "app" } } } });
     expect(await syn.patchSettings({ worker: { default_runner: "claude" } }, "r3")).toMatchObject({ ok: false, status: 412, detail: "the settings changed since you read them (now r4): read again" });
     const after = await syn.read("settings");

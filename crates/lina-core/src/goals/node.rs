@@ -11,54 +11,53 @@ use super::{
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{Notice, notice_add};
 
-const ASKED_OF: &str = "SELECT m.machine_id,
-        EXISTS (SELECT 1 FROM goals.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
+const ASKED_OF: &str = "SELECT m.node_id,
+        EXISTS (SELECT 1 FROM goals.runs r WHERE r.node_id = m.node_id AND r.state = 'running'),
         jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
-    FROM goals.machines m WHERE m.name = $1 AND m.removed_at IS NULL";
+    FROM goals.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
 const ASK: &str =
-    "INSERT INTO goals.machine_asks (ask_id, machine_id, action, target) VALUES ($1, $2, $3, $4)
-    ON CONFLICT (machine_id, action, target) WHERE ended_at IS NULL DO NOTHING";
+    "INSERT INTO goals.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (node_id, action, target) WHERE ended_at IS NULL DO NOTHING";
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
-const END: &str = "UPDATE goals.machine_asks a SET state = $4, ended_at = now()
-    FROM goals.machines m
-    WHERE m.machine_id = a.machine_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
+const END: &str = "UPDATE goals.node_asks a SET state = $4, ended_at = now()
+    FROM goals.nodes m
+    WHERE m.node_id = a.node_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
       AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
-    RETURNING a.machine_id";
-const INVITE: &str =
-    "INSERT INTO goals.machines (machine_id, name, keeper, join_code_sha256, join_until)
+    RETURNING a.node_id";
+const INVITE: &str = "INSERT INTO goals.nodes (node_id, name, keeper, join_code_sha256, join_until)
     VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))";
-const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM goals.machines
+const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM goals.nodes
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
-const JOIN: &str = "UPDATE goals.machines
+const JOIN: &str = "UPDATE goals.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
-    RETURNING machine_id";
-const SEEN: &str = "UPDATE goals.machines SET seen_at = now(),
+    RETURNING node_id";
+const SEEN: &str = "UPDATE goals.nodes SET seen_at = now(),
         tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
-    WHERE machine_id = $1";
+    WHERE node_id = $1";
 const FACTS: &str =
-    "UPDATE goals.machines SET facts = $2 WHERE machine_id = $1 AND facts IS DISTINCT FROM $2";
+    "UPDATE goals.nodes SET facts = $2 WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
-        SELECT m.machine_id, m.failing AS was, m.tools AS working, (
+        SELECT m.node_id, m.failing AS was, m.tools AS working, (
             SELECT coalesce(jsonb_object_agg(f->>'tool', jsonb_build_object(
                 'kind', f->'kind', 'exit_code', f->'exit_code', 'tail', f->'tail',
                 'since', coalesce(m.failing->(f->>'tool')->'since',
                                   to_jsonb(floor(extract(epoch FROM now()))::bigint)))), '{}')
             FROM jsonb_array_elements($2) AS f) AS failing
-        FROM goals.machines m WHERE m.machine_id = $1)
-    UPDATE goals.machines m SET failing = next.failing FROM next
-    WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing
+        FROM goals.nodes m WHERE m.node_id = $1)
+    UPDATE goals.nodes m SET failing = next.failing FROM next
+    WHERE m.node_id = next.node_id AND m.failing IS DISTINCT FROM next.failing
     RETURNING m.name, m.keeper, (
         SELECT coalesce(jsonb_agg(jsonb_build_object(
             'tool', t.key, 'kind', t.value->'kind', 'exit_code', t.value->'exit_code',
             'since', t.value->'since') ORDER BY t.key), '[]')
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
-const REMOVE: &str = "UPDATE goals.machines
+const REMOVE: &str = "UPDATE goals.nodes
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
-    WHERE machine_id = $1 AND removed_at IS NULL";
-const BY_TOKEN: &str = "SELECT machine_id FROM goals.machines
+    WHERE node_id = $1 AND removed_at IS NULL";
+const BY_TOKEN: &str = "SELECT node_id FROM goals.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

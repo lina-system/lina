@@ -57,12 +57,12 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     fireEvent.click(switchOf(vTog.view, "솔방울 켜기"));
     expect(switchOf(vTog.view, "솔방울 켜기").getAttribute("aria-checked")).toBe("false");
     await waitFor(() => expect(vTog.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
-    expect(patchTog).toHaveBeenCalledExactlyOnceWith({ devices: { workers: { "솔방울": { off: true } } } }, "r3");
-    expect(vTog.synthetic.scene.settings.revisions[4].devices?.workers?.["솔방울"].off).toBe(true);
+    expect(patchTog).toHaveBeenCalledExactlyOnceWith({ devices: { nodes: { "솔방울": { off: true } } } }, "r3");
+    expect(vTog.synthetic.scene.settings.revisions[4].devices?.nodes?.["솔방울"].off).toBe(true);
     await waitFor(() => expect(vTog.view.getAllByTestId("history-row")[0].querySelector(".title")?.textContent).toMatch(/ · 앱 · 솔방울 끔$/));
     fireEvent.click(switchOf(vTog.view, "솔방울 켜기"));
     await waitFor(() => expect(vTog.view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
-    expect(vTog.synthetic.scene.settings.revisions[5].devices?.workers?.["솔방울"]).not.toHaveProperty("off");
+    expect(vTog.synthetic.scene.settings.revisions[5].devices?.nodes?.["솔방울"]).not.toHaveProperty("off");
     vTog.view.unmount();
 
     const vStep = await openSet("#/settings/device/모래톱");
@@ -71,7 +71,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     fireEvent.click(vStep.view.getByRole("button", { name: "동시 작업 늘리기" }));
     expect(vStep.view.getByTestId("stepper-value").textContent).toBe("3");
     await waitFor(() => expect(vStep.synthetic.scene.settings.revisions).toHaveLength(5));
-    expect(pStep).toHaveBeenCalledWith({ devices: { workers: { "모래톱": { cap: 3 } } } }, expect.any(String));
+    expect(pStep).toHaveBeenCalledWith({ devices: { nodes: { "모래톱": { cap: 3 } } } }, expect.any(String));
     fireEvent.click(switchOf(vStep.view, W.repoWork));
     await waitFor(() => expect(vStep.synthetic.scene.settings.revisions).toHaveLength(6));
     fireEvent.click(switchOf(vStep.view, W.fastMachine));
@@ -82,7 +82,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const vFile = await openSet("#/settings/device/징검돌");
     const pFile = vi.spyOn(vFile.synthetic, "patchSettings");
     fireEvent.click(vFile.view.getByRole("button", { name: "동시 작업 늘리기" }));
-    await waitFor(() => expect(pFile).toHaveBeenCalledWith({ devices: { workers: { "징검돌": { named_cap: 2 } } } }, expect.any(String)));
+    await waitFor(() => expect(pFile).toHaveBeenCalledWith({ devices: { nodes: { "징검돌": { named_cap: 2 } } } }, expect.any(String)));
     vFile.view.unmount();
 
     const noDev = makeSrc();
@@ -302,7 +302,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다"]));
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
     await waitFor(() => expect(vLive.view.queryByTestId("settings-warnings")).toBeNull());
-    expect(elsewhere.settingsPatchedElsewhere({ devices: { workers: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.workers.모래톱.cap: must be an integer of 1 or more" });
+    expect(elsewhere.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.nodes.모래톱.cap: must be an integer of 1 or more" });
     vLive.view.unmount();
 
     const vWide = (await openSet("#/settings/runner/codex/model", { wide: true })).view;
@@ -318,12 +318,12 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const docs = { name: "docs", when: { labels_any: ["docs"] }, runner: "codex" };
     const quick = { name: "quick", when: { labels_any: ["quick"], size: ["S" as const] }, runner: "dsh" };
     expect([
-      changesLine(lineFn([{ path: "devices.workers.build-a", from: null, to: { role: "work", cap: 2 } }]), {}, []),
+      changesLine(lineFn([{ path: "devices.nodes.build-a", from: null, to: { role: "work", cap: 2 } }]), {}, []),
       changesLine(lineFn([{ path: "worker.runners.dsh", from: { type: "command" }, to: null }]), {}, []),
-      changesLine(lineFn([{ path: "devices.workers.모래톱.cap", from: 1, to: 2 }]), {}, []),
+      changesLine(lineFn([{ path: "devices.nodes.모래톱.cap", from: 1, to: 2 }]), {}, []),
       changesLine(lineFn([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), cfg, []),
-      changesLine(lineFn([{ path: "devices", from: null, to: { workers: { "build-a": { role: "work" }, "files-b": { role: "files" } } } }]), {}, []),
-      changesLine(lineFn([{ path: "devices", from: { workers: { "build-a": { cap: 1 } } }, to: { workers: { "build-a": { cap: 3 } } } }]), {}, []),
+      changesLine(lineFn([{ path: "devices", from: null, to: { nodes: { "build-a": { role: "work" }, "files-b": { role: "files" } } } }]), {}, []),
+      changesLine(lineFn([{ path: "devices", from: { nodes: { "build-a": { cap: 1 } } }, to: { nodes: { "build-a": { cap: 3 } } } }]), {}, []),
       changesLine(lineFn([{ path: "worker.routing", from: [docs], to: [docs, quick] }]), {}, []),
       changesLine(lineFn([{ path: "worker.routing", from: [docs, quick], to: [docs] }]), {}, []),
       changesLine(lineFn([{ path: "worker.routing", from: [docs, quick], to: [quick, docs] }]), {}, []),

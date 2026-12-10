@@ -1,4 +1,4 @@
-//! The runner protocol (docs/api/runner.yaml): a work machine joins with its join code, polls for a run (renewing
+//! The node protocol (docs/api/nodes.yaml): a work machine joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent machine's run is held for it; the lost-run rule
 //! handles running subagent runs whose lease ran out.
 
@@ -34,9 +34,9 @@ use crate::skills;
 use crate::store::{self, Store, StoreError, Transaction};
 
 const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
-/// Under the runner's 30s request timeout so the runner gets the poll's answer before giving up.
+/// Under the node's 30s request timeout so the node gets the poll's answer before giving up.
 const READ_LIMIT: Duration = Duration::from_secs(20);
-/// Under lina-runner's 5m poll timeout so what is left carries the files to it.
+/// Under lina-node's 5m poll timeout so what is left carries the files to it.
 const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
 pub(super) const TICK: Duration = Duration::from_secs(10);
 

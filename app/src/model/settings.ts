@@ -44,7 +44,7 @@ export type DeviceRole = "work" | "files" | "person";
 export interface DeviceRow { readonly name: string; readonly device: SettingsDevice; readonly role: DeviceRole; readonly connected: boolean | null; readonly runners: readonly MachineRunner[]; }
 
 export function devicesOf(settings: Settings, machines: MachinesView | undefined): DeviceRow[] {
-  const listed = settings.devices?.workers ?? {}, read = machines?.machines ?? [], at = machines?.at ?? 0;
+  const listed = settings.devices?.nodes ?? {}, read = machines?.machines ?? [], at = machines?.at ?? 0;
   const seen = (name: string): Pick<DeviceRow, "connected" | "runners"> => {
     const m = read.find((e) => e.name === name);
     return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, runners: m.runners } : { connected: null, runners: [] };
@@ -134,7 +134,7 @@ export const newRule = (label: string, size: RuleSize | null, runner: string, ru
 
 const onOff = (on: unknown) => (on === false ? W.turnedOff : W.turnedOn);
 const isEntry = (parts: readonly string[]) =>
-  (parts.length === 3 && ((parts[0] === "devices" && parts[1] === "workers") || (parts[0] === "worker" && parts[1] === "runners"))) ||
+  (parts.length === 3 && ((parts[0] === "devices" && parts[1] === "nodes") || (parts[0] === "worker" && parts[1] === "runners"))) ||
   (parts.length === 4 && parts[0] === "worker" && parts[1] === "models" && parts[2] === "aliases");
 
 function ruleWords(from: unknown, to: unknown, settings: Settings): string[] {
@@ -173,7 +173,7 @@ function changeWords(change: SettingsChange, settings: Settings, models: readonl
     no_repo: (n) => `${n} ${W.repoWork} ${onOff(to !== true)}`, fast: (n) => `${n} ${W.fastMachine} ${onOff(to === true)}`,
   };
   if (parts[0] === "worker" && parts[1] === "runners" && parts[2]) return [runnerMap[parts[3]]?.(runnerName(parts[2], settings)) ?? `${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`];
-  if (parts[0] === "devices" && parts[1] === "workers" && parts[2]) return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
+  if (parts[0] === "devices" && parts[1] === "nodes" && parts[2]) return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
   return [change.path];
 }
 

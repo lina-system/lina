@@ -5,7 +5,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{GoalId, Grant, Kind, Os, RunId, TaskId, emit, exec_hit, goal_stop, lock, run};
-use crate::goals::runner_tools;
+use crate::goals::node_tools;
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -91,7 +91,7 @@ impl Needs {
         let Some(tool) = tool else {
             return Ok(self.clone());
         };
-        self.with(&runner_tools::needs(tool)).map_err(|(held, os)| {
+        self.with(&node_tools::needs(tool)).map_err(|(held, os)| {
             format!(
                 "the tool {tool} needs os {}, and the task already needs os {}",
                 os.as_str(),

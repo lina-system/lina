@@ -1,5 +1,5 @@
 openapi: 3.0.3
-info: {title: LINA runner API, version: 0.1.0, description: LINA runner API}
+info: {title: LINA node API, version: 0.1.0, description: LINA node API}
 servers: [{url: /api/lina/runner}]
 paths:
   /join:

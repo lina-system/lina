@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use lina_core::artifacts;
+use lina_core::goals::node_tools::Tool;
 use lina_core::goals::run_after::{self, AfterFile};
-use lina_core::goals::runner_tools::Tool;
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -92,7 +92,7 @@ impl Dir {
 
     /// Writes via sibling temp file + `renameat` so symlinks/hardlinks are replaced.
     pub fn write_with(&self, name: impl AsRef<OsStr>, bytes: &[u8], mode: Mode) -> io::Result<()> {
-        let tmp = format!(".lina-runner-{}", Uuid::new_v4());
+        let tmp = format!(".lina-node-{}", Uuid::new_v4());
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = at::openat(&self.0, &tmp, flags, mode)?;
@@ -165,7 +165,7 @@ pub struct Prepared {
 }
 
 pub fn note(mut log: &File, line: impl Display) {
-    let _ = writeln!(log, "lina-runner: {line}");
+    let _ = writeln!(log, "lina-node: {line}");
 }
 
 /// Git command isolated from prompts, hooks, replace objects, grafts, and background gc.
@@ -688,7 +688,7 @@ mod tests {
         let (t1, t2, t3) = (TempDir::new("a1"), TempDir::new("a2"), TempDir::new("a3"));
         let (w1, w2, w3) = (t1.path(), t2.path(), t3.path());
         write(&w1.join("after/plan.md"), "the repository's own\n");
-        write(&w1.join("after/.lina-runner"), "");
+        write(&w1.join("after/.lina-node"), "");
         git_init(w1);
         git_at(w1, &["add", "after"]);
         let log1 = File::create(w1.join(".git/log.txt")).unwrap();

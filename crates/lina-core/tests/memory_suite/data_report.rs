@@ -100,6 +100,49 @@ async fn a_report_taken_before_the_tables_moved_compares_each_table_with_the_one
     eq! { read_json(&changed)["compared"]["changed"], json!([{"table": "goals.reports", "before_rows": 2, "rows": 2}]) };
 }
 
+#[tokio::test]
+async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_and_passes_the_rewritten_settings()
+ {
+    let db = db_init("data_report_nodes", &["ada"]);
+    let c = connect_pg(&db.owner_dsn()).await;
+    // The two tables as migration 0207 found them: the machine's id column and the settings key under their earlier names.
+    batch! { c, "INSERT INTO goals.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'ada');
+        INSERT INTO public.settings (rev, by, base, settings)
+            SELECT coalesce(max(rev), 0) + 1, '{\"agent\": \"ada\"}', coalesce(max(rev), 0), '{\"devices\": {\"workers\": {\"box\": {\"cap\": 2}}}}' FROM public.settings;
+        ALTER TABLE goals.nodes RENAME COLUMN node_id TO machine_id" };
+    let taken = file("data_report_nodes_taken");
+    cli_ok(&report(&db.owner_dsn(), &taken, None));
+    let mut report_before = read_json(&taken);
+    for t in report_before["tables"].as_array_mut().unwrap() {
+        let was = match (t["schema"].as_str().unwrap(), t["table"].as_str().unwrap()) {
+            ("public", "settings") => ("work", "settings"),
+            ("goals", "nodes") => ("work", "machines"),
+            _ => continue,
+        };
+        (t["schema"], t["table"]) = (json!(was.0), json!(was.1));
+    }
+    let before = file("data_report_nodes_before");
+    fs::write(&before, report_before.to_string()).unwrap();
+    batch! { c, "ALTER TABLE goals.nodes RENAME COLUMN machine_id TO node_id;
+    UPDATE public.settings SET settings = '{\"devices\": {\"nodes\": {\"box\": {\"cap\": 2}}}}' WHERE settings ? 'devices'" };
+    let settings = cnt!(c, "public.settings");
+
+    let after = file("data_report_nodes_after");
+    ok! { cli_ok(&report(&db.owner_dsn(), &after, Some(&before))).contains("verdict: only additions") };
+    let cmp = &read_json(&after)["compared"];
+    eq! { (&cmp["missing"], &cmp["changed"], &cmp["added_columns"]), (&json!([]), &json!([]), &json!([])) };
+    eq! { cmp["rewritten"], json!([{"table": "public.settings", "rows": settings}]) };
+
+    batch! { c, "UPDATE goals.nodes SET name = 'other'; DELETE FROM public.settings WHERE settings ? 'devices'" };
+    let lost = file("data_report_nodes_lost");
+    let out = report(&db.owner_dsn(), &lost, Some(&before));
+    eq! { out.status.code(), Some(1), "{out:?}" };
+    eq! { read_json(&lost)["compared"]["changed"], json!([
+        {"table": "goals.nodes", "before_rows": 1, "rows": 1},
+        {"table": "public.settings", "before_rows": settings, "rows": settings - 1},
+    ]) };
+}
+
 #[rustfmt::skip]
 const LOSS: &[(&str, &str, &str, &str)] = &[
     ("update", "UPDATE sample.metadata SET value = 'ONE' WHERE agent_id = 'ada' AND key = 'k1'", "changed", r#"[{"table":"sample.metadata","before_rows":4,"rows":4}]"#),

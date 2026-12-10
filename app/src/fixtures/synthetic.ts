@@ -157,13 +157,13 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   const modelsReadAt = variant === "models-down" ? now - 7 * MIN : null;
   if (variant === "empty") return { writable: true, revisions: [{}], history: [], models, modelsReadAt };
   const r1: Settings = {
-    devices: { workers: { 모래톱: device({ host: "모래톱", role: "work", cap: 1, named_cap: 2, fast: true }), 솔방울: device({ host: "솔방울", role: "work", cap: 1, no_repo: true }), 징검돌: device({ host: "징검돌", role: "files", named_cap: 1, no_repo: true }), 나침반: device({ role: "person" }) } },
+    devices: { nodes: { 모래톱: device({ host: "모래톱", role: "work", cap: 1, named_cap: 2, fast: true }), 솔방울: device({ host: "솔방울", role: "work", cap: 1, no_repo: true }), 징검돌: device({ host: "징검돌", role: "files", named_cap: 1, no_repo: true }), 나침반: device({ role: "person" }) } },
     worker: { default_runner: "claude", models: { fallback: "anthropic/model-b" }, runners: { claude: { type: "claude", on: true, model: "anthropic/model-a:high", access: "full" }, codex: { type: "command", argv: ["codex", "exec", "-"], on: true, model: "openai/model-c:low", fallback_model: "anthropic/model-b", access: "workspace-write" }, dsh: { type: "command", argv: ["dsh", "-"], on: true, model: "openai/model-d", access: "read-only" } }, routing: [{ name: "docs", when: { labels_any: ["문서"] }, runner: "codex" }] },
   };
   const r2: Settings = structuredClone(r1), r3: Settings = structuredClone(r1);
   r2.worker!.runners!.codex.model = "openai/model-c:medium";
   r3.worker!.runners!.codex.model = "openai/model-c:medium";
-  r3.worker!.routing!.push({ name: "quick", when: { labels_any: ["급함"], size: ["S"] }, runner: "dsh" }); r3.devices!.workers!.모래톱.cap = 2;
+  r3.worker!.routing!.push({ name: "quick", when: { labels_any: ["급함"], size: ["S"] }, runner: "dsh" }); r3.devices!.nodes!.모래톱.cap = 2;
   if (variant === "many-warnings") { r3.worker!.runners!.claude.model = "openai/model-d"; r3.worker!.models!.fallback = "openai/model-d"; }
   const revisions = [{}, r1, r2, r3];
   const by = [{ kind: "cli", principal: SYNTHETIC_OWNER.id, device: "local", at: now - 3 * DAY }, { kind: "app", principal: SYNTHETIC_OWNER.id, device: "나침반", at: now - DAY }, { kind: "outside", principal: "", device: "", at: now - 2 * HOUR }] as const;

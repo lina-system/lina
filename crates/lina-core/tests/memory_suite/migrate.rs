@@ -26,6 +26,9 @@ const ROWS: &str = "
     INSERT INTO memory.messages (uid, source, agent_id, role, content, content_sha256)
         VALUES ('agent:ada:u1', 'agent', 'ada', 'user', 'We met at the station.', 'x'), ('agent:ada:a1', 'agent', 'ada', 'assistant', 'Lunch at noon.', 'x');
     INSERT INTO work.settings (rev, by, base, settings) VALUES (1, '{\"agent\": \"ada\"}', 0, '{\"theme\": \"dark\"}');
+    INSERT INTO work.settings (rev, by, base, settings, changes) VALUES (2, '{\"agent\": \"ada\"}', 1, '{\"theme\": \"dark\", \"devices\": {\"workers\": {\"box\": {\"cap\": 2}}}}',
+        '[{\"path\": \"devices.workers.box.cap\", \"from\": 1, \"to\": 2}, {\"path\": \"devices\", \"from\": null, \"to\": {\"workers\": {\"box\": {\"cap\": 1}}}}, {\"path\": \"theme\", \"from\": null, \"to\": \"dark\"}]');
+    INSERT INTO work.machines (machine_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'ada');
     INSERT INTO reports.report (report_id, agent_id, title, summary) VALUES ('rep_000000000001', 'ada', 'Weekly review', 'What moved this week.');
     INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ada', '{1,2}', 'We met at the station.');
     INSERT INTO brain.pages (slug, type, title, compiled_truth, content_sha256) VALUES ('peach', 'concept', 'Peach', 'A fruit.', 'x');
@@ -161,7 +164,13 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .collect();
     let after = rest(after);
     eq! { after, stays };
-    eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"]), (2, 2, 1, 2) };
+    eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["goals.nodes"]), (2, 2, 2, 2, 1) };
     eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
+    // The settings keep their revisions, and each names the machines as nodes: in the settings and in its changes.
+    let settings: Vec<String> = rows! { c, "SELECT jsonb_build_array(settings, changes)::text FROM public.settings ORDER BY rev" };
+    eq! { settings, [
+        r#"[{"theme": "dark"}, []]"#,
+        r#"[{"theme": "dark", "devices": {"nodes": {"box": {"cap": 2}}}}, [{"to": 2, "from": 1, "path": "devices.nodes.box.cap"}, {"to": {"nodes": {"box": {"cap": 1}}}, "from": null, "path": "devices"}, {"to": "dark", "from": null, "path": "theme"}]]"#,
+    ] };
     eq! { left(&c).await, Vec::<String>::new() };
 }

@@ -398,7 +398,7 @@ impl Ch {
             .await
     }
     async fn row(&self) -> String {
-        let q = "SELECT p::text FROM memory.channel_passes AS p WHERE channel = 'talk' AND machine = 'mac-a'";
+        let q = "SELECT p::text FROM memory.channel_passes AS p WHERE channel = 'talk' AND node = 'mac-a'";
         self.scalar(q).await
     }
     async fn notices(&self) -> Vec<Notice> {
@@ -464,7 +464,7 @@ async fn a_failed_pass_is_one_notice_until_a_good_pass_and_the_row_holds_both() 
 
     let sql =
         "SELECT good_messages, failed_code, good_at < failed_at, told FROM memory.channel_passes
-               WHERE channel = 'talk' AND machine = 'mac-a'";
+               WHERE channel = 'talk' AND node = 'mac-a'";
     let r = ch.client.query_one(sql, &[]).await.unwrap();
     assert!(r.get::<_, i32>(0) == 0 && r.get::<_, String>(1) == "no_access");
     assert!(r.get::<_, bool>(2) && r.get::<_, bool>(3));
@@ -642,7 +642,7 @@ async fn a_delayed_good_pass_after_a_lift_preserves_lifted_and_tells_the_next_fa
         rs.into_iter().map(|r| (r.get(0), r.get(1))).collect()
     };
     let state = async || -> (bool, bool) {
-        let q = "SELECT told, lifted FROM memory.channel_passes WHERE channel = 'talk' AND machine = 'mac-a'";
+        let q = "SELECT told, lifted FROM memory.channel_passes WHERE channel = 'talk' AND node = 'mac-a'";
         let r = ch.client.query_one(q, &[]).await.unwrap();
         (r.get(0), r.get(1))
     };

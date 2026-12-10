@@ -7,7 +7,7 @@ use lina_core::goals::{self, MachineId, RunId};
 use lina_core::store::Store;
 use serde_json::{Value, json};
 
-use super::lina_runner::{self, Runner};
+use super::lina_node::{self, Runner};
 use super::{Harness, LEASE, TaskOpts, eventually, queue_one, run_state, shared};
 
 const UPKEEP: &str = "#!/bin/sh
@@ -66,7 +66,7 @@ async fn tools_map(store: &Store, machine: MachineId) -> Value {
     shared(store, async |tx| {
         let t: String = tx
             .query_one(
-                "SELECT tools::text FROM goals.machines WHERE machine_id = $1",
+                "SELECT tools::text FROM goals.nodes WHERE node_id = $1",
                 &[&machine.0],
             )
             .await?
@@ -105,7 +105,7 @@ async fn facts_of(store: &Store, machine: MachineId) -> Value {
         let f: Value = shared(store, async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT facts FROM goals.machines WHERE machine_id = $1",
+                    "SELECT facts FROM goals.nodes WHERE node_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -141,7 +141,7 @@ async fn setup_upkeep(
     let bin = h.dir("bin");
     fs::create_dir_all(&bin).unwrap();
     for (name, script) in tools {
-        lina_runner::install(&bin, name, script);
+        lina_node::install(&bin, name, script);
     }
     let folder = h.dir("machine");
     let runner = if unconfined {
@@ -158,7 +158,7 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
     let (h, machine, bin, _runner) = setup_upkeep(
         "tool_upkeep",
         "upkeep",
-        &[("claude", UPKEEP), ("codex", lina_runner::STAND_IN)],
+        &[("claude", UPKEEP), ("codex", lina_node::STAND_IN)],
         &["--update-every", "2", "--retry-every", "1"],
         false,
     )
@@ -220,7 +220,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
         &[
             ("claude", SHIM_OF_A_GONE_TOOL),
             ("cursor-agent", MACOS_SHIM_OF_A_GONE_TOOL),
-            ("codex", lina_runner::STAND_IN),
+            ("codex", lina_node::STAND_IN),
         ],
         &[],
         false,
@@ -238,7 +238,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
         .shared(async |tx| {
             let f: String = tx
                 .query_one(
-                    "SELECT failing::text FROM goals.machines WHERE machine_id = $1",
+                    "SELECT failing::text FROM goals.nodes WHERE node_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -276,7 +276,7 @@ async fn a_tool_whose_sandbox_cannot_start_fails_its_proof_for_that_reason_and_t
         "confined",
         &[
             ("cursor-agent", NO_SANDBOX),
-            ("claude", lina_runner::STAND_IN),
+            ("claude", lina_node::STAND_IN),
         ],
         &[],
         false,
@@ -367,7 +367,7 @@ async fn a_run_without_its_tools_sandbox_changes_only_its_own_folders() {
         .path();
     let log = fs::read_to_string(task.join("log.txt")).unwrap();
     assert!(log.contains("refused-outside"), "{log}");
-    let home = lina_runner::home(&folder);
+    let home = lina_node::home(&folder);
     assert!(!home.join("outside.txt").exists());
     assert_eq!(
         fs::read_to_string(task.join("work/inside.txt")).unwrap(),
@@ -387,7 +387,7 @@ async fn a_run_reads_the_web_with_its_tools_own_search_and_fetch_unasked() {
         &[
             ("claude", WEB_GATED),
             ("codex", WEB_GATED),
-            ("stand-in", lina_runner::STAND_IN),
+            ("stand-in", lina_node::STAND_IN),
         ],
         &[],
         false,

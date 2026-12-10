@@ -50,8 +50,8 @@ mod devices;
 mod goals;
 #[path = "goals_suite/home.rs"]
 mod home;
-#[path = "goals_suite/machine_failing.rs"]
-mod machine_failing;
+#[path = "goals_suite/node_failing.rs"]
+mod node_failing;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
 #[path = "goals_suite/push.rs"]

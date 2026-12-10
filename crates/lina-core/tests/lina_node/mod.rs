@@ -1,4 +1,4 @@
-//! Test harness for `lina-runner`: isolated folder, stand-in coding tool, bare git origin, and end-report gate.
+//! Test harness for `lina-node`: isolated folder, stand-in coding tool, bare git origin, and end-report gate.
 
 use std::env;
 use std::fs;
@@ -289,7 +289,7 @@ impl Runner {
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let home = home(folder);
         fs::create_dir_all(&home).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_lina-runner"))
+        let child = Command::new(env!("CARGO_BIN_EXE_lina-node"))
             .arg("run")
             .arg(folder)
             .args(flags)

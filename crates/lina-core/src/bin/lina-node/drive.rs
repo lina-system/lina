@@ -13,8 +13,8 @@ use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
+use lina_core::goals::node_tools::{Brief, Mode, Tool};
 use lina_core::goals::run_result::RunResult;
-use lina_core::goals::runner_tools::{Brief, Mode, Tool};
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -648,7 +648,7 @@ async fn ended(
             report.exit_code = code;
         }
         Ending::Wall => {
-            // Read before the note below so `line` belongs to the tool rather than the runner.
+            // Read before the note below so `line` belongs to the tool rather than the node.
             (_, report.line) = read_tail_and_last(folder, &tool, secrets).await;
             note(&folder.log, "the tool reached the wall time; stopping it");
             report.cause = Cause::Timeout;
@@ -719,7 +719,7 @@ pub async fn drive(
     let folder = match opened {
         Ok(folder) => folder,
         Err(error) => {
-            eprintln!("lina-runner: run {}: {error}", given.run);
+            eprintln!("lina-node: run {}: {error}", given.run);
             return Some(failed(Cause::Exit));
         }
     };

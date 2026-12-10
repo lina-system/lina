@@ -21,10 +21,10 @@ mod goal_decision;
 mod goal_files;
 #[path = "goal_suite/goal_ground.rs"]
 mod goal_ground;
-#[path = "goal_suite/goal_machines.rs"]
-mod goal_machines;
 #[path = "goal_suite/goal_meta.rs"]
 mod goal_meta;
+#[path = "goal_suite/goal_nodes.rs"]
+mod goal_nodes;
 #[path = "goal_suite/goal_owner.rs"]
 mod goal_owner;
 #[path = "goal_suite/goal_read.rs"]

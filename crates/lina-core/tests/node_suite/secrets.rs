@@ -11,7 +11,7 @@ use lina_core::store::Store;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use super::lina_runner::{self, Runner, Scratch};
+use super::lina_node::{self, Runner, Scratch};
 use super::magpie::Magpie;
 use super::support::Database;
 use super::{TaskOpts, env, join_machine, queue_one, reaches, shared};
@@ -81,7 +81,7 @@ impl SecretCtx {
     async fn new(name: &'static str, with_origin: bool) -> Self {
         let (db, store, magpie) = env(name).await;
         let scratch = Scratch::new(name);
-        let origin = with_origin.then(|| lina_runner::origin(&scratch.0));
+        let origin = with_origin.then(|| lina_node::origin(&scratch.0));
         let folder = scratch.0.join("machine");
         Self {
             db,
@@ -131,7 +131,7 @@ impl SecretCtx {
     async fn start(&mut self) {
         let (_, token) = join_machine(&self.store, "box").await;
         let core = vault_core(self.name, &self.db, &self.magpie).await;
-        let bin = lina_runner::stand_in(&self.scratch.0);
+        let bin = lina_node::stand_in(&self.scratch.0);
         self._runner = Some(Runner::start_at(&self.folder, &core, &token, 1, &bin, &[]));
     }
     async fn reaches(
@@ -223,7 +223,7 @@ async fn a_value_in_what_a_run_sends_ends_it_unverified_and_nothing_of_it_leaves
     let (ca, _, res, _) = c.reaches(in_commit, "unverified").await;
     assert_eq!((ca, res), (cause("src/mail.txt"), None));
     assert_eq!(
-        lina_runner::tip(c.origin(), &format!("lina/{}", code_task.0)),
+        lina_node::tip(c.origin(), &format!("lina/{}", code_task.0)),
         None
     );
     let (ca, _, res, _) = c.reaches(in_artifact, "unverified").await;
@@ -249,7 +249,7 @@ async fn a_hook_the_tool_left_does_not_run_when_the_runner_pushes() {
     c.start().await;
     let branch = format!("lina/{}", task.0);
     let deadline = Instant::now() + Duration::from_secs(30);
-    while lina_runner::tip(c.origin(), &branch).is_none() {
+    while lina_node::tip(c.origin(), &branch).is_none() {
         assert!(Instant::now() < deadline, "the branch is not pushed");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -266,8 +266,8 @@ async fn a_tag_the_tool_made_does_not_go_with_the_runner_s_push() {
     let (task, run) = c.queue(c.code(), TAGGED).await;
     c.start().await;
     c.reaches(run, "checking").await;
-    assert!(lina_runner::tip(c.origin(), &format!("lina/{}", task.0)).is_some());
-    assert_eq!(lina_runner::git(c.origin(), &["tag", "--list"]), "");
+    assert!(lina_node::tip(c.origin(), &format!("lina/{}", task.0)).is_some());
+    assert_eq!(lina_node::git(c.origin(), &["tag", "--list"]), "");
 }
 
 #[tokio::test]
@@ -283,7 +283,7 @@ async fn a_value_the_checkout_s_git_is_told_not_to_show_is_still_found_before_th
         let (ca, _, res, _) = c.reaches(run, "unverified").await;
         assert_eq!((ca, res), (cause.clone(), None));
         assert_eq!(
-            lina_runner::tip(c.origin(), &format!("lina/{}", task.0)),
+            lina_node::tip(c.origin(), &format!("lina/{}", task.0)),
             None
         );
     }
@@ -299,7 +299,7 @@ async fn a_commit_a_remote_tracking_ref_names_is_still_searched_before_the_push(
     let (ca, _, res, _) = c.reaches(run, "unverified").await;
     assert_eq!((ca, res), (cause, None));
     assert_eq!(
-        lina_runner::tip(c.origin(), &format!("lina/{}", task.0)),
+        lina_node::tip(c.origin(), &format!("lina/{}", task.0)),
         None
     );
 }
@@ -324,7 +324,7 @@ async fn a_runner_that_starts_removes_the_secrets_an_earlier_one_left() {
     fs::create_dir_all(&secrets).unwrap();
     fs::write(secrets.join("MAIL_KEY_FILE"), KEY).unwrap();
     fs::write(tf.join("log.txt"), "the run's log\n").unwrap();
-    let bin = lina_runner::stand_in(&scratch.0);
+    let bin = lina_node::stand_in(&scratch.0);
     let _runner = Runner::start_at(
         &folder,
         "http://127.0.0.1:9",

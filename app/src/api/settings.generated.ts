@@ -360,7 +360,7 @@ export interface components {
                 [key: string]: boolean;
             };
             devices?: {
-                workers?: {
+                nodes?: {
                     [key: string]: components["schemas"]["Device"];
                 };
             };

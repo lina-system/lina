@@ -9,7 +9,7 @@ use lina_core::goals::{Needs, RunId, TaskId, TaskKind};
 use lina_core::store::Store;
 use serde_json::{Value, json};
 
-use super::lina_runner::{self, Runner, Scratch, git};
+use super::lina_node::{self, Runner, Scratch, git};
 use super::magpie::Magpie;
 use super::server::Core;
 use super::support::Database;
@@ -91,7 +91,7 @@ impl SkillCtx {
     fn start_saves_prompt(&self, token: &str) -> Runner {
         let bin = self.scratch.0.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        lina_runner::install(&bin, "claude", SAVES_PROMPT);
+        lina_node::install(&bin, "claude", SAVES_PROMPT);
         Runner::start(&self.folder, &self.core, token, 1, &bin, &[])
     }
     async fn reaches(
@@ -132,14 +132,14 @@ async fn a_run_finds_the_skills_its_task_names_in_its_tool_s_folder() {
     c.skill("cat/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n");
     c.skill("cat/alpha/notes/x.md", "a note of alpha\n");
     c.skill("beta/SKILL.md", "---\nname: beta\n---\nBeta.\n");
-    let origin = lina_runner::origin(&c.scratch.0);
+    let origin = lina_node::origin(&c.scratch.0);
     let kind = TaskKind::Code {
         repo: origin.to_str().unwrap().into(),
         base: None,
     };
     let (task, run) = c.queue(kind, &["alpha", "beta"]).await;
     let token = c.join("only").await;
-    let runner_home = lina_runner::home(&c.folder);
+    let runner_home = lina_node::home(&c.folder);
     fs::create_dir_all(&runner_home).unwrap();
     assert_eq!(files_in(&runner_home), Vec::<PathBuf>::new());
     let _runner = c.start_saves_prompt(&token);
@@ -195,7 +195,7 @@ async fn every_tool_is_given_the_same_version_of_a_skill() {
     let (first, second) = (c.join("first").await, c.join("second").await);
     let client = reqwest::Client::new();
     let poll = async |token: &str, tool: &str| -> Value {
-        let url = format!("{}/api/lina/runner/poll", lina_runner::base(&c.core));
+        let url = format!("{}/api/lina/runner/poll", lina_node::base(&c.core));
         let body = json!({"room": 1, "tools": [tool], "claims": [], "facts": facts()});
         let mut ans: Value = client
             .post(url)

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use lina_core::goals::{MachineId, Needs};
 use serde_json::Value;
 
-use super::lina_runner::Runner;
+use super::lina_node::Runner;
 use super::{Harness, LEASE, TaskOpts, eventually};
 
 const GPU_TOOL: &str = "gpu-stand-in";
@@ -46,7 +46,7 @@ async fn reported(m: &Machine) -> (Value, Value) {
     m.h.shared(async |tx| {
         let r = tx
             .query_one(
-                "SELECT tools::text, failing::text FROM goals.machines WHERE machine_id = $1",
+                "SELECT tools::text, failing::text FROM goals.nodes WHERE node_id = $1",
                 &[&m.id.0],
             )
             .await?;

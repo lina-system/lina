@@ -1,4 +1,4 @@
-//! Runner-driven tools, their machine needs, and binary lookup on PATH.
+//! Node-driven tools, their machine needs, and binary lookup on PATH.
 
 use std::env;
 use std::os::unix::fs::PermissionsExt;
@@ -14,7 +14,7 @@ pub enum Brief {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Confined,
-    /// Only on `--unconfined` machines when a tool's own sandbox cannot start; runner bounds it to run folders.
+    /// Only on `--unconfined` machines when a tool's own sandbox cannot start; the node bounds it to run folders.
     Unconfined,
 }
 
@@ -22,7 +22,7 @@ pub struct Unconfined {
     args: &'static [&'static str],
     pub refused: &'static str,
     web: bool,
-    /// Home-relative dirs the tool mutates (lina#388), measured per tool so the runner can fence them.
+    /// Home-relative dirs the tool mutates (lina#388), measured per tool so the node can fence them.
     pub state: &'static [&'static str],
 }
 
@@ -284,7 +284,7 @@ pub fn needs(name: &str) -> Needs {
     lookup(name).map(|t| t.needs.clone()).unwrap_or_default()
 }
 
-/// Scans PATH only because the runner is a standalone binary without Python's resolver.
+/// Scans PATH only because the node program is a standalone binary without Python's resolver.
 pub fn found() -> Vec<(&'static Tool, PathBuf)> {
     let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect())

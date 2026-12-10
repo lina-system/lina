@@ -1,5 +1,5 @@
 //! Disk limit over tasks/ and files/ (docs/design/storage-by-address.md). Run loop and
-//! `lina-runner fetch` share `sweep`, which may run concurrently so missing entries count as gone.
+//! `lina-node fetch` share `sweep`, which may run concurrently so missing entries count as gone.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -151,7 +151,7 @@ fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) ->
         let len = size(&task)?;
         match present(fs::remove_dir_all(&task)) {
             Ok(_) => used = used.saturating_sub(len),
-            Err(e) => eprintln!("lina-runner: could not remove {}: {e}", task.display()),
+            Err(e) => eprintln!("lina-node: could not remove {}: {e}", task.display()),
         }
     }
     Ok(used)

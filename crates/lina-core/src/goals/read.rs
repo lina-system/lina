@@ -22,14 +22,14 @@ pub(crate) fn no_machine() -> &'static str {
             "r.state = 'queued'
             AND coalesce(r.tool, t.tool) IS DISTINCT FROM 'subagent'
             AND NOT EXISTS (
-                SELECT 1 FROM goals.machines able
+                SELECT 1 FROM goals.nodes able
                 WHERE able.removed_at IS NULL
                   AND able.token_sha256 IS NOT NULL
                   AND coalesce((able.facts->>'slots')::int, 0) > (
                       SELECT count(*) FROM goals.runs taken
-                      WHERE taken.machine_id = able.machine_id AND taken.state = 'running')
+                      WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
-                  AND (r.pin IS NULL OR r.pin = able.machine_id
+                  AND (r.pin IS NULL OR r.pin = able.node_id
                        OR r.state_at < now() - interval '5 minutes'))"
         )
     });
@@ -65,7 +65,7 @@ macro_rules! item_select {
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
                                 'no_machine', NO_MACHINE_PREDICATE, 'result', r.result, 'machine', m.name,
-                                'silent_since', CASE WHEN r.state = 'running' AND r.machine_id IS NOT NULL
+                                'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,
             ")
@@ -75,7 +75,7 @@ macro_rules! item_select {
                                 'artifacts', ARRAY(SELECT a.name FROM goals.artifacts a
                                                    WHERE a.run_id = r.run_id ORDER BY a.name))
                             ORDER BY r.attempt)
-                        FROM goals.runs r LEFT JOIN goals.machines m USING (machine_id)
+                        FROM goals.runs r LEFT JOIN goals.nodes m USING (node_id)
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM goals.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
@@ -136,7 +136,7 @@ const AGENT_SERVED: &str =
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         floor(extract(epoch FROM m.seen_at))::bigint,
         coalesce((m.facts->>'slots')::int, 0),
-        (SELECT count(*) FROM goals.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
+        (SELECT count(*) FROM goals.runs r WHERE r.node_id = m.node_id AND r.state = 'running'),
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
             SELECT coalesce(json_agg(json_build_object(
                 'name', k,
@@ -144,11 +144,11 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                 'failure', CASE WHEN m.failing ? k THEN json_build_object(
                     'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
                     'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
-                'signIn', (SELECT a.state FROM goals.machine_asks a
-                           WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
+                'signIn', (SELECT a.state FROM goals.node_asks a
+                           WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
                              AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1),
-                'signingIn', EXISTS (SELECT 1 FROM goals.machine_asks a
-                                     WHERE a.machine_id = m.machine_id AND a.action = 'sign-in' AND a.target = k
+                'signingIn', EXISTS (SELECT 1 FROM goals.node_asks a
+                                     WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
                                        AND a.ended_at IS NULL))
                 ORDER BY k), '[]')
             FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
@@ -162,12 +162,12 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         (SELECT coalesce(json_agg(json_build_object(
                 'index', g->'index', 'memory', g->'memory',
                 'busy', EXISTS (SELECT 1 FROM goals.runs r
-                                WHERE r.machine_id = m.machine_id AND r.state = 'running'
+                                WHERE r.node_id = m.node_id AND r.state = 'running'
                                   AND r.gpu = (g->>'index')::bigint))
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
-    FROM goals.machines m WHERE m.removed_at IS NULL ORDER BY m.name";
+    FROM goals.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
