@@ -24,8 +24,13 @@ DEV_CONTEXT = "dev green"
 DEV_FIX_LABEL = "dev-red-fix"
 DEV_APPROVED_LABEL = "dev-red-approved"
 FREEZE_CONTEXT = "Manifesto freeze"
-FREEZE_APPROVED_LABEL = "manifesto-approved"
-FROZEN_PATHS = frozenset({"MANIFESTO.md", "MANIFESTO.ko.md"})
+# A frozen file and the label that carries the owner's yes to a change of it.
+FROZEN_PATHS = {
+    "MANIFESTO.md": "manifesto-approved",
+    "MANIFESTO.ko.md": "manifesto-approved",
+    "ARCHITECTURE.md": "architecture-approved",
+    "ARCHITECTURE.ko.md": "architecture-approved",
+}
 RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure"})
 GATE_JOB = "Set merge gate statuses"
 DESCRIPTION_LIMIT = 140  # GitHub rejects longer commit status descriptions
@@ -112,10 +117,11 @@ def linked_issue_status(repo: str, branch: str, closing: list[dict[str, Any]], l
 def freeze_status(files: list[dict[str, Any]], labels: frozenset[str]) -> Status:
     touched = sorted({name for f in files for name in (f.get("filename"), f.get("previous_filename")) if name in FROZEN_PATHS})
     if not touched:
-        return Status("success", "Manifesto files unchanged")
-    if FREEZE_APPROVED_LABEL in labels:
-        return Status("success", _limit(f"{', '.join(touched)} changed with the '{FREEZE_APPROVED_LABEL}' label"))
-    return Status("failure", _limit(f"Manifesto files are frozen: a change needs the owner's yes in the ledger and the {FREEZE_APPROVED_LABEL} label"))
+        return Status("success", "Manifesto and architecture files unchanged")
+    needed = sorted({FROZEN_PATHS[name] for name in touched})
+    if missing := [label for label in needed if label not in labels]:
+        return Status("failure", _limit(f"Files are frozen: a change needs the owner's yes in the ledger and the {' and '.join(missing)} label{'s' * (len(missing) > 1)} ({', '.join(touched)})"))
+    return Status("success", _limit(f"{', '.join(touched)} changed with the {' and '.join(needed)} label{'s' * (len(needed) > 1)}"))
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
                      head_checks: list[dict[str, Any]], owner_approved: bool = False) -> Status:

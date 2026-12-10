@@ -28,7 +28,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Codex review** | `codex-review-gate.yml` | No unresolved P0 or P1 Codex review comments on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | PR body closes an issue or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` CI push run passed (or the PR carries `dev-red-fix` or `dev-red-approved`). |
-| **Manifesto freeze** | `codex-review-gate.yml` | `MANIFESTO*.md` is untouched or the PR carries `manifesto-approved`. |
+| **Manifesto freeze** | `codex-review-gate.yml` | `MANIFESTO*.md` is untouched or the PR carries `manifesto-approved`, and `ARCHITECTURE*.md` is untouched or the PR carries `architecture-approved`. |
 
 ## Other checks in `ci.yml`
 

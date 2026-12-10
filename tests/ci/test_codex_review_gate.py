@@ -9,6 +9,7 @@ Regression for #1572: a failed dev push that is being re-run stays red, and a fi
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
 Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md needs the approval label.
+Regression for #595: ARCHITECTURE.md and ARCHITECTURE.ko.md are frozen behind their own label.
 Regression for #451: a failed read of the open pull requests or of dev's runs says gh's error and judges none,
 and a dev push sweep sets dev green alone, from the open-list read.
 Regression for #83: an unchanged status is not posted again, a failed post logs gh's stderr,
@@ -562,23 +563,36 @@ def _file(name: str, status: str = "modified", previous: str | None = None) -> d
 
 
 APPROVED = frozenset({"manifesto-approved"})
+ARCH_APPROVED = frozenset({"architecture-approved"})
+MANIFESTO_NEEDED = ("manifesto-approved",)
+ARCH_NEEDED = ("architecture-approved",)
+# files, labels, then None for success or the labels the failure must name.
 FREEZE = {
-    "no manifesto file": ([_file("README.md"), _file("docs/MANIFESTO.md")], frozenset(), "success"),
-    "modified, no label": ([_file("MANIFESTO.md")], frozenset({"bug"}), "failure"),
-    "korean copy removed, no label": ([_file("MANIFESTO.ko.md", "removed")], frozenset(), "failure"),
-    "renamed away, no label": ([_file("docs/old.md", "renamed", previous="MANIFESTO.md")], frozenset(), "failure"),
-    "renamed onto it, no label": ([_file("MANIFESTO.ko.md", "renamed", previous="x.md")], frozenset(), "failure"),
-    "modified with the label": ([_file("MANIFESTO.md"), _file("MANIFESTO.ko.md")], APPROVED, "success"),
+    "no frozen file": ([_file("README.md"), _file("docs/MANIFESTO.md"), _file("docs/ARCHITECTURE.md")], frozenset(), None),
+    "modified, no label": ([_file("MANIFESTO.md")], frozenset({"bug"}), MANIFESTO_NEEDED),
+    "korean copy removed, no label": ([_file("MANIFESTO.ko.md", "removed")], frozenset(), MANIFESTO_NEEDED),
+    "renamed away, no label": ([_file("docs/old.md", "renamed", previous="MANIFESTO.md")], frozenset(), MANIFESTO_NEEDED),
+    "renamed onto it, no label": ([_file("MANIFESTO.ko.md", "renamed", previous="x.md")], frozenset(), MANIFESTO_NEEDED),
+    "modified with the label": ([_file("MANIFESTO.md"), _file("MANIFESTO.ko.md")], APPROVED, None),
+    "architecture modified, no label": ([_file("ARCHITECTURE.md")], frozenset({"documentation"}), ARCH_NEEDED),
+    "architecture modified with the label": ([_file("ARCHITECTURE.md")], ARCH_APPROVED, None),
+    "korean architecture added, no label": ([_file("ARCHITECTURE.ko.md", "added")], frozenset(), ARCH_NEEDED),
+    "korean architecture added with the label": ([_file("ARCHITECTURE.ko.md", "added")], ARCH_APPROVED, None),
+    "architecture with the manifesto label": ([_file("ARCHITECTURE.md")], APPROVED, ARCH_NEEDED),
+    "both changed, only the architecture label": ([_file("MANIFESTO.md"), _file("ARCHITECTURE.ko.md")], ARCH_APPROVED, MANIFESTO_NEEDED),
+    "both changed, no label": ([_file("MANIFESTO.ko.md"), _file("ARCHITECTURE.md")], frozenset(), MANIFESTO_NEEDED + ARCH_NEEDED),
+    "both changed, both labels": ([_file("MANIFESTO.md"), _file("ARCHITECTURE.md")], APPROVED | ARCH_APPROVED, None),
 }
 
 
-@pytest.mark.parametrize("files,labels,expected", FREEZE.values(), ids=FREEZE.keys())
-def test_manifesto_freeze_status(files, labels, expected):
+@pytest.mark.parametrize("files,labels,needed", FREEZE.values(), ids=FREEZE.keys())
+def test_freeze_status(files, labels, needed):
     status = gate.freeze_status(files, labels)
-    assert status.state == expected
+    assert status.state == ("failure" if needed else "success")
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
-    if expected == "failure":
-        assert "frozen" in status.description and "manifesto-approved" in status.description
+    if needed:
+        assert "frozen" in status.description
+        assert all(label in status.description for label in needed)
 
 
 def test_the_pull_request_files_decide_the_freeze_end_to_end(monkeypatch):
@@ -731,7 +745,7 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch):
     dev_description = f"dev push CI is green at {dev[:7]}"
     review_description = f"Waiting for the Codex review of {HEAD[:7]}"
     linked_description = "No 'Closes #n': link an issue, or add the 'no-issue' label"
-    freeze_description = "Manifesto files unchanged"
+    freeze_description = "Manifesto and architecture files unchanged"
     other_url = "https://github.com/lina-system/lina/actions/runs/1"
     unchanged_dev = {"context": "dev green", "state": "success", "description": dev_description,
                      "target_url": other_url}
