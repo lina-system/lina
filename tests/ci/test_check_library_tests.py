@@ -33,6 +33,12 @@ def test_a_script_no_test_reaches_fails_until_it_is_listed_with_a_reason(tmp_pat
     assert clt.problems(skills, {"s/scripts/audit.sh": "reads the live machine"}) == []
 
 
+def test_a_helper_without_a_test_reaches_nothing(tmp_path):
+    skills = _skill(tmp_path, {"run.mjs": "", "fakes.test-helper.ts": 'import "./run.mjs";\n',
+                               "test/drawn.ts": 'import "../run.mjs";\n'})
+    assert clt.untested(skills) == ["s/scripts/run.mjs"]
+
+
 def test_a_listed_script_that_has_a_test_or_is_gone_fails(tmp_path):
     skills = _skill(tmp_path, {"find.mjs": "", "find.test.mjs": 'import "./find.mjs";\n'})
     assert len(clt.problems(skills, {"s/scripts/find.mjs": "x", "s/scripts/gone.sh": "x"})) == 2

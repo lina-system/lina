@@ -1,9 +1,10 @@
 """Every script a skill in library/skills ships has a test, or a line in UNTESTED that says why not.
 
 A script is a code file under a skill's scripts/ folder (a known extension, or no extension and a
-shebang) outside a test/ folder. It has a test when a test of its skill names it, or names a
-script that names it: a quoted relative path resolves from the naming file, any other quoted
-string matches by file name. The library CI job runs those tests (.github/workflows/ci.yml).
+shebang) that is not a test, a test helper or a file in a test/ folder. It has a test when a test
+(a `*.test.*` file) of its skill names it, or names a file that names it: a quoted relative path
+resolves from the naming file, any other quoted string matches by file name. The library CI job
+runs those tests (.github/workflows/ci.yml).
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from pathlib import Path
 SKILLS = Path(__file__).resolve().parents[2] / "library" / "skills"
 CODE = {".mjs", ".js", ".ts", ".sh", ".py", ".lean"}
 QUOTED = re.compile(r"""["'`]([^"'`\s]+)["'`]""")
-TEST_NAME = re.compile(r"\.test(-helper)?\.")
+TEST = re.compile(r"\.test\.")
+TEST_SUPPORT = re.compile(r"\.test(-helper)?\.")
 
 # Paths relative to library/skills.
 UNTESTED = {
@@ -26,8 +28,8 @@ UNTESTED = {
 }
 
 
-def _is_test(path: Path, folder: Path) -> bool:
-    return bool(TEST_NAME.search(path.name)) or "test" in path.relative_to(folder).parts[:-1]
+def _is_test_support(path: Path, folder: Path) -> bool:
+    return bool(TEST_SUPPORT.search(path.name)) or "test" in path.relative_to(folder).parts[:-1]
 
 
 def _is_script(path: Path) -> bool:
@@ -56,14 +58,14 @@ def untested(skills: Path = SKILLS) -> list[str]:
         for p in every:
             files.setdefault(p.name, []).append(p)
         reached: set[Path] = set()
-        todo = [p for p in every if _is_test(p, folder.resolve())]
+        todo = [p for p in every if TEST.search(p.name)]
         while todo:
             for p in _named(todo.pop(), files) - reached:
                 if p.is_file():
                     reached.add(p)
                     todo.append(p)
         found += [str(p.relative_to(skills.resolve())) for p in every
-                  if not _is_test(p, folder.resolve()) and _is_script(p) and p not in reached]
+                  if not _is_test_support(p, folder.resolve()) and _is_script(p) and p not in reached]
     return sorted(found)
 
 
