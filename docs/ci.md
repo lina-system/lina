@@ -15,7 +15,7 @@ Skipped checks count as passed so unrelated diffs do not block.
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| **Lint** | `ci.yml` | `ruff check .`, `check_migration_numbers.py`, `check_migration_data.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh` pass. |
+| **Lint** | `ci.yml` | `ruff check .`, `check_migration_numbers.py`, `check_migration_data.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_skill_homes.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh` pass. |
 | **Diff checks** | `ci.yml` | `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, and supply-chain scan pass. |
 | **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py` (fails on any `#[ignore]`). |
 | **Rust tests (Linux arm64)** | `ci.yml` | Clippy + `cargo test --locked --workspace` on arm64 runner. |

@@ -111,6 +111,9 @@ jobs:
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
 
+      - name: Coding skills stay in library/skills once
+        run: python3 scripts/ci/check_skill_homes.py
+
       - name: Outside actions are pinned to a commit SHA
         run: bash scripts/ci/check_action_pins.sh
 
