@@ -1,6 +1,7 @@
 //! What `lina-core migrate` makes of a store that starts empty and of one restored from a dump of v0.0.1-alpha.1: the
 //! tables no code reads and the roles honcho and lina_refiner are gone (migrations 0204 and 0205), and every table
-//! that stays is in the schema of its domain with its rows (migration 0206).
+//! that stays is in the schema of its domain with its rows (migration 0206). And what it makes of a store that stopped
+//! at an earlier migration with rows of that time: each of those migrations rewrites the rows it was written for.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -97,20 +98,143 @@ async fn counts(c: &Client) -> BTreeMap<String, i64> {
     counts
 }
 
-/// Applies the migrations v0.0.1-alpha.1 shipped, as its `lina-core migrate` did.
-async fn migrate_as_alpha_1(c: &Client) {
+/// The migration files by name, in order.
+fn migrations() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/store/migrations");
     let mut files: Vec<String> = fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".sql") && &name[..4] <= ALPHA_1)
+        .filter(|name| name.ends_with(".sql"))
         .collect();
     files.sort();
+    files
+        .into_iter()
+        .map(|name| {
+            let sql = fs::read_to_string(dir.join(&name)).unwrap();
+            (name, sql)
+        })
+        .collect()
+}
+
+/// Applies the migrations below `next`, as the `lina-core migrate` of that time did.
+async fn migrate_below(c: &Client, next: &str) {
     batch! { c, "CREATE TABLE memory.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())" };
-    for name in files {
-        let sql = fs::read_to_string(dir.join(&name)).unwrap();
-        batch! { c, &format!("BEGIN;\n{sql}\n;INSERT INTO memory.schema_migrations (version, name) VALUES ('{}', '{name}'); COMMIT; RESET ALL", &name[..4]) };
+    for (name, sql) in migrations() {
+        if &name[..4] < next {
+            batch! { c, &format!("BEGIN;\n{sql}\n;INSERT INTO memory.schema_migrations (version, name) VALUES ('{}', '{name}'); COMMIT; RESET ALL", &name[..4]) };
+        }
     }
+}
+
+/// Applies the migrations v0.0.1-alpha.1 shipped, as its `lina-core migrate` did: 0204 is the first after them.
+async fn migrate_as_alpha_1(c: &Client) {
+    migrate_below(c, "0204").await;
+}
+
+/// A store that stopped just below migration `next` and holds `rows`, migrated to the end. With `again`, migration
+/// `next` has also run once outside the ledger, so that the migrate runs it a second time.
+async fn migrated_from_below(next: &str, rows: &str, again: bool) -> (support::Unmigrated, Client) {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_below(&c, next).await;
+    batch! { c, rows };
+    if again {
+        let all = migrations();
+        let (_, sql) = all.iter().find(|(name, _)| &name[..4] == next).unwrap();
+        batch! { c, &format!("{sql}\n;RESET ALL") };
+    }
+    store.migrate("lina");
+    (store, c)
+}
+
+const EXTERNAL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, scope, role, content, content_sha256)
+    VALUES ('messages:shared', 'messages', NULL, 'agents', 'user', 'the parcel is at the neighbour', 'x');";
+const VECTOR: &str = "(SELECT array_agg(0.1)::vector FROM generate_series(1, 1024))";
+
+#[tokio::test]
+async fn the_external_messages_migration_applied_twice_leaves_one_shared_select_policy() {
+    let (_store, c) = migrated_from_below("0005", "", true).await;
+    let policies: i64 = q1! { c, "SELECT count(*) FROM pg_policy WHERE polrelid = 'talk.messages'::regclass AND polname = 'lina_shared_messages' AND polcmd = 'r'" };
+    eq! { policies, 1 };
+}
+
+#[tokio::test]
+async fn the_shared_vectors_migration_gives_vectors_written_with_the_none_owner_the_shared_owner() {
+    let rows = format!("{EXTERNAL_MESSAGE}
+        WITH chunk AS (INSERT INTO vec.chunks (source, agent_id, message_ids, text) SELECT 'messages', 'None', ARRAY[message_id], content FROM memory.messages RETURNING chunk_id)
+        INSERT INTO vec.embeddings (kind, item_id, agent_id, model, dim, embedding) SELECT 'chunk', chunk_id, 'None', 'm', 1024, {VECTOR} FROM chunk");
+    let (_store, c) = migrated_from_below("0009", &rows, true).await;
+    let owners: Vec<(String, String)> = rows! { c, "SELECT (SELECT string_agg(agent_id, ',') FROM memory.chunks), (SELECT string_agg(agent_id, ',') FROM memory.embeddings)" => |r| (r.get(0), r.get(1)) };
+    eq! { owners, [("*".to_owned(), "*".to_owned())] };
+}
+
+#[tokio::test]
+async fn the_speaker_migration_backfills_old_rows_by_their_stored_fields_alone_and_runs_again() {
+    let rows = "INSERT INTO memory.messages (uid, source, agent_id, role, tool_name, author, native, content, content_sha256) VALUES
+        ('agent:p:u1', 'agent', 'p', 'user', NULL, NULL, '{}', 'x', 'x'), ('agent:p:a1', 'agent', 'p', 'assistant', NULL, NULL, '{}', 'x', 'x'),
+        ('agent:p:t1', 'agent', 'p', 'tool', 'web_search', NULL, '{}', 'x', 'x'), ('agent:p:s1', 'agent', 'p', 'user', NULL, NULL, '{\"_compressed_summary\": true}', 'x', 'x'),
+        ('messages:x1', 'messages', NULL, 'user', NULL, 'kakao:k-1', '{}', 'x', 'x'),
+        ('heart:p:h1', 'heart', 'p', NULL, NULL, NULL, '{\"evidence\": [\"agent:p:u1\", \"agent:p:a1\"]}', 'x', 'x'),
+        ('honcho:w:m1', 'agent', 'w', 'user', NULL, NULL, '{}', 'x', 'x')";
+    let (_store, c) = migrated_from_below("0013", rows, true).await;
+    let speakers: Vec<(String, String, Option<String>)> = rows! { c, "SELECT uid, speaker, speaker_ref FROM talk.messages ORDER BY uid" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let want = [
+        ("agent:p:a1", "agent", Some("agent:p")),
+        ("agent:p:s1", "agent", Some("agent:p")),
+        ("agent:p:t1", "outside", Some("tool:web_search")),
+        ("agent:p:u1", "unknown", None),
+        ("heart:p:h1", "agent", Some("agent:p")),
+        ("honcho:w:m1", "unknown", None),
+        ("messages:x1", "outside", Some("kakao:k-1")),
+    ]
+    .map(|(uid, kind, reference)| {
+        (
+            uid.to_owned(),
+            kind.to_owned(),
+            reference.map(str::to_owned),
+        )
+    });
+    eq! { speakers, want };
+}
+
+#[tokio::test]
+async fn migration_0014_applies_on_a_store_holding_memory_and_vector_rows_keeps_them_and_runs_again()
+ {
+    let rows = format!("INSERT INTO memory.messages (uid, source, agent_id, role, content, content_sha256) VALUES ('agent:alpha:1', 'agent', 'alpha', 'user', 'hello', encode(sha256(convert_to('hello', 'UTF8')), 'hex'));
+        INSERT INTO vec.embeddings (kind, item_id, agent_id, model, dim, embedding) VALUES ('chunk', 1, 'alpha', 'm', 1024, {VECTOR})");
+    let (_store, c) = migrated_from_below("0014", &rows, true).await;
+    let kept: String = q1! { c, "SELECT (SELECT string_agg(uid || '|' || content, ',') FROM talk.messages) || ' ' || (SELECT string_agg(kind || '|' || agent_id, ',') FROM memory.embeddings)
+    || ' pages ' || (SELECT count(*) FROM memory.pages)" };
+    eq! { kept, "agent:alpha:1|hello chunk|alpha pages 0" };
+}
+
+#[tokio::test]
+async fn migration_0025_runs_again_and_every_reports_table_forces_the_agent_row_policy() {
+    let (_store, c) = migrated_from_below("0025", "", true).await;
+    let forced: Vec<(String, bool, bool)> = rows! { c, "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
+    WHERE c.oid IN ('goals.reports'::regclass, 'goals.report_versions'::regclass) AND p.polname = 'lina_agent_rows' ORDER BY 1" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { forced, ["report_versions", "reports"].map(|t| (t.to_owned(), true, true)) };
+}
+
+const AGENT: &str = "INSERT INTO memory.agents (agent_id, model) VALUES ('alpha', 'test-model');";
+
+#[tokio::test]
+async fn the_migration_ends_an_open_tool_todo_as_the_cores_with_no_answer() {
+    let rows = format!("{AGENT} INSERT INTO work.todos (todo_id, keeper, what, why, recommend, once_key)
+        VALUES (gen_random_uuid(), 'alpha', 'claude on machine box failed its proof run', 'why', 'recommend', 'tool:box:claude')");
+    let (_store, c) = migrated_from_below("0115", &rows, false).await;
+    let ended: Vec<(String, Option<String>, Option<String>)> = rows! { c, "SELECT state, ended_by, answer FROM goals.todos" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { ended, [("done".to_owned(), Some("core".to_owned()), None)] };
+}
+
+#[tokio::test]
+async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
+    let rows = format!("{AGENT} INSERT INTO work.todos (todo_id, keeper, what, why, once_key) VALUES (gen_random_uuid(), 'alpha', 'persons', '', NULL),
+        (gen_random_uuid(), 'alpha', 'agents', 'The plan waits on it.', NULL), (gen_random_uuid(), 'alpha', 'cores', '', 'drive:ask')");
+    let (_store, c) = migrated_from_below("0122", &rows, false).await;
+    let marks: Vec<(String, String)> = rows! { c, "SELECT what, opened_by FROM goals.todos ORDER BY what" => |r| (r.get(0), r.get(1)) };
+    eq! { marks, [("agents", "agent"), ("cores", "agent"), ("persons", "person")].map(|(w, m)| (w.to_owned(), m.to_owned())) };
 }
 
 #[tokio::test]
