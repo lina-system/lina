@@ -1,4 +1,4 @@
-//! The extract refiner (lina#1221, lina#1468): external kept and channel messages to external brain lines.
+//! The extract refiner (lina#1221, lina#1468): external kept and channel messages to external page lines.
 
 use chrono::{Datelike as _, NaiveDate};
 use serde_json::Value;

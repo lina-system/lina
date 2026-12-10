@@ -197,7 +197,7 @@ pub(super) async fn cors_layer(
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("content-type, x-hermes-session-token"),
+            HeaderValue::from_static("content-type, x-lina-token"),
         );
         return res;
     }

@@ -13,8 +13,8 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE goal_id = $1";
 
-/// Shared between the item read and goal digest so card and session agree on `no_machine`.
-pub(crate) fn no_machine() -> &'static str {
+/// Shared between the item read and goal digest so card and session agree on `no_node`.
+pub(crate) fn no_node() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         let fit =
             super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
@@ -64,7 +64,7 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
-                                'no_machine', NO_MACHINE_PREDICATE, 'result', r.result, 'machine', m.name,
+                                'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,
@@ -110,12 +110,12 @@ macro_rules! item_filter {
     };
 }
 
-fn with_no_machine(sql: &str) -> String {
-    sql.replace("NO_MACHINE_PREDICATE", no_machine())
+fn with_no_node(sql: &str) -> String {
+    sql.replace("NO_NODE_PREDICATE", no_node())
 }
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
-    with_no_machine(concat!(
+    with_no_node(concat!(
         item_select!("$4"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
@@ -123,14 +123,14 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
     ))
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
-    with_no_machine(concat!(
+    with_no_node(concat!(
         item_select!("$5"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
     ))
 });
 static ITEM: LazyLock<String> =
-    LazyLock::new(|| with_no_machine(concat!(item_select!("$2"), " WHERE i.item_id = $1")));
+    LazyLock::new(|| with_no_node(concat!(item_select!("$2"), " WHERE i.item_id = $1")));
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,

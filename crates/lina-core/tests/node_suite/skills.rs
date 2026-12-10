@@ -195,7 +195,7 @@ async fn every_tool_is_given_the_same_version_of_a_skill() {
     let (first, second) = (c.join("first").await, c.join("second").await);
     let client = reqwest::Client::new();
     let poll = async |token: &str, tool: &str| -> Value {
-        let url = format!("{}/api/lina/runner/poll", lina_node::base(&c.core));
+        let url = format!("{}/api/lina/node/poll", lina_node::base(&c.core));
         let body = json!({"room": 1, "tools": [tool], "claims": [], "facts": facts()});
         let mut ans: Value = client
             .post(url)

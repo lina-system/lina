@@ -2,7 +2,7 @@ openapi: 3.0.3
 info: {title: LINA work settings API, version: 0.1.0, description: LINA work settings API}
 servers: [{url: /api/lina}]
 paths:
-  /work/settings:
+  /settings:
     get:
       operationId: getWorkSettings
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
@@ -12,27 +12,27 @@ paths:
       parameters: [{$ref: '#/components/parameters/IfMatch'}]
       requestBody: {required: true, content: {application/merge-patch+json: {schema: {type: object}}, application/json: {schema: {type: object}}}}
       responses: {'200': {$ref: '#/components/responses/Written'}, '400': {$ref: '#/components/responses/NotOwnerDevice'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '412': {$ref: '#/components/responses/Stale'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '428': {$ref: '#/components/responses/PreconditionRequired'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /work/settings/history:
+  /settings/history:
     get:
       operationId: getWorkSettingsHistory
       parameters: [{name: limit, in: query, schema: {type: integer, default: 20, minimum: 1, maximum: 500}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/HistoryView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /work/settings/history/{rev}:
+  /settings/history/{rev}:
     get:
       operationId: getWorkSettingsRevision
       parameters: [{name: rev, in: path, required: true, schema: {type: string}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RevisionView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/CoreRefused'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /work/settings/rollback:
+  /settings/rollback:
     post:
       operationId: rollbackWorkSettings
       parameters: [{$ref: '#/components/parameters/IfMatch'}]
       responses: {'200': {$ref: '#/components/responses/Written'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '412': {$ref: '#/components/responses/Stale'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '428': {$ref: '#/components/responses/PreconditionRequired'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /work/settings/models:
+  /settings/models:
     get:
       operationId: getWorkSettingsModels
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelsView'}}}}, '304': {}, '401': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/NotOwnerDevice'}}
-  /work/settings/route:
+  /settings/route:
     post:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}

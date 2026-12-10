@@ -2,18 +2,18 @@ openapi: 3.0.3
 info: {title: LINA board API, version: 0.1.0, description: LINA board API}
 servers: [{url: /api/lina}]
 paths:
-  /devices:
+  /nodes:
     get:
       operationId: getDevices
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
-      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/MachinesView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /devices/{name}/restart:
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/NodesView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/restart:
     post:
       operationId: restartDeviceService
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [service], properties: {service: {type: string, enum: [worker, proxy]}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /devices/{name}/sign-in:
+  /nodes/{name}/sign-in:
     post:
       operationId: startDeviceSignIn
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
@@ -63,7 +63,7 @@ components:
   schemas:
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
-    RecordMachine:
+    RecordNode:
       type: object
       additionalProperties: false
       required: [name, keeper, joined, seenAt, cap, running, runners, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
@@ -105,10 +105,10 @@ components:
     UsageRow:
       type: object
       required: [requests, tokens, costUsd]
-      properties: {requests: {type: integer, nullable: true}, tokens: {$ref: '#/components/schemas/UsageTokens'}, costUsd: {type: number, nullable: true}, model: {type: string, nullable: true}, provider: {type: string, nullable: true}, account: {type: string, nullable: true}, machine: {type: string}}
+      properties: {requests: {type: integer, nullable: true}, tokens: {$ref: '#/components/schemas/UsageTokens'}, costUsd: {type: number, nullable: true}, model: {type: string, nullable: true}, provider: {type: string, nullable: true}, account: {type: string, nullable: true}, node: {type: string}}
     CoreUsageView:
       type: object
-      required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byMachine]
+      required: [version, at, errors, range, generatedAt, requests, tokens, costUsd, byModel, byProvider, byAccount, byNode]
       properties:
         version: {type: integer}
         at: {type: number}
@@ -121,7 +121,7 @@ components:
         byModel: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
         byProvider: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
         byAccount: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
-        byMachine: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
+        byNode: {type: array, nullable: true, items: {$ref: '#/components/schemas/UsageRow'}}
     CoreModelsState:
       type: object
       required: [version, at, errors, enabled, disabled, enabledModels]
@@ -132,7 +132,7 @@ components:
         enabled: {type: integer, nullable: true}
         disabled: {type: integer, nullable: true}
         enabledModels: {type: array, nullable: true, items: {type: object, required: [provider, model], properties: {provider: {type: string, nullable: true}, model: {type: string, nullable: true}}}}
-    MachinesView: {type: object, additionalProperties: false, required: [version, at, machines], properties: {version: {type: integer, enum: [1]}, at: {type: number}, machines: {type: array, items: {$ref: '#/components/schemas/RecordMachine'}}}}
+    NodesView: {type: object, additionalProperties: false, required: [version, at, nodes], properties: {version: {type: integer, enum: [1]}, at: {type: number}, nodes: {type: array, items: {$ref: '#/components/schemas/RecordNode'}}}}
     QuotaView:
       type: object
       required: [version, at, errors, quota, missing]

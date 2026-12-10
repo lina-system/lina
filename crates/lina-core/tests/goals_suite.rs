@@ -223,7 +223,7 @@ mod helpers {
             .unwrap()
             .request(m, api_url(core, path));
         if let Some(t) = tok {
-            r = r.header("x-hermes-session-token", t);
+            r = r.header("x-lina-token", t);
         }
         if let Some(a) = from {
             r = r.header("x-forwarded-for", a);

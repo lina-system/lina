@@ -82,11 +82,11 @@ impl Served {
         ans
     }
     async fn runners(&self) -> (Value, String) {
-        let r = api_get(&self.core, "/devices").await;
+        let r = api_get(&self.core, "/nodes").await;
         eq! { r.status(), 200 };
         let body = r.text().await.unwrap();
         let read: Value = serde_json::from_str(&body).unwrap();
-        let m = read["machines"]
+        let m = read["nodes"]
             .as_array()
             .unwrap()
             .iter()
@@ -124,7 +124,7 @@ async fn a_restart_is_refused_while_a_run_is_active_and_asking_again_is_the_same
         json!({"service": "worker"}),
     );
     s.err(
-        "/devices/box/restart",
+        "/nodes/box/restart",
         Some(OWNER_ADDRESS),
         &restart,
         409,
@@ -142,7 +142,7 @@ async fn a_restart_is_refused_while_a_run_is_active_and_asking_again_is_the_same
     let started = json!({"ok": true, "device": "box", "action": "restart", "state": "started"});
     for _ in 0..2 {
         let (st, body) = s
-            .post("/devices/box/restart", Some(OWNER_ADDRESS), &restart)
+            .post("/nodes/box/restart", Some(OWNER_ADDRESS), &restart)
             .await;
         eq! { (st, serde_json::from_str::<Value>(&body).unwrap()), (200, started.clone()), "{body}" };
     }
@@ -156,7 +156,7 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_addre
     eq! { s.events().await, evs(1) };
     let (mut answers, codex) = (Vec::new(), json!({"runner": "codex"}));
     let (st, body) = s
-        .post("/devices/box/sign-in", Some(OWNER_ADDRESS), &codex)
+        .post("/nodes/box/sign-in", Some(OWNER_ADDRESS), &codex)
         .await;
     eq! { (st, serde_json::from_str::<Value>(&body).unwrap()), (202, json!({"ok": true, "device": "box", "action": "sign-in", "state": "started"})), "{body}" };
     answers.push(body);
@@ -166,7 +166,7 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_addre
     answers.push(body);
     answers.push(
         s.err(
-            "/devices/box/sign-in",
+            "/nodes/box/sign-in",
             Some(OWNER_ADDRESS),
             &codex,
             409,
@@ -196,8 +196,8 @@ async fn a_restart_and_a_sign_in_from_a_device_that_is_not_the_owner_s_are_refus
     let s = Served::start("devices_not_owner").await;
     let events = s.events().await;
     for (p, body) in [
-        ("/devices/box/restart", json!({"service": "worker"})),
-        ("/devices/box/sign-in", json!({"runner": "codex"})),
+        ("/nodes/box/restart", json!({"service": "worker"})),
+        ("/nodes/box/sign-in", json!({"runner": "codex"})),
     ] {
         for from in [Some(OTHER_ADDRESS), None] {
             s.err(p, from, &body, 403, "not_owner_device").await;

@@ -40,7 +40,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/work/items/{item_id}/talk": {
+    "/goals/items/{item_id}/talk": {
         parameters: {
             query?: never;
             header?: never;

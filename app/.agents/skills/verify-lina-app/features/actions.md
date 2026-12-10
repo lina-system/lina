@@ -1,6 +1,6 @@
 # Owner actions
 
-The owner writes a to-do for themself in the 할 일 view, through the core's client API (`POST /api/lina/work/items`). The write shows its effect at once and falls back to the record's state when the core refuses. Ticking a to-do and answering a card's question are the item card's (item-card.md).
+The owner writes a to-do for themself in the 할 일 view, through the core's client API (`POST /api/lina/goals/items`). The write shows its effect at once and falls back to the record's state when the core refuses. Ticking a to-do and answering a card's question are the item card's (item-card.md).
 
 ## Platforms
 

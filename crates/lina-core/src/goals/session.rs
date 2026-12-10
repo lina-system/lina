@@ -42,7 +42,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 ORDER BY t.n, r.attempt",
-        crate::goals::no_machine()
+        crate::goals::no_node()
     )
 });
 

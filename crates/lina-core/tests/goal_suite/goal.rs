@@ -248,7 +248,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     events.sort();
     assert_eq!(events, expected);
 
-    let items = get_json(&core, &format!("/work/items?conversation={conv}")).await;
+    let items = get_json(&core, &format!("/goals/items?conversation={conv}")).await;
     let items = items["items"].as_array().unwrap();
     assert_eq!(items.iter().filter(|i| i["kind"] == "goal").count(), 1);
     let mut dw: Vec<_> = items
@@ -895,7 +895,7 @@ async fn a_stopped_goal_turn_leaves_the_persons_words_to_the_next() {
     talk(&core, DELIVERY).await;
     wait_asked(&m, "goal", 1).await;
     let url = format!("{}/alpha/talk/stop", core.agents);
-    let q = http().post(url).header("x-hermes-session-token", TOKEN);
+    let q = http().post(url).header("x-lina-token", TOKEN);
     assert_eq!(q.send().await.unwrap().status(), StatusCode::NO_CONTENT);
     wait_settled(&s, conv).await;
 

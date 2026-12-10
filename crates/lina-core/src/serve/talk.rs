@@ -67,7 +67,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/agents/{agent}/talk", post(talk).layer(limit).get(history))
         .route("/agents/{agent}/talk/stop", post(stop))
         .route(
-            "/work/items/{id}/talk",
+            "/goals/items/{id}/talk",
             post(item_talk).layer(limit).get(item_history),
         )
         .route("/agents/{agent}/automations", get(automations))

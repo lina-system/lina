@@ -108,8 +108,8 @@ impl App {
     async fn read_as(&self, from: Option<&str>) -> Ans {
         let a = self
             .send(
-                "GET /work/settings",
-                self.req(Method::GET, "/work/settings", None, from),
+                "GET /settings",
+                self.req(Method::GET, "/settings", None, from),
             )
             .await;
         eq! { a.status, 200, "{}", a.body };
@@ -120,9 +120,8 @@ impl App {
     }
     async fn patch_as(&self, etag: Option<&str>, patch: &Value, from: Option<&str>) -> Ans {
         self.send(
-            "PATCH /work/settings",
-            self.req(Method::PATCH, "/work/settings", etag, from)
-                .json(patch),
+            "PATCH /settings",
+            self.req(Method::PATCH, "/settings", etag, from).json(patch),
         )
         .await
     }
@@ -131,8 +130,8 @@ impl App {
     }
     async fn rb_as(&self, etag: Option<&str>, from: Option<&str>) -> Ans {
         self.send(
-            "POST /work/settings/rollback",
-            self.req(Method::POST, "/work/settings/rollback", etag, from),
+            "POST /settings/rollback",
+            self.req(Method::POST, "/settings/rollback", etag, from),
         )
         .await
     }

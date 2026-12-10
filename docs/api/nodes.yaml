@@ -1,32 +1,32 @@
 openapi: 3.0.3
 info: {title: LINA node API, version: 0.1.0, description: LINA node API}
-servers: [{url: /api/lina/runner}]
+servers: [{url: /api/lina/node}]
 paths:
   /join:
     post:
-      operationId: runnerJoin
+      operationId: nodeJoin
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /poll:
     post:
-      operationId: runnerPoll
+      operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/end:
     post:
-      operationId: runnerEnd
+      operationId: nodeEnd
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
-      operationId: runnerArtifactPut
+      operationId: nodeArtifactPut
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}, {name: x-lina-sha256, in: header, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/Unauthorized'}, '507': {$ref: '#/components/responses/Unauthorized'}}
   /runs/{run}/large-artifacts/{name}:
     post:
-      operationId: runnerLargeArtifact
+      operationId: nodeLargeArtifact
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
       responses:
@@ -41,7 +41,7 @@ paths:
         '503': {$ref: '#/components/responses/LargeFilesOff'}
   /large-files/{sha256}:
     get:
-      operationId: runnerLargeFile
+      operationId: nodeLargeFile
       parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
 components:
@@ -52,7 +52,7 @@ components:
     LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
-    JoinAnswer: {type: object, required: [machine, token], properties: {machine: {type: string, format: uuid}, token: {type: string}}}
+    JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
     PollRequest:
       type: object
       required: [room, tools, claims, facts]

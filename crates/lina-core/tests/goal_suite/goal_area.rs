@@ -318,7 +318,7 @@ async fn the_person_names_an_area_and_a_repeat_or_a_refusal_writes_nothing() {
     let (goal, _, _) = open_goal(&s, "alpha", TITLE, DIRECTION, &[]).await;
     let core = owner_core(&db, &Magpie::start(Vec::new()), "goal-area-person", false);
 
-    let path = format!("/work/items/{}/area", goal.0);
+    let path = format!("/goals/items/{}/area", goal.0);
     let before = work_events(&s, goal.0).await;
     for b in ["inbox", " inbox ", "brain", " brain "] {
         post_err(&core, &path, json!({"area": b}), 400, "reserved_area").await;
@@ -370,9 +370,9 @@ async fn the_person_names_an_area_and_a_repeat_or_a_refusal_writes_nothing() {
     let todo = open_todo(&s, "alpha", nt).await;
     let missing = "00000000-0000-4000-8000-000000000000";
     let paths = [
-        format!("/work/items/{missing}/area"),
-        format!("/work/items/{}/area", todo.0),
-        "/work/items/not-a-uuid/area".into(),
+        format!("/goals/items/{missing}/area"),
+        format!("/goals/items/{}/area", todo.0),
+        "/goals/items/not-a-uuid/area".into(),
     ];
     for p in paths {
         post_err(&core, &p, json!({"area": "album"}), 404, "unknown_item").await;

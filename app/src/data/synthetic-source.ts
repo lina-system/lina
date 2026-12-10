@@ -539,7 +539,7 @@ export class SyntheticSource implements Source {
   removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
 
   async signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAsk>> {
-    const machine = this.scene.devices.machines.find((e) => e.name === name), found = machine?.runners.find((e) => e.name === runner);
+    const machine = this.scene.devices.nodes.find((e) => e.name === name), found = machine?.runners.find((e) => e.name === runner);
     if (!machine) return fail(404, "no work machine has this name");
     if (!found) return fail(404, "the machine reports no runner of this name");
     found.signingIn = true; this.changed(work("machine", name));

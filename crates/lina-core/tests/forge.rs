@@ -98,7 +98,7 @@ async fn read_artifacts(core: &Core, run: RunId) -> Vec<Vec<u8>> {
     for (n, _) in FILES {
         let r = reqwest::Client::new()
             .get(format!("{base}/runs/{}/artifacts/{n}", run.0))
-            .header("x-hermes-session-token", TOKEN)
+            .header("x-lina-token", TOKEN)
             .send()
             .await
             .unwrap();

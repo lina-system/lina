@@ -52,7 +52,7 @@ struct Join {
 
 #[derive(Serialize)]
 struct Joined {
-    machine: Uuid,
+    node: Uuid,
     token: String,
 }
 
@@ -557,7 +557,7 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
             )
         })?;
     Ok(Json(Joined {
-        machine: machine.0,
+        node: machine.0,
         token,
     }))
 }

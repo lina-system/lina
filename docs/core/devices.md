@@ -8,8 +8,8 @@ Owner devices can request a runner service restart or sign-in on a work machine 
 ## Endpoints
 
 See [`docs/api/board-client.yaml`](../api/board-client.yaml):
-- `POST /api/lina/devices/{name}/restart` (owner-gated, `{service: "worker" | "proxy"}`): `200`, idempotent while open, `409 run_active` if a run is active.
-- `POST /api/lina/devices/{name}/sign-in` (owner-gated, `{runner}`): `202`, `409 sign_in_running` if open, `400 unknown_runner`, `404 unknown_device`.
-- `GET /api/lina/devices`: merges `tools`/`failing` sorted by name with `failure`, `signIn`, `signingIn`, host telemetry (`os`, `arch`, `cpus`, `memory`, `steady`, `fastLink`, `cap`), `unconfined`, `userSetup`, and `gpus` (`{index, memory, busy}`).
+- `POST /api/lina/nodes/{name}/restart` (owner-gated, `{service: "worker" | "proxy"}`): `200`, idempotent while open, `409 run_active` if a run is active.
+- `POST /api/lina/nodes/{name}/sign-in` (owner-gated, `{runner}`): `202`, `409 sign_in_running` if open, `400 unknown_runner`, `404 unknown_device`.
+- `GET /api/lina/nodes`: merges `tools`/`failing` sorted by name with `failure`, `signIn`, `signingIn`, host telemetry (`os`, `arch`, `cpus`, `memory`, `steady`, `fastLink`, `cap`), `unconfined`, `userSetup`, and `gpus` (`{index, memory, busy}`).
 
 Machine runner polling to carry out asks (`lina#1150`, `lina#1151`) is not implemented yet.

@@ -119,7 +119,7 @@ pub struct Report {
 
 #[derive(Deserialize)]
 pub struct Joined {
-    pub machine: Uuid,
+    pub node: Uuid,
     pub token: String,
 }
 
@@ -182,7 +182,7 @@ fn client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 fn base_url(core: &str) -> String {
-    format!("{}/api/lina/runner", core.trim_end_matches('/'))
+    format!("{}/api/lina/node", core.trim_end_matches('/'))
 }
 
 async fn check_status(req: RequestBuilder, allow_4xx: bool) -> Result<Response, CallError> {

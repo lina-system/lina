@@ -5,7 +5,7 @@ import { coreEnv, coreShot, expectCounts, expectTexts, noCodes, runSql, seedSql,
 const { token, store } = coreEnv();
 test.use({ serviceWorkers: "block" });
 const seen = (info: TestInfo, state: string, text: string) => console.log(`SEEN ${info.project.name} ${state}: ${JSON.stringify(text)}`);
-const headers = { "X-Hermes-Session-Token": token ?? "" };
+const headers = { "X-Lina-Token": token ?? "" };
 async function checkShot(page: Page, info: TestInfo, loc: Locator, codes: RegExp, label: string, shot: string) { seen(info, label, await loc.innerText()); await noCodes(codes, loc); await coreShot(page, info, shot); }
 
 test.describe("decision-choice", () => {
@@ -84,7 +84,7 @@ test.describe("endable-follows-core", () => {
     await page.getByRole("button", { name: "저녁 모임 준비 이름 바꾸기" }).click();
     const field = page.getByRole("textbox", { name: "목표 이름" });
     await field.fill("송년 모임 준비");
-    const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/work/items/${GOAL}/title`));
+    const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/goals/items/${GOAL}/title`));
     await field.press("Enter");
     const refusal = await answered;
     expect([refusal.status(), (await refusal.json()).error.code]).toEqual([403, "not_owner_device"]);
@@ -196,7 +196,7 @@ test.describe("goal-rename-origin", () => {
     const field = page.getByRole("textbox", { name: "목표 이름" });
     await field.fill("송년 모임 준비");
     runSql(store!, `DELETE FROM goals.todos WHERE goal_id = '${GOAL}'; DELETE FROM goals.decisions WHERE goal_id = '${GOAL}'; DELETE FROM goals.goals WHERE goal_id = '${GOAL}'`);
-    const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/work/items/${GOAL}/title`));
+    const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/goals/items/${GOAL}/title`));
     await field.press("Enter");
     const refusal = await answered;
     expect([refusal.status(), (await refusal.json()).error]).toEqual([404, { code: "unknown_item", message: "no goal has this id" }]);
@@ -241,7 +241,7 @@ test.describe("state-word-once", () => {
   test.beforeAll(() => seedSql(store!, "state-word-once.sql", import.meta.url, "SELECT count(*) FROM goals.goals WHERE agent = 'mock'"));
 
   test("a goal and a to-do waiting on the person say 결정 필요 once in their detail, before and after a reload", async ({ page, request }, info) => {
-    const { items } = (await (await request.get("/api/lina/work/items", { headers })).json()) as { items: { id: string; kind: string; title: string }[] };
+    const { items } = (await (await request.get("/api/lina/goals/items", { headers })).json()) as { items: { id: string; kind: string; title: string }[] };
     const goal = items.find((each) => each.kind === "goal" && each.title === "모임 날짜 정하기")!;
     const todo = items.find((each) => each.kind === "todo" && each.title === "언제가 좋아요?")!;
     await withToken(page, token);
@@ -306,7 +306,7 @@ test.describe("stuck-card", () => {
 test.describe("todo-detail-core", () => {
   test.skip(!token, "needs a local core with the mock model (LINA_APP_TOKEN)");
   interface Row { id: string; title: string; state: string; todo?: { answer: string | null; options: string[] } }
-  const fetchItem = async (request: APIRequestContext, id: string) => (await (await request.get(`/api/lina/work/items/${id}`, { headers })).json()) as Row;
+  const fetchItem = async (request: APIRequestContext, id: string) => (await (await request.get(`/api/lina/goals/items/${id}`, { headers })).json()) as Row;
   const note = (info: TestInfo, line: string) => { const text = `${info.project.name}\t${line}`; console.log(text); appendFileSync(process.env.LINA_CHECK_LOG || info.outputPath("core-check.log"), `${text}\n`); };
   const detailOf = (page: Page) => page.locator("article[data-testid=screen-item]");
   const cardOf = (page: Page, id: string) => page.getByTestId("agent-talk").locator(`[data-testid=item-card][data-item="${id}"]`);
@@ -352,8 +352,8 @@ test.describe("todo-detail-core", () => {
     const fresh = async (url: string) => { await page.goto("about:blank"); await page.goto(url); };
     const titles = { choices: `${tag} 점심 고르기`, open: `${tag} 모임 날짜 알려 주기`, ask: `${tag} 파일 이름을 무엇으로 할까요?`, own: `${tag} 우산 챙기기` };
     for (const msg of [`${tag}: 점심`, `${tag}: 모임`, `${tag}: 파일`]) { const res = await request.post("/api/lina/agents/mock/talk", { headers, data: { message: msg }, timeout: 60_000 }); expect(res.ok(), `talk ${msg}: ${res.status()}`).toBe(true); await res.text(); }
-    expect((await request.post("/api/lina/work/items", { headers, data: { text: titles.own, agent: "mock", due: new Date().toLocaleDateString("en-CA") } })).status()).toBe(201);
-    const seeded = ((await (await request.get("/api/lina/work/items", { headers })).json()) as { items: Row[] }).items;
+    expect((await request.post("/api/lina/goals/items", { headers, data: { text: titles.own, agent: "mock", due: new Date().toLocaleDateString("en-CA") } })).status()).toBe(201);
+    const seeded = ((await (await request.get("/api/lina/goals/items", { headers })).json()) as { items: Row[] }).items;
     const idOf = (t: string) => { const found = seeded.find((r) => r.title === t); expect(found, `seeded ${t}`).toBeTruthy(); return found!.id; };
     const cases = [{ name: "choices", id: idOf(titles.choices), carded: true, own: false, question: true }, { name: "open", id: idOf(titles.open), carded: true, own: false, question: false }, { name: "ask", id: idOf(titles.ask), carded: true, own: false, question: false }, { name: "own", id: idOf(titles.own), carded: false, own: true, question: false }];
     await withToken(page, token);

@@ -54,13 +54,9 @@ pub(super) async fn revisions(database: &Database, settings: &[Value]) {
 }
 
 async fn refused(core: &Core, path: &str, token: &str) -> u16 {
-    send(
-        client()
-            .get(url(core, path))
-            .header("x-hermes-session-token", token),
-    )
-    .await
-    .status
+    send(client().get(url(core, path)).header("x-lina-token", token))
+        .await
+        .status
 }
 
 #[tokio::test]
@@ -103,34 +99,24 @@ async fn a_report_and_a_private_one_are_served_with_their_versions_and_only_to_t
 #[tokio::test]
 async fn the_settings_start_at_r0_and_then_read_as_their_newest_revision() {
     let (db, _s, _m, core) = setup_core("contract_settings", vec![]).await;
-    let start = get_ok(&core, "GET /work/settings", "/work/settings").await;
+    let start = get_ok(&core, "GET /settings", "/settings").await;
     let first = json!({"worker": {"default_runner": "claude"}});
     let second = json!({"worker": {"default_runner": "codex", "runners": {"codex": {"type": "command"}, "gemini": {"type": "command", "on": false}}, "routing": [{"name": "large", "runner": "codex", "when": {"size": ["L"]}}, {"name": "docs-off", "runner": "gemini", "when": {"labels_any": ["docs"]}}, {"name": "docs", "runner": "claude", "when": {"labels_any": ["docs"]}}]}});
     seq! {
-        eq! { start["revision"] => json!({"id": "r0", "at": null, "by": null, "base": null}); get_ok(&core, "GET /work/settings/history", "/work/settings/history").await["revisions"] => json!([]); }
+        eq! { start["revision"] => json!({"id": "r0", "at": null, "by": null, "base": null}); get_ok(&core, "GET /settings/history", "/settings/history").await["revisions"] => json!([]); }
         check!(start; "settings" => json!({}), "writable" => false, "warnings" => json!([]));
         revisions(&db, &[first.clone(), second.clone()]).await;
     }
-    let read = get(&core, "GET /work/settings", "/work/settings").await;
+    let read = get(&core, "GET /settings", "/settings").await;
     let (tag, view) = (etag_of(&read).to_owned(), read.json());
-    let history = get_ok(
-        &core,
-        "GET /work/settings/history",
-        "/work/settings/history",
-    )
-    .await;
-    let one = get_ok(
-        &core,
-        "GET /work/settings/history/{rev}",
-        "/work/settings/history/r1",
-    )
-    .await;
+    let history = get_ok(&core, "GET /settings/history", "/settings/history").await;
+    let one = get_ok(&core, "GET /settings/history/{rev}", "/settings/history/r1").await;
     seq! {
         assert!(tag.starts_with("\"r2-"), "{tag}"); check!(view["revision"]; "id" => "r2", "base" => "r1"); assert_eq!(view["settings"], second);
-        again_is_304(&core, "GET /work/settings", "/work/settings", &tag).await;
+        again_is_304(&core, "GET /settings", "/settings", &tag).await;
         eq! { mapv(arr(&history["revisions"]), |l| l["rev"].as_str().unwrap().to_owned()) => ["r2", "r1"]; one["settings"] => first; one["revision"]["id"] => "r1"; }
-        table! { |(op, path, st, code)| { assert_err(&get(&core, op, path).await, st, code); }; ("GET /work/settings/history/{rev}", "/work/settings/history/r9", 404, "unknown_revision"); ("GET /work/settings/history", "/work/settings/history?limit=0", 400, "invalid_limit"); }
-        table! { |(body, r, rule, m)| { let v = post(&core, "POST /work/settings/route", "/work/settings/route", body).await.json(); check!(v; "runner" => r, "rule" => rule, "matched" => m); }; (json!({"labels": [], "size": "L"}), json!("codex"), json!("large"), true); (json!({"labels": ["docs"], "size": "S"}), json!("claude"), json!("docs"), true); (json!({"labels": ["bug"], "size": null}), json!("codex"), Value::Null, false); }
-        table! { |body| { assert_err(&post(&core, "POST /work/settings/route", "/work/settings/route", body).await, 400, "invalid_route"); }; json!({"labels": "docs"}); json!({"size": "XL"}); json!([]); }
+        table! { |(op, path, st, code)| { assert_err(&get(&core, op, path).await, st, code); }; ("GET /settings/history/{rev}", "/settings/history/r9", 404, "unknown_revision"); ("GET /settings/history", "/settings/history?limit=0", 400, "invalid_limit"); }
+        table! { |(body, r, rule, m)| { let v = post(&core, "POST /settings/route", "/settings/route", body).await.json(); check!(v; "runner" => r, "rule" => rule, "matched" => m); }; (json!({"labels": [], "size": "L"}), json!("codex"), json!("large"), true); (json!({"labels": ["docs"], "size": "S"}), json!("claude"), json!("docs"), true); (json!({"labels": ["bug"], "size": null}), json!("codex"), Value::Null, false); }
+        table! { |body| { assert_err(&post(&core, "POST /settings/route", "/settings/route", body).await, 400, "invalid_route"); }; json!({"labels": "docs"}); json!({"size": "XL"}); json!([]); }
     }
 }

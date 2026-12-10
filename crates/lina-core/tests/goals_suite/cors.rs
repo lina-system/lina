@@ -45,7 +45,7 @@ impl Cors {
         if hdrs {
             r = r.header(
                 "access-control-request-headers",
-                "content-type, x-hermes-session-token",
+                "content-type, x-lina-token",
             );
         }
         r.send().await.unwrap()
@@ -69,7 +69,7 @@ async fn a_matching_origin_is_answered_on_talk_and_the_socket() {
     let opts = c.opts("/agents/alpha/talk", GLASSES, "POST", true).await;
     check_origin(&opts, 204, GLASSES);
     eq! { hdr(&opts, "access-control-allow-methods"), "GET, POST, OPTIONS" };
-    eq! { hdr(&opts, "access-control-allow-headers"), "content-type, x-hermes-session-token" };
+    eq! { hdr(&opts, "access-control-allow-headers"), "content-type, x-lina-token" };
     eq! { hdr(&opts, "vary"), "Origin" };
     check_origin(&c.get(Some(TOKEN), GLASSES).await, 200, GLASSES);
     check_origin(
@@ -85,7 +85,7 @@ async fn a_matching_origin_is_answered_on_talk_and_the_socket() {
     req.headers_mut()
         .insert("origin", HeaderValue::from_static(GLASSES));
     req.headers_mut()
-        .insert("x-hermes-session-token", HeaderValue::from_static(TOKEN));
+        .insert("x-lina-token", HeaderValue::from_static(TOKEN));
     let (_sock, resp) = timeout(Duration::from_secs(10), connect_async(req))
         .await
         .expect("no handshake")
@@ -111,6 +111,18 @@ async fn a_matching_get_without_a_token_is_unauthorized() {
         .await;
     check_origin(&r, 401, GLASSES);
     eq! { r.json::<Value>().await.unwrap()["error"]["code"], "unauthorized" };
+}
+
+#[tokio::test]
+async fn the_app_token_under_the_header_s_earlier_name_is_unauthorized() {
+    let c = Cors::start("cors_earlier_header", Some(GLASSES));
+    let r = api_req(Method::GET, &c.core, "/agents/alpha/talk", None, None)
+        .header("x-hermes-session-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    eq! { r.status().as_u16(), 401 };
+    eq! { c.get(Some(TOKEN), GLASSES).await.status().as_u16(), 200 };
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! Magpie reads (`/models/state`, `/quota`, `/usage`, `/work/settings/models`) and agent token usage (`/usage/agents`).
+//! Magpie reads (`/models/state`, `/quota`, `/usage`, `/settings/models`) and agent token usage (`/usage/agents`).
 //! A magpie that cannot be read answers 200 with null values and `errors` naming it: unknown is never 0 or empty.
 
 use std::collections::BTreeMap;
@@ -78,7 +78,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/quota", get(quota))
         .route("/usage", get(usage))
         .route("/usage/agents", get(agent_usage))
-        .route("/work/settings/models", get(models))
+        .route("/settings/models", get(models))
 }
 
 async fn fetch(app: &App, route: &str) -> Result<Value, String> {
@@ -449,7 +449,7 @@ fn usage_view(data: &Value, range: &str) -> Value {
     machines.sort_by_key(|(name, _)| *name);
     let by_machine: Vec<Value> = machines
         .iter()
-        .map(|(n, t)| t.row([("machine", json!(n))]))
+        .map(|(n, t)| t.row([("node", json!(n))]))
         .collect();
     Totals::of(data).row([
         ("range", json!(range)),
@@ -457,7 +457,7 @@ fn usage_view(data: &Value, range: &str) -> Value {
         ("byModel", json!(by_model)),
         ("byProvider", json!(by_provider)),
         ("byAccount", json!(by_account)),
-        ("byMachine", json!(by_machine)),
+        ("byNode", json!(by_machine)),
         ("errors", json!([])),
     ])
 }
@@ -469,7 +469,7 @@ fn usage_unknown(range: &str, message: String) -> Value {
         ("byModel", Value::Null),
         ("byProvider", Value::Null),
         ("byAccount", Value::Null),
-        ("byMachine", Value::Null),
+        ("byNode", Value::Null),
         ("errors", unread(message)),
     ])
 }

@@ -87,8 +87,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
 
     const noDev = makeSrc();
     delete noDev.scene.settings.revisions[3].devices;
-    const m0 = noDev.scene.devices.machines[0];
-    noDev.scene.devices.machines.splice(0, noDev.scene.devices.machines.length, { ...m0, name: "물레방아", joined: true }, { ...m0, name: "솔방울", joined: false, seenAt: null });
+    const m0 = noDev.scene.devices.nodes[0];
+    noDev.scene.devices.nodes.splice(0, noDev.scene.devices.nodes.length, { ...m0, name: "물레방아", joined: true }, { ...m0, name: "솔방울", joined: false, seenAt: null });
     const vNoDev = (await openSet("#/settings", { source: noDev })).view;
     expect(within(vNoDev.getByTestId("devices-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["물레방아연결됨"]);
     expect(vNoDev.getByTestId("settings-devices").textContent).not.toContain("솔방울");

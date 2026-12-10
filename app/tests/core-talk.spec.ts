@@ -21,7 +21,7 @@ async function sendAndConfirm(page: Page, message: string) {
 test("a reload while a turn runs keeps every steer, and the turn's end is drawn without another", async ({ page }, info) => {
   test.setTimeout(120_000);
   const conversation = () => page.getByTestId("agent-talk").locator("[data-testid=talk-mine], [data-testid=talk-reply], [data-testid=report-card]").evaluateAll((nodes) => nodes.map((n) => `${n.getAttribute("data-testid")}: ${(n as HTMLElement).innerText.trim()}`));
-  const running = async () => ((await (await page.request.get("/api/lina/agents/mock/talk", { headers: { "X-Hermes-Session-Token": token ?? "" } })).json()) as { messages: { role: string; state?: string }[] }).messages.some((m) => m.role === "user" && m.state === "running");
+  const running = async () => ((await (await page.request.get("/api/lina/agents/mock/talk", { headers: { "X-Lina-Token": token ?? "" } })).json()) as { messages: { role: string; state?: string }[] }).messages.some((m) => m.role === "user" && m.state === "running");
 
   await withToken(page, token, "/app/#/talk/mock");
   const talk = page.getByTestId("agent-talk");

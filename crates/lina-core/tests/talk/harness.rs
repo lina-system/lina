@@ -69,10 +69,7 @@ pub fn client() -> reqwest::Client {
 }
 
 async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
-    b.header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap()
+    b.header("x-lina-token", TOKEN).send().await.unwrap()
 }
 
 pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
@@ -386,7 +383,7 @@ pub fn raw_call(id: &str, name: &str, arguments: &str) -> (String, String, Strin
 pub async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Response {
     let mut r = client().post(format!("{}/{agent}/talk/stop", core.agents));
     if let Some(t) = token {
-        r = r.header("x-hermes-session-token", t);
+        r = r.header("x-lina-token", t);
     }
     r.send().await.unwrap()
 }
@@ -743,7 +740,7 @@ pub async fn post_json(core: &Core, path: &str, body: &Value) -> (u16, Value) {
 }
 
 pub async fn on_person(core: &Core) -> Vec<Value> {
-    arr(&get_json(core, "/work/items?on_person=true").await["items"]).to_vec()
+    arr(&get_json(core, "/goals/items?on_person=true").await["items"]).to_vec()
 }
 pub async fn store(db: &Database) -> Store {
     Store::connect(&db.app_dsn(), 1).await.unwrap()
@@ -904,10 +901,10 @@ pub fn last_said(req: &Request) -> String {
     )
 }
 pub async fn item_json(core: &Core, id: &str) -> Value {
-    get_json(core, &format!("/work/items/{id}")).await
+    get_json(core, &format!("/goals/items/{id}")).await
 }
 pub async fn answer_card(core: &Core, id: &str, body: Value) -> (u16, Value) {
-    post_json(core, &format!("/work/items/{id}/answer"), &body).await
+    post_json(core, &format!("/goals/items/{id}/answer"), &body).await
 }
 pub async fn ans_ok(core: &Core, id: &str, body: Value) -> Value {
     let (st, res) = answer_card(core, id, body).await;

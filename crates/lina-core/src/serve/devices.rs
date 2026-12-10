@@ -41,9 +41,9 @@ const AVATAR_CACHE: &str = "private, max-age=3600";
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/devices", get(machines))
-        .route("/devices/{name}/restart", post(restart))
-        .route("/devices/{name}/sign-in", post(sign_in))
+        .route("/nodes", get(machines))
+        .route("/nodes/{name}/restart", post(restart))
+        .route("/nodes/{name}/sign-in", post(sign_in))
         .route("/pairings", get(pairings).post(pair_start))
         .route("/pairings/{id}/remove", post(pair_remove))
         .route("/connections", get(connections))
@@ -54,7 +54,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 
 async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
     let machines = app.shared(async |tx| goals::machines(tx).await).await?;
-    Ok(tagged_stamped(&headers, json!({"machines": machines})))
+    Ok(tagged_stamped(&headers, json!({"nodes": machines})))
 }
 
 async fn restart(

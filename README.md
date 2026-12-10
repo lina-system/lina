@@ -119,7 +119,7 @@ gateway.
    conversation:
 
    ```sh
-   curl -N -H "X-Hermes-Session-Token: $LINA_APP_TOKEN" -H 'content-type: application/json' \
+   curl -N -H "X-Lina-Token: $LINA_APP_TOKEN" -H 'content-type: application/json' \
      -d '{"message":"Hello"}' http://127.0.0.1:8642/api/lina/agents/lina/talk
    ```
 
@@ -153,8 +153,8 @@ Manual upgrade steps for `lina-server` ([docs/core/storage.md](docs/core/storage
 upgrade command with automated rollback is tracked in #554.
 
 1. Confirm no work run or conversation turn is in flight: check registered work machines with
-   `GET /api/lina/devices` (read-only; it lists machines and active runs, not chat turns), check open work with
-   `GET /api/lina/work/items`, and wait until any active conversation turn settles. Then stop `lina-server` so no row
+   `GET /api/lina/nodes` (read-only; it lists machines and active runs, not chat turns), check open work with
+   `GET /api/lina/goals/items`, and wait until any active conversation turn settles. Then stop `lina-server` so no row
    is written during backup and migration.
 2. Back up the database and Desk repositories with `LINA_STORE_OWNER_DSN` set, passing the instance's current `--forge`
    URL, and record a pre-upgrade data report (use a fresh filename each time; `data report` refuses to overwrite an

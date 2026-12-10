@@ -78,7 +78,7 @@ export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Part
 }
 
 export function makeRun(fields: Partial<Run> = {}): Run {
-  return { run: "r1", attempt: 1, state: "accepted", no_machine: false, artifacts: [], machine: null, silent_since: null, at: 0, pull_request: null, line: null, ...fields };
+  return { run: "r1", attempt: 1, state: "accepted", no_node: false, artifacts: [], node: null, silent_since: null, at: 0, pull_request: null, line: null, ...fields };
 }
 
 export function makeTask(fields: Partial<Omit<TaskItem, "task">> & { task?: Partial<TaskItem["task"]> } = {}): TaskItem {

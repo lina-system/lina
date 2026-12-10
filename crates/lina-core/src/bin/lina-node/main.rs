@@ -541,8 +541,8 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
         .map_err(Error::Write)?;
     drop(file);
     eprintln!(
-        "lina-node: joined as machine {}; its folder is {}",
-        joined.machine,
+        "lina-node: joined as node {}; its folder is {}",
+        joined.node,
         folder.display()
     );
     run(&folder, DEFAULT_LIMITS, DEFAULT_EVERY).await

@@ -47,7 +47,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   }));
   const agentId = (i: number) => agents[i].id, weekOffset = Math.min(2, daysToNextWeek(now) - 1), delegate = options.delegatedTodos ? agentId(3) : undefined;
   let runs = 0;
-  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_machine: noMachine, silent_since: null, line, machine, at: Math.round(at), pull_request: null, artifacts });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요.", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),
@@ -128,7 +128,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     }
   }
   const filesName = MACHINE_NAMES.find((n) => !machines.includes(n)) ?? MACHINE_NAMES[0];
-  type Machine = Scene["devices"]["machines"][number];
+  type Machine = Scene["devices"]["nodes"][number];
   type Failure = NonNullable<Machine["runners"][number]["failure"]>;
   const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, runners: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
     name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [],
@@ -136,7 +136,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   });
   return {
     now, rows, agents: { agents }, reports: {},
-    devices: { version: 1, at: now, machines: [
+    devices: { version: 1, at: now, nodes: [
       machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
       machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], { 탐색: { kind: "no_token", exitCode: 1, tail: "", since: now - 2 * HOUR } }),
       machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"], { 글결: { kind: "timeout", exitCode: null, tail: "", since: now - 4 * HOUR } }),

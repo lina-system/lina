@@ -1,4 +1,4 @@
-//! Work settings and per-agent settings: `/work/settings*` and `PATCH /agents/{agent}`.
+//! Work settings and per-agent settings: `/settings*` and `PATCH /agents/{agent}`.
 //! Writes require an owner device; `writable` reflects whether the gate admits the caller.
 
 use std::sync::Arc;
@@ -26,11 +26,11 @@ const BUILT_IN_RUNNER: &str = "claude";
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents/{agent}", patch(change_agent))
-        .route("/work/settings", get(current).patch(patch_settings))
-        .route("/work/settings/history", get(history))
-        .route("/work/settings/history/{rev}", get(one))
-        .route("/work/settings/rollback", post(rollback))
-        .route("/work/settings/route", post(route))
+        .route("/settings", get(current).patch(patch_settings))
+        .route("/settings/history", get(history))
+        .route("/settings/history/{rev}", get(one))
+        .route("/settings/rollback", post(rollback))
+        .route("/settings/route", post(route))
 }
 
 fn unknown_revision() -> Refusal {

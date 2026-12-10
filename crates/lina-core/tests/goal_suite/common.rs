@@ -450,9 +450,7 @@ pub fn http() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 fn req_api(m: reqwest::Method, url: String) -> reqwest::RequestBuilder {
-    http()
-        .request(m, url)
-        .header("x-hermes-session-token", TOKEN)
+    http().request(m, url).header("x-lina-token", TOKEN)
 }
 async fn send(q: reqwest::RequestBuilder) -> reqwest::Response {
     q.send().await.unwrap()
@@ -464,10 +462,10 @@ pub async fn get_json(core: &Core, path: &str) -> Value {
     r.json().await.unwrap()
 }
 pub async fn item(core: &Core, id: Uuid) -> Value {
-    get_json(core, &format!("/work/items/{id}")).await
+    get_json(core, &format!("/goals/items/{id}")).await
 }
 pub async fn item_talk(core: &Core, id: Uuid) -> Vec<Value> {
-    history(core, &format!("/work/items/{id}/talk")).await
+    history(core, &format!("/goals/items/{id}/talk")).await
 }
 pub async fn post_json(core: &Core, path: &str, body: Option<&Value>, owner: bool) -> (u16, Value) {
     let mut q = req_api(reqwest::Method::POST, format!("{}{path}", api(core)));
@@ -494,7 +492,7 @@ pub async fn passes() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 }
 pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
-    let url = format!("{}/work/items/{id}/answer", api(core));
+    let url = format!("{}/goals/items/{id}/answer", api(core));
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"text": words}))).await;
     assert_eq!(r.status(), StatusCode::OK);
 }

@@ -59,7 +59,7 @@ async fn get_art(core: &Core, run: RunId, name: &str) -> reqwest::Response {
     let u = format!("{}/runs/{}/artifacts/{name}", api(core), run.0);
     http()
         .get(u)
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .send()
         .await
         .unwrap()

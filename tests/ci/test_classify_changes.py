@@ -65,7 +65,7 @@ CASES = {
     # The app is its own: no core lane, whatever a path under it is called.
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
                         _lanes("app") | {"core": False, "contract": False}),
-    "API schema → app too": (["docs/api/work-client.yaml"], _lanes("app")),
+    "API schema → app too": (["docs/api/goals-client.yaml"], _lanes("app")),
     # The engine is its own (engine.yml): only the contract job here, whatever a path under it is called.
     "engine → contract alone": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
                                  "engine/Cargo.lock"], _lanes() | {"core": False}),
@@ -109,9 +109,9 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     (["app/src/screens/talk.tsx", "app/native/app/src/macos.rs", "app/package-lock.json"], "false", "true"),
     (["crates/lina-core/src/lib.rs"], "true", "false"),
     (["README.md"], "true", "false"),
-    (["docs/api/work-client.yaml"], "true", "true"),
+    (["docs/api/goals-client.yaml"], "true", "true"),
     (["docs/api/other.json"], "true", "false"),
-    (["crates/lina-core/src/lib.rs", "app/src/api/work.generated.ts"], "true", "true"),
+    (["crates/lina-core/src/lib.rs", "app/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
 ], ids=["app-only", "core-only", "docs-only", "api-schema", "other-api-file", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):

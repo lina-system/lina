@@ -102,7 +102,7 @@ describe("boot error boundary & token entry", () => {
     vU.unmount();
 
     const hdrFetch = vi.fn(async (_i: RequestInfo | URL, init?: RequestInit) => {
-      const token = new Headers(init?.headers).get("X-Hermes-Session-Token") ?? "";
+      const token = new Headers(init?.headers).get("X-Lina-Token") ?? "";
       for (let i = 0; i < token.length; i++) if (token.charCodeAt(i) > 0xff) throw new TypeError("String contains non ISO-8859-1 code point");
       return new Response(null, { status: 401 });
     });

@@ -27,7 +27,7 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   no_response: "응답 없음", unresponsive: "응답 없음", failed: "실패", rejected: "실패", result_missing: "결과 누락",
 };
 
-export const READING_WORD = { queued: "대기열", no_machine: "머신 없음", verifying: "검증 중", ceiling: "결정 대기" } as const;
+export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", ceiling: "결정 대기" } as const;
 const wordIn = (map: Readonly<Record<string, string>>, key: string | null | undefined): string | null =>
   key && Object.hasOwn(map, key) ? map[key] : null;
 export const reasonWord = (reason: string | null | undefined) => wordIn(REASON_WORD, reason);
@@ -35,7 +35,7 @@ export const todoWord = (reason: string | null | undefined) =>
   wordIn(STOP_WAIT, reason) ?? (reason === "blocked_by_item" ? STOP_WORD.why.blocked_by_item : null);
 
 export function stateLabel(state: WorkState, reason?: string | null): string {
-  if (reason === "queued" || reason === "no_machine" || reason === "verifying" || reason === "ceiling") return READING_WORD[reason];
+  if (reason === "queued" || reason === "no_node" || reason === "verifying" || reason === "ceiling") return READING_WORD[reason];
   const wait = todoWord(reason);
   if (wait) return state === "waiting" ? wait : `${STATE_WORD[state]} · ${wait}`;
   const word = reasonWord(reason);

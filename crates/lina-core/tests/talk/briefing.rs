@@ -455,8 +455,8 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         .await;
         let before = m.requests().len();
         let body = client()
-            .post(format!("{}/work/items/{goal}/talk", api(&core)))
-            .header("x-hermes-session-token", TOKEN)
+            .post(format!("{}/goals/items/{goal}/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
             .json(&json!({"message": "Where does it stand?"}))
             .send()
             .await

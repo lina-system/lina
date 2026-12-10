@@ -107,8 +107,8 @@ lina-helperctl screenshot --arg display=main --out - > screenshot.png
 lina-helperctl screenshot --json '{"window":123}' --out window.png
 lina-helperctl ax.tree --arg app=frontmost --json '{"depth":4,"max_nodes":100}'
 lina-helperctl cua.status
-lina-helperctl cua.lease --json '{"holder":"lina-worker-1","ttl_s":300}'
-lina-helperctl cua.release --json '{"holder":"lina-worker-1"}'
+lina-helperctl cua.lease --json '{"holder":"worker-1","ttl_s":300}'
+lina-helperctl cua.release --json '{"holder":"worker-1"}'
 ```
 
 Screenshot defaults to the main display and accepts a numeric display ID or window

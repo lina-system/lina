@@ -5,7 +5,7 @@ Non-blocking tool prompts (`clarify` and `ask` policy approvals) convert into op
 ## The card & answer
 
 - `clarify` stores options (`<= 4`), optional `recommend`, and `judgement` flag (`tools.md#clarify`). Policy approvals set `approve`/`reject`, masked summary, `judgement: true`, empty `recommend`, plus structured `goals.todos.approval` (`target`, `code`, `data` per `0200_todo_approval.sql`).
-- Answering via `POST /work/items/{id}/answer` closes the to-do (`rest: as_recommended` refuses judgements) and queues an owner turn carrying `native.answers`. `approve` writes a persistent single-use `permissions.call_grants` entry (`ssh` approvals also grant the host's matching danger rule for that conversation).
+- Answering via `POST /goals/items/{id}/answer` closes the to-do (`rest: as_recommended` refuses judgements) and queues an owner turn carrying `native.answers`. `approve` writes a persistent single-use `permissions.call_grants` entry (`ssh` approvals also grant the host's matching danger rule for that conversation).
 - Stopping the asking turn resolves its open questions (`ended_by = core`) and notifies the model on the next turn. A normal talk message opens a turn that closes open clarify cards (never secret cards) with that text.
 
 ## In the history
