@@ -32,12 +32,14 @@ async fn migration_0014_applies_on_a_store_holding_memory_and_vector_rows_keeps_
 async fn migration_0019_keeps_an_older_proposal_in_its_new_shape_and_runs_again() {
     let (_db, o) = open_owner("brain_0019_older_proposal").await;
     let tables = "SELECT tablename::text FROM pg_tables WHERE schemaname = 'brain' ORDER BY 1";
-    let before = query_strs(&o, tables).await;
+    // Migrations 0014 and 0019 make tables that migration 0204 drops, so the first run here brings those back.
     seq! {
         exec(&o, "DROP TABLE brain.proposals CASCADE").await; exec(&o, BRAIN).await;
         exec(&o, "INSERT INTO brain.proposals (agent_id, kind, page_slug) VALUES ('alpha', 'merge', 'mina')").await;
-        exec(&o, PROPOSALS).await; exec(&o, PROPOSALS).await;
+        exec(&o, PROPOSALS).await;
     }
+    let before = query_strs(&o, tables).await;
+    exec(&o, PROPOSALS).await;
     check! { query_strs(&o, "SELECT concat_ws('|', agent_id, phase, kind, target, status, grade) FROM brain.proposals").await => ["alpha|merge|merge|mina|proposed|external"]; query_strs(&o, tables).await => before; }
 }
 

@@ -72,7 +72,7 @@ gateway.
    cd ~/lina-server && ./lina-core --version
    ```
 
-3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the roles, schemas, and row-level security once on an empty volume. Pick two passwords.
+3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the app's login role, the schemas, and row-level security once on an empty volume. Pick two passwords.
 
    ```sh
    docker run -d --name lina-server-db --restart unless-stopped -p 127.0.0.1:54320:5432 \
@@ -155,18 +155,23 @@ upgrade command with automated rollback is tracked in #554.
    `GET /api/lina/devices` (read-only; it lists machines and active runs, not chat turns), check open work with
    `GET /api/lina/work/items`, and wait until any active conversation turn settles. Then stop `lina-server` so no row
    is written during backup and migration.
-2. Back up the database and Desk repositories with `LINA_STORE_OWNER_DSN` set, and record a pre-upgrade data report
-   (use a fresh filename each time; `data report` refuses to overwrite an existing file):
+2. Back up the database and Desk repositories with `LINA_STORE_OWNER_DSN` set, passing the instance's current `--forge`
+   URL, and record a pre-upgrade data report (use a fresh filename each time; `data report` refuses to overwrite an
+   existing file):
 
    ```sh
    ./lina-core storage backup <backup folder> --forge "file://$HOME/lina-server/repos/{repo}.git"
    ./lina-core data report before-<version>.json
    ```
 
-   Copy the current release binaries (`lina-core`, `lina-runner`, `lina-telegram`, `lina-engine`), `skills/`, and
-   `www/` aside before unpacking so you can switch back. If an earlier `dev` install kept its bare repositories in
-   `~/lina-server/forge`, move them to `~/lina-server/repos` before setting `LINA_HOME=~/lina-server`, because
-   `lina-core serve` clears `$LINA_HOME/forge` on startup.
+   If an earlier `dev` install kept its bare repositories in `~/lina-server/forge` with `LINA_HOME=~/lina-server/home`,
+   pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
+   binaries (`lina-core`, `lina-runner`, `lina-telegram`, `lina-engine`), `skills/`, and `www/` aside before unpacking
+   so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
+   persistent state (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
+   `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
+   `--forge "file://$HOME/lina-server/repos/{repo}.git"` in your service unit or environment before restarting
+   (`lina-core serve` clears `$LINA_HOME/forge` on startup).
 3. Clear `~/lina-server/skills`, unpack the new `lina-core` archive into `~/lina-server` and the new `lina-app` archive
    into `~/lina-server/www`, apply pending migrations, and backfill session lines for any conversation that has none
    yet (`data lines` skips conversations that already have session lines; see
@@ -187,12 +192,16 @@ upgrade command with automated rollback is tracked in #554.
    ./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"
    ```
 
-   `data report --before` exits `0` only on `only additions`. If any check fails, or if the new release does not serve
-   as expected, follow [The way back](docs/core/engine.md#the-way-back): stop `lina-core`, drop the database, restore
-   `<backup folder>/<UTC date>/db.dump` with `pg_restore --create --dbname postgres <backup>` as the owner role (never
-   pass `--no-owner`), run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the
-   previous release binaries, `skills/`, and `www/`, and start the previous build. Otherwise start `lina-server` and
-   upgrade `lina-runner` and `lina-engine` on LINA Worker machines.
+   `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
+   tables under `missing`; verify any mismatch against `services/store/migrations/`). If a check fails unexpectedly, or
+   if the new release does not serve as expected, follow [The way back](docs/core/engine.md#the-way-back): stop
+   `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
+   `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), run
+   `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous release
+   binaries, `skills/`, and `www/`, and start the previous build. A dump taken before store migration `0204` names a
+   database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
+   ([docs/store.md](docs/store.md)). Otherwise start `lina-server` and upgrade `lina-runner` and `lina-engine` on LINA
+   Worker machines.
 
 ### Moving an older install (`~/lina` and `lina-db`)
 
@@ -208,12 +217,13 @@ an empty database. Choose one path:
   and will initialize an empty cluster in that subfolder.
 - **Move to `~/lina-server` and `lina-server-pgdata`.** Stop the old server, run
   `./lina-core storage backup <backup folder> --forge "file://$HOME/lina/forge/{repo}.git"`, and start the new Postgres
-  container on `lina-server-pgdata`. On the new cluster, create the `lina_refiner` role before restoring (the
-  first-start script does not create it; see #470), drop the empty `lina` database, and restore `db.dump` as the owner
-  role (never `--no-owner`):
+  container on `lina-server-pgdata`. On the new cluster, create `lina_refiner` (the first-start script does not create
+  it; see #470) and, for a dump taken before store migration `0204`, `honcho` ([docs/store.md](docs/store.md)), drop the
+  empty `lina` database, and restore `db.dump` as the owner role (never `--no-owner`):
 
   ```sh
   psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE lina_refiner NOLOGIN;"
+  psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE honcho NOLOGIN;" # dumps before migration 0204
   psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "DROP DATABASE lina;"
   pg_restore --create --dbname "postgres://lina:<owner password>@127.0.0.1:54320/postgres" <backup folder>/<UTC date>/db.dump
   ```

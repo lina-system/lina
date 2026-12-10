@@ -13,7 +13,6 @@ services:
       POSTGRES_DB: lina
       POSTGRES_PASSWORD: ${LINA_STORE_PASSWORD:?set LINA_STORE_PASSWORD}
       LINA_APP_PASSWORD: ${LINA_APP_PASSWORD:?set LINA_APP_PASSWORD}
-      HONCHO_DB_PASSWORD: ${HONCHO_DB_PASSWORD:-disabled-honcho-role}
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
       - "127.0.0.1:${LINA_STORE_PORT:-54320}:5432"

@@ -479,6 +479,12 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
     {
         return Err(Error::MigrationBelow(name, highest.clone()));
     }
+    // Migrations 0002, 0003 and 0015 grant to the role honcho, which 0204 drops. The first-start script no longer
+    // makes it, so a store that begins at 0002 gets one that cannot log in for as long as those grants need it.
+    if pending.clone().any(|(v, ..)| *v == "0002") {
+        let role = "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'honcho') THEN CREATE ROLE honcho NOLOGIN; END IF; END $$";
+        client.batch_execute(role).await?;
+    }
     for &(version, name, sql) in pending {
         let tx = client.transaction().await?;
         tx.batch_execute(sql).await?;

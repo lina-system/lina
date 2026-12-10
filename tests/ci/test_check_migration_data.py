@@ -222,6 +222,43 @@ def test_a_migration_already_on_the_base_is_not_judged_again(repo: Path):
     assert "0118_old.sql" not in proc.stdout
 
 
+REVIEWED = f"{DIR}/0204_unread_tables.sql"
+
+
+def _add_at(repo: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    base = _git(repo, "rev-parse", "HEAD")
+    return _run(repo, base, _commit(repo, files))
+
+
+def test_the_reviewed_migration_may_drop_and_no_other_file_may(repo: Path):
+    drops = (
+        "DROP TABLE memory.notes;\nDROP SCHEMA ctx;\nDO $$ BEGIN DROP ROLE r; END $$;\n"
+    )
+    proc = _add_at(repo, {REVIEWED: drops})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"{REVIEWED} drops stored data, as its reviewed mark allows" in proc.stdout
+    proc = _add_at(repo, {ADDED: drops})
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"::error file={ADDED},line=1::" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("sql", "what"),
+    [
+        ("DROP TABLE memory.notes CASCADE;\n", "CASCADE"),
+        ("DELETE FROM memory.notes;\n", "DELETE"),
+        ("TRUNCATE memory.notes;\n", "TRUNCATE"),
+    ],
+)
+def test_the_reviewed_migration_may_not_cascade_delete_or_truncate(
+    repo: Path, sql: str, what: str
+):
+    proc = _add_at(repo, {REVIEWED: sql})
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"::error file={REVIEWED},line=1::" in proc.stdout
+    assert what in proc.stdout
+
+
 def test_a_bad_revision_is_a_usage_error(repo: Path):
     proc = _run(repo, "no-such-rev", "HEAD")
     assert proc.returncode == 2, proc.stdout + proc.stderr
