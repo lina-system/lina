@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -68,10 +69,34 @@ def frontmatter_name(text: str) -> str | None:
         if line.rstrip() == "---":
             return name
         if line.startswith("name:"):
-            name = line.removeprefix("name:").strip()
-            if len(name) > 1 and name[0] == name[-1] and name[0] in "\"'":
-                name = name[1:-1]
+            name = yaml_scalar(line.removeprefix("name:"))
     return None
+
+
+def yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        return ""
+    quote = value[0]
+    if quote in "\"'":
+        out: list[str] = []
+        i = 1
+        while i < len(value):
+            if quote == "'" and value.startswith("''", i):
+                out.append("'")
+                i += 2
+                continue
+            if quote == '"' and value[i] == "\\" and i + 1 < len(value):
+                out.append(value[i + 1])
+                i += 2
+                continue
+            if value[i] == quote:
+                return "".join(out)
+            out.append(value[i])
+            i += 1
+        return "".join(out)
+    cut = re.search(r"[ \t]+#", value)
+    return value[: cut.start()].strip() if cut else value.strip()
 
 
 def check(root: Path) -> list[str]:

@@ -118,6 +118,27 @@ def test_a_renamed_copy_fails_on_its_frontmatter_name_only(repo: Path):
     assert "names the skill tdd" not in proc.stderr
 
 
+def test_an_inline_comment_does_not_hide_the_name(repo: Path):
+    _commit(repo, {"outside/renamed/SKILL.md": "---\nname: swarm # copied skill\n---\n"})
+    proc = _run(repo, "--root", str(repo))
+    assert proc.returncode == 1, proc.stderr
+    assert "outside/renamed/SKILL.md: names the skill swarm" in proc.stderr
+
+
+def test_a_comment_after_a_quoted_name_does_not_hide_it(repo: Path):
+    for line in ('name: "swarm" # copied skill', "name: 'swarm' # copied skill"):
+        _commit(repo, {"outside/renamed/SKILL.md": f"---\n{line}\n---\n"})
+        proc = _run(repo, "--root", str(repo))
+        assert proc.returncode == 1, proc.stderr
+        assert "names the skill swarm" in proc.stderr
+
+
+def test_a_hash_inside_quotes_is_part_of_the_name(repo: Path):
+    _commit(repo, {"outside/renamed/SKILL.md": '---\nname: "swarm # not"\n---\n'})
+    proc = _run(repo, "--root", str(repo))
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_a_repo_with_no_skills_names_every_one(tmp_path: Path):
     root = tmp_path / "empty"
     root.mkdir()
