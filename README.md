@@ -168,12 +168,15 @@ upgrade command with automated rollback is tracked in #554.
    `~/lina-server/forge`, move them to `~/lina-server/repos` before setting `LINA_HOME=~/lina-server`, because
    `lina-core serve` clears `$LINA_HOME/forge` on startup.
 3. Clear `~/lina-server/skills`, unpack the new `lina-core` archive into `~/lina-server` and the new `lina-app` archive
-   into `~/lina-server/www`, and apply pending migrations:
+   into `~/lina-server/www`, apply pending migrations, and backfill session lines for any conversation that has none
+   yet (`data lines` skips conversations that already have session lines; see
+   [Cut over a database](docs/core/engine.md#cut-over-a-database)):
 
    ```sh
    rm -rf ~/lina-server/skills && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina-server --strip-components=1
    rm -rf ~/lina-server/www && mkdir -p ~/lina-server/www && tar -xzf lina-app-<version>.tar.gz -C ~/lina-server/www --strip-components=1
    ./lina-core migrate
+   ./lina-core data lines
    ```
 
 4. Compare the database before and after migration and check storage consistency:
@@ -217,8 +220,8 @@ an empty database. Choose one path:
 
   Move the bare Desk repositories from `~/lina/forge/` into `~/lina-server/repos/`, move persistent state
   (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from `~/lina/home/` into `~/lina-server/`,
-  and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data report --before`,
-  `data read-back`, and `storage check`).
+  and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data lines`,
+  `data report --before`, `data read-back`, and `storage check`).
 
 The core's other flags and variables (large files, secrets, push, channels) are in
 [docs/core/README.md](docs/core/README.md).
