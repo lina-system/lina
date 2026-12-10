@@ -1,0 +1,152 @@
+use std::time::Duration;
+
+use crate::common::*;
+
+const WOOD: &str = "Which wood for the desk?";
+const OAK: &str = "Use oak for the desk.";
+
+async fn leave_unverified(s: &Store, goal: GoalId) {
+    let sql = "UPDATE work.runs r SET state = 'unverified' FROM work.tasks t WHERE r.task_id = t.task_id AND t.goal_id = $1 AND r.state = 'queued'";
+    let n = exec(s, sql, &[&goal.0]).await;
+    assert_eq!(n, 1, "the queued run was not left unverified");
+}
+async fn todos(s: &Store) -> Vec<(Uuid, String)> {
+    rows2(
+        s,
+        "SELECT todo_id, what FROM work.todos ORDER BY created_at, todo_id",
+        &[],
+    )
+    .await
+}
+async fn talk_no_clarify(core: &Core, msg: &str) {
+    let frames = talk(core, msg).await;
+    let ok = frames.iter().all(|(e, _)| e != "clarify.request");
+    assert!(ok, "a goal's decision opened a question card: {frames:?}");
+}
+
+#[tokio::test]
+async fn a_goals_decision_asked_by_its_keeper_is_one_todo_and_no_question_card() {
+    let (db, s) = store("goal_decision_ask").await;
+    let (goal, conv, _) = one_task(&s).await;
+    let ask = json!({"what": WOOD, "why": "The build waits on the wood.", "recommend": "Oak", "options": ["Oak", "Walnut"], "goal": goal.0.to_string()});
+    let m = keyed(vec![
+        ("app", call("todo_open", ask)),
+        ("app", text("Asked on the goal.")),
+        ("app", text("The goal stopped.")),
+        ("goal", gset("stopped", "The wood is the ask.")),
+        ("goal", text("The to-do is the ask.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+
+    talk_no_clarify(&core, "The desk needs a wood.").await;
+    let [(todo, what)] = <[_; 1]>::try_from(todos(&s).await).unwrap();
+    assert_eq!(what, WOOD);
+    let gsql = "SELECT goal_id FROM work.todos WHERE todo_id = $1";
+    assert_eq!(q1::<Option<Uuid>>(&s, gsql, &[&todo]).await, Some(goal.0));
+    assert_eq!(pointing(&s, todo).await, 1);
+
+    leave_unverified(&s, goal).await;
+    wait_asked(&m, "goal", 2).await;
+    let d = wake_msg(&m, 0);
+    let ok =
+        d.contains("Open to-dos:\n") && d.contains(WOOD) && !d.contains("Your other open to-dos:");
+    assert!(ok, "{d}");
+    wait_settled(&s, conv).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&m, "goal").len(), 2);
+    assert_eq!(todos(&s).await.len(), 1);
+    assert_eq!(pointing(&s, todo).await, 1);
+}
+
+#[tokio::test]
+async fn a_goal_the_keeper_does_not_keep_or_a_done_goal_is_refused() {
+    let (db, s) = store("goal_decision_refused").await;
+    let (goal, _, _) = one_task(&s).await;
+    let dsql = "UPDATE work.goals SET state = 'done', state_why = 'person' WHERE goal_id = $1";
+    exec(&s, dsql, &[&goal.0]).await;
+    let open_for = |id: String| {
+        call(
+            "todo_open",
+            json!({"what": WOOD, "why": "The build waits on the wood.", "goal": id}),
+        )
+    };
+    let m = keyed(vec![
+        ("app", open_for(Uuid::new_v4().to_string())),
+        ("app", open_for(goal.0.to_string())),
+        ("app", text("Neither opened.")),
+    ]);
+    let core = driver(&db, &m);
+    talk_no_clarify(&core, "The desk needs a wood.").await;
+    assert!(todos(&s).await.is_empty());
+    let mut results = String::new();
+    for r in asked(&m, "app") {
+        for x in messages(&r) {
+            if x["role"] == "tool" {
+                results.push_str(&content(&x));
+                results.push('\n');
+            }
+        }
+    }
+    assert_contains_all(
+        &results,
+        &["no goal of yours has that id", "that goal is done"],
+    );
+}
+
+#[tokio::test]
+async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
+    let (db, s) = store("goal_decision_told").await;
+    let (goal, conv, _) = one_task(&s).await;
+    let dec = call("plan", json!({"decided": [{"said": OAK, "tier": 2}]}));
+    let m = keyed(vec![
+        ("app", goal_tell(goal)),
+        ("app", text("Passed on as decided.")),
+        ("goal", dec),
+        ("goal", text("Recorded. No to-do.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+
+    talk_no_clarify(&core, OAK).await;
+    wait_asked(&m, "goal", 2).await;
+    let q = "SELECT message_id FROM memory.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
+    let said_id: i64 = sq1(&s, "alpha", q, &[&OAK]).await;
+    let d = wake_msg(&m, 0);
+    let exp = format!("The person said about this goal:\n- message {said_id}: {OAK}");
+    assert!(d.contains(&exp), "{d}");
+    wait_settled(&s, conv).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&m, "goal").len(), 2);
+    assert!(todos(&s).await.is_empty());
+    let dsql = "SELECT sentence FROM work.decisions WHERE goal_id = $1 ORDER BY decision_id";
+    assert_eq!(col1::<String>(&s, dsql, &[&goal.0]).await, [OAK]);
+}
+
+#[tokio::test]
+async fn a_goals_conversation_refuses_own() {
+    let (db, s) = store("goal_own_refused").await;
+    let (goal, conv, _) = one_task(&s).await;
+    let args = json!({"what": WOOD, "why": "The build waits on the wood.", "own": true});
+    let r = vec![
+        ("goal", call("todo_open", args)),
+        ("goal", text("It stays the goal's to ask.")),
+    ];
+    let m = keyed(r);
+    let _core = driver(&db, &m);
+    reads(&s, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+    leave_unverified(&s, goal).await;
+    wait_asked(&m, "goal", 2).await;
+
+    let reqs = asked(&m, "goal");
+    assert!(
+        tool(&reqs[0], "todo_open")["parameters"]["properties"]
+            .get("own")
+            .is_none()
+    );
+    let refusal = tool_refusal(&reqs[1]);
+    let own_e = "own is taken only in a conversation with the person";
+    assert!(content(&refusal).contains(own_e), "{refusal}");
+    assert!(todos(&s).await.is_empty());
+    wait_settled(&s, conv).await;
+}

@@ -1,18 +1,17 @@
-//! What the tests of the talk route share: a posted message and its stream, each frame valid against the contract,
-//! the history, and the rows a turn leaves. tests/engine_talk.rs runs each turn on the real engine.
-
-use std::fs;
-use std::path::{Path, PathBuf};
+pub use std::fs;
+use std::net::SocketAddr;
+pub use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+pub use std::time::{Duration, Instant};
 
-use crate::magpie::Magpie;
-use crate::server::{Core, TOKEN};
-use crate::support::Database;
+pub use crate::magpie::{Magpie, Reply, Request};
+pub use crate::server::{Core, TOKEN};
+pub use crate::support::Database;
 pub use lina_core::store::{AgentId, Store};
-use serde_json::{Value, json};
-use tokio_postgres::{Client, NoTls};
+pub use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+pub use tokio_postgres::{Client, Row, types::FromSql, types::ToSql};
 
 #[derive(Debug)]
 pub struct Frame {
@@ -20,16 +19,48 @@ pub struct Frame {
     pub data: Value,
 }
 
-pub fn validator() -> &'static jsonschema::Validator {
-    static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
-    VALIDATOR.get_or_init(|| {
-        let contract: Value =
+type P<'a> = &'a [&'a (dyn ToSql + Sync)];
+
+pub const NO_EMBEDDINGS: &str = "missing: magpie returned HTTP 404: no embeddings";
+pub const WAIT: Duration = Duration::from_secs(90);
+pub const CARD: &str = "This call did not run: it needs the person's yes.";
+pub const CARD_FULL: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer comes as a new message. Do not ask again, and do not try another way to the same end. End the turn now.";
+pub const TURN_EVENTS: &[&str] = &[
+    "talk.started",
+    "run.started",
+    "message.started",
+    "assistant.delta",
+    "assistant.completed",
+    "run.completed",
+    "done",
+];
+
+macro_rules! rcall {
+    ($id:expr, $t:ident $a:tt) => {
+        call1($id, stringify!($t), json!($a))
+    };
+}
+macro_rules! rcalls {
+    ($($id:expr => $t:ident $a:tt);+ $(;)?) => { Reply::Calls(vec![$(call($id, stringify!($t), json!($a))),+]) };
+}
+macro_rules! rs {
+    ($($e:expr),+ $(,)?) => { vec![$($e),+] };
+}
+macro_rules! has {
+    ($t:expr; $($s:expr),+ $(,)?) => { has($t, &[$($s),+]) };
+}
+macro_rules! lacks {
+    ($t:expr; $($s:expr),+ $(,)?) => { lacks($t, &[$($s),+]) };
+}
+
+fn validator() -> &'static jsonschema::Validator {
+    static V: OnceLock<jsonschema::Validator> = OnceLock::new();
+    V.get_or_init(|| {
+        let c: Value =
             serde_norway::from_str(include_str!("../../../../docs/api/talk-client.yaml")).unwrap();
-        let schema = json!({
-            "$ref": "#/components/schemas/AgentTalkEvent",
-            "components": contract["components"],
-        });
-        jsonschema::draft7::new(&schema).unwrap()
+        let s =
+            json!({"$ref": "#/components/schemas/AgentTalkEvent", "components": c["components"]});
+        jsonschema::draft7::new(&s).unwrap()
     })
 }
 
@@ -37,182 +68,196 @@ pub fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
-/// What a search's answer says beside its hits under a mock that was given no embedder.
-pub const NO_EMBEDDINGS: &str = "missing: magpie returned HTTP 404: no embeddings";
-
-/// The longest a test waits for one thing a stream should bring, so a turn that waits on nobody fails the test in
-/// minutes, not at the CI job's limit.
-pub const WAIT: Duration = Duration::from_secs(90);
-
-/// Posts a message and reads the whole response: its frames, each valid against the contract and numbered in turn.
-pub async fn post(core: &Core, agent: &str, message: &str) -> Vec<Frame> {
-    frames(&whole(send(core, agent, message).await).await)
-}
-
-/// The whole body of a streamed response within [`WAIT`], decoded at its end so a character split across chunks
-/// stays whole.
-pub async fn whole(mut response: reqwest::Response) -> String {
-    let deadline = Instant::now() + WAIT;
-    let mut bytes = Vec::new();
-    loop {
-        let Ok(chunk) = tokio::time::timeout_at(deadline.into(), response.chunk()).await else {
-            stalled(&String::from_utf8_lossy(&bytes), "the end of the stream");
-        };
-        let Some(chunk) = chunk.unwrap() else {
-            return String::from_utf8_lossy(&bytes).into_owned();
-        };
-        bytes.extend_from_slice(&chunk);
-    }
-}
-
-/// Posts a message and returns its accepted stream, unread.
-pub async fn send(core: &Core, agent: &str, message: &str) -> reqwest::Response {
-    talk(core, agent, json!({"message": message})).await
-}
-
-/// Posts this `TalkRequest` and returns its accepted stream, unread.
-pub async fn talk(core: &Core, agent: &str, request: Value) -> reqwest::Response {
-    let response = client()
-        .post(format!("{}/{agent}/talk", core.agents))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&request)
+async fn go(b: reqwest::RequestBuilder) -> reqwest::Response {
+    b.header("x-hermes-session-token", TOKEN)
         .send()
         .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
-    response
+        .unwrap()
 }
 
-/// Reads more of a streamed response into `body`: until it holds `until`, or to its end, within [`WAIT`].
-pub async fn read(response: &mut reqwest::Response, body: &mut String, until: Option<&str>) {
-    read_within(response, body, until, WAIT).await;
+pub async fn post(core: &Core, agent: &str, msg: &str) -> Vec<Frame> {
+    frames(&whole(send(core, agent, msg).await).await)
 }
 
-/// [`read`] that fails the test after `wait`.
+pub async fn say(core: &Core, msg: &str) -> Vec<Frame> {
+    post(core, "alpha", msg).await
+}
+
+pub async fn say_ok(core: &Core, msg: &str) -> Vec<Frame> {
+    let f = say(core, msg).await;
+    done(&f);
+    f
+}
+
+pub async fn whole(mut resp: reqwest::Response) -> String {
+    let mut buf = String::new();
+    read(&mut resp, &mut buf, None).await;
+    buf
+}
+
+pub async fn send(core: &Core, agent: &str, msg: &str) -> reqwest::Response {
+    talk(core, agent, json!({"message": msg})).await
+}
+
+pub async fn talk(core: &Core, agent: &str, req: Value) -> reqwest::Response {
+    let r = go(client()
+        .post(format!("{}/{agent}/talk", core.agents))
+        .json(&req))
+    .await;
+    assert!(r.status() == 200 && r.headers()["content-type"] == "text/event-stream");
+    r
+}
+
+pub async fn read(resp: &mut reqwest::Response, body: &mut String, until: Option<&str>) {
+    read_within(resp, body, until, WAIT).await;
+}
+
 pub async fn read_within(
-    response: &mut reqwest::Response,
+    r: &mut reqwest::Response,
     body: &mut String,
     until: Option<&str>,
-    wait: Duration,
+    w: Duration,
 ) {
-    let deadline = Instant::now() + wait;
-    let awaited = until.map_or_else(
-        || "the end of the stream".to_owned(),
-        |until| format!("{until:?}"),
-    );
-    while until.is_none_or(|until| !body.contains(until)) {
-        if !more(response, body, deadline, &awaited).await {
-            break;
-        }
-    }
+    let dl = Instant::now() + w;
+    let aw = until.map_or_else(|| "the end of the stream".into(), |u| format!("{u:?}"));
+    while until.is_none_or(|u| !body.contains(u)) && more(r, body, dl, &aw).await {}
 }
 
-/// Reads the next chunk of a streamed response into `body`, false at its end; past `deadline` the test fails.
-pub async fn more(
-    response: &mut reqwest::Response,
-    body: &mut String,
-    deadline: Instant,
-    awaited: &str,
-) -> bool {
-    let Ok(chunk) = tokio::time::timeout_at(deadline.into(), response.chunk()).await else {
-        stalled(body, awaited);
+pub async fn more(r: &mut reqwest::Response, body: &mut String, dl: Instant, aw: &str) -> bool {
+    let Ok(c) = tokio::time::timeout_at(dl.into(), r.chunk()).await else {
+        let last = body
+            .rsplit("\n\n")
+            .find(|b| !b.trim().is_empty() && !b.starts_with(':'));
+        panic!("waited in vain for {aw}; last: {}", last.unwrap_or("none"));
     };
-    let Some(chunk) = chunk.unwrap() else {
-        return false;
-    };
-    body.push_str(&String::from_utf8_lossy(&chunk));
+    let Some(c) = c.unwrap() else { return false };
+    body.push_str(&String::from_utf8_lossy(&c));
     true
 }
 
-/// Fails the test with what it waited for and the last frame the stream sent, which is the approval or question a
-/// stalled turn waits on.
-pub fn stalled(body: &str, awaited: &str) -> ! {
-    let last = body
-        .rsplit("\n\n")
-        .find(|block| !block.trim().is_empty() && !block.starts_with(':'))
-        .unwrap_or("none");
-    panic!("waited in vain for {awaited}; the stream's last frame: {last}");
-}
-
-/// The frames of a whole response body, each valid against the contract and numbered in turn.
 pub fn frames(body: &str) -> Vec<Frame> {
-    let frames: Vec<Frame> = body
+    fn field<'a>(b: &'a str, n: &str) -> &'a str {
+        b.lines()
+            .find_map(|l| l.strip_prefix(n))
+            .unwrap_or_else(|| panic!("no {n:?} in {b:?}"))
+    }
+    let mut out = Vec::new();
+    for b in body
         .split("\n\n")
-        .filter(|block| !block.trim().is_empty() && !block.starts_with(':'))
-        .map(|block| {
-            let field = |name: &str| {
-                block
-                    .lines()
-                    .find_map(|line| line.strip_prefix(name))
-                    .unwrap_or_else(|| panic!("no {name:?} in {block:?}"))
-            };
-            Frame {
-                event: field("event: ").to_owned(),
-                data: serde_json::from_str(field("data: ")).unwrap(),
-            }
-        })
-        .collect();
-    for frame in &frames {
-        let instance = json!({"event": frame.event, "data": frame.data});
-        if let Err(error) = validator().validate(&instance) {
-            panic!("{instance} is not an AgentTalkEvent: {error}");
+        .filter(|b| !b.trim().is_empty() && !b.starts_with(':'))
+    {
+        let (event, data): (_, Value) = (
+            field(b, "event: ").to_owned(),
+            serde_json::from_str(field(b, "data: ")).unwrap(),
+        );
+        let inst = json!({"event": event, "data": data});
+        if let Err(e) = validator().validate(&inst) {
+            panic!("{inst} !~ AgentTalkEvent: {e}");
         }
+        out.push(Frame { event, data });
     }
-    assert_eq!(frames[0].event, "talk.started");
-    for (seq, frame) in frames.iter().enumerate().skip(1) {
-        assert_eq!(frame.data["session_id"], frames[0].data["session_id"]);
-        assert_eq!(frame.data["run_id"], frames[1].data["run_id"]);
-        assert_eq!(frame.data["seq"], json!(seq));
+    assert_eq!(out[0].event, "talk.started");
+    for (seq, f) in out.iter().enumerate().skip(1) {
+        assert!(
+            f.data["session_id"] == out[0].data["session_id"]
+                && f.data["run_id"] == out[1].data["run_id"]
+                && f.data["seq"] == json!(seq)
+        );
     }
-    frames
+    out
 }
 
 pub async fn history(core: &Core, agent: &str) -> Value {
-    let response = client()
-        .get(format!("{}/{agent}/talk", core.agents))
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    response.json().await.unwrap()
+    let r = go(client().get(format!("{}/{agent}/talk", core.agents))).await;
+    assert_eq!(r.status(), 200);
+    r.json().await.unwrap()
 }
 
-/// The event names, a run of deltas counted once.
+pub async fn hist(core: &Core) -> Value {
+    history(core, "alpha").await
+}
+
 pub fn events(frames: &[Frame]) -> Vec<&str> {
-    let mut events: Vec<&str> = frames.iter().map(|frame| frame.event.as_str()).collect();
-    events.dedup_by(|next, previous| *next == "assistant.delta" && next == previous);
-    events
+    let mut evs: Vec<&str> = frames.iter().map(|f| f.event.as_str()).collect();
+    evs.dedup_by(|n, p| *n == "assistant.delta" && n == p);
+    evs
+}
+
+pub fn ev_s(frames: &[Frame]) -> String {
+    events(frames).join(" ")
+}
+
+pub fn ev_is(frames: &[Frame], exp: &str) {
+    assert_eq!(ev_s(frames), exp);
+}
+
+pub fn ev_end(frames: &[Frame], tail: &str) {
+    let s = ev_s(frames);
+    assert!(
+        s == tail || s.ends_with(&format!(" {tail}")),
+        "{s} !~ {tail}"
+    );
+}
+
+pub fn done(frames: &[Frame]) {
+    ev_end(frames, "done");
 }
 
 pub fn data<'a>(frames: &'a [Frame], event: &str) -> Vec<&'a Value> {
     frames
         .iter()
-        .filter(|frame| frame.event == event)
-        .map(|frame| &frame.data)
+        .filter(|f| f.event == event)
+        .map(|f| &f.data)
         .collect()
 }
 
-/// (id, role, content) of each message in a history.
-pub fn said(history: &Value) -> Vec<(Value, Value, Value)> {
-    history["messages"]
+pub fn f0<'a>(frames: &'a [Frame], event: &str) -> &'a Value {
+    data(frames, event)[0]
+}
+
+pub fn reply_text(frames: &[Frame]) -> &str {
+    vs(f0(frames, "assistant.completed"), "content")
+}
+
+pub fn said(h: &Value) -> Vec<(Value, Value, Value)> {
+    h["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|message| {
-            assert!(message["timestamp"].is_number());
-            (
-                message["id"].clone(),
-                message["role"].clone(),
-                message["content"].clone(),
-            )
+        .map(|m| {
+            assert!(m["timestamp"].is_number());
+            (m["id"].clone(), m["role"].clone(), m["content"].clone())
         })
         .collect()
 }
 
-pub fn alpha(database: &Database) {
-    database.lina_core(&[
+pub fn has(text: &str, all: &[&str]) {
+    for a in all {
+        assert!(text.contains(a), "{a:?} missing from {text}");
+    }
+}
+
+pub fn lacks(text: &str, none: &[&str]) {
+    for n in none {
+        assert!(!text.contains(n), "{n:?} leaked in {text}");
+    }
+}
+
+pub fn vs<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap()
+}
+pub fn arr(v: &Value) -> &[Value] {
+    v.as_array().unwrap()
+}
+pub fn roles(msgs: &[Value]) -> Vec<&str> {
+    msgs.iter().map(|m| vs(m, "role")).collect()
+}
+pub fn sha256(text: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+pub fn alpha(db: &Database) {
+    db.lina_core(&[
         "agent",
         "set",
         "alpha",
@@ -227,7 +272,12 @@ pub fn alpha(database: &Database) {
     ]);
 }
 
-/// LINA's base texts as a system prompt opens with them: in their order, each trimmed, a blank line between.
+pub fn alpha_db(name: &str) -> Database {
+    let d = crate::support::database(name);
+    alpha(&d);
+    d
+}
+
 pub fn base() -> String {
     [
         include_str!("../../../../library/base/how-lina-works.md"),
@@ -238,229 +288,149 @@ pub fn base() -> String {
     .join("\n\n")
 }
 
-/// The start of `system`, for a failure message that does not print the whole prompt.
-pub fn opening(system: &str) -> String {
-    system.chars().take(300).collect()
-}
-
-/// The stored prompt a request's system message carries, without the calendar the core puts before it.
-pub fn stored_prompt(system: &str) -> &str {
-    system
-        .strip_prefix("Today is ")
-        .and_then(|rest| rest.split_once("\n\n"))
-        .unwrap_or_else(|| panic!("{:?} does not start with the calendar", opening(system)))
-        .1
-}
-
-/// A message of a request as its row holds it: every field of the message, and a user message's text without the notes
-/// a turn on the engine opens its first message with. The lines a compaction writes carry the row alone, so the notes
-/// are all that is taken off to compare the two. The engine sends a user message as text parts, the row holds a string.
-pub fn as_stored(message: &Value) -> Value {
-    let mut stored = message.clone();
-    if message["role"] == "user" {
-        let text = text_of(message);
-        let text = match text.find("\n\n[LINA app] ") {
-            Some(at) if text.starts_with("Today is ") => &text[at + 2..],
-            _ => &text,
+pub fn as_stored(msg: &Value) -> Value {
+    let mut stored = msg.clone();
+    if msg["role"] == "user" {
+        let t = text_of(msg);
+        let t = match t.find("\n\n[LINA app] ") {
+            Some(at) if t.starts_with("Today is ") => &t[at + 2..],
+            _ => &t,
         };
-        stored["content"] = json!(text);
+        stored["content"] = json!(t);
     }
     stored
 }
 
-/// The state of each turn in the store.
-pub async fn turns(database: &Database) -> Vec<String> {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            Ok(transaction
-                .query("SELECT state FROM memory.turns", &[])
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect())
-        })
-        .await
-        .unwrap()
+pub async fn turns(db: &Database) -> Vec<String> {
+    db_col(db, "SELECT state FROM memory.turns").await
 }
 
-/// A fresh directory of this test under the target's temporary directory, made with alpha as its working directory.
-pub fn workdir(database: &Database, name: &str) -> PathBuf {
-    let workdir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    fs::create_dir_all(&workdir).unwrap();
-    database.lina_core(&[
-        "agent",
-        "set",
-        "alpha",
-        "--workdir",
-        workdir.to_str().unwrap(),
-    ]);
-    workdir
+pub fn workdir(db: &Database, name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&dir).unwrap();
+    db.lina_core(&["agent", "set", "alpha", "--workdir", dir.to_str().unwrap()]);
+    dir
 }
 
-/// A fresh Git working folder and LINA home of this test, with alpha working in the folder.
-pub fn folders(database: &Database, name: &str) -> (PathBuf, PathBuf) {
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let home = target.join(format!("{name}_home"));
-    let _ = fs::remove_dir_all(target.join(name));
-    let _ = fs::remove_dir_all(&home);
+pub fn folders(db: &Database, name: &str) -> (PathBuf, PathBuf) {
+    let t = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let home = t.join(format!("{name}_home"));
+    let _ = (fs::remove_dir_all(t.join(name)), fs::remove_dir_all(&home));
     fs::create_dir_all(&home).unwrap();
-    let workdir = workdir(database, name);
-    let init = Command::new("git")
-        .current_dir(&workdir)
-        .args(["init", "--quiet"])
-        .status()
-        .unwrap();
-    assert!(init.success());
-    (workdir, home)
+    let wd = workdir(db, name);
+    assert!(
+        Command::new("git")
+            .current_dir(&wd)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    (wd, home)
 }
 
-/// A connection as the store's owner, which row-level security does not limit.
-pub async fn owner(database: &Database) -> Client {
-    let (owner, connection) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+pub async fn owner(db: &Database) -> Client {
+    let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
         .await
         .unwrap();
-    tokio::spawn(connection);
+    tokio::spawn(conn);
     owner
 }
 
-/// Each insert into memory.messages that matches `when` waits on an advisory lock the owner takes now.
-pub async fn hold(owner: &Client, when: &str) {
-    owner
-        .batch_execute(&format!(
-            "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN IF {when} THEN PERFORM pg_advisory_xact_lock(1089); END IF; RETURN NEW; END $$;
-            CREATE TRIGGER hold BEFORE INSERT ON memory.messages FOR EACH ROW
-                EXECUTE FUNCTION memory.hold();
-            SELECT pg_advisory_lock(1089);"
-        ))
-        .await
-        .unwrap();
+pub async fn hold(own: &Client, when: &str) {
+    let sql = format!(
+        "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {when} THEN PERFORM pg_advisory_xact_lock(1089); END IF; RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON memory.messages FOR EACH ROW EXECUTE FUNCTION memory.hold(); SELECT pg_advisory_lock(1089);"
+    );
+    own.batch_execute(&sql).await.unwrap();
 }
 
-/// Returns once an insert waits on the held lock.
-pub async fn held(owner: &Client) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !owner
-        .query_one(
-            "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
-                WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted)",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get::<_, bool>(0)
-    {
-        assert!(Instant::now() < deadline, "no insert waited on the lock");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+pub async fn held(own: &Client) {
+    let q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted)";
+    until("held lock", || async {
+        own.query_one(q, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+            .then_some(())
+    })
+    .await;
 }
 
-/// Each call of the store's tool_calls table with its state.
-pub async fn states(database: &Database) -> Vec<(String, String)> {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            Ok(transaction
-                .query(
-                    "SELECT call_id, state FROM memory.tool_calls ORDER BY call_id",
-                    &[],
-                )
-                .await?
-                .iter()
-                .map(|row| (row.get(0), row.get(1)))
-                .collect())
-        })
-        .await
-        .unwrap()
+pub async fn states(db: &Database) -> Vec<(String, String)> {
+    q2(
+        db,
+        "SELECT call_id, state FROM memory.tool_calls ORDER BY call_id",
+        &[],
+    )
+    .await
 }
 
-/// The tool results of a request body, `(tool_call_id, content)` in order.
 pub fn results(body: &Value) -> Vec<(String, String)> {
-    body["messages"]
-        .as_array()
-        .unwrap()
+    arr(&body["messages"])
         .iter()
-        .filter(|message| message["role"] == "tool")
-        .map(|message| {
-            (
-                message["tool_call_id"].as_str().unwrap().to_owned(),
-                message["content"].as_str().unwrap().to_owned(),
-            )
-        })
+        .filter(|m| m["role"] == "tool")
+        .map(|m| (vs(m, "tool_call_id").into(), vs(m, "content").into()))
         .collect()
 }
 
-pub fn call(id: &str, name: &str, arguments: &str) -> (String, String, String) {
+pub fn res_ids(body: &Value) -> Vec<String> {
+    results(body).into_iter().map(|(c, _)| c).collect()
+}
+pub fn call(id: &str, name: &str, arguments: Value) -> (String, String, Value) {
+    (id.to_owned(), name.to_owned(), arguments)
+}
+pub fn raw_call(id: &str, name: &str, arguments: &str) -> (String, String, String) {
     (id.to_owned(), name.to_owned(), arguments.to_owned())
 }
 
-/// Posts to the stop path with this token, or with none.
 pub async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Response {
-    let mut request = client().post(format!("{}/{agent}/talk/stop", core.agents));
-    if let Some(token) = token {
-        request = request.header("x-hermes-session-token", token);
+    let mut r = client().post(format!("{}/{agent}/talk/stop", core.agents));
+    if let Some(t) = token {
+        r = r.header("x-hermes-session-token", t);
     }
-    request.send().await.unwrap()
+    r.send().await.unwrap()
 }
 
-/// A stored message: its role, its content, how many calls it carries, and the call whose result it is.
 pub type Stored = (String, String, Option<i32>, Option<String>);
 
-/// The state of each turn in `seq` order, and each stored message in transcript order.
-pub async fn stored(database: &Database) -> (Vec<String>, Vec<Stored>) {
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .scoped(&AgentId::new("alpha"), async |transaction| {
-            let turns = transaction
-                .query("SELECT state FROM memory.turns ORDER BY seq", &[])
+pub async fn stored(db: &Database) -> (Vec<String>, Vec<Stored>) {
+    let q1 = "SELECT state FROM memory.turns ORDER BY seq";
+    let q2 = "SELECT role, content, jsonb_array_length(tool_calls), tool_call_id FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id";
+    store(db)
+        .await
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let ts = tx.query(q1, &[]).await?.iter().map(|r| r.get(0)).collect();
+            let ms = tx
+                .query(q2, &[])
                 .await?
                 .iter()
-                .map(|row| row.get(0))
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
                 .collect();
-            let messages = transaction
-                .query(
-                    "SELECT role, content, jsonb_array_length(tool_calls), tool_call_id
-                    FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id",
-                    &[],
-                )
-                .await?
-                .iter()
-                .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-                .collect();
-            Ok((turns, messages))
+            Ok((ts, ms))
         })
         .await
         .unwrap()
 }
 
-/// An empty probe log of this name under the target's temporary directory. Not for a `bash` command of a turn on the
-/// engine, which writes only in its scratch folder: [`written`] gives the file such a command wrote.
 pub fn log(name: &str) -> PathBuf {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
-    fs::write(&log, "").unwrap();
-    log
+    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.log"));
+    fs::write(&p, "").unwrap();
+    p
 }
 
-/// The pid of the process a held call started, once its log has it.
-pub async fn pid(log: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(pid) = fs::read_to_string(log)
+pub async fn pid(p: &Path) -> String {
+    until(&format!("pid in {}", p.display()), || async {
+        fs::read_to_string(p)
             .unwrap()
             .lines()
-            .find_map(|line| line.strip_prefix("pid "))
-        {
-            return pid.to_owned();
-        }
-        assert!(Instant::now() < deadline, "no pid in {}", log.display());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+            .find_map(|l| l.strip_prefix("pid "))
+            .map(str::to_owned)
+    })
+    .await
 }
 
-/// Returns once no process has this pid.
 pub async fn gone(pid: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let dl = Instant::now() + Duration::from_secs(30);
     while Command::new("kill")
         .args(["-0", pid])
         .stderr(Stdio::null())
@@ -468,185 +438,509 @@ pub async fn gone(pid: &str) {
         .unwrap()
         .success()
     {
-        assert!(Instant::now() < deadline, "process {pid} still runs");
+        assert!(Instant::now() < dl, "process {pid} still runs");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-/// The text the model was sent as this message: a plain string, or its text parts joined.
-pub fn text_of(message: &Value) -> String {
-    match &message["content"] {
-        Value::String(text) => text.clone(),
+pub fn text_of(msg: &Value) -> String {
+    match &msg["content"] {
+        Value::String(t) => t.clone(),
         parts => parts
             .as_array()
-            .unwrap_or_else(|| panic!("{message} has no text"))
+            .unwrap_or_else(|| panic!("{msg} has no text"))
             .iter()
-            .map(|part| part["text"].as_str().unwrap())
+            .filter_map(|p| p["text"].as_str())
             .collect(),
     }
 }
 
-/// Checks that this message of a request is what the person said, as a turn on the engine sends it: the stored
-/// `content`, after the turn's notes and a blank line when the message opened its turn. Returns the notes.
-pub fn heard(message: &Value, content: &Value) -> String {
-    assert_eq!(message["role"], "user", "{message}");
-    let text = text_of(message);
-    let notes = text
+pub fn heard(msg: &Value, content: &Value) -> String {
+    assert!(msg["role"] == "user", "{msg}");
+    let t = text_of(msg);
+    let n = t
         .strip_suffix(content.as_str().unwrap())
-        .unwrap_or_else(|| panic!("{text:?} does not end with {content}"));
-    // Notes open with the calendar, so a message that came twice, or anything else before it, is not taken for them.
+        .unwrap_or_else(|| panic!("{t:?} !~ {content}"));
     assert!(
-        notes.is_empty() || (notes.starts_with("Today is ") && notes.ends_with("\n\n")),
-        "{text:?}"
+        n.is_empty() || (n.starts_with("Today is ") && n.ends_with("\n\n")),
+        "{t:?}"
     );
-    notes.trim_end_matches('\n').to_owned()
+    n.trim_end_matches('\n').to_owned()
 }
 
-/// A usage object as a turn on the engine stores it and sends it on: the gateway's counts, and how many of the prompt's
-/// tokens came from its cache.
-pub fn counted(prompt: u64, completion: u64) -> Value {
-    json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt + completion,
-        "prompt_tokens_details": {"cached_tokens": 0},
-    })
+pub fn counted(p: u64, c: u64) -> Value {
+    json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c, "prompt_tokens_details": {"cached_tokens": 0}})
+}
+pub fn usage(p: u64, c: u64) -> Value {
+    json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c})
 }
 
-/// The usage a gateway reports for these counts.
-pub fn usage(prompt: u64, completion: u64) -> Value {
-    json!({"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion})
-}
-
-/// What the store keeps of the one turn, and what the history shows of its owner's message.
 pub struct Failed {
     pub id: String,
     pub text: String,
     pub history: Value,
 }
 
-/// Checks that the turn of these frames failed with this cause: the `error` frame says `error` beside its envelope,
-/// the turn holds the cause and a text, and neither the frames nor the history hold that text or any of `secrets`.
 pub async fn failed(
-    database: &Database,
+    db: &Database,
     core: &Core,
     frames: &[Frame],
     error: &Value,
     secrets: &[&str],
 ) -> Failed {
-    let mut told = data(frames, "error")[0].clone();
-    let envelope = told.as_object_mut().unwrap();
+    let mut told = f0(frames, "error").clone();
+    let env = told.as_object_mut().unwrap();
     for field in ["session_id", "run_id", "seq", "ts"] {
-        assert!(envelope.remove(field).is_some(), "no {field}");
+        assert!(env.remove(field).is_some(), "no {field}");
     }
-    assert_eq!(told, *error);
-
-    let row = owner(database)
-        .await
-        .query_one(
-            "SELECT turn_id::text, state, error, cause FROM memory.turns",
-            &[],
-        )
-        .await
-        .unwrap();
+    assert!(told == *error);
+    let row = db_row(
+        db,
+        "SELECT turn_id::text, state, error, cause FROM memory.turns",
+    )
+    .await;
     let (state, text, cause): (&str, String, &str) = (row.get(1), row.get(2), row.get(3));
-    assert_eq!((state, cause), ("failed", error["cause"].as_str().unwrap()));
-    assert!(!text.is_empty());
-
-    let history = history(core, "alpha").await;
-    let message = history["messages"][0].clone();
-    assert_eq!(message["role"], "user", "{history}");
-    assert_eq!(message["cause"], error["cause"], "{history}");
-
+    assert!(state == "failed" && cause == vs(error, "cause") && !text.is_empty());
+    let h = hist(core).await;
+    let msg = h["messages"][0].clone();
+    assert!(
+        msg["role"] == "user" && msg["cause"] == error["cause"],
+        "{h}"
+    );
     let streamed: String = frames
         .iter()
-        .map(|frame| format!("{} {}\n", frame.event, frame.data))
+        .map(|f| format!("{} {}\n", f.event, f.data))
         .collect();
-    for secret in secrets.iter().copied().chain([text.as_str()]) {
-        assert!(!streamed.contains(secret), "{secret:?} in {streamed}");
-        assert!(
-            !history.to_string().contains(secret),
-            "{secret:?} in {history}"
-        );
+    for s in secrets.iter().copied().chain([text.as_str()]) {
+        lacks(&streamed, &[s]);
+        lacks(&h.to_string(), &[s]);
     }
     Failed {
         id: row.get(0),
         text,
-        history: message,
+        history: msg,
     }
 }
 
-/// A fresh, empty folder of this test under the target's temporary directory.
 pub fn scratch(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
-/// A fresh LINA_HOME of this test with no MCP server, for a core whose scratch folders the test reads.
 pub fn home(name: &str) -> PathBuf {
-    let home = scratch(&format!("{name}-home"));
-    fs::write(home.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
-    home
+    let h = scratch(&format!("{name}-home"));
+    fs::write(h.join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    h
 }
 
-/// A core with its LINA_HOME at `home`.
-pub fn core_at(database: &Database, magpie: &Magpie, home: &Path) -> Core {
-    Core::start_with(database, magpie, &[("LINA_HOME", home.to_str().unwrap())])
+pub fn core_at(db: &Database, m: &Magpie, home: &Path) -> Core {
+    Core::start_with(db, m, &[("LINA_HOME", home.to_str().unwrap())])
 }
 
-/// The file `name` in the scratch folder of the one conversation of the core at `home`, whether it exists or not.
 pub fn in_scratch(home: &Path, name: &str) -> Option<PathBuf> {
-    let mut folders = fs::read_dir(home.join("scratch")).ok()?;
-    Some(folders.next()?.unwrap().path().join(name))
+    Some(
+        fs::read_dir(home.join("scratch"))
+            .ok()?
+            .next()?
+            .unwrap()
+            .path()
+            .join(name),
+    )
 }
 
-/// The core's app paths, `http://<address>/api/lina`.
 pub fn api(core: &Core) -> String {
     core.agents.strip_suffix("/agents").unwrap().to_owned()
 }
 
-/// That file once a command wrote it as `"$TMPDIR/<name>"`, within 30 seconds. A command of a turn on the engine writes
-/// only in its scratch folder (lina#295), so this is the one way a test gets the path of a file its command leaves.
 pub async fn written(home: &Path, name: &str) -> PathBuf {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(file) = in_scratch(home, name).filter(|file| file.exists()) {
-            return file;
-        }
-        assert!(Instant::now() < deadline, "no {name} in a scratch folder");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until(&format!("{name} in scratch"), || async {
+        in_scratch(home, name).filter(|f| f.exists())
+    })
+    .await
 }
-
-/// A core that offers the probe tool beside the file tools.
-pub fn probing(database: &Database, magpie: &Magpie) -> Core {
-    Core::start_with(database, magpie, &[("LINA_CORE_PROBE", "1")])
-}
-
-/// How often a call that logs to `log` ran.
 pub fn runs(log: &Path) -> usize {
     fs::read_to_string(log)
         .unwrap()
         .lines()
-        .filter(|line| *line == "run")
+        .filter(|l| *l == "run")
         .count()
 }
-
-/// A file of this test under the target's temporary directory that is not there yet. Not for a `bash` command of a
-/// turn on the engine: see [`written`].
-pub fn absent(name: &str) -> PathBuf {
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_file(&file);
-    file
+pub fn requests(m: &Magpie) -> Vec<Vec<Value>> {
+    m.requests()
+        .iter()
+        .map(|r| arr(&r.body["messages"]).to_vec())
+        .collect()
+}
+pub fn last_body(m: &Magpie) -> Value {
+    m.requests().last().unwrap().body.clone()
+}
+pub fn says(text: &str) -> Reply {
+    Reply::Stream(vec![text.into()], None)
+}
+pub fn call1(id: &str, name: &str, args: Value) -> Reply {
+    Reply::Calls(vec![(id.into(), name.into(), args)])
+}
+pub fn calls(items: &[(&str, &str, Value)]) -> Reply {
+    Reply::Calls(
+        items
+            .iter()
+            .map(|(i, n, a)| ((*i).into(), (*n).into(), a.clone()))
+            .collect(),
+    )
+}
+pub fn bash(id: &str, cmd: &str) -> Reply {
+    call1(id, "bash", json!({"command": cmd}))
+}
+pub fn too_long_reply() -> Reply {
+    Reply::Status(400, r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#.into())
+}
+pub fn run(db: &Database, replies: Vec<Reply>) -> (Magpie, Core) {
+    let m = Magpie::start(replies);
+    let core = Core::start(db, &m);
+    (m, core)
+}
+pub fn start_alpha(db: &str, replies: Vec<Reply>) -> (Database, Magpie, Core) {
+    let d = alpha_db(db);
+    let (m, c) = run(&d, replies);
+    (d, m, c)
+}
+pub async fn ask(db: &str, replies: Vec<Reply>, msg: &str) -> (Database, Magpie, Core, Vec<Frame>) {
+    let (d, m, c) = start_alpha(db, replies);
+    let f = say(&c, msg).await;
+    (d, m, c, f)
+}
+pub async fn ask_ok(
+    db: &str,
+    replies: Vec<Reply>,
+    msg: &str,
+) -> (Database, Magpie, Core, Vec<Frame>) {
+    let (d, m, c, f) = ask(db, replies, msg).await;
+    done(&f);
+    (d, m, c, f)
 }
 
-/// The messages of each request magpie got.
-pub fn requests(magpie: &Magpie) -> Vec<Vec<Value>> {
-    magpie
-        .requests()
-        .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
+pub async fn ask_wd(
+    db: &str,
+    files: &[(&str, &str)],
+    rs: Vec<Reply>,
+    msg: &str,
+) -> (Database, PathBuf, Magpie, Core, Vec<Frame>) {
+    let d = alpha_db(db);
+    let wd = workdir(&d, db);
+    for (p, c) in files {
+        fs::write(wd.join(p), c).unwrap();
+    }
+    let (m, c) = run(&d, rs);
+    let f = say(&c, msg).await;
+    (d, wd, m, c, f)
+}
+
+pub fn start_agents(db: &str, names: &[&str], replies: Vec<Reply>) -> (Database, Magpie, Core) {
+    let database = crate::support::database(db);
+    for a in names {
+        database.lina_core(&["agent", "set", a, "--model", "test-model"]);
+    }
+    let (m, core) = run(&database, replies);
+    (database, m, core)
+}
+
+pub fn core_with_vault(
+    db: &str,
+    vault_json: Value,
+    replies: Vec<Reply>,
+    args: &[&str],
+) -> (Database, Magpie, Core) {
+    let database = alpha_db(db);
+    let h = scratch(&format!("{db}-vault"));
+    let vault = h.join("vault.json");
+    fs::write(&vault, vault_json.to_string()).unwrap();
+    let m = Magpie::start(replies);
+    let env = [
+        ("LINA_HOME", h.to_str().unwrap()),
+        ("LINA_CORE_STAND_IN", vault.to_str().unwrap()),
+    ];
+    let core = Core::launch(&database, &m, &env, args);
+    (database, m, core)
+}
+
+pub fn write_skill(folder: &Path, fm: &str, body: &str) {
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("SKILL.md"), format!("---\n{fm}\n---\n{body}")).unwrap();
+}
+
+pub fn result(m: &Magpie, id: &str) -> String {
+    let sent = m.requests();
+    results(&sent.last().unwrap().body)
+        .into_iter()
+        .rfind(|(c, _)| c == id)
+        .unwrap_or_else(|| panic!("no result for {id}"))
+        .1
+}
+
+pub fn parsed(m: &Magpie, id: &str) -> Value {
+    serde_json::from_str(&result(m, id)).unwrap()
+}
+pub fn result_of(body: &Value, id: &str) -> Value {
+    serde_json::from_str(
+        &results(body)
+            .into_iter()
+            .find(|(c, _)| c == id)
+            .unwrap_or_else(|| panic!("no result for {id}"))
+            .1,
+    )
+    .unwrap()
+}
+pub fn results_parsed(body: &Value) -> Vec<(String, Value)> {
+    results(body)
+        .into_iter()
+        .map(|(c, s)| (c, serde_json::from_str(&s).unwrap()))
         .collect()
+}
+pub fn printed(m: &Magpie, id: &str) -> String {
+    result(m, id).lines().next().unwrap_or_default().to_owned()
+}
+pub fn sys(r: &Request) -> &str {
+    vs(&r.body["messages"][0], "content")
+}
+pub fn tool<'a>(body: &'a Value, name: &str) -> &'a Value {
+    &arr(&body["tools"])
+        .iter()
+        .find(|t| t["function"]["name"] == name)
+        .unwrap()["function"]
+}
+pub fn tool_desc<'a>(body: &'a Value, name: &str) -> &'a str {
+    vs(tool(body, name), "description")
+}
+pub fn tool_names(body: &Value) -> Vec<&str> {
+    arr(&body["tools"])
+        .iter()
+        .map(|t| vs(&t["function"], "name"))
+        .collect()
+}
+pub fn carded(m: &Magpie, id: &str) {
+    let w = parsed(m, id);
+    assert!(w["asked"].is_string(), "{w}");
+}
+
+pub async fn get_json(core: &Core, path: &str) -> Value {
+    let r = go(client().get(format!("{}{path}", api(core)))).await;
+    assert!(r.status() == 200, "{path}");
+    r.json().await.unwrap()
+}
+
+pub async fn post_json(core: &Core, path: &str, body: &Value) -> (u16, Value) {
+    let r = go(client().post(format!("{}{path}", api(core))).json(body)).await;
+    let st = r.status().as_u16();
+    let text = r.text().await.unwrap();
+    let val = if text.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap()
+    };
+    (st, val)
+}
+
+pub async fn on_person(core: &Core) -> Vec<Value> {
+    arr(&get_json(core, "/work/items?on_person=true").await["items"]).to_vec()
+}
+pub async fn store(db: &Database) -> Store {
+    Store::connect(&db.app_dsn(), 1).await.unwrap()
+}
+pub async fn db_batch(db: &Database, sql: &str) {
+    owner(db).await.batch_execute(sql).await.unwrap();
+}
+pub async fn db_exec(db: &Database, sql: &str, p: P<'_>) -> u64 {
+    owner(db).await.execute(sql, p).await.unwrap()
+}
+pub async fn qrow(db: &Database, sql: &str, p: P<'_>) -> Row {
+    owner(db).await.query_one(sql, p).await.unwrap()
+}
+pub async fn qrows(db: &Database, sql: &str, p: P<'_>) -> Vec<Row> {
+    owner(db).await.query(sql, p).await.unwrap()
+}
+pub async fn q1<T: for<'a> FromSql<'a>>(db: &Database, sql: &str, p: P<'_>) -> T {
+    qrow(db, sql, p).await.get(0)
+}
+pub async fn q2<A: for<'a> FromSql<'a>, B: for<'a> FromSql<'a>>(
+    db: &Database,
+    sql: &str,
+    p: P<'_>,
+) -> Vec<(A, B)> {
+    qrows(db, sql, p)
+        .await
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+pub async fn db_row(db: &Database, sql: &str) -> Row {
+    qrow(db, sql, &[]).await
+}
+pub async fn db_rows(db: &Database, sql: &str) -> Vec<Row> {
+    qrows(db, sql, &[]).await
+}
+pub async fn db_one<T: for<'a> FromSql<'a>>(db: &Database, sql: &str) -> T {
+    q1(db, sql, &[]).await
+}
+pub async fn db_cnt(db: &Database, from: &str) -> i64 {
+    db_one(db, &format!("SELECT count(*) FROM {from}")).await
+}
+pub async fn db_col<T: for<'a> FromSql<'a>>(db: &Database, sql: &str) -> Vec<T> {
+    db_rows(db, sql).await.iter().map(|r| r.get(0)).collect()
+}
+
+pub async fn until<T, F, Fut>(what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    let dl = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(v) = check().await {
+            return v;
+        }
+        assert!(Instant::now() < dl, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+pub async fn settled(db: &Database, m: &Magpie, reqs: usize) {
+    until("the turn to settle", || async {
+        (m.requests().len() >= reqs
+            && !turns(db)
+                .await
+                .iter()
+                .any(|s| s == "queued" || s == "running"))
+        .then_some(())
+    })
+    .await;
+}
+
+pub async fn until_requests(m: &Magpie, count: usize) -> Vec<Request> {
+    until(&format!("{count} requests"), || async {
+        let s = m.requests();
+        (s.len() >= count).then_some(s)
+    })
+    .await
+}
+
+pub async fn open_todo_why(
+    db: &Database,
+    agent: &str,
+    what: &str,
+    why: &str,
+    once_key: Option<&str>,
+    options: &[String],
+) -> uuid::Uuid {
+    let keeper = AgentId::new(agent);
+    store(db)
+        .await
+        .scoped(&keeper, async |tx| {
+            let new = lina_core::work::NewTodo {
+                goal: None,
+                task: None,
+                what,
+                why,
+                recommend: "",
+                material: "",
+                once_key,
+                options,
+                due: None,
+                judgement: false,
+                held: false,
+                opened_by: lina_core::work::OpenedBy::Agent,
+            };
+            lina_core::work::todo_open(tx, &keeper, new).await
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+pub async fn open_todo(
+    db: &Database,
+    agent: &str,
+    what: &str,
+    once_key: Option<&str>,
+    options: &[String],
+) -> uuid::Uuid {
+    open_todo_why(db, agent, what, "", once_key, options).await
+}
+
+pub fn url() -> String {
+    format!(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAAAAACIM/FCAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8GadCAAB3hpU3AAAAABJRU5ErkJgggAA{}",
+        "A".repeat(2000)
+    )
+}
+pub fn images(req: &[Value]) -> Vec<&str> {
+    req.iter()
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter_map(|p| p["image_url"]["url"].as_str())
+        .collect()
+}
+pub fn str_in(reqs: &[Request], id: &str) -> String {
+    reqs.iter()
+        .find_map(|r| {
+            results(&r.body)
+                .into_iter()
+                .find(|(c, _)| c == id)
+                .map(|(_, s)| s)
+        })
+        .unwrap_or_else(|| panic!("no result for {id}"))
+}
+pub fn res_in(reqs: &[Request], id: &str) -> Value {
+    serde_json::from_str(&str_in(reqs, id)).unwrap()
+}
+pub fn last_said(req: &Request) -> String {
+    text_of(
+        arr(&req.body["messages"])
+            .iter()
+            .rfind(|m| m["role"] == "user")
+            .unwrap(),
+    )
+}
+pub async fn item_json(core: &Core, id: &str) -> Value {
+    get_json(core, &format!("/work/items/{id}")).await
+}
+pub async fn answer_card(core: &Core, id: &str, body: Value) -> (u16, Value) {
+    post_json(core, &format!("/work/items/{id}/answer"), &body).await
+}
+pub async fn ans_ok(core: &Core, id: &str, body: Value) -> Value {
+    let (st, res) = answer_card(core, id, body).await;
+    assert!(st == 200);
+    res
+}
+pub async fn answer_one(core: &Core, body: Value) -> (u16, Value) {
+    let items = on_person(core).await;
+    assert!(items.len() == 1, "{items:?}");
+    answer_card(core, vs(&items[0], "id"), body).await
+}
+
+pub async fn ended_turns(db: &Database, count: usize) -> Vec<String> {
+    until(&format!("{count} ended turns"), || async {
+        let (ts, _) = stored(db).await;
+        (ts.len() >= count
+            && ts
+                .iter()
+                .all(|s| matches!(s.as_str(), "complete" | "failed" | "interrupted")))
+        .then_some(ts)
+    })
+    .await
+}
+
+pub async fn serve(app: axum::Router) -> SocketAddr {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(l, app).await.unwrap();
+    });
+    a
+}
+
+pub async fn serve_text(path: &'static str, ok_body: &'static str) -> SocketAddr {
+    serve(axum::Router::new().route(path, axum::routing::get(move || async move { ok_body }))).await
 }

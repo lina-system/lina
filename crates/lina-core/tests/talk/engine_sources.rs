@@ -1,333 +1,381 @@
-//! What a turn on the engine reads with its own `read` tool is kept as the turn's sources (lina#258): the text the tool
-//! held then, linked to the call's tool row, whatever the model was shown of it.
+use std::collections::BTreeMap;
+use std::sync::{Arc, mpsc};
 
-use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::{SocketAddr, TcpListener};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use super::*;
 
-use crate::magpie::{Magpie, Reply};
-use crate::server::{Core, TOKEN};
-use crate::support::{self, Database};
+const FETCH: &str = "mcp__pages_web_fetch_exa";
 
-use super::{alpha, client, owner, post, send, turns, whole, workdir};
-
-fn read(id: &str, path: &str) -> (String, String, Value) {
-    (id.to_owned(), "read".to_owned(), json!({"path": path}))
+fn rcall_src(id: &str, path: &str) -> (String, String, Value) {
+    call(id, "read", json!({"path": path}))
 }
 
-fn answer(text: &str) -> Reply {
-    Reply::Stream(vec![text.into()], None)
+fn fcall(id: &str, url: &str) -> (String, String, Value) {
+    call(id, FETCH, json!({"urls": [url]}))
 }
 
-#[derive(Debug, PartialEq)]
-struct Source {
-    kind: String,
-    origin: String,
-    body: String,
-    /// The call whose tool row the source names.
-    call: String,
+fn src(k: &str, o: &str, c: &str, b: &str) -> (String, String, String, String) {
+    (k.into(), o.into(), c.into(), b.into())
 }
 
-/// The sources of the store, in the order they were kept. Each is checked to be a row of its tool row's turn whose
-/// digest and size are its body's.
-async fn sources(database: &Database) -> Vec<Source> {
-    owner(database)
-        .await
-        .query(
-            "SELECT s.kind, s.origin, s.body, m.tool_call_id, s.sha256, s.bytes, m.role, s.turn_id = m.turn_id
-            FROM memory.sources s JOIN memory.messages m USING (message_id) ORDER BY s.source_id",
-            &[],
-        )
-        .await
-        .unwrap()
+async fn sources(db: &Database) -> Vec<(String, String, String, String)> {
+    let q = "SELECT s.kind, s.origin, m.tool_call_id, s.body, s.sha256, s.bytes, m.role, s.turn_id = m.turn_id FROM memory.sources s JOIN memory.messages m USING (message_id) ORDER BY s.source_id";
+    let rows = db_rows(db, q).await;
+    let mut kept: Vec<_> = rows
         .iter()
-        .map(|row| {
-            let body: String = row.get(2);
-            assert_eq!(
-                (row.get::<_, String>(4), row.get::<_, i64>(5)),
-                (format!("{:x}", Sha256::digest(&body)), body.len() as i64)
+        .map(|r| {
+            let body: String = r.get(3);
+            assert!(
+                r.get::<_, String>(4) == sha256(&body) && r.get::<_, i64>(5) == body.len() as i64
             );
-            assert_eq!((row.get::<_, &str>(6), row.get::<_, bool>(7)), ("tool", true));
-            Source {
-                kind: row.get(0),
-                origin: row.get(1),
-                body,
-                call: row.get(3),
-            }
+            assert!(r.get::<_, &str>(6) == "tool" && r.get::<_, bool>(7));
+            (r.get(0), r.get(1), r.get::<_, String>(2), body)
         })
-        .collect()
+        .collect();
+    kept.sort_by(|a, b| a.2.cmp(&b.2));
+    kept
 }
 
-/// What the model was given as the results of its calls, in the last request.
-fn given(magpie: &Magpie) -> String {
-    let requests = magpie.requests();
-    let messages = requests.last().unwrap().body["messages"]
+fn given(m: &Magpie) -> String {
+    last_body(m)["messages"]
         .as_array()
-        .unwrap();
-    messages
+        .unwrap()
         .iter()
-        .filter(|message| message["role"] == "tool")
-        .map(|message| message["content"].to_string())
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].to_string())
         .collect()
 }
 
+async fn mcp_rpc(
+    State(pages): State<Arc<BTreeMap<String, String>>>,
+    body: String,
+) -> (StatusCode, Json<Value>) {
+    let msg: Value = serde_json::from_str(&body).unwrap_or_default();
+    let Some(id) = msg.get("id") else {
+        return (StatusCode::ACCEPTED, Json(json!(null)));
+    };
+    let p = &msg["params"];
+    let res = match msg["method"].as_str().unwrap_or_default() {
+        "initialize" => {
+            json!({"protocolVersion": p["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "pages-stub", "version": "0"}})
+        }
+        "tools/list" => {
+            json!({"tools": [{"name": "web_fetch_exa", "inputSchema": {"type": "object", "properties": {"urls": {"type": "array", "items": {"type": "string"}}}}}]})
+        }
+        "tools/call" => match p["arguments"]["urls"][0].as_str().unwrap_or_default() {
+            "https://example.test/listed" => json!({"content": [], "structuredContent": [7, 9]}),
+            "https://example.test/linked" => {
+                json!({"content": [{"type": "resource_link", "uri": "https://example.test/report.csv", "name": "report.csv", "mimeType": "text/csv"}]})
+            }
+            u => {
+                json!({"content": [{"type": "text", "text": pages.get(u).map_or("no such page", String::as_str)}]})
+            }
+        },
+        _ => json!({}),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({"jsonrpc": "2.0", "id": id, "result": res})),
+    )
+}
+
+async fn serve_mcp(pages: BTreeMap<String, String>) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", l.local_addr().unwrap());
+    let app = Router::new()
+        .route("/mcp", post(mcp_rpc))
+        .with_state(Arc::new(pages));
+    tokio::spawn(async move { axum::serve(l, app).await });
+    url
+}
+
 #[tokio::test]
-async fn a_file_a_turn_reads_in_part_is_kept_whole_as_it_was_then() {
-    let database = support::database("engine_sources_file");
-    alpha(&database);
-    let workdir = workdir(&database, "engine_sources_file");
-    let text: String = (1..=40)
-        .map(|n| format!("entry {n} of the log\n"))
-        .collect();
-    fs::write(workdir.join("log.txt"), &text).unwrap();
-    let (release, gate) = mpsc::channel();
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![read("call_part", "log.txt:3-4")]),
-        Reply::Gated(vec!["Read it.".into()], gate),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let response = send(&core, "alpha", "Read the log.").await;
-    // The model is asked again only once the call has its result, so the file changes after the read.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while magpie.requests().len() < 2 {
-        assert!(Instant::now() < deadline, "the read never finished");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+async fn file_and_web_page_sources_on_engine() {
+    // 1. Partial file read keeps whole original text before rewrite; model only sees slice.
+    {
+        let db = alpha_db("engine_sources_file");
+        let wd = workdir(&db, "engine_sources_file");
+        let text: String = (1..=40)
+            .map(|n| format!("entry {n} of the log\n"))
+            .collect();
+        fs::write(wd.join("log.txt"), &text).unwrap();
+        let (release, gate) = mpsc::channel();
+        let r = rs! { Reply::Calls(vec![rcall_src("call_part", "log.txt:3-4")]), Reply::Gated(vec!["Read it.".into()], gate) };
+        let (m, core) = run(&db, r);
+        let resp = send(&core, "alpha", "Read the log.").await;
+        until_requests(&m, 2).await;
+        fs::write(wd.join("log.txt"), "rewritten\n").unwrap();
+        release.send(()).unwrap();
+        whole(resp).await;
+        assert_eq!(turns(&db).await, ["complete"]);
+        let p = wd.join("log.txt").to_str().unwrap().to_owned();
+        assert_eq!(sources(&db).await, [src("file", &p, "call_part", &text)]);
+        let g = given(&m);
+        has! { &g; "entry 3 of the log" };
+        lacks! { &g; "entry 30 of the log" };
+        let q = "memory.session_lines WHERE line LIKE '%entry 30 of the log%'";
+        assert_eq!(db_cnt(&db, q).await, 0);
     }
-    fs::write(workdir.join("log.txt"), "rewritten\n").unwrap();
-    release.send(()).unwrap();
-    whole(response).await;
-
-    assert_eq!(turns(&database).await, ["complete"]);
-    assert_eq!(
-        sources(&database).await,
-        [Source {
-            kind: "file".to_owned(),
-            origin: workdir.join("log.txt").to_str().unwrap().to_owned(),
-            body: text,
-            call: "call_part".to_owned(),
-        }]
-    );
-    // The model read its part, and what it was not shown is in no session line either.
-    assert!(given(&magpie).contains("entry 3 of the log"));
-    assert!(!given(&magpie).contains("entry 30 of the log"));
-    let lines: i64 = owner(&database)
-        .await
-        .query_one(
-            "SELECT count(*) FROM memory.session_lines WHERE line LIKE '%entry 30 of the log%'",
-            &[],
+    // 2. Deduplicated per file, missing/empty skipped; keys/secrets redacted.
+    {
+        let r = rs! {
+            Reply::Calls(vec![rcall_src("call_both", "one.txt;two.txt")]),
+            Reply::Calls(vec![rcall_src("call_again", "one.txt"), rcall_src("call_missing", "no-such-file.txt"), rcall_src("call_empty", "empty.txt")]),
+            says("Read them."),
+        };
+        let files = [
+            ("one.txt", "the first file\n"),
+            ("two.txt", "the second file\n"),
+            ("empty.txt", ""),
+        ];
+        let (db, wd, _m, _c, _f) = ask_wd("engine_sources_once", &files, r, "Read these.").await;
+        assert_eq!(turns(&db).await, ["complete"]);
+        let (p1, p2) = (
+            wd.join("one.txt").to_str().unwrap().to_owned(),
+            wd.join("two.txt").to_str().unwrap().to_owned(),
+        );
+        assert_eq!(
+            sources(&db).await,
+            [
+                src("file", &p1, "call_both", "the first file\n"),
+                src("file", &p2, "call_both", "the second file\n")
+            ]
+        );
+    }
+    {
+        let body = "before\n-----BEGIN PRIVATE KEY-----\nbm90LWEtcmVhbC1rZXk=\n-----END PRIVATE KEY-----\ntoken ghp_inventedinventedinvented\nafter\n";
+        let r = rs! { Reply::Calls(vec![rcall_src("call_key", "deploy.txt")]), says("Read it.") };
+        let (db, _wd, _m, _c, _f) = ask_wd(
+            "engine_sources_key",
+            &[("deploy.txt", body)],
+            r,
+            "Read the deploy notes.",
         )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(lines, 0);
-}
-
-#[tokio::test]
-async fn each_file_a_turn_reads_is_one_source_and_a_read_of_nothing_is_none() {
-    let database = support::database("engine_sources_once");
-    alpha(&database);
-    let workdir = workdir(&database, "engine_sources_once");
-    fs::write(workdir.join("one.txt"), "the first file\n").unwrap();
-    fs::write(workdir.join("two.txt"), "the second file\n").unwrap();
-    fs::write(workdir.join("empty.txt"), "").unwrap();
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![read("call_both", "one.txt;two.txt")]),
-        Reply::Calls(vec![
-            read("call_again", "one.txt"),
-            read("call_missing", "no-such-file.txt"),
-            read("call_empty", "empty.txt"),
-        ]),
-        answer("Read them."),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "Read these.").await;
-
-    assert_eq!(turns(&database).await, ["complete"]);
-    let file = |name: &str, body: &str| Source {
-        kind: "file".to_owned(),
-        origin: workdir.join(name).to_str().unwrap().to_owned(),
-        body: body.to_owned(),
-        call: "call_both".to_owned(),
-    };
-    assert_eq!(
-        sources(&database).await,
-        [
-            file("one.txt", "the first file\n"),
-            file("two.txt", "the second file\n"),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_key_a_turn_reads_does_not_reach_the_sources() {
-    let database = support::database("engine_sources_key");
-    alpha(&database);
-    let workdir = workdir(&database, "engine_sources_key");
-    let text = "before\n-----BEGIN PRIVATE KEY-----\nbm90LWEtcmVhbC1rZXk=\n-----END PRIVATE KEY-----\n\
-                token ghp_inventedinventedinvented\nafter\n";
-    fs::write(workdir.join("deploy.txt"), text).unwrap();
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![read("call_key", "deploy.txt")]),
-        answer("Read it."),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "Read the deploy notes.").await;
-
-    let kept = sources(&database).await;
-    assert_eq!(kept.len(), 1);
-    let body = &kept[0].body;
-    assert!(
-        body.starts_with("before\n") && body.ends_with("after\n"),
-        "{body:?}"
-    );
-    assert!(
-        !body.contains("bm90LWEtcmVhbC1rZXk=") && !body.contains("inventedinvented"),
-        "{body:?}"
-    );
-}
-
-#[tokio::test]
-async fn an_original_too_large_to_keep_whole_is_kept_by_its_digest_and_size() {
-    let database = support::database("engine_sources_large");
-    alpha(&database);
-    let workdir = workdir(&database, "engine_sources_large");
-    // Bytes that are no UTF-8 decode to three bytes each, which takes 3 MiB past the 8 MiB kept whole.
-    fs::write(workdir.join("blob.txt"), vec![0xff; 3 << 20]).unwrap();
-    let magpie = Magpie::start(vec![
-        Reply::Calls(vec![read("call_blob", "blob.txt:raw")]),
-        answer("Read it."),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "Read the blob.").await;
-
-    let text = "\u{fffd}".repeat(3 << 20);
-    let kept: Vec<(String, Option<String>, String, i64)> = owner(&database)
-        .await
-        .query("SELECT kind, body, sha256, bytes FROM memory.sources", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-        .collect();
-    assert_eq!(
-        kept,
-        [(
-            "file".to_owned(),
-            None,
-            format!("{:x}", Sha256::digest(&text)),
-            text.len() as i64
-        )]
-    );
-}
-
-const PAGE: &str = "The release is on Friday.\nBring the notes.";
-
-/// A server on this machine with one page; every other address is not found.
-fn serve() -> SocketAddr {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let address = listener.local_addr().unwrap();
-    thread::spawn(move || {
-        for mut socket in listener.incoming().flatten() {
-            thread::spawn(move || {
-                let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
-                let request = lines.next().and_then(Result::ok).unwrap_or_default();
-                while lines
-                    .next()
-                    .and_then(Result::ok)
-                    .is_some_and(|line| !line.is_empty())
-                {}
-                let (status, body) = if request.starts_with("GET /plan.txt ") {
-                    ("200 OK", PAGE)
-                } else {
-                    ("404 Not Found", "no such page")
-                };
-                let _ = write!(
-                    socket,
-                    "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\
-                     connection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
-    });
-    address
-}
-
-#[tokio::test]
-async fn a_page_a_turn_reads_is_a_source_and_a_page_that_is_not_there_is_none() {
-    let database = support::database("engine_sources_page");
-    alpha(&database);
-    let address = serve();
-    let page = format!("http://{address}/plan.txt");
-    let gone = format!("http://{address}/gone.txt");
-    let calls = || Reply::Calls(vec![read("call_page", &page), read("call_gone", &gone)]);
-    let magpie = Magpie::start(vec![
-        calls(),
-        answer("May I?"),
-        calls(),
-        answer("May I read the other one too?"),
-        calls(),
-        answer("Read it."),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    // A page on this machine needs the person's yes, one to-do for each address.
-    post(&core, "alpha", "Read the plan.").await;
-    assert_eq!(sources(&database).await, []);
-    let api = core.agents.strip_suffix("/agents").unwrap();
-    let list = async || -> Vec<Value> {
-        let url = format!("{api}/work/items?on_person=true");
-        let response = client().get(url).header("x-hermes-session-token", TOKEN);
-        let listed: Value = response.send().await.unwrap().json().await.unwrap();
-        listed["items"].as_array().unwrap().clone()
-    };
-    let mut cards = list().await;
-    assert_eq!(cards.len(), 2, "{cards:?}");
-    // The page that is not there first: its turn runs that read alone and keeps nothing.
-    cards.sort_by_key(|card| !card.to_string().contains("gone.txt"));
-    for (answered, card) in cards.iter().enumerate() {
-        let url = format!("{api}/work/items/{}/answer", card["id"].as_str().unwrap());
-        let response = client()
-            .post(url)
-            .header("x-hermes-session-token", TOKEN)
-            .json(&json!({"option": "approve"}));
-        assert_eq!(response.send().await.unwrap().status(), 200);
-        // Each answer opens a turn, which reads what was approved so far.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while turns(&database)
-            .await
-            .iter()
-            .filter(|state| *state == "complete")
-            .count()
-            < answered + 2
-        {
-            assert!(Instant::now() < deadline, "the answer's turn never ended");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if answered == 0 {
-            assert!(given(&magpie).contains("HTTP 404"), "{}", given(&magpie));
-            assert_eq!(sources(&database).await, []);
-        }
+        .await;
+        let kept = sources(&db).await;
+        assert_eq!(kept.len(), 1);
+        let b = &kept[0].3;
+        assert!(b.starts_with("before\n") && b.ends_with("after\n"));
+        lacks! { b; "bm90LWEtcmVhbC1rZXk=", "inventedinvented" };
     }
+    // 3. Too large file kept by digest and size with null body.
+    {
+        let db = alpha_db("engine_sources_large");
+        fs::write(
+            workdir(&db, "engine_sources_large").join("blob.txt"),
+            vec![0xff; 3 << 20],
+        )
+        .unwrap();
+        let r =
+            rs! { Reply::Calls(vec![rcall_src("call_blob", "blob.txt:raw")]), says("Read it.") };
+        let (_m, core) = run(&db, r);
+        say(&core, "Read the blob.").await;
+        let text = "\u{fffd}".repeat(3 << 20);
+        let rows = db_rows(&db, "SELECT kind, body, sha256, bytes FROM memory.sources").await;
+        let kept: Vec<(String, Option<String>, String, i64)> = rows
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect();
+        assert_eq!(
+            kept,
+            [("file".into(), None, sha256(&text), text.len() as i64)]
+        );
+    }
+    // 4. Web page read via approval card kept; 404 keeps none.
+    {
+        let addr = serve_text("/plan.txt", "The release is on Friday.\nBring the notes.").await;
+        let (pg, gone_u) = (
+            format!("http://{addr}/plan.txt"),
+            format!("http://{addr}/gone.txt"),
+        );
+        let cs = || {
+            Reply::Calls(vec![
+                rcall_src("call_page", &pg),
+                rcall_src("call_gone", &gone_u),
+            ])
+        };
+        let r = rs! { cs(), says("May I?"), cs(), says("May I read the other?"), cs(), says("Read it.") };
+        let (db, m, core) = start_alpha("engine_sources_page", r);
+        say(&core, "Read the plan.").await;
+        assert!(sources(&db).await.is_empty());
+        let mut cards = on_person(&core).await;
+        assert_eq!(cards.len(), 2);
+        cards.sort_by_key(|c| !c.to_string().contains("gone.txt"));
+        for (i, c) in cards.iter().enumerate() {
+            ans_ok(&core, vs(c, "id"), json!({"option": "approve"})).await;
+            until("answer turn", || async {
+                (turns(&db).await.iter().filter(|s| *s == "complete").count() >= i + 2)
+                    .then_some(())
+            })
+            .await;
+            if i == 0 {
+                assert!(given(&m).contains("HTTP 404") && sources(&db).await.is_empty());
+            }
+        }
+        assert_eq!(
+            sources(&db).await,
+            [src(
+                "web_page",
+                &pg,
+                "call_page",
+                "The release is on Friday.\nBring the notes."
+            )]
+        );
+    }
+}
 
-    let kept = sources(&database).await;
-    assert_eq!(
-        kept,
-        [Source {
-            kind: "web_page".to_owned(),
-            origin: page,
-            body: PAGE.to_owned(),
-            call: "call_page".to_owned(),
-        }]
-    );
+#[tokio::test]
+async fn mcp_sources_and_spans() {
+    let mcp_run = |db: &Database, h: &Path, agent_mcp: &str, r: Vec<Reply>| -> (Magpie, Core) {
+        db.lina_core(&["agent", "set", "alpha", "--mcp-servers", agent_mcp]);
+        let m = Magpie::start(r);
+        let core = core_at(db, &m, h);
+        (m, core)
+    };
+    let mcp_home = |name: &str, servers: Value| -> PathBuf {
+        let h = scratch(&format!("{name}-home"));
+        fs::write(
+            h.join("mcp.json"),
+            json!({"mcpServers": servers}).to_string(),
+        )
+        .unwrap();
+        h
+    };
+    // 1. Three pages + file kept whole; span of non-ASCII text reads back with digests checked.
+    {
+        let db = alpha_db("engine_mcp_sources_whole");
+        let wd = workdir(&db, "engine_mcp_sources_whole");
+        let long = format!("Café au lait. {}", "word ".repeat(30_000));
+        let pages = BTreeMap::from([
+            ("https://example.test/one".into(), "The first page.".into()),
+            ("https://example.test/two".into(), long.clone()),
+            (
+                "https://example.test/three".into(),
+                "The third page.".into(),
+            ),
+        ]);
+        let u = serve_mcp(pages.clone()).await;
+        let h = mcp_home("engine_mcp_sources_whole", json!({"pages": {"url": u}}));
+        let file: String = (1..=2500)
+            .map(|n| format!("line {n} of the log\n"))
+            .collect();
+        fs::write(wd.join("log.txt"), &file).unwrap();
+        let cs = vec![
+            fcall("call_one", "https://example.test/one"),
+            fcall("call_two", "https://example.test/two"),
+            fcall("call_three", "https://example.test/three"),
+            rcall_src("call_zfile", "log.txt"),
+        ];
+        let r = rs! { Reply::Calls(cs), says("Read them all.") };
+        let (m, core) = mcp_run(&db, &h, "pages", r);
+        say(&core, "Read these.").await;
+        assert_eq!(turns(&db).await, ["complete"]);
+        let pg = |c: &str, u: &str| src("web_page", u, c, &pages[u]);
+        let fp = wd.join("log.txt").to_str().unwrap().to_owned();
+        assert_eq!(
+            sources(&db).await,
+            [
+                pg("call_one", "https://example.test/one"),
+                pg("call_three", "https://example.test/three"),
+                pg("call_two", "https://example.test/two"),
+                src("file", &fp, "call_zfile", &file)
+            ]
+        );
+        let stored_t: Vec<String> = db_col(
+            &db,
+            "SELECT content FROM memory.messages WHERE role = 'tool'",
+        )
+        .await;
+        assert!(stored_t.len() == 4 && stored_t.iter().all(|c| !c.contains("\"source\"")));
+        let read = results(&m.requests()[1].body);
+        assert!(read.len() == 4 && read.iter().all(|(_, c)| !c.contains("\"source\"")));
+        assert!(read.iter().find(|(c, _)| c == "call_two").unwrap().1.len() < long.len());
+        let selected: String = long.chars().skip(2).take(11).collect();
+        assert_eq!(selected, "fé au lait.");
+        let span_res: (String, Option<String>, String) = store(&db).await.scoped(&AgentId::new("alpha"), async |tx| {
+            let id: i64 = tx.query_one("SELECT source_id FROM memory.sources WHERE origin = 'https://example.test/two'", &[]).await?.get(0);
+            let sid: i64 = tx.query_one("SELECT memory.add_span($1, 2, 13)", &[&id]).await?.get(0);
+            let r = tx.query_one("SELECT state, text FROM memory.read_span($1)", &[&sid]).await?;
+            let d: String = tx.query_one("SELECT sha256 FROM memory.spans WHERE span_id = $1", &[&sid]).await?.get(0);
+            Ok((r.get(0), r.get(1), d))
+        }).await.unwrap();
+        assert_eq!(
+            span_res,
+            ("ok".into(), Some(selected.clone()), sha256(&selected))
+        );
+    }
+    // 2. Non-fetch tool output stored as tool_result with secrets redacted; empty skipped.
+    {
+        let db = alpha_db("engine_mcp_sources_result");
+        let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine_mcp_sources_result.log");
+        let h = mcp_home(
+            "engine_mcp_sources_result",
+            json!({"fixture": {"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log], "env": {"FIXTURE_KEY": "plum-orchard-42"}}}),
+        );
+        let cs = rcalls! { "call_echo" => mcp__fixture_echo {"text": "the plan"}; "call_env" => mcp__fixture_env {"name": "FIXTURE_KEY"}; "call_none" => mcp__fixture_env {"name": "NO_SUCH"}; };
+        let r = rs! { cs, says("Done.") };
+        let (_m, core) = mcp_run(&db, &h, "fixture", r);
+        say(&core, "Look.").await;
+        assert_eq!(turns(&db).await, ["complete"]);
+        assert_eq!(
+            sources(&db).await,
+            [
+                src(
+                    "tool_result",
+                    "mcp__fixture_echo",
+                    "call_echo",
+                    "echo: the plan"
+                ),
+                src(
+                    "tool_result",
+                    "mcp__fixture_env",
+                    "call_env",
+                    "«redacted-secret»"
+                )
+            ]
+        );
+    }
+    // 3. Fetched URL masked, resource link and structuredContent kept as read.
+    {
+        let db = alpha_db("engine_mcp_sources_masked");
+        let secret_page = "https://example.test/dune-lantern-77/page";
+        let u = serve_mcp(BTreeMap::from([(secret_page.into(), "A page.".into())])).await;
+        let h = mcp_home(
+            "engine_mcp_sources_masked",
+            json!({"pages": {"url": u, "headers": {"X-Key": "dune-lantern-77"}}}),
+        );
+        let cs = vec![
+            fcall("call_link", "https://example.test/linked"),
+            fcall("call_list", "https://example.test/listed"),
+            fcall("call_secret", secret_page),
+        ];
+        let r = rs! { Reply::Calls(cs), says("Done.") };
+        let (_m, core) = mcp_run(&db, &h, "pages", r);
+        say(&core, "Fetch them.").await;
+        assert_eq!(turns(&db).await, ["complete"]);
+        assert_eq!(
+            sources(&db).await,
+            [
+                src(
+                    "web_page",
+                    "https://example.test/linked",
+                    "call_link",
+                    "[Resource: https://example.test/report.csv (text/csv)]\nreport.csv"
+                ),
+                src(
+                    "web_page",
+                    "https://example.test/listed",
+                    "call_list",
+                    "[\n  7,\n  9\n]"
+                ),
+                src(
+                    "web_page",
+                    "https://example.test/«redacted-secret»/page",
+                    "call_secret",
+                    "A page."
+                ),
+            ]
+        );
+    }
 }

@@ -1,42 +1,21 @@
-//! Compaction while a turn runs on the engine (lina#243): a turn whose tool rounds carry the session to three quarters
-//! of the model's window, or whose request the gateway refuses as too long, is shortened by the core and goes on as
-//! the one turn it is. The core ends the engine, replaces the session's lines and starts the engine again on them.
-
 use std::mem;
-use std::time::Instant;
+use std::sync::mpsc;
 
-use serde_json::{Value, json};
-use tokio_postgres::Client;
+use super::*;
 
-use crate::magpie::{Magpie, Reply, Request};
-use crate::server::{Core, TOKEN};
-use crate::support::{self, Database};
-
-use super::engine_images::{images, url};
-use super::{
-    Frame, WAIT, alpha, data, events, frames, heard, held, history, hold, owner, post, read,
-    read_within, said, send, stop, stored, talk, text_of, usage, whole,
-};
-
-/// A window whose compaction tail is 3,000 characters and whose trigger is 3,000 prompt tokens.
 const WINDOW: i32 = 4_000;
 const UNDER: u64 = 500;
 const OVER: u64 = 3_500;
-/// Only the oldest turn holds these words.
 const OLDEST: &str = "plum dumpling";
 const SUMMARY: &str = "The person asked the agent to remember a snack, and it agreed.";
 const BLOCK: &str = "## Earlier in this conversation";
-/// How the system prompt of the core's own summary request starts.
 const SUMMARISING: &str = "You summarise one part of a conversation";
-const TOO_LONG: &str =
-    r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#;
 const THIRD: &str = "A third request.";
 
 fn answer(text: &str, prompt_tokens: u64) -> Reply {
     Reply::Stream(vec![text.to_owned()], Some(usage(prompt_tokens, 3)))
 }
 
-/// The first turn's answer: OLDEST, then enough that the turn alone is larger than the tail.
 fn oldest_answer() -> String {
     let words: Vec<String> = (1..700_u64)
         .map(|n| format!("w{:06x}", n * 2_654_435_761 % 0xff_ffff))
@@ -44,683 +23,418 @@ fn oldest_answer() -> String {
     format!("I will remember the {OLDEST}. {}", words.join(" "))
 }
 
-/// A tool round that reports a prompt over the trigger.
-fn round_over_the_trigger() -> Reply {
+fn over_round() -> Reply {
     Reply::Asked(
-        vec![(
-            "call_search".to_owned(),
-            "search".to_owned(),
-            json!({"query": "zzqxvk"}),
-        )],
+        vec![call("call_search", "search", json!({"query": "zzqxvk"}))],
         usage(OVER, 3),
     )
 }
+async fn set_window(db: &Database) {
+    db_exec(
+        db,
+        "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+        &[&WINDOW],
+    )
+    .await;
+}
 
-/// alpha with a window of [`WINDOW`] tokens, after two turns that the first two replies answer.
-async fn two_turns(database: &Database, magpie: &Magpie) -> Core {
-    alpha(database);
-    owner(database)
-        .await
-        .execute(
-            "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
-            &[&WINDOW],
-        )
-        .await
-        .unwrap();
-    let core = Core::start(database, magpie);
-    for message in [
+async fn two_turns(db: &Database, m: &Magpie) -> Core {
+    alpha(db);
+    set_window(db).await;
+    let core = Core::start(db, m);
+    for msg in [
         format!("Please remember the {OLDEST}."),
-        "A second request.".to_owned(),
+        "A second request.".into(),
     ] {
-        completed(&post(&core, "alpha", &message).await);
+        ev_end(&say(&core, &msg).await, "run.completed done");
     }
     core
 }
 
-fn completed(frames: &[Frame]) {
-    let events = events(frames);
-    assert_eq!(
-        events[events.len() - 2..],
-        ["run.completed", "done"],
-        "{frames:?}"
-    );
+fn msgs(r: &Request) -> &[Value] {
+    arr(&r.body["messages"])
 }
-
-fn messages(request: &Request) -> &[Value] {
-    request.body["messages"].as_array().unwrap()
-}
-
-/// The text of every message of a request after its system message, joined.
-fn sent(request: &Request) -> String {
-    messages(request)[1..]
+fn sent_text(r: &Request) -> String {
+    msgs(r)[1..]
         .iter()
-        .filter(|message| !message["content"].is_null())
+        .filter(|m| !m["content"].is_null())
         .map(text_of)
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn system(request: &Request) -> String {
-    text_of(&messages(request)[0])
+fn shortened(r: &Request, asked: &str) {
+    let text = sent_text(r);
+    has! { &text; BLOCK, SUMMARY, "A second request.", "Second answer." };
+    lacks! { &text; OLDEST };
+    assert!(text.matches(asked).count() == 1, "{text}");
 }
 
-async fn stored_prompt(owner: &Client) -> String {
-    owner
-        .query_one("SELECT system_prompt FROM memory.conversations", &[])
-        .await
-        .unwrap()
-        .get(0)
-}
-
-/// The request opens from the summary block and the second turn, without the oldest turn's words, and carries what
-/// the person asked in the running turn once.
-fn shortened(request: &Request, asked: &str) {
-    let sent = sent(request);
-    for carried in [BLOCK, SUMMARY, "A second request.", "Second answer."] {
-        assert!(
-            sent.contains(carried),
-            "the request lacks {carried:?}:\n{sent}"
-        );
-    }
-    assert!(
-        !sent.contains(OLDEST),
-        "the oldest turn is sent raw:\n{sent}"
-    );
-    assert_eq!(sent.matches(asked).count(), 1, "{sent}");
-}
-
-/// The session's stored lines are one chain: each entry's parent is the entry before it, so no line of the engine
-/// the core ended came after the lines were replaced. Returns how many summary entries they hold.
-async fn one_chain(owner: &Client) -> usize {
-    let lines: Vec<Value> = owner
-        .query("SELECT line FROM memory.session_lines ORDER BY seq", &[])
-        .await
-        .unwrap()
+async fn one_chain(db: &Database) -> usize {
+    let raw: Vec<String> = db_col(db, "SELECT line FROM memory.session_lines ORDER BY seq").await;
+    let lines: Vec<Value> = raw
         .iter()
-        .map(|row| serde_json::from_str(row.get(0)).unwrap())
+        .map(|s| serde_json::from_str(s).unwrap())
         .collect();
-    let mut last = Value::Null;
-    let mut ids = Vec::new();
-    for entry in lines.iter().filter(|entry| entry.get("parentId").is_some()) {
-        assert_eq!(entry["parentId"], last, "{entry} does not follow {last}");
+    let (mut last, mut ids) = (Value::Null, Vec::new());
+    for entry in lines.iter().filter(|e| e.get("parentId").is_some()) {
+        assert!(entry["parentId"] == last, "{entry} !~ {last}");
         last = entry["id"].clone();
-        assert!(!ids.contains(&last), "the id {last} comes twice");
+        assert!(!ids.contains(&last));
         ids.push(last.clone());
     }
-    lines
-        .iter()
-        .filter(|entry| entry["type"] == "compaction")
-        .count()
+    lines.iter().filter(|e| e["type"] == "compaction").count()
 }
 
-/// Returns once the scripted model has received this many requests.
-async fn requested(magpie: &Magpie, count: usize) {
-    let deadline = Instant::now() + WAIT;
-    while magpie.requests().len() < count {
-        assert!(
-            Instant::now() < deadline,
-            "the model received {} of {count} requests",
-            magpie.requests().len()
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+fn steer_answering(with_image: bool) -> Magpie {
+    const STEER: &str = "Use the blue folder.";
+    let mut chats = 0;
+    Magpie::answering(move |req| {
+        if sys(req).starts_with(SUMMARISING) {
+            return says(SUMMARY);
+        }
+        chats += 1;
+        let hit = if with_image {
+            req.body["messages"].to_string().contains(STEER)
+        } else {
+            sent_text(req).ends_with(STEER)
+        };
+        match chats {
+            1 => answer(&oldest_answer(), UNDER),
+            2 => answer("Second answer.", UNDER),
+            3 => over_round(),
+            _ if hit => answer("Steered.", UNDER),
+            _ => answer("Working on it.", UNDER),
+        }
+    })
 }
 
-/// The trigger at a turn's start reads the prompt of the newest earlier turn that stored usage. A reply that reported
-/// no usage stores none (lina#369), so the turn after it still reads the last reported size and is shortened. Stored
-/// as a prompt of 0 tokens, that reply would hide the size, and the conversation would go on at its full length.
 #[tokio::test]
-async fn a_reply_with_no_usage_does_not_hide_the_last_reported_prompt_from_the_trigger() {
-    let database = support::database("talk_compact_no_usage");
-    let magpie = Magpie::start(vec![
-        // Over the trigger, but the one turn is inside the tail: the second turn finds nothing to shorten.
-        answer("First answer.", OVER),
-        // Larger than the tail, and the gateway reports no usage for it.
-        Reply::Stream(vec![oldest_answer()], None),
-        Reply::Stream(vec![SUMMARY.to_owned()], None),
-        answer("Third answer.", UNDER),
-    ]);
-    alpha(&database);
-    let owner = owner(&database).await;
-    owner
-        .execute(
-            "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
-            &[&WINDOW],
-        )
-        .await
-        .unwrap();
-    let core = Core::start(&database, &magpie);
-    completed(&post(&core, "alpha", "A first request.").await);
-    completed(&post(&core, "alpha", &format!("Please remember the {OLDEST}.")).await);
-    assert_eq!(magpie.requests().len(), 2, "the second turn was shortened");
-
-    completed(&post(&core, "alpha", THIRD).await);
-
-    let sent = magpie.requests();
-    let [_, _, refine, after] = &sent[..] else {
-        panic!("{} requests: the third turn was not shortened", sent.len());
-    };
-    assert!(
-        system(refine).starts_with(SUMMARISING),
-        "{}",
-        system(refine)
-    );
-    let third = self::sent(after);
-    assert!(third.contains(BLOCK) && third.contains(SUMMARY), "{third}");
-}
-
-/// The trigger is read between tool rounds, and the turn that crosses it stays one turn: one row, one stream, one
-/// reply, and no request of the engine's own reaches the model.
-#[tokio::test]
-async fn a_turn_that_crosses_the_trigger_between_tool_rounds_is_shortened_and_goes_on() {
-    let database = support::database("talk_compact_round");
-    let magpie = Magpie::start(vec![
-        answer(&oldest_answer(), UNDER),
-        answer("Second answer.", UNDER),
-        round_over_the_trigger(),
-        Reply::Stream(vec![SUMMARY.to_owned()], None),
-        answer("I looked.", UNDER),
-    ]);
-    let core = two_turns(&database, &magpie).await;
-    let owner = owner(&database).await;
-
-    let frames = post(&core, "alpha", THIRD).await;
-
-    assert_eq!(
-        events(&frames),
-        [
-            "talk.started",
-            "run.started",
-            "tool.started",
-            "tool.completed",
-            "message.started",
-            "assistant.delta",
-            "assistant.completed",
-            "run.completed",
-            "done"
-        ]
-    );
-    let asked = &frames[1].data["user_message"]["content"];
-    let sent = magpie.requests();
-    let [_, _, before, refine, after] = &sent[..] else {
-        panic!("{} requests", sent.len());
-    };
-    assert!(
-        system(refine).starts_with(SUMMARISING),
-        "{}",
-        system(refine)
-    );
-    assert!(!self::sent(before).contains(BLOCK), "{}", before.body);
-    shortened(after, THIRD);
-    // The prompt is the stored one, byte for byte: the engine added no summary request and no prompt of its own.
-    let prompt = stored_prompt(&owner).await;
-    assert_eq!(system(after), prompt);
-    assert_eq!(system(before), system(&sent[1]));
-    // The running turn is carried as the engine held it: what the person said with its notes, the call, the result.
-    let [.., said_now, call, result] = messages(after) else {
-        panic!("{}", after.body);
-    };
-    assert!(
-        heard(said_now, asked).starts_with("Today is "),
-        "the turn's notes are lost: {said_now}"
-    );
-    assert_eq!(call["tool_calls"][0]["id"], "call_search");
-    assert_eq!(result["tool_call_id"], "call_search");
-
-    let (turns, rows) = stored(&database).await;
-    assert_eq!(turns, ["complete", "complete", "complete"]);
-    assert_eq!(
-        rows.iter()
-            .filter(|(role, content, ..)| role == "assistant" && content == "I looked.")
-            .count(),
-        1,
-        "{rows:?}"
-    );
-    let reply = data(&frames, "assistant.completed")[0];
-    let history = history(&core, "alpha").await;
-    assert_eq!(
-        said(&history).last().unwrap(),
-        &(
-            reply["message_id"].clone(),
-            json!("assistant"),
-            json!("I looked.")
-        )
-    );
-    assert_eq!(one_chain(&owner).await, 1);
-}
-
-/// A request refused as too long is sent once more after a compaction that changed the row.
-#[tokio::test]
-async fn a_too_long_refusal_is_shortened_and_the_request_sent_once_more() {
-    let database = support::database("talk_compact_refused");
-    let magpie = Magpie::start(vec![
-        answer(&oldest_answer(), UNDER),
-        answer("Second answer.", UNDER),
-        Reply::Status(400, TOO_LONG.to_owned()),
-        Reply::Stream(vec![SUMMARY.to_owned()], None),
-        answer("Third answer.", UNDER),
-    ]);
-    let core = two_turns(&database, &magpie).await;
-    let owner = owner(&database).await;
-
-    let frames = post(&core, "alpha", THIRD).await;
-
-    assert_eq!(
-        events(&frames),
-        [
-            "talk.started",
-            "run.started",
-            "message.started",
-            "assistant.delta",
-            "assistant.completed",
-            "run.completed",
-            "done"
-        ]
-    );
-    let sent = magpie.requests();
-    let [_, _, refused, refine, again] = &sent[..] else {
-        panic!("{} requests", sent.len());
-    };
-    assert!(
-        system(refine).starts_with(SUMMARISING),
-        "{}",
-        system(refine)
-    );
-    assert!(!self::sent(refused).contains(BLOCK), "{}", refused.body);
-    shortened(again, THIRD);
-    assert_eq!(system(again), stored_prompt(&owner).await);
-    let last = messages(again).last().unwrap();
-    heard(last, &frames[1].data["user_message"]["content"]);
-    assert_eq!(
-        stored(&database).await.0,
-        ["complete", "complete", "complete"]
-    );
-    assert_eq!(one_chain(&owner).await, 1);
-}
-
-/// A request refused again after it was shortened fails the turn with the gateway's message: nothing is left to
-/// shorten, and it is not sent a third time.
-#[tokio::test]
-async fn a_request_refused_again_after_it_was_shortened_fails_the_turn() {
-    let database = support::database("talk_compact_refused_twice");
-    let magpie = Magpie::start(vec![
-        answer(&oldest_answer(), UNDER),
-        answer("Second answer.", UNDER),
-        Reply::Status(400, TOO_LONG.to_owned()),
-        Reply::Stream(vec![SUMMARY.to_owned()], None),
-        Reply::Status(400, TOO_LONG.to_owned()),
-    ]);
-    let core = two_turns(&database, &magpie).await;
-
-    let frames = post(&core, "alpha", THIRD).await;
-
-    assert_eq!(
-        events(&frames),
-        ["talk.started", "run.started", "error", "done"]
-    );
-    assert_eq!(data(&frames, "error")[0]["cause"], "refused");
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 5, "the request went out a third time");
-    shortened(&sent[4], THIRD);
-    assert_eq!(
-        stored(&database).await.0,
-        ["complete", "complete", "failed"]
-    );
-}
-
-/// With nothing older to summarise, a request refused as too long fails the turn: it is not sent again and the
-/// conversation's row keeps no block, no cut and no mark.
-#[tokio::test]
-async fn a_too_long_refusal_with_nothing_to_shorten_fails_the_turn_and_changes_nothing() {
-    let database = support::database("talk_compact_stuck");
-    alpha(&database);
-    let owner = owner(&database).await;
-    owner
-        .execute(
-            "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
-            &[&WINDOW],
-        )
-        .await
-        .unwrap();
-    let magpie = Magpie::start(vec![Reply::Status(400, TOO_LONG.to_owned())]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "A first request.").await;
-
-    assert_eq!(
-        events(&frames),
-        ["talk.started", "run.started", "error", "done"]
-    );
-    assert_eq!(data(&frames, "error")[0]["cause"], "refused");
-    let text: String = owner
-        .query_one("SELECT error FROM memory.turns", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(text.contains("maximum context length exceeded"), "{text}");
-    assert_eq!(magpie.requests().len(), 1);
-    assert_eq!(stored(&database).await.0, ["failed"]);
-    let row = owner
-        .query_one(
-            "SELECT summary, after_turn, stale FROM memory.conversations",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        (
-            row.get::<_, Option<String>>(0),
-            row.get::<_, Option<i64>>(1),
-            row.get::<_, bool>(2)
-        ),
-        (None, None, false)
-    );
-}
-
-/// A message the person sends after the engine was started again steers the same turn.
-#[tokio::test]
-async fn a_steer_after_the_turn_was_shortened_joins_it() {
-    let database = support::database("talk_compact_steer");
-    let (release, gate) = std::sync::mpsc::channel();
-    let magpie = Magpie::start(vec![
-        answer(&oldest_answer(), UNDER),
-        answer("Second answer.", UNDER),
-        round_over_the_trigger(),
-        Reply::Stream(vec![SUMMARY.to_owned()], None),
-        Reply::Gated(vec!["Working on it.".to_owned()], gate),
-        answer("Steered.", UNDER),
-    ]);
-    let core = two_turns(&database, &magpie).await;
-    let mut first = send(&core, "alpha", THIRD).await;
-    let mut body = String::new();
-    requested(&magpie, 5).await;
-
-    let steered = post(&core, "alpha", "Use the blue folder.").await;
-    release.send(()).unwrap();
-    read(&mut first, &mut body, None).await;
-    let first = frames(&body);
-
-    assert_eq!(events(&steered), ["talk.started", "done"], "{steered:?}");
-    assert_eq!(steered[0].data["delivery"], "steered");
-    completed(&first);
-    assert_eq!(data(&first, "run.completed").len(), 1);
-    let answers: Vec<&Value> = data(&first, "assistant.completed")
-        .iter()
-        .map(|message| &message["content"])
-        .collect();
-    assert_eq!(answers, ["Working on it.", "Steered."]);
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 6);
-    shortened(&sent[5], THIRD);
-    assert!(
-        text_of(messages(&sent[5]).last().unwrap()).ends_with("Use the blue folder."),
-        "{}",
-        sent[5].body
-    );
-    assert_eq!(
-        stored(&database).await.0,
-        ["complete", "complete", "complete"]
-    );
-    assert_eq!(one_chain(&owner(&database).await).await, 1);
-}
-
-/// A stop that comes while the core reads the lines of a refused request ends the turn as interrupted within 5 s, while
-/// the place still waits: the person asked for the stop. The test holds the conversation's row, which the place locks,
-/// until the turn ended.
-#[tokio::test]
-async fn a_stop_while_a_refused_request_is_shortened_ends_the_turn_as_interrupted() {
-    let database = support::database("talk_compact_refused_stop");
-    alpha(&database);
-    let (release, gate) = std::sync::mpsc::channel::<()>();
-    let magpie = Magpie::answering(move |_| {
-        let _ = gate.recv();
-        Reply::Status(400, TOO_LONG.to_owned())
-    });
-    let core = Core::start(&database, &magpie);
-    let mut first = send(&core, "alpha", "A first request.").await;
-    let mut body = String::new();
-    requested(&magpie, 1).await;
-    let owner = owner(&database).await;
-    // A lock that the lines' own rows pass and the place's lock waits on.
-    owner
-        .batch_execute("BEGIN; SELECT 1 FROM memory.conversations FOR NO KEY UPDATE")
-        .await
-        .unwrap();
-    release.send(()).unwrap();
-    let watcher = super::owner(&database).await;
-    let deadline = Instant::now() + WAIT;
-    while !watcher
-        .query_one(
-            "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid)
-                WHERE NOT granted AND datname = current_database())",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get::<_, bool>(0)
+async fn compaction_triggers_and_refusals() {
+    // 1. Reply with no usage does not hide last reported prompt from trigger.
     {
-        assert!(
-            Instant::now() < deadline,
-            "the place never waited on the row"
+        let db = alpha_db("talk_compact_no_usage");
+        set_window(&db).await;
+        let r = rs! { answer("First answer.", OVER), says(&oldest_answer()), says(SUMMARY), answer("Third answer.", UNDER) };
+        let (m, core) = run(&db, r);
+        ev_end(&say(&core, "A first request.").await, "run.completed done");
+        ev_end(
+            &say(&core, &format!("Please remember the {OLDEST}.")).await,
+            "run.completed done",
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(m.requests().len() == 2);
+        ev_end(&say(&core, THIRD).await, "run.completed done");
+        let sent = m.requests();
+        let [_, _, refine, after] = &sent[..] else {
+            panic!("{} reqs", sent.len())
+        };
+        assert!(sys(refine).starts_with(SUMMARISING));
+        has! { &sent_text(after); BLOCK, SUMMARY };
     }
+    // 2. Round crossing trigger compacts mid-turn while preserving prompt and tool state.
+    {
+        let db = support::database("talk_compact_round");
+        let m = Magpie::start(
+            rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), over_round(), says(SUMMARY), answer("I looked.", UNDER) },
+        );
+        let core = two_turns(&db, &m).await;
+        let f = say(&core, THIRD).await;
+        ev_is(
+            &f,
+            "talk.started run.started tool.started tool.completed message.started assistant.delta assistant.completed run.completed done",
+        );
+        let asked = &f[1].data["user_message"]["content"];
+        let sent = m.requests();
+        let [_, _, before, refine, after] = &sent[..] else {
+            panic!("{} reqs", sent.len())
+        };
+        assert!(sys(refine).starts_with(SUMMARISING) && !sent_text(before).contains(BLOCK));
+        shortened(after, THIRD);
+        let prompt: String = db_one(&db, "SELECT system_prompt FROM memory.conversations").await;
+        assert!(sys(after) == prompt && sys(before) == sys(&sent[1]));
+        let [.., said_now, call, result] = msgs(after) else {
+            panic!()
+        };
+        assert!(
+            heard(said_now, asked).starts_with("Today is ")
+                && call["tool_calls"][0]["id"] == "call_search"
+                && result["tool_call_id"] == "call_search"
+        );
+        let (ts, rows) = stored(&db).await;
+        assert!(
+            ts == ["complete", "complete", "complete"]
+                && rows
+                    .iter()
+                    .filter(|(r, c, ..)| r == "assistant" && c == "I looked.")
+                    .count()
+                    == 1
+        );
+        let reply = f0(&f, "assistant.completed");
+        assert!(
+            said(&hist(&core).await).last().unwrap()
+                == &(
+                    reply["message_id"].clone(),
+                    json!("assistant"),
+                    json!("I looked.")
+                )
+                && one_chain(&db).await == 1
+        );
+    }
+    // 3. Refused once -> shortened & retried; refused twice -> fails turn without 3rd try.
+    for (db_name, has_second) in [
+        ("talk_compact_refused", true),
+        ("talk_compact_refused_twice", false),
+    ] {
+        let db = support::database(db_name);
+        let tail = if has_second {
+            answer("Third answer.", UNDER)
+        } else {
+            too_long_reply()
+        };
+        let m = Magpie::start(
+            rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), too_long_reply(), says(SUMMARY), tail },
+        );
+        let core = two_turns(&db, &m).await;
+        let f = say(&core, THIRD).await;
+        let sent = m.requests();
+        if has_second {
+            assert!(events(&f) == TURN_EVENTS);
+            let [_, _, refused, refine, again] = &sent[..] else {
+                panic!("{} reqs", sent.len())
+            };
+            assert!(sys(refine).starts_with(SUMMARISING) && !sent_text(refused).contains(BLOCK));
+            shortened(again, THIRD);
+            assert!(
+                sys(again)
+                    == db_one::<String>(&db, "SELECT system_prompt FROM memory.conversations")
+                        .await
+            );
+            heard(
+                msgs(again).last().unwrap(),
+                &f[1].data["user_message"]["content"],
+            );
+            assert!(
+                stored(&db).await.0 == ["complete", "complete", "complete"]
+                    && one_chain(&db).await == 1
+            );
+        } else {
+            ev_is(&f, "talk.started run.started error done");
+            assert!(f0(&f, "error")["cause"] == "refused" && sent.len() == 5);
+            shortened(&sent[4], THIRD);
+            assert!(stored(&db).await.0 == ["complete", "complete", "failed"]);
+        }
+    }
+    // 4. Nothing older to summarise: fails and leaves conversation untouched.
+    {
+        let db = alpha_db("talk_compact_stuck");
+        set_window(&db).await;
+        let (m, core) = run(&db, rs! { too_long_reply() });
+        let f = say(&core, "A first request.").await;
+        ev_is(&f, "talk.started run.started error done");
+        assert!(f0(&f, "error")["cause"] == "refused");
+        has! { &db_one::<String>(&db, "SELECT error FROM memory.turns").await; "maximum context length exceeded" };
+        assert!(m.requests().len() == 1 && stored(&db).await.0 == ["failed"]);
+        let row = db_row(
+            &db,
+            "SELECT summary, after_turn, stale FROM memory.conversations",
+        )
+        .await;
+        assert!(
+            row.get::<_, Option<String>>(0).is_none()
+                && row.get::<_, Option<i64>>(1).is_none()
+                && !row.get::<_, bool>(2)
+        );
+    }
+}
 
-    assert!(
-        stop(&core, "alpha", Some(TOKEN))
+#[tokio::test]
+async fn compaction_steers_stops_and_image_refusal() {
+    // 1. Steer after compaction joins turn.
+    {
+        let db = support::database("talk_compact_steer");
+        let (release, gate) = mpsc::channel();
+        let r = rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), over_round(), says(SUMMARY), Reply::Gated(vec!["Working on it.".into()], gate), answer("Steered.", UNDER) };
+        let m = Magpie::start(r);
+        let core = two_turns(&db, &m).await;
+        let (mut first, mut body) = (send(&core, "alpha", THIRD).await, String::new());
+        until_requests(&m, 5).await;
+        let steered = say(&core, "Use the blue folder.").await;
+        release.send(()).unwrap();
+        read(&mut first, &mut body, None).await;
+        let first = frames(&body);
+        ev_is(&steered, "talk.started done");
+        assert!(steered[0].data["delivery"] == "steered");
+        ev_end(&first, "run.completed done");
+        assert!(data(&first, "run.completed").len() == 1);
+        let answers: Vec<_> = data(&first, "assistant.completed")
+            .iter()
+            .map(|m| &m["content"])
+            .collect();
+        assert!(answers == ["Working on it.", "Steered."]);
+        let sent = m.requests();
+        assert!(sent.len() == 6);
+        shortened(&sent[5], THIRD);
+        assert!(text_of(msgs(&sent[5]).last().unwrap()).ends_with("Use the blue folder."));
+        assert!(
+            stored(&db).await.0 == ["complete", "complete", "complete"]
+                && one_chain(&db).await == 1
+        );
+    }
+    // 2. Steers dropped by held engine reach next engine once (plain and with image).
+    for (db_name, with_image) in [
+        ("talk_compact_steer_dropped", false),
+        ("talk_compact_steer_image", true),
+    ] {
+        const STEER: &str = "Use the blue folder.";
+        let db = support::database(db_name);
+        let m = steer_answering(with_image);
+        let core = two_turns(&db, &m).await;
+        let own = owner(&db).await;
+        hold(&own, "NEW.role = 'tool'").await;
+        let (mut first, mut body) = (send(&core, "alpha", THIRD).await, String::new());
+        held(&own).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let req = if with_image {
+            json!({"message": STEER, "images": [url()]})
+        } else {
+            json!({"message": STEER})
+        };
+        let steered = frames(&whole(talk(&core, "alpha", req).await).await);
+        own.batch_execute("SELECT pg_advisory_unlock(1089)")
             .await
-            .status()
-            .is_success()
-    );
-    read_within(
-        &mut first,
-        &mut body,
-        None,
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    owner.batch_execute("COMMIT").await.unwrap();
-
-    let first = frames(&body);
-    assert_eq!(
-        events(&first),
-        ["talk.started", "run.started", "run.cancelled", "done"]
-    );
-    assert_eq!(magpie.requests().len(), 1);
-    assert_eq!(stored(&database).await.0, ["interrupted"]);
-}
-
-/// A steer the first engine never took in is said again to the one started in its place. The store holds back the
-/// row of the round's result, so the core has not yet read that the engine stands still when the steer comes: the
-/// engine, which stands before its next request by then, drops it.
-#[tokio::test]
-async fn a_steer_the_held_engine_dropped_reaches_the_next_one_once() {
-    const STEER: &str = "Use the blue folder.";
-    let database = support::database("talk_compact_steer_dropped");
-    let mut chats = 0;
-    let magpie = Magpie::answering(move |request| {
-        if system(request).starts_with(SUMMARISING) {
-            return Reply::Stream(vec![SUMMARY.to_owned()], None);
+            .unwrap();
+        read(&mut first, &mut body, None).await;
+        let first = frames(&body);
+        assert!(steered[0].data["delivery"] == "steered");
+        ev_end(&first, "run.completed done");
+        let reqs = m.requests();
+        let last = reqs.last().unwrap();
+        if !with_image {
+            let answers: Vec<_> = data(&first, "assistant.completed")
+                .iter()
+                .map(|m| &m["content"])
+                .collect();
+            assert!(answers.last() == Some(&&json!("Steered.")), "{answers:?}");
+            shortened(last, THIRD);
+            assert!(
+                msgs(last)
+                    .iter()
+                    .filter(|m| m["role"] == "user" && text_of(m).ends_with(STEER))
+                    .count()
+                    == 1
+                    && stored(&db).await.0 == ["complete", "complete", "complete"]
+            );
+        } else {
+            assert!(
+                msgs(last)
+                    .iter()
+                    .filter(|m| m["role"] == "user" && m.to_string().contains(STEER))
+                    .count()
+                    == 1
+                    && images(msgs(last)) == [url()]
+            );
         }
-        chats += 1;
-        match chats {
-            1 => answer(&oldest_answer(), UNDER),
-            2 => answer("Second answer.", UNDER),
-            3 => round_over_the_trigger(),
-            _ if sent(request).ends_with(STEER) => answer("Steered.", UNDER),
-            _ => answer("Working on it.", UNDER),
-        }
-    });
-    let core = two_turns(&database, &magpie).await;
-    let owner = owner(&database).await;
-    hold(&owner, "NEW.role = 'tool'").await;
-    let mut first = send(&core, "alpha", THIRD).await;
-    let mut body = String::new();
-    held(&owner).await;
-    // The engine wrote the result's line before it stopped in front of the next request, a few milliseconds on.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-    let steered = post(&core, "alpha", STEER).await;
-    owner
-        .batch_execute("SELECT pg_advisory_unlock(1089)")
-        .await
-        .unwrap();
-    read(&mut first, &mut body, None).await;
-    let first = frames(&body);
-
-    assert_eq!(steered[0].data["delivery"], "steered");
-    completed(&first);
-    let answers: Vec<&Value> = data(&first, "assistant.completed")
-        .iter()
-        .map(|message| &message["content"])
-        .collect();
-    assert_eq!(answers.last(), Some(&&json!("Steered.")), "{answers:?}");
-    let requests = magpie.requests();
-    let last = requests.last().unwrap();
-    shortened(last, THIRD);
-    let said_steer = messages(last)
-        .iter()
-        .filter(|message| message["role"] == "user" && text_of(message).ends_with(STEER))
-        .count();
-    assert_eq!(said_steer, 1, "{}", last.body);
-    assert_eq!(
-        stored(&database).await.0,
-        ["complete", "complete", "complete"]
-    );
-    assert_eq!(one_chain(&owner).await, 1);
-}
-
-/// A stop after the engine was started again ends the same turn as interrupted.
-#[tokio::test]
-async fn a_stop_after_the_turn_was_shortened_ends_it_as_interrupted() {
-    let database = support::database("talk_compact_stop");
-    let magpie = Magpie::start(vec![
-        answer(&oldest_answer(), UNDER),
-        answer("Second answer.", UNDER),
-        round_over_the_trigger(),
-        Reply::Stream(vec![SUMMARY.to_owned()], None),
-        Reply::Hold(vec!["Working".to_owned()]),
-    ]);
-    let core = two_turns(&database, &magpie).await;
-    let mut first = send(&core, "alpha", THIRD).await;
-    let mut body = String::new();
-    read(&mut first, &mut body, Some("event: assistant.delta")).await;
-
-    assert!(
-        stop(&core, "alpha", Some(TOKEN))
+        assert!(one_chain(&db).await == 1);
+    }
+    // 3. Stop while refused request is shortened (under conversation row lock).
+    {
+        let db = alpha_db("talk_compact_refused_stop");
+        let (release, gate) = mpsc::channel::<()>();
+        let m = Magpie::answering(move |_| {
+            let _ = gate.recv();
+            too_long_reply()
+        });
+        let core = Core::start(&db, &m);
+        let (mut first, mut body) = (
+            send(&core, "alpha", "A first request.").await,
+            String::new(),
+        );
+        until_requests(&m, 1).await;
+        let own = owner(&db).await;
+        own.batch_execute("BEGIN; SELECT 1 FROM memory.conversations FOR NO KEY UPDATE")
             .await
-            .status()
-            .is_success()
-    );
-    read(&mut first, &mut body, None).await;
-
-    let first = frames(&body);
-    let events = events(&first);
-    assert_eq!(
-        events[events.len() - 2..],
-        ["run.cancelled", "done"],
-        "{first:?}"
-    );
-    assert_eq!(magpie.requests().len(), 5);
-    assert_eq!(
-        stored(&database).await.0,
-        ["complete", "complete", "interrupted"]
-    );
-}
-
-/// A model that refused the turn's image is not sent it again by the engine that goes on with the turn (lina#248). No
-/// call has completed by then, so the core has not yet marked the model, and the new engine's `open` says it takes
-/// images.
-#[tokio::test]
-async fn a_turn_shortened_after_its_image_was_refused_goes_on_without_the_image() {
-    let database = support::database("talk_compact_image_refused");
-    let mut chats = 0;
-    let mut searched = false;
-    let magpie = Magpie::answering(move |request| {
-        if system(request).starts_with(SUMMARISING) {
-            return Reply::Stream(vec![SUMMARY.to_owned()], None);
-        }
-        chats += 1;
-        match chats {
-            1 => answer(&oldest_answer(), UNDER),
-            2 => answer("Second answer.", UNDER),
-            _ if !images(messages(request)).is_empty() => Reply::Status(
-                400,
-                json!({"error": {"message": "image input is not supported"}}).to_string(),
-            ),
-            _ if !mem::replace(&mut searched, true) => round_over_the_trigger(),
-            _ => answer("I looked.", UNDER),
-        }
-    });
-    let core = two_turns(&database, &magpie).await;
-
-    let response = talk(&core, "alpha", json!({"message": THIRD, "images": [url()]})).await;
-    let turn = frames(&whole(response).await);
-
-    completed(&turn);
-    let requests = magpie.requests();
-    let chats: Vec<&Request> = requests
-        .iter()
-        .filter(|request| !system(request).starts_with(SUMMARISING))
-        .collect();
-    let [_, _, refused, round, after] = &chats[..] else {
-        panic!("{} chat requests", chats.len());
-    };
-    assert_eq!(images(messages(refused)), [url()]);
-    assert!(images(messages(round)).is_empty(), "{}", round.body);
-    assert!(sent(after).contains(BLOCK), "{}", after.body);
-    assert!(images(messages(after)).is_empty(), "{}", after.body);
-    assert_eq!(
-        stored(&database).await.0,
-        ["complete", "complete", "complete"]
-    );
-}
-
-/// A steer the held engine dropped is said to the next one with its image (lina#248).
-#[tokio::test]
-async fn a_steer_with_an_image_the_held_engine_dropped_reaches_the_next_one_with_it() {
-    const STEER: &str = "Use the blue folder.";
-    let database = support::database("talk_compact_steer_image");
-    let mut chats = 0;
-    let magpie = Magpie::answering(move |request| {
-        if system(request).starts_with(SUMMARISING) {
-            return Reply::Stream(vec![SUMMARY.to_owned()], None);
-        }
-        chats += 1;
-        match chats {
-            1 => answer(&oldest_answer(), UNDER),
-            2 => answer("Second answer.", UNDER),
-            3 => round_over_the_trigger(),
-            _ if request.body["messages"].to_string().contains(STEER) => answer("Steered.", UNDER),
-            _ => answer("Working on it.", UNDER),
-        }
-    });
-    let core = two_turns(&database, &magpie).await;
-    let owner = owner(&database).await;
-    hold(&owner, "NEW.role = 'tool'").await;
-    let mut first = send(&core, "alpha", THIRD).await;
-    let mut body = String::new();
-    held(&owner).await;
-    // The engine wrote the result's line before it stopped in front of the next request, a few milliseconds on.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-    let steer = talk(&core, "alpha", json!({"message": STEER, "images": [url()]})).await;
-    let steered = frames(&whole(steer).await);
-    owner
-        .batch_execute("SELECT pg_advisory_unlock(1089)")
-        .await
-        .unwrap();
-    read(&mut first, &mut body, None).await;
-
-    assert_eq!(steered[0].data["delivery"], "steered");
-    completed(&frames(&body));
-    let requests = magpie.requests();
-    let last = requests.last().unwrap();
-    let said_steer = messages(last)
-        .iter()
-        .filter(|message| message["role"] == "user" && message.to_string().contains(STEER))
-        .count();
-    assert_eq!(said_steer, 1, "{}", last.body);
-    assert_eq!(images(messages(last)), [url()], "{}", last.body);
-    assert_eq!(one_chain(&owner).await, 1);
+            .unwrap();
+        release.send(()).unwrap();
+        let lock_q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE NOT granted AND datname = current_database())";
+        until("lock wait", || async {
+            db_one::<bool>(&db, lock_q).await.then_some(())
+        })
+        .await;
+        assert!(
+            stop(&core, "alpha", Some(TOKEN))
+                .await
+                .status()
+                .is_success()
+        );
+        read_within(&mut first, &mut body, None, Duration::from_secs(5)).await;
+        own.batch_execute("COMMIT").await.unwrap();
+        ev_is(
+            &frames(&body),
+            "talk.started run.started run.cancelled done",
+        );
+        assert!(m.requests().len() == 1 && stored(&db).await.0 == ["interrupted"]);
+    }
+    // 4. Stop after turn was shortened ends as interrupted.
+    {
+        let db = support::database("talk_compact_stop");
+        let r = rs! { answer(&oldest_answer(), UNDER), answer("Second answer.", UNDER), over_round(), says(SUMMARY), Reply::Hold(vec!["Working".into()]) };
+        let m = Magpie::start(r);
+        let core = two_turns(&db, &m).await;
+        let (mut first, mut body) = (send(&core, "alpha", THIRD).await, String::new());
+        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        assert!(
+            stop(&core, "alpha", Some(TOKEN))
+                .await
+                .status()
+                .is_success()
+        );
+        read(&mut first, &mut body, None).await;
+        ev_end(&frames(&body), "run.cancelled done");
+        assert!(
+            m.requests().len() == 5
+                && stored(&db).await.0 == ["complete", "complete", "interrupted"]
+        );
+    }
+    // 5. Turn shortened after image refusal goes on without image.
+    {
+        let db = support::database("talk_compact_image_refused");
+        let (mut chats, mut searched) = (0, false);
+        let m = Magpie::answering(move |req| {
+            if sys(req).starts_with(SUMMARISING) {
+                return says(SUMMARY);
+            }
+            chats += 1;
+            match chats {
+                1 => answer(&oldest_answer(), UNDER),
+                2 => answer("Second answer.", UNDER),
+                _ if !images(msgs(req)).is_empty() => Reply::Status(
+                    400,
+                    json!({"error": {"message": "image input is not supported"}}).to_string(),
+                ),
+                _ if !mem::replace(&mut searched, true) => over_round(),
+                _ => answer("I looked.", UNDER),
+            }
+        });
+        let core = two_turns(&db, &m).await;
+        let resp = talk(&core, "alpha", json!({"message": THIRD, "images": [url()]})).await;
+        ev_end(&frames(&whole(resp).await), "run.completed done");
+        let reqs = m.requests();
+        let chats: Vec<_> = reqs
+            .iter()
+            .filter(|r| !sys(r).starts_with(SUMMARISING))
+            .collect();
+        let [_, _, refused, round, after] = &chats[..] else {
+            panic!("{} chats", chats.len())
+        };
+        assert!(
+            !sent_text(refused).contains(BLOCK)
+                && images(msgs(refused)) == [url()]
+                && images(msgs(round)).is_empty()
+        );
+        shortened(after, THIRD);
+        assert!(
+            images(msgs(after)).is_empty()
+                && stored(&db).await.0 == ["complete", "complete", "complete"]
+        );
+    }
 }

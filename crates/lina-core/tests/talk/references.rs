@@ -1,206 +1,113 @@
-//! `@file:` and `@url:` references in a message (lina#1072): expanded once before the message is stored, a file only
-//! inside the working folder and as read_file may read it, and refused whole when they hold more than half of the
-//! model's context window.
+use super::*;
 
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::path::Path;
-use std::thread;
-
-use serde_json::{Value, json};
-
-use crate::magpie::{Magpie, Reply};
-use crate::server::{Core, TOKEN};
-use crate::support::{self, Database};
-
-use super::{alpha, client, events, heard, owner, post, text_of, workdir};
-
-/// The last message of magpie's only request.
-fn last(magpie: &Magpie) -> Value {
-    let requests = magpie.requests();
-    assert_eq!(requests.len(), 1);
-    let messages = requests[0].body["messages"].as_array().unwrap();
-    messages.last().unwrap().clone()
-}
-
-/// The text of [`last`].
-fn sent(magpie: &Magpie) -> String {
-    text_of(&last(magpie))
-}
-
-/// The content of the owner's stored message.
-async fn stored(database: &Database) -> String {
-    owner(database)
-        .await
-        .query_one(
+#[tokio::test]
+async fn references_file_url_refusals_and_window_limit() {
+    let last_msg = |m: &Magpie| -> Value {
+        let reqs = m.requests();
+        assert!(reqs.len() == 1);
+        reqs[0].body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    // 1. Working folder @file attached to stored message.
+    {
+        let (db, _wd, m, _core, f) = ask_wd(
+            "references_file",
+            &[("notes.txt", "Buy oat milk.")],
+            rs! { says("Noted.") },
+            "What do I need (see @file:notes.txt)?",
+        )
+        .await;
+        assert!(events(&f) == TURN_EVENTS);
+        let msg = last_msg(&m);
+        assert!(text_of(&msg).ends_with(" UTC\n\nWhat do I need (see @file:notes.txt)?\n\n--- Attached Context ---\n\n@file:notes.txt\n```\nBuy oat milk.\n```"));
+        let stored_c: String = db_one(
+            &db,
             "SELECT content FROM memory.messages WHERE role = 'user'",
-            &[],
         )
-        .await
-        .unwrap()
-        .get(0)
-}
-
-fn answers(frames: &[super::Frame]) {
-    assert_eq!(
-        events(frames),
-        [
-            "talk.started",
-            "run.started",
-            "message.started",
-            "assistant.delta",
-            "assistant.completed",
-            "run.completed",
-            "done"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_file_in_the_working_folder_is_attached_to_the_stored_message() {
-    let database = support::database("references_file");
-    alpha(&database);
-    let workdir = workdir(&database, "references_file");
-    fs::write(workdir.join("notes.txt"), "Buy oat milk.").unwrap();
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Noted.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-
-    answers(&post(&core, "alpha", "What do I need (see @file:notes.txt)?").await);
-
-    let content = sent(&magpie);
-    assert!(
-        content.ends_with(
-            " UTC\n\nWhat do I need (see @file:notes.txt)?\n\n--- Attached Context ---\n\n\
-             @file:notes.txt\n```\nBuy oat milk.\n```"
-        ),
-        "{content:?}"
-    );
-    // The stored message whole, behind the turn's notes.
-    heard(&last(&magpie), &json!(stored(&database).await));
-}
-
-#[tokio::test]
-async fn an_environment_file_a_credential_store_and_a_file_outside_the_folder_are_refused() {
-    let database = support::database("references_refused");
-    alpha(&database);
-    let workdir = workdir(&database, "references_refused");
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let home = tmp.join("references_refused_home");
-    fs::create_dir_all(&home).unwrap();
-    fs::write(workdir.join(".env"), "MARKER=env-file-marker-6113\n").unwrap();
-    fs::write(
-        home.join("auth.json"),
-        r#"{"marker": "auth-store-marker-2087"}"#,
-    )
-    .unwrap();
-    let outside = tmp.join("references_refused_outside.txt");
-    fs::write(&outside, "outside-marker-9450").unwrap();
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["None of them.".into()], None)]);
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
-    let auth = format!("@file:{}", home.join("auth.json").display());
-    let far = format!("@file:{}", outside.display());
-
-    answers(&post(&core, "alpha", &format!("Read @file:.env {auth} {far}")).await);
-
-    let content = sent(&magpie);
-    let (_, missed) = content
-        .split_once("\n\n--- References not expanded ---\n")
+        .await;
+        heard(&msg, &json!(stored_c));
+    }
+    // 2. .env, auth.json, and outside file listed in not-expanded block without leaking contents.
+    {
+        let db = alpha_db("references_refused");
+        let (wd, h) = (
+            workdir(&db, "references_refused"),
+            scratch("references_refused_home"),
+        );
+        fs::write(wd.join(".env"), "MARKER=env-file-marker-6113\n").unwrap();
+        fs::write(
+            h.join("auth.json"),
+            r#"{"marker": "auth-store-marker-2087"}"#,
+        )
         .unwrap();
-    let lines: Vec<&str> = missed.lines().collect();
-    assert_eq!(lines.len(), 3, "{content:?}");
-    for ((line, raw), reason) in lines.iter().zip(["@file:.env", &auth, &far]).zip([
-        "secret-bearing environment file",
-        "LINA credential store",
-        "outside the agent's working folder",
-    ]) {
-        assert!(line.starts_with(&format!("- {raw}: ")), "{line:?}");
-        assert!(line.contains(reason), "{line:?}");
-    }
-    let body = magpie.requests()[0].body.to_string();
-    for marker in [
-        "env-file-marker-6113",
-        "auth-store-marker-2087",
-        "outside-marker-9450",
-    ] {
-        assert!(!body.contains(marker), "{marker} reached the model");
-    }
-}
-
-#[tokio::test]
-async fn a_url_reference_attaches_the_fetched_text() {
-    let database = support::database("references_url");
-    alpha(&database);
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let address = listener.local_addr().unwrap();
-    thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(socket.try_clone().unwrap());
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap() > 2 {
-            line.clear();
+        let outside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("references_refused_outside.txt");
+        fs::write(&outside, "outside-marker-9450").unwrap();
+        let m = Magpie::start(rs! { says("None of them.") });
+        let core = core_at(&db, &m, &h);
+        let (auth, far) = (
+            format!("@file:{}", h.join("auth.json").display()),
+            format!("@file:{}", outside.display()),
+        );
+        assert!(events(&say(&core, &format!("Read @file:.env {auth} {far}")).await) == TURN_EVENTS);
+        let content = text_of(&last_msg(&m));
+        let (_, missed) = content
+            .split_once("\n\n--- References not expanded ---\n")
+            .unwrap();
+        let lines: Vec<_> = missed.lines().collect();
+        assert!(lines.len() == 3);
+        let exp = [
+            "secret-bearing environment file",
+            "LINA credential store",
+            "outside the agent's working folder",
+        ];
+        for ((l, raw), reason) in lines.iter().zip(["@file:.env", &auth, &far]).zip(exp) {
+            assert!(
+                l.starts_with(&format!("- {raw}: ")) && l.contains(reason),
+                "{l:?}"
+            );
         }
-        let body = "fetched-page-text-5702";
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
+        lacks! { &m.requests()[0].body.to_string(); "env-file-marker-6113", "auth-store-marker-2087", "outside-marker-9450" };
+    }
+    // 3. @url attaches fetched text.
+    {
+        let addr = serve_text("/page.txt", "fetched-page-text-5702").await;
+        let (_db, m, _core, f) = ask(
+            "references_url",
+            rs! { says("Read it.") },
+            &format!("Summarize @url:http://{addr}/page.txt."),
+        )
+        .await;
+        assert!(events(&f) == TURN_EVENTS && text_of(&last_msg(&m)).ends_with(&format!("\n\n--- Attached Context ---\n\n@url:http://{addr}/page.txt\n```\nfetched-page-text-5702\n```")));
+    }
+    // 4. Over half context window returns 413 references_too_large and stores nothing.
+    {
+        let db = alpha_db("references_too_large");
+        fs::write(
+            workdir(&db, "references_too_large").join("long.txt"),
+            "x".repeat(21),
         )
         .unwrap();
-    });
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Read it.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-    let reference = format!("@url:http://{address}/page.txt");
-
-    answers(&post(&core, "alpha", &format!("Summarize {reference}.")).await);
-
-    let content = sent(&magpie);
-    assert!(
-        content.ends_with(&format!(
-            "\n\n--- Attached Context ---\n\n{reference}\n```\nfetched-page-text-5702\n```"
-        )),
-        "{content:?}"
-    );
-}
-
-#[tokio::test]
-async fn references_over_half_the_context_window_are_refused_and_nothing_is_stored() {
-    let database = support::database("references_too_large");
-    alpha(&database);
-    let workdir = workdir(&database, "references_too_large");
-    // Half of a window of 10 tokens is 5 tokens, 20 bytes.
-    fs::write(workdir.join("long.txt"), "x".repeat(21)).unwrap();
-    let owner = owner(&database).await;
-    owner
-        .execute(
+        db_batch(
+            &db,
             "UPDATE memory.agents SET context_window = 10 WHERE agent_id = 'alpha'",
-            &[],
         )
-        .await
-        .unwrap();
-    let magpie = Magpie::start(Vec::new());
-    let core = Core::start(&database, &magpie);
-
-    let response = client()
-        .post(format!("{}/alpha/talk", core.agents))
-        .header("x-hermes-session-token", TOKEN)
-        .json(&json!({"message": "Read @file:long.txt"}))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), 413);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "references_too_large");
-    let message = body["error"]["message"].as_str().unwrap();
-    assert!(message.contains("context window"), "{message:?}");
-    assert!(magpie.requests().is_empty());
-    let counts = owner
-        .query_one(
-            "SELECT (SELECT count(*) FROM memory.turns), (SELECT count(*) FROM memory.messages)",
-            &[],
+        .await;
+        let (_m, core) = run(&db, vec![]);
+        let (st, body) = post_json(
+            &core,
+            "/agents/alpha/talk",
+            &json!({"message": "Read @file:long.txt"}),
         )
-        .await
-        .unwrap();
-    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (0, 0));
+        .await;
+        assert!(
+            st == 413
+                && body["error"]["code"] == "references_too_large"
+                && vs(&body["error"], "message").contains("context window")
+        );
+        assert!(db_one::<i64>(&db, "SELECT (SELECT count(*) FROM memory.turns) + (SELECT count(*) FROM memory.messages)").await == 0);
+    }
 }

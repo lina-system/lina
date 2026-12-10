@@ -1,206 +1,337 @@
-//! Skills in a turn on the engine (lina#1216): each conversation is told its skills once, and the model loads one with
-//! skill_view (lina#298).
+use std::collections::BTreeSet;
 
-use std::fs;
-use std::path::Path;
-use std::time::Duration;
-
-use crate::magpie::{Magpie, Reply};
-use crate::server::Core;
-use crate::support::{self};
-use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, FailingTool, Failure, FailureKind};
-use serde_json::{Value, json};
 
-use super::{alpha, events, history, home, post, results, said, text_of};
+use super::*;
 
-/// Writes the skill `folder`/SKILL.md with this frontmatter and body.
-fn skill(folder: &Path, frontmatter: &str, body: &str) {
-    fs::create_dir_all(folder).unwrap();
-    fs::write(
-        folder.join("SKILL.md"),
-        format!("---\n{frontmatter}\n---\n{body}"),
-    )
-    .unwrap();
+const ROLE_SKILLS: [(&str, &str); 7] = [
+    ("plan-outline", "roles: [planner]"),
+    ("build-steps", "roles: [builder]"),
+    ("check-list", "roles: [checker]"),
+    ("shared-review", "roles: [planner, checker]"),
+    ("open-notes", ""),
+    ("critique-plan", "roles: []"),
+    ("audit-plan", "disable-model-invocation: true"),
+];
+
+const OFFERED: [(&str, &str, &[&str]); 3] = [
+    (
+        "planner",
+        "alpha",
+        &["open-notes", "plan-outline", "shared-review"],
+    ),
+    ("builder", "bravo", &["build-steps", "open-notes"]),
+    (
+        "checker",
+        "charlie",
+        &["check-list", "open-notes", "shared-review"],
+    ),
+];
+
+fn start_roles(db: &Database, m: &Magpie) -> Core {
+    for (role, agent, _) in OFFERED {
+        db.lina_core(&[
+            "agent",
+            "set",
+            agent,
+            "--model",
+            "test-model",
+            "--role",
+            role,
+        ]);
+    }
+    let core = Core::start(db, m);
+    for (name, roles) in ROLE_SKILLS {
+        write_skill(
+            &core.home.join("skills").join(name),
+            &format!("name: {name}\ndescription: The {name} skill.\n{roles}"),
+            &format!("# {name}\n"),
+        );
+    }
+    core
 }
 
-/// The model's reply that makes these calls, `(id, name, arguments)`.
-fn calls(calls: &[(&str, &str, Value)]) -> Reply {
-    Reply::Calls(
-        calls
-            .iter()
-            .map(|(id, name, arguments)| ((*id).to_owned(), (*name).to_owned(), arguments.clone()))
-            .collect(),
-    )
-}
-
-fn answers(text: &str) -> Reply {
-    Reply::Stream(vec![text.into()], None)
-}
-
-/// The "[LINA skills]" notes of a request, in order. A turn on the engine puts a note before the message that opens
-/// it, ahead of the line that names who opened the turn.
-fn notes(messages: &[Value]) -> Vec<String> {
-    messages
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .filter_map(|message| {
-            let text = text_of(message);
-            let note = &text[text.find("[LINA skills]")?..];
+fn skill_notes(msgs: &[Value]) -> Vec<String> {
+    msgs.iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| {
+            let t = text_of(m);
+            let note = &t[t.find("[LINA skills]")?..];
             Some(note[..note.find("\n\n[LINA app]").unwrap_or(note.len())].to_owned())
         })
         .collect()
 }
 
-/// The note's line of this skill: its name and its description.
-fn line(name: &str, description: &str) -> String {
-    format!("- {name}: {description}")
-}
-
-#[tokio::test]
-async fn the_model_views_the_skill_its_note_names() {
-    let database = support::database("talk_skills_read");
-    alpha(&database);
-    let home = home("talk_skills_read");
-    let folder = home.join("skills/notes/meeting-notes");
-    skill(
-        &folder,
-        "name: meeting-notes\ndescription: Writes meeting notes.",
-        "# Meeting notes\n\nFill in the template.\n",
-    );
-    let magpie = Magpie::start(vec![
-        calls(&[("call_view", "skill_view", json!({"name": "meeting-notes"}))]),
-        answers("Notes are ready."),
-    ]);
-    let core = Core::start_with(&database, &magpie, &[("LINA_HOME", home.to_str().unwrap())]);
-
-    let frames = post(&core, "alpha", "Take notes of the meeting.").await;
-
-    let events = events(&frames);
-    assert_eq!(events[events.len() - 2..], ["run.completed", "done"]);
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 2);
-    let told = notes(sent[0].body["messages"].as_array().unwrap());
-    let said = line("meeting-notes", "Writes meeting notes.");
-    assert!(told[0].lines().any(|line| line == said), "{told:?}");
-    let viewed = results(&sent[1].body);
-    assert!(
-        matches!(&viewed[..], [(call, text)] if call == "call_view" && text.contains("Fill in the template.")),
-        "{viewed:?}"
-    );
-}
-
-#[tokio::test]
-async fn the_first_request_lists_the_skills_and_a_skill_added_later_is_told_once() {
-    let database = support::database("talk_skills_note");
-    alpha(&database);
-    let magpie = Magpie::start(vec![answers("One."), answers("Two."), answers("Three.")]);
-    let core = Core::start(&database, &magpie);
-    skill(
-        &core.home.join("skills/writing/release-notes"),
-        "name: release-notes\ndescription: Drafts release notes.",
-        "# Release notes\n",
-    );
-    skill(
-        &core.home.join("profiles/alpha/skills/standup"),
-        "name: standup\ndescription: Runs the daily standup.",
-        "# Standup\n",
-    );
-    let first_lines = [
-        line("release-notes", "Drafts release notes."),
-        line("standup", "Runs the daily standup."),
-    ];
-
-    post(&core, "alpha", "Hello.").await;
-    skill(
-        &core.home.join("skills/triage"),
-        "name: triage\ndescription: Sorts new issues.",
-        "# Triage\n",
-    );
-    let third_line = line("triage", "Sorts new issues.");
-    post(&core, "alpha", "Again.").await;
-    post(&core, "alpha", "Once more.").await;
-
-    let sent: Vec<Vec<Value>> = magpie
-        .requests()
+fn listed(v: &Value) -> BTreeSet<&str> {
+    v["skills"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|request| request.body["messages"].as_array().unwrap().clone())
-        .collect();
-    assert_eq!(sent.len(), 3);
-    let told = notes(&sent[0]);
-    assert_eq!(told.len(), 1, "{told:?}");
-    for line in &first_lines {
-        assert!(
-            told[0].lines().any(|said| said == line),
-            "{line} in {told:?}"
-        );
-    }
-    assert_eq!(sent[1][0], sent[0][0]);
-    assert_eq!(sent[1][..sent[0].len()], sent[0][..]);
-    assert_eq!(notes(&sent[1]).len(), 2);
-    let added = notes(&sent[1][sent[0].len()..]);
-    assert_eq!(added.len(), 1, "{added:?}");
-    assert!(added[0].lines().any(|said| said == third_line), "{added:?}");
-    for line in &first_lines {
-        assert!(
-            !added[0].lines().any(|said| said == line),
-            "{line} in {added:?}"
-        );
-    }
-    assert_eq!(notes(&sent[2]).len(), 2);
-    let history = history(&core, "alpha").await;
-    for (_, _, content) in said(&history) {
-        assert!(
-            !content
-                .as_str()
-                .unwrap_or_default()
-                .contains("[LINA skills]"),
-            "{content}"
-        );
-    }
+        .map(|s| vs(s, "name"))
+        .collect()
 }
 
 #[tokio::test]
-async fn a_persons_turn_holds_only_their_message_when_a_kept_machine_has_a_failing_tool() {
-    let database = support::database("talk_machines_note");
-    alpha(&database);
-    let magpie = Magpie::start(vec![answers("One.")]);
-    let core = Core::start(&database, &magpie);
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    store
-        .shared(async |transaction| {
-            let keeper = AgentId::new("alpha");
-            let valid = Duration::from_secs(60);
-            let machine = work::machine_invite(transaction, "box", &keeper, "code", valid).await?;
-            let failing = FailingTool {
-                tool: "claude".to_owned(),
-                failure: Failure {
-                    kind: FailureKind::NoToken,
-                    exit_code: Some(1),
-                    tail: "not signed in".to_owned(),
-                },
-            };
-            work::machine_tools(transaction, machine, &[failing]).await
-        })
-        .await
-        .unwrap();
-
-    post(&core, "alpha", "Hello.").await;
-
-    let sent = magpie.requests();
-    assert_eq!(sent.len(), 1);
-    let messages = sent[0].body["messages"].as_array().unwrap();
-    let person: Vec<String> = messages
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(text_of)
-        .collect();
-    assert_eq!(person.len(), 1, "{messages:?}");
-    assert!(person[0].contains("Hello."), "{person:?}");
-    assert!(
-        messages
+async fn skills_notes_incremental_adds_and_machine_isolation() {
+    // 1. Model views skill named in note.
+    {
+        let db = alpha_db("talk_skills_read");
+        let h = home("talk_skills_read");
+        write_skill(
+            &h.join("skills/notes/meeting-notes"),
+            "name: meeting-notes\ndescription: Writes meeting notes.",
+            "# Meeting notes\n\nFill in the template.\n",
+        );
+        let r = rs! { rcall!("call_view", skill_view {"name": "meeting-notes"}), says("Notes are ready.") };
+        let m = Magpie::start(r);
+        let core = core_at(&db, &m, &h);
+        ev_end(
+            &say(&core, "Take notes of the meeting.").await,
+            "run.completed done",
+        );
+        let sent = m.requests();
+        assert!(sent.len() == 2);
+        let told = skill_notes(sent[0].body["messages"].as_array().unwrap());
+        assert!(
+            told[0]
+                .lines()
+                .any(|l| l == "- meeting-notes: Writes meeting notes.")
+        );
+        assert!(
+            matches!(&results(&sent[1].body)[..], [(c, t)] if c == "call_view" && t.contains("Fill in the template."))
+        );
+    }
+    // 2. First request lists skills; later skill told once; history omits [LINA skills].
+    {
+        let (_db, m, core) = start_alpha(
+            "talk_skills_note",
+            rs! { says("One."), says("Two."), says("Three.") },
+        );
+        write_skill(
+            &core.home.join("skills/writing/release-notes"),
+            "name: release-notes\ndescription: Drafts release notes.",
+            "# Release notes\n",
+        );
+        write_skill(
+            &core.home.join("profiles/alpha/skills/standup"),
+            "name: standup\ndescription: Runs the daily standup.",
+            "# Standup\n",
+        );
+        let first_lines = [
+            "- release-notes: Drafts release notes.",
+            "- standup: Runs the daily standup.",
+        ];
+        say(&core, "Hello.").await;
+        write_skill(
+            &core.home.join("skills/triage"),
+            "name: triage\ndescription: Sorts new issues.",
+            "# Triage\n",
+        );
+        say(&core, "Again.").await;
+        say(&core, "Once more.").await;
+        let sent = requests(&m);
+        assert!(sent.len() == 3);
+        let told = skill_notes(&sent[0]);
+        assert!(told.len() == 1);
+        for l in first_lines {
+            assert!(told[0].lines().any(|s| s == l));
+        }
+        assert!(
+            sent[1][0] == sent[0][0]
+                && sent[1][..sent[0].len()] == sent[0][..]
+                && skill_notes(&sent[1]).len() == 2
+        );
+        let added = skill_notes(&sent[1][sent[0].len()..]);
+        assert!(added.len() == 1 && added[0].lines().any(|s| s == "- triage: Sorts new issues."));
+        for l in first_lines {
+            assert!(!added[0].lines().any(|s| s == l));
+        }
+        assert!(skill_notes(&sent[2]).len() == 2);
+        for (_, _, c) in said(&hist(&core).await) {
+            lacks! { c.as_str().unwrap_or_default(); "[LINA skills]" };
+        }
+    }
+    // 3. Failing machine tool adds no [LINA machines] note.
+    {
+        let (db, m, core) = start_alpha("talk_machines_note", rs! { says("One.") });
+        store(&db)
+            .await
+            .shared(async |tx| {
+                let mid = work::machine_invite(
+                    tx,
+                    "box",
+                    &AgentId::new("alpha"),
+                    "code",
+                    Duration::from_secs(60),
+                )
+                .await?;
+                let fail = FailingTool {
+                    tool: "claude".into(),
+                    failure: Failure {
+                        kind: FailureKind::NoToken,
+                        exit_code: Some(1),
+                        tail: "not signed in".into(),
+                    },
+                };
+                work::machine_tools(tx, mid, &[fail]).await
+            })
+            .await
+            .unwrap();
+        say(&core, "Hello.").await;
+        let sent = m.requests();
+        assert!(sent.len() == 1);
+        let msgs = sent[0].body["messages"].as_array().unwrap();
+        let person: Vec<_> = msgs
             .iter()
-            .all(|message| !text_of(message).contains("[LINA machines]")),
-        "{messages:?}"
-    );
+            .filter(|m| m["role"] == "user")
+            .map(text_of)
+            .collect();
+        assert!(
+            person.len() == 1
+                && person[0].contains("Hello.")
+                && msgs.iter().all(|m| !text_of(m).contains("[LINA machines]"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn skill_roles_listing_viewing_notes_and_engine_file_guards() {
+    // 1. Each role lists only its skills; role arg ignored; role notes match.
+    {
+        let db = support::database("talk_roles_listed");
+        let r: Vec<_> = OFFERED
+            .iter()
+            .flat_map(|_| [rcall!("call_list", skills_list {}), says("Listed.")])
+            .collect();
+        let m = Magpie::start(r);
+        let core = start_roles(&db, &m);
+        for (role, agent, offered) in OFFERED {
+            post(&core, agent, "What can you do?").await;
+            assert!(
+                listed(&parsed(&m, "call_list")) == offered.iter().copied().collect(),
+                "{role}"
+            );
+        }
+    }
+    {
+        let db = support::database("talk_roles_viewed");
+        let r: Vec<_> = OFFERED
+            .iter()
+            .flat_map(|_| {
+                let views: Vec<_> = ROLE_SKILLS
+                    .iter()
+                    .map(|(n, _)| call(&format!("call_{n}"), "skill_view", json!({"name": n})))
+                    .collect();
+                [Reply::Calls(views), says("Viewed.")]
+            })
+            .collect();
+        let m = Magpie::start(r);
+        let core = start_roles(&db, &m);
+        for (role, agent, offered) in OFFERED {
+            post(&core, agent, "Read every skill.").await;
+            for (name, _) in ROLE_SKILLS {
+                let viewed = parsed(&m, &format!("call_{name}"));
+                if offered.contains(&name) {
+                    assert!(
+                        viewed.get("error").is_none() && viewed["name"] == name,
+                        "{role} {name}"
+                    );
+                } else {
+                    assert!(
+                        viewed["error"]
+                            .as_str()
+                            .is_some_and(|e| e.starts_with(&format!("Skill '{name}' not found")))
+                            && viewed.get("content").is_none()
+                    );
+                }
+            }
+        }
+    }
+    {
+        let db = support::database("talk_roles_arguments");
+        let m = Magpie::start(
+            rs! { rcall!("call_list", skills_list {"role": "checker"}), says("Listed.") },
+        );
+        let core = start_roles(&db, &m);
+        post(&core, OFFERED[0].1, "List the checker's skills.").await;
+        assert!(listed(&parsed(&m, "call_list")) == OFFERED[0].2.iter().copied().collect());
+    }
+    {
+        let db = support::database("talk_roles_told");
+        let m = Magpie::start(OFFERED.iter().map(|_| says("Hello.")).collect());
+        let core = start_roles(&db, &m);
+        for (role, agent, offered) in OFFERED {
+            let before = m.requests().len();
+            post(&core, agent, "What can you do?").await;
+            let got: BTreeSet<String> = m.requests()[before].body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .flat_map(|m| {
+                    let t = text_of(m);
+                    t.find("[LINA skills]")
+                        .map(|at| {
+                            t[at..]
+                                .lines()
+                                .filter_map(|l| l.strip_prefix("- ")?.split_once(':'))
+                                .map(|(n, _)| n.to_owned())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            assert!(
+                got == offered.iter().map(|s| (*s).into()).collect(),
+                "{role}"
+            );
+        }
+    }
+    // 2. Engine read and grep respect role on skill files.
+    {
+        let db = support::database("engine_skills");
+        db.lina_core(&[
+            "agent",
+            "set",
+            "alpha",
+            "--model",
+            "test-model",
+            "--role",
+            "planner",
+        ]);
+        workdir(&db, "engine_skills");
+        let h = scratch("engine_skills_home");
+        let skills = h.join("skills");
+        for (name, roles, marker) in [
+            ("plan-outline", "roles: [planner]", "planner-marker-3310"),
+            ("build-steps", "roles: [builder]", "builder-marker-8842"),
+        ] {
+            let f = skills.join(name);
+            fs::create_dir_all(f.join("steps")).unwrap();
+            fs::write(f.join("SKILL.md"), format!("---\nname: {name}\ndescription: The {name} skill.\n{roles}\n---\nskill-needle {marker}\n")).unwrap();
+            fs::write(
+                f.join("steps/first.md"),
+                format!("skill-needle step of {marker}\n"),
+            )
+            .unwrap();
+        }
+        let cs = rcalls! {
+            "call_other" => read {"path": skills.join("build-steps/SKILL.md")};
+            "call_other_file" => read {"path": skills.join("build-steps/steps/first.md")};
+            "call_own" => read {"path": skills.join("plan-outline/SKILL.md")};
+            "call_search" => grep {"pattern": "skill-needle", "path": skills};
+        };
+        let m = Magpie::start(rs! { cs, says("Read what is mine.") });
+        let core = core_at(&db, &m, &h);
+        say_ok(&core, "Read the skills.").await;
+        let sent = m.requests();
+        for refused in ["call_other", "call_other_file"] {
+            has! { &result(&m, refused); "the skill 'build-steps'", "role (planner)" };
+        }
+        has! { &result(&m, "call_own"); "planner-marker-3310" };
+        has! { &result(&m, "call_search"); "planner-marker-3310", "2 match(es) in 2 file(s)" };
+        for r in &sent {
+            lacks! { &r.body.to_string(); "builder-marker-8842" };
+        }
+    }
 }

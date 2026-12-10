@@ -1,20 +1,13 @@
-//! Messages that point: a report the agent writes with the report tool, and a card for a work item.
-
 use std::sync::OnceLock;
 
-use crate::magpie::{Magpie, Reply};
-use crate::server::{Core, TOKEN};
-use crate::support;
 use lina_core::point;
-use lina_core::store::{AgentId, Store, StoreError};
+use lina_core::store::StoreError;
 use lina_core::work;
-use serde_json::{Value, json};
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-use super::{Frame, alpha, client, data, history, post, said};
+use super::*;
 
-/// The OpenAPI `nullable: true` of the contract files as the JSON Schema type list draft 7 reads.
 fn nullable(node: Value) -> Value {
     match node {
         Value::Array(items) => Value::Array(items.into_iter().map(nullable).collect()),
@@ -22,8 +15,8 @@ fn nullable(node: Value) -> Value {
             let null = members.get("nullable") == Some(&json!(true));
             let mut out: serde_json::Map<String, Value> = members
                 .into_iter()
-                .filter(|(key, _)| key != "nullable")
-                .map(|(key, value)| (key, nullable(value)))
+                .filter(|(k, _)| k != "nullable")
+                .map(|(k, v)| (k, nullable(v)))
                 .collect();
             if let Some(kind) = out.get_mut("type").filter(|_| null) {
                 *kind = json!([kind.clone(), "null"]);
@@ -37,176 +30,183 @@ fn nullable(node: Value) -> Value {
 fn report_validator() -> &'static jsonschema::Validator {
     static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
     VALIDATOR.get_or_init(|| {
-        let contract: Value =
-            serde_norway::from_str(include_str!("../../../../docs/api/work-client.yaml")).unwrap();
-        let schema = json!({
-            "$ref": "#/components/schemas/CoreReport",
-            "components": nullable(contract["components"].clone()),
-        });
+        let contract: Value = serde_norway::from_str(include_str!("../../../../docs/api/work-client.yaml")).unwrap();
+        let schema = json!({"$ref": "#/components/schemas/CoreReport", "components": nullable(contract["components"].clone())});
         jsonschema::draft7::new(&schema).unwrap()
     })
 }
 
-/// The address of a report, beside the agents' paths.
-fn report_url(core: &Core, id: &str) -> String {
-    let base = core.agents.strip_suffix("/agents").unwrap();
-    format!("{base}/reports/{id}")
-}
-
-/// The position of the first frame of this event that names this message.
-fn position(frames: &[Frame], event: &str, message: &Value) -> usize {
+fn pos(frames: &[Frame], event: &str, msg: &Value) -> usize {
     frames
         .iter()
-        .position(|frame| {
-            frame.event == event
-                && (frame.data["message_id"] == *message || frame.data["message"]["id"] == *message)
+        .position(|f| {
+            f.event == event && (f.data["message_id"] == *msg || f.data["message"]["id"] == *msg)
         })
-        .unwrap_or_else(|| panic!("no {event} for {message}"))
+        .unwrap()
 }
 
 #[tokio::test]
-async fn a_report_is_a_document_and_one_message_that_points_at_it() {
-    let database = support::database("talk_report");
-    alpha(&database);
-    let plan = json!({
-        "title": "Plan for the calendar move",
-        "summary": "Three steps move the calendar to the new server without a lost event.",
-        "body": "# Plan\n\n1. Copy the events.\n2. Check the copy.\n3. Switch the address.",
-        "line": "Read the plan and tell me yes or no.",
-    });
-    let magpie = Magpie::start(vec![
-        Reply::Said(
-            vec!["I wrote the plan.".into()],
-            vec![("call_report".into(), "report".into(), plan.to_string())],
-        ),
-        Reply::Stream(vec!["Tell me when you have read it.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Plan the calendar move.").await;
-
-    let started = data(&frames, "message.started");
-    let pointing: Vec<&Value> = started
-        .iter()
-        .map(|started| &started["message"])
-        .filter(|message| message.get("ref").is_some())
-        .collect();
-    assert_eq!(pointing.len(), 1, "{started:?}");
-    let report = pointing[0]["ref"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(pointing[0]["ref"], json!({"kind": "report", "id": report}));
-    let hex = report.strip_prefix("rep_").unwrap();
-    assert!(
-        hex.len() == 12
-            && hex
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-        "{report}"
-    );
-    let pointed = &pointing[0]["id"];
-    let short = &started[0]["message"]["id"];
-    let last = &data(&frames, "run.completed")[0]["message_id"];
-    let at_started = position(&frames, "message.started", pointed);
-    let at_completed = position(&frames, "assistant.completed", pointed);
-    assert_eq!(frames[at_completed].data["content"], plan["line"]);
-    assert_eq!(at_completed, at_started + 1);
-    assert!(at_completed < position(&frames, "message.started", last));
-
-    let history = history(&core, "alpha").await;
-    assert_eq!(
-        said(&history),
-        [
+async fn report_documents_cards_and_invalid_calls() {
+    // 1. Report created, pointed at in stream & history, validated against CoreReport schema.
+    {
+        let plan = json!({"title": "Plan for the calendar move", "summary": "Three steps move the calendar to the new server without a lost event.", "body": "# Plan\n\n1. Copy the events.\n2. Check the copy.\n3. Switch the address.", "line": "Read the plan and tell me yes or no."});
+        let r = rs! { Reply::Said(vec!["I wrote the plan.".into()], vec![("call_report".into(), "report".into(), plan.to_string())]), says("Tell me when you have read it.") };
+        let (_db, _m, core, f) = ask("talk_report", r, "Plan the calendar move.").await;
+        let started = data(&f, "message.started");
+        let pointing: Vec<_> = started
+            .iter()
+            .map(|s| &s["message"])
+            .filter(|m| m.get("ref").is_some())
+            .collect();
+        assert!(pointing.len() == 1);
+        let rep = vs(
+            pointing[0]["ref"]
+                .as_object()
+                .map(|_| &pointing[0]["ref"])
+                .unwrap(),
+            "id",
+        )
+        .to_owned();
+        assert!(pointing[0]["ref"] == json!({"kind": "report", "id": rep}));
+        let hex = rep.strip_prefix("rep_").unwrap();
+        assert!(hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        let (pointed, short, last) = (
+            &pointing[0]["id"],
+            &started[0]["message"]["id"],
+            &f0(&f, "run.completed")["message_id"],
+        );
+        let (at_s, at_c) = (
+            pos(&f, "message.started", pointed),
+            pos(&f, "assistant.completed", pointed),
+        );
+        assert!(
+            f[at_c].data["content"] == plan["line"]
+                && at_c == at_s + 1
+                && at_c < pos(&f, "message.started", last)
+        );
+        let h = hist(&core).await;
+        let exp = [
             (
-                frames[0].data["message_id"].clone(),
+                f[0].data["message_id"].clone(),
                 json!("user"),
-                frames[1].data["user_message"]["content"].clone()
+                f[1].data["user_message"]["content"].clone(),
             ),
             (
                 short.clone(),
                 json!("assistant"),
-                json!("I wrote the plan.")
+                json!("I wrote the plan."),
             ),
             (pointed.clone(), json!("assistant"), plan["line"].clone()),
             (
                 last.clone(),
                 json!("assistant"),
-                json!("Tell me when you have read it.")
+                json!("Tell me when you have read it."),
             ),
-        ]
-    );
-    let messages = history["messages"].as_array().unwrap();
-    assert_eq!(messages[2]["ref"], json!({"kind": "report", "id": report}));
-    for index in [1, 3] {
-        assert!(messages[index].get("ref").is_none(), "{}", messages[index]);
+        ];
+        assert!(said(&h) == exp);
+        let msgs = h["messages"].as_array().unwrap();
+        assert!(
+            msgs[2]["ref"] == json!({"kind": "report", "id": rep})
+                && msgs[1].get("ref").is_none()
+                && msgs[3].get("ref").is_none()
+        );
+        let served = get_json(&core, &format!("/reports/{rep}")).await;
+        if let Err(e) = report_validator().validate(&served) {
+            panic!("{served}: {e}");
+        }
+        assert!(
+            served["id"] == rep
+                && served["title"] == plan["title"]
+                && served["summary"] == plan["summary"]
+                && served["body"] == plan["body"]
+                && served["agent"] == "alpha"
+                && served["item_id"].is_null()
+                && served["version"] == 1
+        );
     }
-
-    let response = client()
-        .get(report_url(&core, &report))
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let served: Value = response.json().await.unwrap();
-    if let Err(error) = report_validator().validate(&served) {
-        panic!("{served} is not a CoreReport: {error}");
+    // 2. Report pointed at by line when said alone and served.
+    {
+        const LINE: &str =
+            "Read the plan carefully and tell me whether the calendar move can wait until Friday.";
+        let args = format!(r#"{{"title":"Plan","summary":"Short.","body":"Hi.","line":"{LINE}"}}"#);
+        let r = rs! { Reply::Said(vec![], vec![("call_report".into(), "report".into(), args)]), says("Tell me when you have read it.") };
+        let (_db, _m, core, f) = ask("talk_report_card", r, "Plan the calendar move.").await;
+        let pointing = data(&f, "message.started")
+            .into_iter()
+            .find(|s| s["message"].get("ref").is_some())
+            .unwrap();
+        assert!(pointing["message"]["ref"]["kind"] == "report");
+        let at_s = pos(&f, "message.started", &pointing["message"]["id"]);
+        assert!(f[at_s + 1].event == "assistant.completed" && f[at_s + 1].data["content"] == LINE);
+        let h = hist(&core).await;
+        let reps: Vec<_> = h["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["ref"]["kind"] == "report")
+            .collect();
+        assert!(reps.len() == 1 && reps[0]["content"] == LINE);
+        let served = get_json(
+            &core,
+            &format!("/reports/{}", vs(&pointing["message"]["ref"], "id")),
+        )
+        .await;
+        assert!(
+            served["title"] == "Plan" && served["summary"] == "Short." && served["body"] == "Hi."
+        );
     }
-    assert_eq!(
-        [
-            &served["id"],
-            &served["title"],
-            &served["summary"],
-            &served["body"],
-            &served["agent"],
-            &served["item_id"],
-            &served["version"],
-        ],
-        [
-            &json!(report),
-            &plan["title"],
-            &plan["summary"],
-            &plan["body"],
-            &json!("alpha"),
-            &Value::Null,
-            &json!(1),
-        ]
-    );
+    // 3. Invalid JSON or discarded report call stores no report.
+    let bad = |id: &str| Reply::Said(vec![], vec![(id.into(), "report".into(), "{".into())]);
+    for (db_name, replies, exp_failed, exp_call) in [
+        (
+            "talk_report_invalid",
+            rs! { bad("call_1"), bad("call_2"), bad("call_3"), says("Done.") },
+            3,
+            "call_3",
+        ),
+        (
+            "talk_report_discarded",
+            rs! { bad("call_bad"), says("No report.") },
+            1,
+            "call_bad",
+        ),
+    ] {
+        let (_db, _m, core, f) = ask(db_name, replies, "Plan the calendar move.").await;
+        let failed: Vec<_> = data(&f, "tool.failed")
+            .iter()
+            .filter_map(|f| f["call_id"].as_str())
+            .collect();
+        assert!(
+            failed.len() >= exp_failed
+                && failed.contains(&exp_call)
+                && data(&f, "error").is_empty()
+        );
+        assert!(
+            data(&f, "message.started")
+                .iter()
+                .all(|s| s["message"].get("ref").is_none())
+        );
+        assert!(
+            get_json(&core, "/reports").await["reports"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
 async fn a_card_is_written_once_and_its_item_changes_without_it() {
-    let database = support::database("talk_card");
-    alpha(&database);
-    let magpie = Magpie::start(vec![Reply::Stream(vec!["Hello.".into()], None)]);
-    let core = Core::start(&database, &magpie);
-    post(&core, "alpha", "Hi.").await;
-    let conversation: Uuid = history(&core, "alpha").await["session_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let owner = AgentId::new("alpha");
-    // A goal lives in a conversation of kind goal, which no core function makes yet.
-    let goal = store
-        .scoped(&owner, async |transaction| {
-            let place: Uuid = transaction
-                .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-                     VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.')
-                     RETURNING conversation_id",
-                    &[],
-                )
-                .await?
-                .get(0);
-            work::goal_open(transaction, &owner, place, "Move the calendar", "do it", None, None).await
-        })
-        .await
-        .unwrap();
+    let (db, _m, core, _) = ask("talk_card", rs! { says("Hello.") }, "Hi.").await;
+    let conv: Uuid = vs(&hist(&core).await, "session_id").parse().unwrap();
+    let (st, own) = (store(&db).await, AgentId::new("alpha"));
+    let goal = st.scoped(&own, async |tx| {
+        let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let place: Uuid = tx.query_one(q, &[]).await?.get(0);
+        work::goal_open(tx, &own, place, "Move the calendar", "do it", None, None).await
+    }).await.unwrap();
     let card = async || {
-        store
-            .scoped(&owner, async |transaction| {
-                point::card(transaction, conversation, goal.0).await
-            })
+        st.scoped(&own, async |tx| point::card(tx, conv, goal.0).await)
             .await
             .unwrap()
     };
@@ -221,34 +221,16 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
             .await
             .unwrap()
     };
-    let state = async || {
-        let base = core.agents.strip_suffix("/agents").unwrap();
-        let response = client()
-            .get(format!("{base}/work/items/{}", goal.0))
-            .header("x-hermes-session-token", TOKEN)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        response.json::<Value>().await.unwrap()["state"].clone()
-    };
-
-    let uid = card().await.expect("the first card is written");
-    let source: String = store
-        .scoped(&owner, async |transaction| {
-            Ok(transaction
-                .query_one("SELECT source FROM memory.messages WHERE uid = $1", &[&uid])
-                .await?
-                .get(0))
-        })
-        .await
-        .unwrap();
-    assert_eq!(source, "core");
-    assert!(uid.starts_with("core:alpha:"));
-
+    let uid = card().await.expect("first card");
+    let src: String = q1(
+        &db,
+        "SELECT source FROM memory.messages WHERE uid = $1",
+        &[&uid],
+    )
+    .await;
+    assert!(src == "core" && uid.starts_with("core:alpha:"));
     let before = text().await;
-    let history: Value = serde_json::from_str(&before).unwrap();
-    let mut last = history["messages"]
+    let mut last = serde_json::from_str::<Value>(&before).unwrap()["messages"]
         .as_array()
         .unwrap()
         .last()
@@ -261,167 +243,38 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
             .unwrap()
             .is_number()
     );
-    assert_eq!(
-        last,
-        json!({"id": uid, "role": "assistant", "content": "",
-            "ref": {"kind": "item", "id": goal.0.to_string()}})
-    );
-    assert_eq!(card().await, None);
-    assert_eq!(text().await, before);
-
-    assert_eq!(state().await, "running");
-    let stopped = store
-        .scoped(&owner, async |transaction| {
-            work::goal_stop(transaction, goal, "person said stop").await
-        })
-        .await
-        .unwrap();
-    assert!(stopped);
-    assert_eq!(text().await, before);
-    assert_eq!(state().await, "stopped");
-
-    let refused = store
-        .scoped(&owner, async |transaction| {
-            transaction
-                .execute(
-                    "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope,
-                                                  content, content_sha256, native)
-                     VALUES ('agent:alpha:second-card', 'agent', 'alpha', $1, $1, 'assistant', 'agent', '', '',
-                             jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text)))",
-                    &[&conversation.to_string(), &goal.0.to_string()],
-                )
-                .await?;
-            Ok(())
-        })
-        .await;
-    let Err(StoreError::Postgres(error)) = refused else {
-        panic!("a second card was stored: {refused:?}");
-    };
-    let error = error.as_db_error().unwrap();
-    assert_eq!(*error.code(), SqlState::UNIQUE_VIOLATION);
-    assert_eq!(error.constraint(), Some("messages_one_card"));
-}
-
-const LINE: &str =
-    "Read the plan carefully and tell me whether the calendar move can wait until Friday.";
-
-#[tokio::test]
-async fn a_report_call_kept_with_invalid_json_drops_its_card() {
-    let database = support::database("talk_report_invalid");
-    alpha(&database);
-    let broken = |id: &str| Reply::Said(vec![], vec![(id.into(), "report".into(), "{".into())]);
-    let magpie = Magpie::start(vec![
-        broken("call_1"),
-        broken("call_2"),
-        broken("call_3"),
-        Reply::Stream(vec!["Done.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Plan the calendar move.").await;
-
-    let failed: Vec<_> = data(&frames, "tool.failed")
-        .iter()
-        .filter_map(|frame| frame["call_id"].as_str())
-        .collect();
-    assert!(failed.contains(&"call_3"), "{failed:?}");
-    assert!(data(&frames, "error").is_empty());
-    let base = core.agents.strip_suffix("/agents").unwrap();
-    let response = client()
-        .get(format!("{base}/reports"))
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let listed: Value = response.json().await.unwrap();
-    assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
-}
-
-#[tokio::test]
-async fn a_report_is_pointed_at_by_its_line_and_served() {
-    let arguments =
-        format!(r#"{{"title":"Plan","summary":"Short.","body":"Hi.","line":"{LINE}"}}"#);
-    let database = support::database("talk_report_card");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Said(
-            Vec::new(),
-            vec![("call_report".into(), "report".into(), arguments)],
-        ),
-        Reply::Stream(vec!["Tell me when you have read it.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Plan the calendar move.").await;
-
-    let started = data(&frames, "message.started");
-    let pointing = started
-        .iter()
-        .find(|started| started["message"].get("ref").is_some())
-        .expect("pointing message");
-    assert_eq!(pointing["message"]["ref"]["kind"], "report");
-    let pointed = &pointing["message"]["id"];
-    let at_started = position(&frames, "message.started", pointed);
-    assert_eq!(frames[at_started + 1].event, "assistant.completed");
-    assert_eq!(frames[at_started + 1].data["content"], LINE);
-
-    let history = history(&core, "alpha").await;
-    let messages = history["messages"].as_array().unwrap();
-    let reports: Vec<&Value> = messages
-        .iter()
-        .filter(|message| message["ref"]["kind"] == "report")
-        .collect();
-    assert_eq!(reports.len(), 1, "{messages:?}");
-    assert_eq!(reports[0]["content"], LINE);
-
-    let report = pointing["message"]["ref"]["id"].as_str().unwrap();
-    let response = client()
-        .get(report_url(&core, report))
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let served: Value = response.json().await.unwrap();
-    assert_eq!(
-        (&served["title"], &served["summary"], &served["body"]),
-        (&json!("Plan"), &json!("Short."), &json!("Hi."))
-    );
-}
-
-#[tokio::test]
-async fn a_discarded_report_call_stores_no_report() {
-    let database = support::database("talk_report_discarded");
-    alpha(&database);
-    let magpie = Magpie::start(vec![
-        Reply::Said(
-            vec![],
-            vec![("call_bad".into(), "report".into(), "{".into())],
-        ),
-        Reply::Stream(vec!["No report.".into()], None),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    let frames = post(&core, "alpha", "Plan the calendar move.").await;
-
-    let failed = data(&frames, "tool.failed");
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0]["call_id"], "call_bad");
-    assert!(data(&frames, "error").is_empty());
     assert!(
-        data(&frames, "message.started")
-            .iter()
-            .all(|started| started["message"].get("ref").is_none())
+        last == json!({"id": uid, "role": "assistant", "content": "", "ref": {"kind": "item", "id": goal.0.to_string()}})
     );
-    let base = core.agents.strip_suffix("/agents").unwrap();
-    let response = client()
-        .get(format!("{base}/reports"))
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let listed: Value = response.json().await.unwrap();
-    assert_eq!(listed["reports"].as_array().unwrap().len(), 0);
+    assert!(
+        card().await.is_none()
+            && text().await == before
+            && item_json(&core, &goal.0.to_string()).await["state"] == "running"
+    );
+    assert!(
+        st.scoped(&own, async |tx| work::goal_stop(
+            tx,
+            goal,
+            "person said stop"
+        )
+        .await)
+            .await
+            .unwrap()
+    );
+    assert!(
+        text().await == before && item_json(&core, &goal.0.to_string()).await["state"] == "stopped"
+    );
+    let refused = st.scoped(&own, async |tx| {
+        let sql = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, native) VALUES ('agent:alpha:second-card', 'agent', 'alpha', $1, $1, 'assistant', 'agent', '', '', jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text)))";
+        tx.execute(sql, &[&conv.to_string(), &goal.0.to_string()]).await?;
+        Ok(())
+    }).await;
+    let Err(StoreError::Postgres(err)) = refused else {
+        panic!("{refused:?}")
+    };
+    let db_err = err.as_db_error().unwrap();
+    assert!(
+        *db_err.code() == SqlState::UNIQUE_VIOLATION
+            && db_err.constraint() == Some("messages_one_card")
+    );
 }

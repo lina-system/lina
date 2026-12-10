@@ -1,160 +1,104 @@
-//! work_list on the talk route (lina#1735): one call reads the open to-dos and the goals that are not done.
-
 use chrono::NaiveDate;
-use lina_core::store::{AgentId, Store};
 use lina_core::work::{self, Answer, Answered, NewTodo, OpenedBy, TodoId};
-use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::magpie::{Magpie, Reply, Request};
-use crate::server::Core;
-use crate::support::{self, Database};
+use super::*;
 
-use super::{alpha, post, results};
+const SENTENCE: &str = "Call this when you need your open to-dos and the goals that are not done, and this turn's note did not list them.";
 
-const SENTENCE: &str = "Call this when you need your open to-dos and the goals that are not done, and this turn's \
-    note did not list them.";
-
-fn calls(calls: Vec<(&str, Value)>) -> Reply {
+fn wl(items: &[(&str, Value)]) -> Reply {
     Reply::Calls(
-        calls
-            .into_iter()
-            .map(|(id, arguments)| (id.to_owned(), "work_list".to_owned(), arguments))
+        items
+            .iter()
+            .map(|(id, a)| ((*id).into(), "work_list".into(), a.clone()))
             .collect(),
     )
 }
 
-fn finish() -> Reply {
-    Reply::Stream(vec!["Noted.".into()], None)
-}
-
-fn content_of(requests: &[Request], id: &str) -> String {
-    requests
-        .iter()
-        .find_map(|request| {
-            results(&request.body)
-                .into_iter()
-                .find(|(call, _)| call == id)
-                .map(|(_, content)| content)
-        })
-        .unwrap_or_else(|| panic!("no result of {id}"))
-}
-
-fn result_of(requests: &[Request], id: &str) -> Value {
-    serde_json::from_str(&content_of(requests, id)).unwrap()
-}
-
-fn lines(value: &Value, key: &str) -> Vec<String> {
-    value[key]
+fn lines(v: &Value, key: &str) -> Vec<String> {
+    v[key]
         .as_array()
-        .unwrap_or_else(|| panic!("{value}"))
+        .unwrap_or_else(|| panic!("{v}"))
         .iter()
-        .map(|line| line.as_str().unwrap().to_owned())
+        .map(|l| l.as_str().unwrap().into())
         .collect()
 }
 
-fn offered(body: &Value) -> &str {
-    body["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["function"]["name"] == "work_list")
-        .unwrap()["function"]["description"]
-        .as_str()
-        .unwrap()
-}
-
-async fn goal(store: &Store, agent: &str, title: &str) -> Uuid {
+async fn goal(st: &Store, agent: &str, title: &str) -> Uuid {
     let id = AgentId::new(agent);
-    let conversation: Uuid = store
-        .scoped(&id, async |transaction| {
-            Ok(transaction
-                .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
-                     VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.')
-                     RETURNING conversation_id",
-                    &[&agent],
-                )
-                .await?
-                .get(0))
-        })
+    let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.') RETURNING conversation_id";
+    let conv: Uuid = st
+        .scoped(&id, async |tx| Ok(tx.query_one(q, &[&agent]).await?.get(0)))
         .await
         .unwrap();
-    store
-        .shared(async |transaction| {
-            work::goal_open(transaction, &id, conversation, title, "do it", None, None).await
-        })
+    st.shared(async |tx| work::goal_open(tx, &id, conv, title, "do it", None, None).await)
         .await
         .unwrap()
         .0
 }
 
-async fn view_line(store: &Store, id: Uuid) -> String {
-    let (title, state, detail, line): (String, String, Vec<String>, String) = store
-        .shared(async |transaction| {
-            let row = transaction
-                .query_one(
-                    "SELECT title, state, detail, line FROM work.items WHERE item_id = $1",
-                    &[&id],
-                )
-                .await?;
-            Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
+async fn view_line(st: &Store, id: Uuid) -> String {
+    let q = "SELECT title, state, detail, line FROM work.items WHERE item_id = $1";
+    let (t, s, det, l): (String, String, Vec<String>, String) = st
+        .shared(async |tx| {
+            let r = tx.query_one(q, &[&id]).await?;
+            Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
         })
         .await
         .unwrap();
-    let mut text = format!("{title} (goal {id}): {state}");
-    if !detail.is_empty() {
-        text.push_str(" - ");
-        text.push_str(&detail.join("; "));
-    }
-    if !line.is_empty() {
-        text.push_str(". ");
-        text.push_str(&line);
-    }
-    text
+    let d = if det.is_empty() {
+        String::new()
+    } else {
+        format!(" - {}", det.join("; "))
+    };
+    let tail = if l.is_empty() {
+        String::new()
+    } else {
+        format!(". {l}")
+    };
+    format!("{t} (goal {id}): {s}{d}{tail}")
 }
 
-async fn todo(
-    store: &Store,
+async fn add_todo(
+    st: &Store,
     agent: &AgentId,
     what: &str,
-    options: &[String],
+    opts: &[String],
     due: Option<NaiveDate>,
-    minute: i32,
+    min: i32,
+    held: bool,
 ) -> Uuid {
     let new = NewTodo {
         goal: None,
         task: None,
         what,
-        why: "it is waiting",
+        why: if held {
+            "the cut waits"
+        } else {
+            "it is waiting"
+        },
         recommend: "",
         material: "",
         once_key: None,
-        options,
+        options: opts,
         due,
-        judgement: false,
-        held: false,
+        judgement: held,
+        held,
         opened_by: OpenedBy::Agent,
     };
-    let id = store
-        .shared(async |transaction| work::todo_open(transaction, agent, new).await)
+    let id = st
+        .shared(async |tx| work::todo_open(tx, agent, new).await)
         .await
         .unwrap()
         .unwrap()
         .0;
-    store
-        .shared(async |transaction| {
-            transaction
-                .execute(
-                    "UPDATE work.todos SET created_at = timestamptz '2026-01-01' + make_interval(mins => $2)
-                     WHERE todo_id = $1",
-                    &[&id, &minute],
-                )
-                .await?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    let q = "UPDATE work.todos SET created_at = timestamptz '2026-01-01' + make_interval(mins => $2) WHERE todo_id = $1";
+    st.shared(async |tx| {
+        tx.execute(q, &[&id, &min]).await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
     id
 }
 
@@ -165,320 +109,292 @@ fn todo_line(
     due: Option<&str>,
     closed: bool,
 ) -> String {
-    let mut line = format!("{id} {what}.");
-    if let Some(choices) = choices {
-        line.push_str(" Choices: ");
-        line.push_str(choices);
-        line.push('.');
-    }
-    line.push_str(" Where: your conversation.");
-    if let Some(due) = due {
-        line.push_str(" Due: ");
-        line.push_str(due);
-        line.push('.');
-    }
-    line.push_str(" Opened by agent.");
-    if closed {
-        line.push_str(" Closed.");
-    }
-    line
+    let c = choices.map_or(String::new(), |c| format!(" Choices: {c}."));
+    let d = due.map_or(String::new(), |d| format!(" Due: {d}."));
+    let cl = if closed { " Closed." } else { "" };
+    format!("{id} {what}.{c} Where: your conversation.{d} Opened by agent.{cl}")
+}
+
+async fn close_todo(st: &Store, id: Uuid) {
+    let ans = st
+        .shared(async |tx| work::todo_answer(tx, TodoId(id), Answer::Text("sent")).await)
+        .await
+        .unwrap();
+    assert!(matches!(ans, Answered::Ended(_)));
 }
 
 #[tokio::test]
-async fn an_agent_lists_open_work_and_can_ask_for_a_span_of_days() {
-    let database = support::database("talk_work_list");
-    alpha(&database);
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let agent = AgentId::new("alpha");
-    let options = vec!["Tuesday".to_owned(), "Friday".to_owned()];
-    let open_todo = todo(
-        &store,
-        &agent,
-        "Pick the date",
-        &options,
-        Some(NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
-        0,
-    )
-    .await;
-    let closed_todo = todo(&store, &agent, "Send the form", &[], None, 1).await;
-    let answered = store
-        .shared(async |transaction| {
-            work::todo_answer(transaction, TodoId(closed_todo), Answer::Text("sent")).await
-        })
-        .await
-        .unwrap();
-    assert!(matches!(answered, Answered::Ended(_)), "{answered:?}");
-    let open_goal = goal(&store, "alpha", "Plan the trip").await;
-    assert!(
-        store
-            .shared(async |transaction| {
-                work::line_set(transaction, open_goal, "The train is booked.").await
-            })
-            .await
-            .unwrap()
-    );
-    let done_goal = goal(&store, "alpha", "File the taxes").await;
-    assert!(
-        store
-            .shared(async |transaction| {
-                work::goal_done(
-                    transaction,
-                    lina_core::work::GoalId(done_goal),
-                    Some("Filed."),
-                    &[],
-                    &[],
-                )
+async fn work_list_spans_truncation_held_and_watcher() {
+    // 1. Open and closed/done span.
+    {
+        let db = alpha_db("talk_work_list");
+        let (st, agent) = (store(&db).await, AgentId::new("alpha"));
+        let opts = vec!["Tuesday".into(), "Friday".into()];
+        let open_td = add_todo(
+            &st,
+            &agent,
+            "Pick the date",
+            &opts,
+            NaiveDate::from_ymd_opt(2026, 12, 20),
+            0,
+            false,
+        )
+        .await;
+        let closed_td = add_todo(&st, &agent, "Send the form", &[], None, 1, false).await;
+        close_todo(&st, closed_td).await;
+        let open_g = goal(&st, "alpha", "Plan the trip").await;
+        assert!(
+            st.shared(async |tx| work::line_set(tx, open_g, "The train is booked.").await)
                 .await
-            })
-            .await
-            .unwrap()
-    );
-    let open_goal_line = view_line(&store, open_goal).await;
-    let done_goal_line = view_line(&store, done_goal).await;
-    let magpie = Magpie::start(vec![
-        calls(vec![
-            ("call_open", json!({})),
-            ("call_span", json!({"closed_days": 1, "done_days": 1})),
-        ]),
-        finish(),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "What is open?").await;
-
-    let sent = magpie.requests();
-    assert_eq!(offered(&sent[0].body), SENTENCE);
-    let open = result_of(&sent, "call_open");
-    let span = result_of(&sent, "call_span");
-    assert_eq!(
-        lines(&open, "todos"),
-        vec![todo_line(
-            open_todo,
+                .unwrap()
+        );
+        let done_g = goal(&st, "alpha", "File the taxes").await;
+        assert!(
+            st.shared(async |tx| work::goal_done(
+                tx,
+                lina_core::work::GoalId(done_g),
+                Some("Filed."),
+                &[],
+                &[]
+            )
+            .await)
+                .await
+                .unwrap()
+        );
+        let (ogl, dgl) = (view_line(&st, open_g).await, view_line(&st, done_g).await);
+        let r = rs! { wl(&[("call_open", json!({})), ("call_span", json!({"closed_days": 1, "done_days": 1}))]), says("Noted.") };
+        let (m, core) = run(&db, r);
+        say(&core, "What is open?").await;
+        let sent = m.requests();
+        assert_eq!(tool_desc(&sent[0].body, "work_list"), SENTENCE);
+        let (open, span) = (res_in(&sent, "call_open"), res_in(&sent, "call_span"));
+        let open_line = todo_line(
+            open_td,
             "Pick the date",
             Some("Tuesday / Friday"),
             Some("2026-12-20"),
             false,
-        )]
-    );
-    assert_eq!(lines(&open, "goals"), vec![open_goal_line.clone()]);
-    assert!(open.get("more_todos").is_none());
-    assert!(open.get("more_goals").is_none());
-    assert_eq!(
-        lines(&span, "todos"),
-        vec![
-            todo_line(
-                open_todo,
-                "Pick the date",
-                Some("Tuesday / Friday"),
-                Some("2026-12-20"),
-                false,
-            ),
-            todo_line(closed_todo, "Send the form", None, None, true),
-        ]
-    );
-    assert_eq!(lines(&span, "goals"), vec![open_goal_line, done_goal_line]);
-}
-
-#[tokio::test]
-async fn a_list_past_twenty_is_twenty_lines_and_a_count() {
-    let database = support::database("talk_work_list_long");
-    alpha(&database);
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let agent = AgentId::new("alpha");
-    for minute in 0..21 {
-        todo(
-            &store,
-            &agent,
-            &format!("item-{minute:02}"),
-            &[],
-            None,
-            minute,
-        )
-        .await;
-    }
-    let magpie = Magpie::start(vec![calls(vec![("call_list", json!({}))]), finish()]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "List them.").await;
-
-    let listed = result_of(&magpie.requests(), "call_list");
-    let todos = lines(&listed, "todos");
-    assert_eq!(todos.len(), 20);
-    assert_eq!(listed["more_todos"], 1);
-    assert!(listed.get("more_goals").is_none());
-    assert!(todos[0].contains(" item-00."));
-    assert!(todos[19].contains(" item-19."));
-    assert!(todos.iter().all(|line| !line.contains(" item-20.")));
-}
-
-#[tokio::test]
-async fn a_long_line_is_cut_so_the_result_fits_the_budget() {
-    let database = support::database("talk_work_list_cut");
-    alpha(&database);
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let long = "x".repeat(1_000);
-    let long_title = "Plan the quay ".repeat(12);
-    let long_goal = goal(&store, "alpha", &long_title).await;
-    let agent = AgentId::new("alpha");
-    let closed = todo(
-        &store,
-        &agent,
-        &"Pick a day ".repeat(20),
-        &["Tuesday".to_owned(), "Friday".to_owned()],
-        None,
-        0,
-    )
-    .await;
-    let answered = store
-        .shared(async |transaction| {
-            work::todo_answer(transaction, TodoId(closed), Answer::Text("sent")).await
-        })
-        .await
-        .unwrap();
-    assert!(matches!(answered, Answered::Ended(_)), "{answered:?}");
-    for n in 0..19 {
-        let id = goal(&store, "alpha", &format!("g{n:02}")).await;
+        );
         assert!(
-            store
-                .shared(async |transaction| work::line_set(transaction, id, &long).await)
-                .await
-                .unwrap()
+            lines(&open, "todos") == [open_line.clone()] && lines(&open, "goals") == [ogl.clone()]
+        );
+        assert!(open.get("more_todos").is_none() && open.get("more_goals").is_none());
+        let closed_line = todo_line(closed_td, "Send the form", None, None, true);
+        assert!(
+            lines(&span, "todos") == [open_line, closed_line]
+                && lines(&span, "goals") == [ogl, dgl]
         );
     }
-    let magpie = Magpie::start(vec![
-        calls(vec![("call_cut", json!({"closed_days": 1}))]),
-        finish(),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "List them.").await;
-
-    let content = content_of(&magpie.requests(), "call_cut");
-    assert!(
-        content.chars().count() <= 16_000,
-        "{}",
-        content.chars().count()
-    );
-    assert!(!content.contains("persisted-output"), "{content}");
-    let listed: Value = serde_json::from_str(&content).unwrap();
-    let goals = lines(&listed, "goals");
-    assert_eq!(goals.len(), 20);
-    assert!(goals.iter().all(|line| line.chars().count() <= 180));
-    assert!(goals.iter().any(|line| line.starts_with("g00 (goal ")));
-    let long_line = goals
-        .iter()
-        .find(|line| line.contains(&long_goal.to_string()))
-        .unwrap();
-    assert!(
-        long_line.contains(&format!("(goal {long_goal}): running")),
-        "{long_line}"
-    );
-    let todos = lines(&listed, "todos");
-    assert_eq!(todos.len(), 1);
-    assert!(
-        todos[0].chars().count() <= 180,
-        "{}",
-        todos[0].chars().count()
-    );
-    assert!(todos[0].ends_with(" Closed."), "{todos:?}");
-}
-
-#[tokio::test]
-async fn the_watcher_may_ask_for_every_agents_goals() {
-    let database = support::database("talk_work_list_watch");
-    for (agent, name) in [
-        ("alpha", "Alpha"),
-        ("beta", "Beta Keeper"),
-        ("gamma", "Gamma"),
-    ] {
-        agent_named(&database, agent, name);
+    // 2. Past 20 caps at 20 + more_todos; long lines cut to budget.
+    {
+        let db = alpha_db("talk_work_list_long");
+        let (st, agent) = (store(&db).await, AgentId::new("alpha"));
+        for m in 0..21 {
+            add_todo(&st, &agent, &format!("item-{m:02}"), &[], None, m, false).await;
+        }
+        let (m, core) = run(&db, vec![wl(&[("call_list", json!({}))]), says("Noted.")]);
+        say(&core, "List them.").await;
+        let listed = res_in(&m.requests(), "call_list");
+        let tds = lines(&listed, "todos");
+        assert!(tds.len() == 20 && listed["more_todos"] == 1 && listed.get("more_goals").is_none());
+        assert!(
+            tds[0].contains(" item-00.")
+                && tds[19].contains(" item-19.")
+                && tds.iter().all(|l| !l.contains(" item-20."))
+        );
     }
-    database.lina_core(&["person", "set", "--watch-agent", "alpha"]);
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let beta = goal(&store, "beta", "Renew the quay").await;
-    let magpie = Magpie::start(vec![
-        calls(vec![("call_every", json!({"every": true}))]),
-        finish(),
-        calls(vec![
-            ("call_refused", json!({"every": true})),
-            ("call_own", json!({})),
-        ]),
-        finish(),
-    ]);
-    let core = Core::start(&database, &magpie);
-
-    post(&core, "alpha", "Every goal.").await;
-    post(&core, "gamma", "Every goal.").await;
-
-    let sent = magpie.requests();
-    let every = result_of(&sent, "call_every");
-    let goals = lines(&every, "goals");
-    assert_eq!(goals.len(), 1);
-    assert!(goals[0].starts_with("Renew the quay (goal "));
-    assert!(goals[0].contains(&format!("{beta}, kept by Beta Keeper):")));
-    let refused = result_of(&sent, "call_refused");
-    assert_eq!(
-        refused["error"],
-        "Only the agent that watches all goals can ask for every agent's goals."
-    );
-    assert!(!refused.to_string().contains("Renew the quay"));
-    assert!(
-        !lines(&result_of(&sent, "call_own"), "goals")
-            .iter()
-            .any(|line| line.contains("Renew the quay"))
-    );
-}
-
-fn agent_named(database: &Database, agent: &str, name: &str) {
-    database.lina_core(&[
-        "agent",
-        "set",
-        agent,
-        "--model",
-        "test-model",
-        "--display-name",
-        name,
-    ]);
+    {
+        let db = alpha_db("talk_work_list_cut");
+        let st = store(&db).await;
+        let long_g = goal(&st, "alpha", &"Plan the quay ".repeat(12)).await;
+        let closed = add_todo(
+            &st,
+            &AgentId::new("alpha"),
+            &"Pick a day ".repeat(20),
+            &["Tuesday".into(), "Friday".into()],
+            None,
+            0,
+            false,
+        )
+        .await;
+        close_todo(&st, closed).await;
+        let long = "x".repeat(1_000);
+        for n in 0..19 {
+            let id = goal(&st, "alpha", &format!("g{n:02}")).await;
+            assert!(
+                st.shared(async |tx| work::line_set(tx, id, &long).await)
+                    .await
+                    .unwrap()
+            );
+        }
+        let (m, core) = run(
+            &db,
+            vec![
+                wl(&[("call_cut", json!({"closed_days": 1}))]),
+                says("Noted."),
+            ],
+        );
+        say(&core, "List them.").await;
+        let content = str_in(&m.requests(), "call_cut");
+        assert!(content.chars().count() <= 16_000 && !content.contains("persisted-output"));
+        let listed: Value = serde_json::from_str(&content).unwrap();
+        let gs = lines(&listed, "goals");
+        assert!(
+            gs.len() == 20
+                && gs.iter().all(|l| l.chars().count() <= 180)
+                && gs.iter().any(|l| l.starts_with("g00 (goal "))
+        );
+        has! { gs.iter().find(|l| l.contains(&long_g.to_string())).unwrap(); &format!("(goal {long_g}): running") };
+        let tds = lines(&listed, "todos");
+        assert!(tds.len() == 1 && tds[0].chars().count() <= 180 && tds[0].ends_with(" Closed."));
+    }
+    // 3. Watcher may list every agent's goals; others refused.
+    {
+        let db = support::database("talk_work_list_watch");
+        for (a, n) in [
+            ("alpha", "Alpha"),
+            ("beta", "Beta Keeper"),
+            ("gamma", "Gamma"),
+        ] {
+            db.lina_core(&[
+                "agent",
+                "set",
+                a,
+                "--model",
+                "test-model",
+                "--display-name",
+                n,
+            ]);
+        }
+        db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+        let beta = goal(&store(&db).await, "beta", "Renew the quay").await;
+        let r = rs! { wl(&[("call_every", json!({"every": true}))]), says("Noted."), wl(&[("call_refused", json!({"every": true})), ("call_own", json!({}))]), says("Noted.") };
+        let (m, core) = run(&db, r);
+        say(&core, "Every goal.").await;
+        post(&core, "gamma", "Every goal.").await;
+        let sent = m.requests();
+        let gs = lines(&res_in(&sent, "call_every"), "goals");
+        assert!(
+            gs.len() == 1
+                && gs[0].starts_with("Renew the quay (goal ")
+                && gs[0].contains(&format!("{beta}, kept by Beta Keeper):"))
+        );
+        let refused = res_in(&sent, "call_refused");
+        assert_eq!(
+            refused["error"],
+            "Only the agent that watches all goals can ask for every agent's goals."
+        );
+        lacks! { &refused.to_string(); "Renew the quay" };
+        assert!(
+            !lines(&res_in(&sent, "call_own"), "goals")
+                .iter()
+                .any(|l| l.contains("Renew the quay"))
+        );
+    }
+    // 4. Held todo listed as open to keeping agent.
+    {
+        let db = alpha_db("talk_work_list_held");
+        let held = add_todo(
+            &store(&db).await,
+            &AgentId::new("alpha"),
+            "Pick the wood",
+            &[],
+            None,
+            0,
+            true,
+        )
+        .await;
+        let (m, core) = run(
+            &db,
+            vec![
+                wl(&[("now", json!({})), ("span", json!({"closed_days": 1}))]),
+                says("Noted."),
+            ],
+        );
+        say(&core, "What is open?").await;
+        let reqs = m.requests();
+        let open = [todo_line(held, "Pick the wood", None, None, false)];
+        assert!(
+            lines(&res_in(&reqs, "now"), "todos") == open
+                && lines(&res_in(&reqs, "span"), "todos") == open
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_held_todo_is_listed_as_open_to_the_agent_that_keeps_it() {
-    let database = support::database("talk_work_list_held");
-    alpha(&database);
-    let store = Store::connect(&database.app_dsn(), 1).await.unwrap();
-    let new = NewTodo {
-        goal: None,
-        task: None,
-        what: "Pick the wood",
-        why: "the cut waits",
-        recommend: "",
-        material: "",
-        once_key: None,
-        options: &[],
-        due: None,
-        judgement: true,
-        held: true,
-        opened_by: OpenedBy::Agent,
+async fn work_search_from_another_agent_finds_the_goal_the_todo_and_the_decision() {
+    const TOK: &str = "zephyrquill";
+    let omit = |m: &Magpie| {
+        let reqs = m.requests();
+        assert!(!reqs.is_empty());
+        for r in &reqs {
+            assert_eq!(r.body["messages"][0]["role"], "system");
+            lacks! { sys(r); TOK };
+        }
     };
-    let held = store
-        .shared(async |transaction| work::todo_open(transaction, &AgentId::new("alpha"), new).await)
-        .await
-        .unwrap()
-        .unwrap()
-        .0;
-    let magpie = Magpie::start(vec![
-        calls(vec![
-            ("now", json!({})),
-            ("span", json!({"closed_days": 1})),
-        ]),
-        finish(),
-    ]);
-    let core = Core::start(&database, &magpie);
+    let r = rs! { rcall!("call_goal", goal_open {"title": TOK, "purpose": "the bed should last", "direction": "hold it"}), rcall!("call_todo", todo_open {"what": TOK, "why": "needed"}), says("Opened.") };
+    let (db, m1, c1) = start_agents("talk_work_search", &["alpha", "beta"], r);
+    say(&c1, "Open a goal and a to-do.").await;
+    assert_eq!(m1.requests().len(), 3);
+    omit(&m1);
+    let (opened, asked) = (
+        result_of(&m1.requests()[1].body, "call_goal"),
+        result_of(&m1.requests()[2].body, "call_todo"),
+    );
+    assert!(opened.get("error").is_none() && asked.get("error").is_none());
+    let (g, t) = (
+        vs(&opened, "goal").to_owned(),
+        vs(&asked, "todo").to_owned(),
+    );
+    let q = "INSERT INTO work.decisions (goal_id, agent, sentence, origin) VALUES ($1, 'alpha', $2, 'agent') RETURNING decision_id";
+    let dec: i64 = q1(&db, q, &[&Uuid::parse_str(&g).unwrap(), &TOK]).await;
+    drop(c1);
 
-    post(&core, "alpha", "What is open?").await;
-
-    let requests = magpie.requests();
-    let open = [todo_line(held, "Pick the wood", None, None, false)];
-    assert_eq!(lines(&result_of(&requests, "now"), "todos"), open);
-    assert_eq!(lines(&result_of(&requests, "span"), "todos"), open);
+    let (g_ref, t_ref, d_ref) = (
+        format!("goal:{g}"),
+        format!("todo:{t}"),
+        format!("decision:{dec}"),
+    );
+    let cs = rcalls! {
+        "call_search" => search {"query": TOK};
+        "call_goal" => open {"ref": g_ref};
+        "call_todo" => open {"ref": t_ref};
+        "call_decision" => open {"ref": d_ref};
+        "call_missing" => open {"ref": "goal:00000000-0000-0000-0000-000000000000"};
+        "call_bad" => open {"ref": "nope"};
+    };
+    let (m2, c2) = run(&db, vec![cs, says("Found them.")]);
+    post(&c2, "beta", "Look through the work record.").await;
+    assert_eq!(m2.requests().len(), 2);
+    omit(&m2);
+    let body = &m2.requests()[1].body;
+    let found = result_of(body, "call_search");
+    let hits = found["hits"].as_array().unwrap();
+    let refs: Vec<_> = hits.iter().map(|h| vs(h, "ref")).collect();
+    assert!(
+        refs.contains(&g_ref.as_str())
+            && refs.contains(&t_ref.as_str())
+            && refs.contains(&d_ref.as_str())
+    );
+    assert!(
+        hits.iter()
+            .all(|h| matches!(h["kind"].as_str(), Some("goal" | "todo" | "decision")))
+    );
+    let (gt, tt, dt) = (
+        result_of(body, "call_goal"),
+        result_of(body, "call_todo"),
+        result_of(body, "call_decision"),
+    );
+    assert!(
+        gt["text"] == format!("{TOK} hold it")
+            && gt["kind"] == "goal"
+            && gt["grade"] == "agent"
+            && gt["next"].is_null()
+    );
+    assert!(
+        tt["text"] == format!("{TOK} needed") && tt["kind"] == "todo" && tt["grade"] == "agent"
+    );
+    assert!(dt["text"] == TOK && dt["kind"] == "decision" && dt["grade"] == "agent");
+    has! { vs(&result_of(body, "call_missing"), "error"); "not readable" };
+    has! { vs(&result_of(body, "call_bad"), "error"); "not a reference", "goal:", "todo:", "decision:" };
 }

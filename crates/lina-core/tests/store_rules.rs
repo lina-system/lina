@@ -34,20 +34,153 @@ mod vectors;
 #[path = "store_rules/work.rs"]
 mod work;
 
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::types::{FromSqlOwned, ToSql};
+use tokio_postgres::{Client, Error, NoTls};
 
+#[allow(dead_code)]
+const VECTOR: &str = "('[1' || repeat(',0', 1023) || ']')::vector";
+
+#[macro_export]
+macro_rules! check { ($($l:expr => $r:expr;)+) => { $(assert_eq!($l, $r);)+ }; }
+#[macro_export]
+macro_rules! seq { ($($t:tt)*) => { { $($t)* } }; }
+#[macro_export]
+macro_rules! table { (|$v:pat_param| $body:block; $($row:expr;)+) => { for $v in [$($row),+] $body }; }
+#[macro_export]
+macro_rules! refused { ($c:expr, $st:expr => $($s:expr;)+) => { $(assert_refused($c, $s, $st.clone()).await;)+ }; }
+#[macro_export]
+macro_rules! errs { ($($call:expr => $st:expr;)+) => { $(assert_eq!(err_code($call), $st);)+ }; }
+
+#[allow(dead_code)]
 async fn connect(dsn: &str) -> Client {
     let (client, connection) = tokio_postgres::connect(dsn, NoTls).await.unwrap();
     tokio::spawn(connection);
     client
 }
 
-/// A connection of lina_app acting for one agent, as agents connect.
-async fn agent(database: &support::Database, agent: &str) -> Client {
-    let client = connect(&database.app_dsn()).await;
-    client
-        .execute("SELECT set_config('lina.agent_id', $1, false)", &[&agent])
+#[allow(dead_code)]
+async fn act_as(c: &Client, agent: &str) {
+    c.execute("SELECT set_config('lina.agent_id', $1, false)", &[&agent])
         .await
         .unwrap();
-    client
+}
+
+/// A connection of lina_app acting for one agent, as agents connect.
+#[allow(dead_code)]
+async fn agent(db: &support::Database, who: &str) -> Client {
+    let c = connect(&db.app_dsn()).await;
+    act_as(&c, who).await;
+    c
+}
+
+#[allow(dead_code)]
+async fn open_owner(name: &str) -> (support::Database, Client) {
+    let db = support::database(name);
+    let o = connect(&db.owner_dsn()).await;
+    (db, o)
+}
+
+#[allow(dead_code)]
+async fn exec(c: &Client, sql: &str) {
+    c.batch_execute(sql).await.unwrap();
+}
+#[allow(dead_code)]
+async fn run(c: &Client, sql: &str, p: &[&(dyn ToSql + Sync)]) -> u64 {
+    c.execute(sql, p).await.unwrap()
+}
+#[allow(dead_code)]
+async fn query_strs(c: &Client, sql: &str) -> Vec<String> {
+    q1(c, sql, &[]).await
+}
+#[allow(dead_code)]
+async fn count_of(c: &Client, sql: &str, p: &[&(dyn ToSql + Sync)]) -> i64 {
+    one(c, sql, p).await
+}
+#[allow(dead_code)]
+async fn one<T: FromSqlOwned>(c: &Client, sql: &str, p: &[&(dyn ToSql + Sync)]) -> T {
+    c.query_one(sql, p).await.unwrap().get(0)
+}
+#[allow(dead_code)]
+async fn q1<A: FromSqlOwned>(c: &Client, sql: &str, p: &[&(dyn ToSql + Sync)]) -> Vec<A> {
+    c.query(sql, p)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+#[allow(dead_code)]
+async fn q2<A: FromSqlOwned, B: FromSqlOwned>(
+    c: &Client,
+    sql: &str,
+    p: &[&(dyn ToSql + Sync)],
+) -> Vec<(A, B)> {
+    c.query(sql, p)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+#[allow(dead_code)]
+async fn q3<A: FromSqlOwned, B: FromSqlOwned, C: FromSqlOwned>(
+    c: &Client,
+    sql: &str,
+    p: &[&(dyn ToSql + Sync)],
+) -> Vec<(A, B, C)> {
+    c.query(sql, p)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+#[allow(dead_code)]
+async fn r2<A: FromSqlOwned, B: FromSqlOwned>(
+    c: &Client,
+    sql: &str,
+    p: &[&(dyn ToSql + Sync)],
+) -> (A, B) {
+    let r = c.query_one(sql, p).await.unwrap();
+    (r.get(0), r.get(1))
+}
+#[allow(dead_code)]
+async fn r3<A: FromSqlOwned, B: FromSqlOwned, C: FromSqlOwned>(
+    c: &Client,
+    sql: &str,
+    p: &[&(dyn ToSql + Sync)],
+) -> (A, B, C) {
+    let r = c.query_one(sql, p).await.unwrap();
+    (r.get(0), r.get(1), r.get(2))
+}
+#[allow(dead_code)]
+async fn r4<A: FromSqlOwned, B: FromSqlOwned, C: FromSqlOwned, D: FromSqlOwned>(
+    c: &Client,
+    sql: &str,
+    p: &[&(dyn ToSql + Sync)],
+) -> (A, B, C, D) {
+    let r = c.query_one(sql, p).await.unwrap();
+    (r.get(0), r.get(1), r.get(2), r.get(3))
+}
+#[allow(dead_code)]
+async fn assert_refused(c: &Client, sql: &str, state: SqlState) {
+    let err = c.batch_execute(sql).await.unwrap_err();
+    assert_eq!(err.code(), Some(&state), "{sql}: {err}");
+}
+#[allow(dead_code)]
+async fn assert_refused_all(c: &Client, stmts: &[&str], state: SqlState) {
+    for sql in stmts {
+        assert_refused(c, sql, state.clone()).await;
+    }
+}
+#[allow(dead_code)]
+fn err_code<T: std::fmt::Debug>(res: Result<T, Error>) -> SqlState {
+    res.unwrap_err().code().unwrap().clone()
+}
+#[allow(dead_code)]
+fn assert_err_msg<T: std::fmt::Debug>(res: Result<T, Error>, state: SqlState) -> String {
+    let err = res.unwrap_err();
+    assert_eq!(err.code(), Some(&state), "{err:?}");
+    err.as_db_error().unwrap().message().to_owned()
 }
