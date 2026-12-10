@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("scan", "helper", "macos", "ci_scripts", "core", "app", "contract")
+LANES = ("scan", "helper", "macos", "ci_scripts", "core", "app", "contract", "library")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -41,7 +41,7 @@ def _lanes(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # A .github/ file: its checks and the CI script tests run. macos is main()'s to decide.
-GITHUB = ("scan", "helper", "macos", "ci_scripts", "app")
+GITHUB = ("scan", "helper", "macos", "ci_scripts", "app", "library")
 
 CASES = {
     "docs-only → nothing": (["README.md", "docs/guide.md"], _lanes()),
@@ -54,6 +54,9 @@ CASES = {
     "setup.cfg → scan": (["setup.cfg"], _lanes("scan")),
     "LINA Helper source → helper": (["helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
     "CI script → scan + ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("scan", "ci_scripts")),
+    "library check → scan + ci_scripts + library": (["scripts/ci/check_library_tests.py"],
+                                                    _lanes("scan", "ci_scripts", "library")),
+    "skill script → library": (["library/skills/dedash/scripts/find.mjs"], _lanes("library")),
     "CI test → scan + ci_scripts": (["tests/ci/test_macos_lane.py"], _lanes("scan", "ci_scripts")),
     "review gate → scan + ci_scripts": (["scripts/ci/codex_review_gate.py"], _lanes("scan", "ci_scripts")),
     "workflow → github lanes": ([".github/workflows/ci.yml"], _lanes(*GITHUB)),

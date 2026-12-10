@@ -6,7 +6,8 @@ name: CI
 # Lint and Diff checks on every change; the Rust tests on Linux (any change outside app/), on
 # Linux arm64 and on macOS; the app's jobs (app/ and the schema files under docs/api/ its types
 # come from), with a build and test on Linux arm64; LINA Helper (helper/); and CI's own script
-# tests (tests/ci); and Engine contract and Engine contract (goal) (any change outside app/). A push
+# tests (tests/ci); the tests of the skills' scripts (library/); and Engine contract and Engine
+# contract (goal) (any change outside app/). A push
 # to dev and a manual run also build the Linux binaries for x86_64 and arm64. A skipped job
 # passes its check.
 # No upstream organisation secrets, runners or apps.
@@ -65,6 +66,8 @@ jobs:
       app: ${{ steps.classify.outputs.app }}
       # The Engine contract job: any change outside app/.
       contract: ${{ steps.classify.outputs.contract }}
+      # Library script tests: library/ and the check of its tests.
+      library: ${{ steps.classify.outputs.library }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -324,6 +327,61 @@ jobs:
 
       - name: Run tests/ci
         run: '"$RUNNER_TEMP/test-venv/bin/python" -m pytest tests/ci -q'
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
+  library:
+    # The tests of the scripts the skills in library/skills ship, and the check that every such script
+    # has one (scripts/ci/check_library_tests.py). Runs when library/ or .github/ change, and when
+    # detect failed (fail open); skipped otherwise.
+    name: Library script tests
+    needs: detect
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
+    # Never routed: the statechart tests run TLC on the Java of GitHub's runner image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BUN_VERSION: 1.4.5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Every script has a test or a listed reason
+        run: python3 scripts/ci/check_library_tests.py
+
+      - name: Scripts with their test beside them
+        run: node --test "library/skills/*/scripts/**/*.test.mjs"
+
+      - name: follow-playbook
+        working-directory: library/skills/follow-playbook/scripts
+        run: bun test watch-pr
+
+      - name: Fetch the TLC that statechart pins
+        # run.ts holds the one pin: the release URL and its checksum.
+        uses: ./.github/actions/retry
+        env:
+          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
+        with:
+          command: >-
+            pin="$(grep -o 'url=[^,]*,checksum=sha256:[0-9a-f]*' library/skills/statechart/scripts/run.ts)" &&
+            url="${pin#url=}" && curl -fsSL -o "$TLA2TOOLS" "${url%%,*}" &&
+            echo "${pin##*sha256:}  $TLA2TOOLS" | sha256sum -c -
+
+      - name: statechart
+        working-directory: library/skills/statechart/scripts
+        env:
+          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
+        run: npm install --no-audit --no-fund --no-package-lock && npm test
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree

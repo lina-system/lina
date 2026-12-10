@@ -32,6 +32,9 @@ outputs:
   contract:
     description: Run the Engine contract job (any change outside app/).
     value: ${{ steps.classify.outputs.contract }}
+  library:
+    description: Run the library script tests (library/ changes).
+    value: ${{ steps.classify.outputs.library }}
 
 runs:
   using: composite

@@ -94,10 +94,11 @@ def test_the_variables_switch_routing_off(workflow, job, key):
 
 def test_every_other_job_names_a_github_runner_outright():
     # Every such job is a macOS job, except the app's two jobs, which install browser and
-    # simulator packages with apt, CI script tests, which build a venv, and the two Engine contract jobs, which need bun.
+    # simulator packages with apt, CI script tests, which build a venv, the two Engine contract jobs,
+    # which need bun, and the library script tests, which need bun and Java.
     for workflow, routed in ROUTED.items():
         for job, body in _jobs(workflow).items():
             if job not in routed:
-                expected = "ubuntu-24.04" if job in ("app", "app-glasses", "ci-scripts", "engine_contract", "engine_contract_goal") else "macos-latest"
+                expected = "ubuntu-24.04" if job in ("app", "app-glasses", "ci-scripts", "engine_contract", "engine_contract_goal", "library") else "macos-latest"
                 assert body["runs-on"] == expected, f"{workflow}:{job}"
 
