@@ -18,7 +18,8 @@
 <p align="center">
   <a href="MANIFESTO.md">Manifesto</a> ·
   <a href="MANIFESTO.ko.md">선언문 (한국어)</a> ·
-  <a href="#architecture">Architecture</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a> ·
+  <a href="ARCHITECTURE.ko.md">아키텍처 (한국어)</a> ·
   <a href="#install">Install</a> ·
   <a href="https://github.com/lina-system/lina/issues/1">Roadmap</a>
 </p>
@@ -35,7 +36,7 @@ Personal agents that carry conversation, experience, and work through to verifie
 
 ## Architecture
 
-LINA is organized into three parts: the **LINA web app** ([`app/`](app/)), **LINA server** (`lina-server`, one install holding the Rust core, engine, PostgreSQL store, and web app), and **LINA Worker** (`lina-worker`, an engine session running a kit on a work machine; currently driven via `lina-runner`).
+How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITECTURE.ko.md)). Like the manifesto, it changes only with the owner's approval. The table below maps the repository.
 
 | Path | What lives here |
 | --- | --- |
