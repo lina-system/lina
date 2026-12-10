@@ -105,26 +105,45 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
  {
     let db = db_init("data_report_nodes", &["ada"]);
     let c = connect_pg(&db.owner_dsn()).await;
-    // The two tables as migration 0207 found them: the machine's id column and the settings key under their earlier names.
+    // The tables as migration 0207 found them: the machine's id column and the settings key under their earlier names.
     batch! { c, "INSERT INTO goals.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'ada');
         INSERT INTO public.settings (rev, by, base, settings)
             SELECT coalesce(max(rev), 0) + 1, '{\"agent\": \"ada\"}', coalesce(max(rev), 0), '{\"devices\": {\"workers\": {\"box\": {\"cap\": 2}}}}' FROM public.settings;
-        ALTER TABLE goals.nodes RENAME COLUMN node_id TO machine_id" };
+        ALTER TABLE goals.nodes RENAME COLUMN node_id TO machine_id; ALTER TABLE goals.runs RENAME COLUMN node_id TO machine_id" };
     let taken = file("data_report_nodes_taken");
     cli_ok(&report(&db.owner_dsn(), &taken, None));
-    let mut report_before = read_json(&taken);
-    for t in report_before["tables"].as_array_mut().unwrap() {
-        let was = match (t["schema"].as_str().unwrap(), t["table"].as_str().unwrap()) {
-            ("public", "settings") => ("work", "settings"),
-            ("goals", "nodes") => ("work", "machines"),
-            _ => continue,
-        };
-        (t["schema"], t["table"]) = (json!(was.0), json!(was.1));
-    }
-    let before = file("data_report_nodes_before");
-    fs::write(&before, report_before.to_string()).unwrap();
-    batch! { c, "ALTER TABLE goals.nodes RENAME COLUMN machine_id TO node_id;
-    UPDATE public.settings SET settings = '{\"devices\": {\"nodes\": {\"box\": {\"cap\": 2}}}}' WHERE settings ? 'devices'" };
+    // The same report under the names of the last release, and under those a store had between 0206 and 0207.
+    let named = |settings: (&str, &str), nodes: (&str, &str), name: &str| {
+        let mut report = read_json(&taken);
+        for t in report["tables"].as_array_mut().unwrap() {
+            let was = match (t["schema"].as_str().unwrap(), t["table"].as_str().unwrap()) {
+                ("public", "settings") => settings,
+                ("goals", "nodes") => nodes,
+                _ => continue,
+            };
+            (t["schema"], t["table"]) = (json!(was.0), json!(was.1));
+        }
+        let before = file(name);
+        fs::write(&before, report.to_string()).unwrap();
+        before
+    };
+    let before = named(
+        ("work", "settings"),
+        ("work", "machines"),
+        "data_report_nodes_before",
+    );
+    let between = named(
+        ("public", "settings"),
+        ("goals", "machines"),
+        "data_report_nodes_between",
+    );
+    batch! { c, "ALTER TABLE goals.nodes RENAME COLUMN machine_id TO node_id; ALTER TABLE goals.runs RENAME COLUMN machine_id TO node_id" };
+    let paired = file("data_report_nodes_paired");
+    ok! { cli_ok(&report(&db.owner_dsn(), &paired, Some(&between))).contains("verdict: only additions") };
+    let cmp = &read_json(&paired)["compared"];
+    eq! { (&cmp["missing"], &cmp["changed"], &cmp["added_columns"], &cmp["added_tables"]), (&json!([]), &json!([]), &json!([]), &json!([])) };
+
+    batch! { c, "UPDATE public.settings SET settings = '{\"devices\": {\"nodes\": {\"box\": {\"cap\": 2}}}}' WHERE settings ? 'devices'" };
     let settings = cnt!(c, "public.settings");
 
     let after = file("data_report_nodes_after");

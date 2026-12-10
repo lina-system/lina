@@ -268,7 +268,7 @@ async fn compare(
             .columns
             .iter()
             .map(|c| match renames.columns.get(&(&*was, &**c)) {
-                Some(now) if moved => (*now).to_owned(),
+                Some(now) if !t.columns.contains(c) => (*now).to_owned(),
                 _ => c.clone(),
             })
             .collect();

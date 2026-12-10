@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
@@ -504,6 +504,13 @@ fn home_folder() -> Result<PathBuf, Error> {
     let home = env::home_dir().ok_or(Error::NoHome)?;
     let (folder, former) = (home.join(".lina-node"), home.join(".lina-runner"));
     if !folder.join("state.json").exists() && former.join("state.json").is_file() {
+        // Links first: a move cut short is taken up again, and a link already turned is left alone.
+        for task in fs::read_dir(former.join("tasks")).into_iter().flatten() {
+            let large = task.map_err(Error::Moved)?.path().join("work/large");
+            if fs::symlink_metadata(&large).is_ok_and(|m| m.is_dir()) {
+                relink(&large, &former, &folder).map_err(Error::Moved)?;
+            }
+        }
         fs::rename(&former, &folder).map_err(Error::Moved)?;
         eprintln!(
             "lina-node: moved {} to {}",
@@ -512,6 +519,23 @@ fn home_folder() -> Result<PathBuf, Error> {
         );
     }
     Ok(folder)
+}
+
+/// Turns the large-file links under `dir` to the file cache's place after the move: each holds the cache's full path.
+fn relink(dir: &Path, former: &Path, folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let kind = fs::symlink_metadata(&path)?;
+        if kind.is_dir() {
+            relink(&path, former, folder)?;
+        } else if kind.is_symlink()
+            && let Ok(kept) = fs::read_link(&path)?.strip_prefix(former)
+        {
+            fs::remove_file(&path)?;
+            symlink(folder.join(kept), &path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Opens state.json mode 0600 before calling join so an unwritable folder fails while the code is

@@ -1,4 +1,8 @@
 column	channel.passes.machine	memory.channel_passes.node
+column	goals.machine_asks.machine_id	goals.node_asks.node_id
+column	goals.machines.machine_id	goals.nodes.node_id
+column	goals.runs.machine_id	goals.runs.node_id
+column	memory.channel_passes.machine	memory.channel_passes.node
 column	work.machine_asks.machine_id	goals.node_asks.node_id
 column	work.machines.machine_id	goals.nodes.node_id
 column	work.runs.machine_id	goals.runs.node_id
@@ -33,6 +37,7 @@ function	brain.use_line	memory.use_line
 function	brain.write_line	memory.write_line
 function	channel.extract_next	memory.channel_extract_next
 function	channel.notices_due	memory.channel_notices_due
+function	goals.machine_has	goals.node_has
 function	memory.cited_uids	talk.cited_uids
 function	memory.default_source_id	talk.default_source_id
 function	memory.grade_of_speaker	talk.grade_of_speaker
@@ -79,6 +84,11 @@ index	channel.passes_pkey	memory.channel_passes_pkey
 index	channel.rooms_account_id_key_key	memory.channel_rooms_account_id_key_key
 index	channel.rooms_pkey	memory.channel_rooms_pkey
 index	channel.silences_pkey	memory.channel_silences_pkey
+index	goals.machine_asks_one_open	goals.node_asks_one_open
+index	goals.machine_asks_pkey	goals.node_asks_pkey
+index	goals.machines_name_key	goals.nodes_name_key
+index	goals.machines_pkey	goals.nodes_pkey
+index	goals.machines_token_sha256_key	goals.nodes_token_sha256_key
 index	memory.agents_deleted_at	world.agents_deleted_at
 index	memory.agents_pkey	world.agents_pkey
 index	memory.call_grants_pkey	permissions.call_grants_pkey
@@ -215,6 +225,8 @@ table	channel.messages	memory.channel_messages
 table	channel.passes	memory.channel_passes
 table	channel.rooms	memory.channel_rooms
 table	channel.silences	memory.channel_silences
+table	goals.machine_asks	goals.node_asks
+table	goals.machines	goals.nodes
 table	memory.agents	world.agents
 table	memory.call_grants	permissions.call_grants
 table	memory.conversations	talk.conversations
