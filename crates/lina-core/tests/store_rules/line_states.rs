@@ -196,9 +196,8 @@ async fn the_persons_message_replaces_a_line_of_their_marked_file_from_the_share
     let c = Ctx::open("line_states_marked_file").await;
     let person = said(&c.o, "alpha:person").await;
     let own: String = one(&c.a, "SELECT brain.person_page('owner', true)", &[]).await;
-    let harbour: i64 = one(&c.o, "WITH root AS (INSERT INTO brain.roots (path, mapping) VALUES ('wiki', '{}') RETURNING root_id),
-        file AS (INSERT INTO brain.pages (slug, page_id, root_id, path, type, title, compiled_truth, content_sha256, marked_person)
-                 SELECT 'people/keeper', 7, root_id, 'people/keeper.md', 'person', 'Keeper', '', 'x', 'owner' FROM root RETURNING slug)
+    let harbour: i64 = one(&c.o, "WITH file AS (INSERT INTO brain.pages (slug, page_id, path, type, title, compiled_truth, content_sha256, marked_person)
+                 VALUES ('people/keeper', 7, 'people/keeper.md', 'person', 'Keeper', '', 'x', 'owner') RETURNING slug)
         INSERT INTO brain.lines (page_slug, at, grade, in_file, text) SELECT slug, current_date, 'owner', true, 'the boat lies in the north harbour' FROM file RETURNING line_id", &[]).await;
     let txt = "the boat lies in the south harbour";
     let (kind, south) = c.rem(txt, person, Some(harbour), None).await;

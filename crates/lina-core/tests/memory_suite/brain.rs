@@ -52,44 +52,6 @@ async fn on_one_connection_an_agent_reads_the_shared_page_and_line_and_nothing_o
     eq! { seen(&s, "a").await, Seen(backend, vec![format!("line:{sh}"), format!("line:{pr}"), "msg:a:peach".into(), "page:person:owner".into(), "page:person:owner@a".into()], vec!["person:owner".into(), "person:owner@a".into()], vec![sh, pr], vec![sh, pr]) };
 }
 
-const ROLLBACK: &str = "DROP FUNCTION brain.person_page(text, boolean), brain.add_line(text, text, date, text, bigint[], bigint[], text), brain.index(text, jsonb);
-    DROP TABLE brain.line_sources, brain.lines; DROP FUNCTION brain.line_sources_drop_line(); DROP INDEX brain.pages_grams;
-    DELETE FROM brain.pages WHERE root_id IS NULL;
-    ALTER TABLE brain.pages NO FORCE ROW LEVEL SECURITY, DISABLE ROW LEVEL SECURITY, DROP COLUMN agent_id CASCADE, DROP COLUMN person, DROP COLUMN compiled_at, ALTER COLUMN page_id DROP DEFAULT, ALTER COLUMN root_id SET NOT NULL, ALTER COLUMN path SET NOT NULL, ALTER COLUMN content_sha256 SET NOT NULL;
-    DROP SEQUENCE brain.page_ids; DELETE FROM memory.refine_marks WHERE refiner = 'index';";
-const SUMMARIES: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../services/store/migrations/0068_memory_summaries.sql"
-));
-const LINES: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../services/store/migrations/0077_brain_lines.sql"
-));
-
-#[tokio::test]
-async fn the_reshape_moves_the_timeline_into_lines_and_gives_a_line_citing_a_stored_message_its_source()
- {
-    let db = support::database("brain_reshape");
-    let o = owner(&db).await;
-    batch! { o, "DROP FUNCTION memory.search(text[], vector, text, integer), brain.similar_line(text, text, text, bigint); DROP TABLE brain.line_events, brain.line_channel_sources; DROP TRIGGER pages_roster_person ON brain.pages" };
-    batch! { o, &SUMMARIES[SUMMARIES.find("CREATE OR REPLACE FUNCTION memory.search").unwrap()..] };
-    batch! { o, ROLLBACK };
-    insert_peach(&o, "복숭아를 좋아해").await;
-    batch! { o, "WITH root AS (INSERT INTO brain.roots (path, mapping) VALUES ('wiki', '{}') RETURNING root_id),
-         page AS (INSERT INTO brain.pages (slug, page_id, root_id, path, type, title, compiled_truth, content_sha256)
-                  SELECT 'peach', 7, root_id, 'peach.md', 'concept', 'Peach', 'A fruit.', 'x' FROM root RETURNING root_id)
-         INSERT INTO brain.timeline (page_slug, root_id, path, line, entry_date, grade, source_ref, text)
-         SELECT 'peach', root_id, 'peach.md', e.line, e.at::date, e.grade, e.ref, e.text FROM page,
-         (VALUES (8, '2026-01-02', 'owner', 'msg:a:peach', 'likes peaches'), (9, '2026-01-03', 'agent', 'page:plum', 'saw a plum'), (10, NULL, 'external', NULL, 'heard of a farm')) AS e (line, at, grade, ref, text);" };
-    batch! { o, LINES };
-    let today: String = q1! { o, "SELECT current_date::text" };
-    let lines: Vec<(String, String, String, bool)> = rows! { o, "SELECT text, grade, at::text, in_file FROM brain.lines WHERE page_slug = 'peach' ORDER BY at" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
-    let row = |t: &str, g: &str, a: &str| (t.to_owned(), g.to_owned(), a.to_owned(), true);
-    eq! { lines, [row("likes peaches", "owner", "2026-01-02"), row("saw a plum", "agent", "2026-01-03"), row("heard of a farm", "external", &today)] };
-    let srcs: Vec<(String, String)> = rows! { o, "SELECT l.text, m.uid FROM brain.line_sources JOIN brain.lines AS l USING (line_id) JOIN memory.messages AS m USING (message_id)" => |r| (r.get(0), r.get(1)) };
-    eq! { srcs, [("likes peaches".into(), "a:peach".into())] };
-}
-
 const FARMER: &str = "---\ntype: person\ntitle: 복숭아 농부\n---\nA farmer who grows peaches.\n\n---\n\n## Timeline\n\n- 2026-01-02 | agent | msg:a:peach | 복숭아를 키운다\n- 2026-01-03 | external | | 농장은 남쪽에 있다\n- 2026-01-04 무릎을 다쳤다\n- 2026-01-05 | agent | msg:a:plum | 자두도 판다\n";
 const EDITED: &str = "---\ntype: person\ntitle: 복숭아 농부\n---\nA farmer who grows peaches.\n\n---\n\n## Timeline\n\n- 2026-01-02 복숭아와 자두를 키운다\n- 2026-01-03 | external | | 농장은 남쪽에 있다\n- 2026-01-06 자두도 판다\n";
 

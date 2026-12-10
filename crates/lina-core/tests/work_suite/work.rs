@@ -242,7 +242,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     ok! { sh! { &r.s, |tx| work::goal_done(tx, goal, Some("one is done"), &["small tasks".into()], &["flaky tests".into()]).await } };
     w! { w, "goal", goal.0, Done, &[] };
     let (worked, failed, redos): (Option<Vec<String>>, Option<Vec<String>>, Value) = sh! { &r.s, |tx| {
-        let r = tx.query_one("SELECT worked, failed, redos FROM work.goal_retro WHERE goal_id = $1", &[&goal.0]).await?;
+        let r = tx.query_one("SELECT r.worked, r.failed, (SELECT jsonb_agg(jsonb_build_object('task', t.title, 'what', 'task dropped', 'cause', t.state_why)) FROM work.tasks AS t WHERE t.goal_id = r.goal_id AND t.state = 'dropped') FROM work.retros AS r WHERE r.goal_id = $1", &[&goal.0]).await?;
         Ok((r.get(0), r.get(1), r.get(2)))
     } };
     eq! { (worked, failed, redos), (Some(vec!["small tasks".into()]), Some(vec!["flaky tests".into()]), json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])) };
@@ -354,7 +354,6 @@ async fn reading_the_record_changes_no_row() {
         "work.runs",
         "work.artifacts",
         "work.todos",
-        "work.corrections",
         "work.retros",
         "work.routines",
         "work.fires",

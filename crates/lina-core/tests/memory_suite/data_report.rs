@@ -11,7 +11,6 @@ const SEED: &str = "
         SELECT gen_random_uuid(), agent, 'app', 'You are ' || agent || ', a LINA agent.' FROM unnest(ARRAY['ada', 'ben', 'cy']) AS agent;
     INSERT INTO work.settings (rev, by, base, settings)
         SELECT coalesce(max(rev), 0) + 1, '{\"agent\": \"ada\"}', coalesce(max(rev), 0), '{\"theme\": \"dark\"}' FROM work.settings;
-    INSERT INTO brain.roots (path, mapping) VALUES ('notes', '{\"people\": \"person\"}');
     INSERT INTO reports.report (report_id, agent_id, title, summary, card)
         VALUES ('rep_000000000001', 'ada', 'Weekly review', 'What moved this week.', 'card-1'), ('rep_000000000002', 'ben', 'Trip plan', 'Trains and a ferry.', NULL);
     CREATE SCHEMA sample;
@@ -77,7 +76,7 @@ const LOSS: &[(&str, &str, &str, &str)] = &[
     ("swap", "DELETE FROM vec.chunks WHERE agent_id = 'ben'; INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ben', '{4}', 'Dinner at eight.')", "changed", r#"[{"table":"vec.chunks","before_rows":2,"rows":2}]"#),
     ("delete", "DELETE FROM sample.documents WHERE agent_id = 'cy'", "changed", r#"[{"table":"sample.documents","before_rows":3,"rows":2}]"#),
     ("drop_column", "ALTER TABLE reports.report DROP COLUMN card", "missing", r#"[{"table":"reports.report","columns":["card"]}]"#),
-    ("drop_table", "DROP TABLE brain.roots CASCADE", "missing", r#"[{"table":"brain.roots","columns":[]}]"#),
+    ("drop_table", "DROP TABLE sample.documents", "missing", r#"[{"table":"sample.documents","columns":[]}]"#),
 ];
 
 #[tokio::test]

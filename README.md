@@ -218,12 +218,13 @@ an empty database. Choose one path:
   and will initialize an empty cluster in that subfolder.
 - **Move to `~/lina-server` and `lina-server-pgdata`.** Stop the old server, run
   `./lina-core storage backup <backup folder> --forge "file://$HOME/lina/forge/{repo}.git"`, and start the new Postgres
-  container on `lina-server-pgdata`. On the new cluster, create `lina_refiner` (the first-start script does not create
-  it; see #470) and, for a dump taken before store migration `0204`, `honcho` ([docs/store.md](docs/store.md)), drop the
-  empty `lina` database, and restore `db.dump` as the owner role (never `--no-owner`):
+  container on `lina-server-pgdata`. On the new cluster, create the roles an older dump names and the first-start
+  script does not make: `lina_refiner` for a dump taken before store migration `0205`, and `honcho` for one taken
+  before `0204` ([docs/store.md](docs/store.md)). Then drop the empty `lina` database, and restore `db.dump` as the
+  owner role (never `--no-owner`):
 
   ```sh
-  psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE lina_refiner NOLOGIN;"
+  psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE lina_refiner NOLOGIN;" # dumps before migration 0205
   psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE honcho NOLOGIN;" # dumps before migration 0204
   psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "DROP DATABASE lina;"
   pg_restore --create --dbname "postgres://lina:<owner password>@127.0.0.1:54320/postgres" <backup folder>/<UTC date>/db.dump

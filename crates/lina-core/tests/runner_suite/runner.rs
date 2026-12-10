@@ -17,14 +17,13 @@ use super::lina_runner::{self, Runner, git};
 use super::server::Core;
 use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
 
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 10] = [
     "work.machines",
     "work.goals",
     "work.tasks",
     "work.runs",
     "work.artifacts",
     "work.todos",
-    "work.corrections",
     "work.retros",
     "work.routines",
     "work.fires",
