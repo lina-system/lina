@@ -179,6 +179,22 @@ async fn the_index_follows_the_page_file_and_a_line_keeps_its_row_while_its_text
 }
 
 #[tokio::test]
+async fn a_page_whose_file_is_removed_leaves_the_index_with_its_lines() {
+    let db = db_init("brain_index_gone", &["a"]);
+    let r = Repo::new(&db, "brain-index-gone").await;
+    r.commit(&[
+        ("사람/복숭아 농부.md", FARMER),
+        ("note.md", "---\ntype: concept\ntitle: Note\n---\nA note.\n"),
+    ]);
+    let (pages, lines) = r.indexed().await;
+    eq! { (pages.len(), lines.len()), (2, 4) };
+    fs::remove_file(r.0.join("사람/복숭아 농부.md")).unwrap();
+    r.commit(&[]);
+    let (pages, lines) = r.indexed().await;
+    eq! { (pages.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), lines.len()), (vec!["note"], 0) };
+}
+
+#[tokio::test]
 async fn a_page_file_that_moves_or_changes_the_case_of_its_name_updates_path_and_title_and_keeps_compiled_at()
  {
     let db = support::database("brain_moved");

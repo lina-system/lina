@@ -70,7 +70,7 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
    cd ~/lina-server && ./lina-core --version
    ```
 
-3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the roles, schemas, and row-level security once on an empty volume. Pick two passwords.
+3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the app's login role, the schemas, and row-level security once on an empty volume. Pick two passwords.
 
    ```sh
    docker run -d --name lina-server-db --restart unless-stopped -p 127.0.0.1:54320:5432 \
@@ -150,7 +150,7 @@ Run a safe manual upgrade for `lina-server` ([docs/core/storage.md](docs/core/st
 
 1. Confirm no chat turn or active run is in flight (`POST /devices` / status checks), then back up the database and Desk repos (`./lina-core storage backup`) and record pre-upgrade row counts (`memory.messages`, `memory.turns`, `work.goals`, `work.todos`, `brain.lines`).
 2. Unpack the new `lina-core` and `lina-app` archives into a versioned release directory (keeping the previous release directory for rollback), replace `$LINA_HOME/skills` from the new `skills/` folder, and run `./lina-core migrate` (always idempotent).
-3. Verify post-migration row counts and run `./lina-core storage check`; on any mismatch, restore the backup dump and switch back to the previous release directory. Otherwise reload `lina-server.service` and upgrade `lina-runner` / `lina-engine` on LINA Worker machines.
+3. Verify post-migration row counts and run `./lina-core storage check`; on any mismatch, restore the backup dump and switch back to the previous release directory. A dump taken before store migration `0204` names a database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it ([docs/store.md](docs/store.md)). Otherwise reload `lina-server.service` and upgrade `lina-runner` / `lina-engine` on LINA Worker machines.
 
 Earlier installs using the legacy `lina-chat` folder, service, or database container keep their existing DB volume and applied migrations intact when switching unit paths to `lina-server`.
 

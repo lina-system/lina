@@ -16,7 +16,7 @@ async fn migration_0025_runs_again_and_every_reports_table_forces_the_agent_row_
     )
     .await;
     let q = "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'reports' AND p.polname = 'lina_agent_rows' ORDER BY 1";
-    check! { q3::<String, bool, bool>(&o, q, &[]).await => ["desk_alias", "desk_image", "report", "report_version"].map(|t| (t.to_owned(), true, true)); }
+    check! { q3::<String, bool, bool>(&o, q, &[]).await => ["report", "report_version"].map(|t| (t.to_owned(), true, true)); }
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use tokio_postgres::Client;
 
-use crate::{check, exec, open_owner, q2, q3, query_strs, r2, r4};
+use crate::{check, exec, open_owner, q3, query_strs, r2, r4};
 
 const IDENTITY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -18,6 +18,14 @@ async fn speakers(owner: &Client) -> Vec<(String, String, Option<String>)> {
         &[],
     )
     .await
+}
+
+/// Migration 0013 without its view over schema ctx, which migration 0204 drops.
+fn speaker_migration() -> String {
+    let (head, view) = SPEAKER
+        .split_once("CREATE OR REPLACE VIEW ctx.summary_speakers")
+        .unwrap();
+    format!("{head}{}", view.split_once(";\n").unwrap().1)
 }
 
 fn speaker(uid: &str, kind: &str, reference: Option<&str>) -> (String, String, Option<String>) {
@@ -47,9 +55,9 @@ async fn the_speaker_migration_backfills_old_rows_by_their_stored_fields_alone_a
         ('messages:x1', 'messages', NULL, 'user', NULL, 'kakao:k-1', '{}', 'x', 'x'),
         ('heart:p:h1', 'heart', 'p', NULL, NULL, NULL, '{\"evidence\": [\"agent:p:u1\", \"agent:p:a1\"]}', 'x', 'x'),
         ('honcho:w:m1', 'agent', 'w', 'user', NULL, NULL, '{}', 'x', 'x')").await;
-    exec(&owner, SPEAKER).await;
+    exec(&owner, &speaker_migration()).await;
     let first = speakers(&owner).await;
-    exec(&owner, SPEAKER).await;
+    exec(&owner, &speaker_migration()).await;
     let want = [
         speaker("agent:p:a1", "agent", Some("agent:p")),
         speaker("agent:p:s1", "agent", Some("agent:p")),
@@ -77,28 +85,6 @@ async fn a_row_written_without_a_speaker_gets_the_kind_its_stored_fields_decide(
         [
             speaker("honcho:w:m2", "unknown", None),
             speaker("messages:x2", "outside", Some("line:u-5"))
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_summary_keeps_the_speakers_of_every_message_under_it_through_each_condensed_level() {
-    let (_db, owner) = open_owner("identity_summary_speakers").await;
-    exec(&owner, "INSERT INTO memory.messages (uid, source, agent_id, role, speaker, content, content_sha256) VALUES ('agent:p:u9', 'agent', 'p', 'user', 'owner', 'x', 'x'), ('agent:p:a9', 'agent', 'p', 'assistant', NULL, 'x', 'x');
-        INSERT INTO ctx.lcm_messages (agent_id, store_id, session_id, text_uid, content_sha256, timestamp) VALUES ('p', 1, 's', 'agent:p:u9', 'x', 0), ('p', 2, 's', 'agent:p:a9', 'x', 0);
-        INSERT INTO ctx.summary_nodes (agent_id, node_id, session_id, depth, summary, source_ids, source_type, created_at) VALUES ('p', 10, 's', 0, 'x', '[1]', 'messages', 0), ('p', 11, 's', 0, 'x', '[2]', 'messages', 0), ('p', 12, 's', 1, 'x', '[10, 11]', 'nodes', 0)").await;
-    let nodes: Vec<(i64, Vec<String>)> = q2(
-        &owner,
-        "SELECT node_id, source_speakers FROM ctx.summary_speakers ORDER BY node_id",
-        &[],
-    )
-    .await;
-    assert_eq!(
-        nodes,
-        [
-            (10, vec!["owner".into()]),
-            (11, vec!["agent".into()]),
-            (12, vec!["agent".into(), "owner".into()])
         ]
     );
 }

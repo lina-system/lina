@@ -6,8 +6,6 @@
 mod brain;
 #[path = "store_rules/confirm.rs"]
 mod confirm;
-#[path = "store_rules/ctx.rs"]
-mod ctx;
 #[path = "store_rules/grants.rs"]
 mod grants;
 #[path = "store_rules/heart.rs"]
@@ -31,8 +29,6 @@ mod sources;
 mod support;
 #[path = "store_rules/vectors.rs"]
 mod vectors;
-#[path = "store_rules/work.rs"]
-mod work;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSqlOwned, ToSql};
