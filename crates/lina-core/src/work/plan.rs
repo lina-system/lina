@@ -10,16 +10,16 @@ use super::{
 use crate::runner_tools;
 use crate::store::{AgentId, StoreError, Transaction};
 
-const ADD: &str = "INSERT INTO work.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
+const ADD: &str = "INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
                                            tool, doer, after, purpose, needs, secrets)
-    SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM work.tasks WHERE goal_id = g.goal_id),
+    SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM goals.tasks WHERE goal_id = g.goal_id),
            $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
-    FROM work.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
-const DROP: &str = "UPDATE work.tasks SET state = 'dropped', state_why = $3, state_at = now()
+    FROM goals.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
+const DROP: &str = "UPDATE goals.tasks SET state = 'dropped', state_why = $3, state_at = now()
     WHERE task_id = $1 AND goal_id = $2 AND state = 'planned'";
-const LINKED: &str = "SELECT goal_id FROM work.goals WHERE task_id = $1";
+const LINKED: &str = "SELECT goal_id FROM goals.goals WHERE task_id = $1";
 const LIVE_RUN: &str =
-    "SELECT run_id FROM work.runs WHERE task_id = $1 AND state IN ('queued','running')";
+    "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state IN ('queued','running')";
 
 #[derive(Clone, Debug)]
 pub struct NewTask {

@@ -189,7 +189,7 @@ pub async fn set(
     let upsert = apply == Apply::Upsert;
     if upsert {
         let sql =
-            "INSERT INTO memory.agents (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING";
+            "INSERT INTO world.agents (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING";
         tx.execute(sql, &[&agent]).await?;
     }
     let servers: Option<Vec<&str>> = s.mcp_servers.map(|n| {
@@ -198,7 +198,7 @@ pub async fn set(
             .filter(|x| !x.is_empty())
             .collect()
     });
-    let sql = "UPDATE memory.agents SET model = coalesce($2, model), reasoning_effort = coalesce($3, reasoning_effort),
+    let sql = "UPDATE world.agents SET model = coalesce($2, model), reasoning_effort = coalesce($3, reasoning_effort),
         persona = coalesce($4, persona), display_name = coalesce($5, display_name), specialty = coalesce($6, specialty),
         timezone = coalesce($7, timezone), workdir = coalesce($8, workdir), role = coalesce($9, role),
         color = coalesce($10, color), mcp_servers = coalesce($11, mcp_servers)
@@ -226,7 +226,7 @@ pub async fn set(
         return Err(Fault::Missing.into());
     }
     if s.sets_model_or_effort() {
-        let sql = "SELECT model, reasoning_effort FROM memory.agents WHERE agent_id = $1";
+        let sql = "SELECT model, reasoning_effort FROM world.agents WHERE agent_id = $1";
         let row = tx.query_one(sql, &[&agent]).await?;
         let (model, effort): (Option<&str>, &str) = (row.get(0), row.get(1));
         if let Some(model) = model {
@@ -244,7 +244,7 @@ pub async fn set(
         }
     }
     if event {
-        let sql = "INSERT INTO memory.events (source, kind, id) VALUES ('agents', 'agents', $1)";
+        let sql = "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'agents', $1)";
         tx.execute(sql, &[&agent]).await?;
     }
     tx.commit().await?;
@@ -252,7 +252,7 @@ pub async fn set(
 }
 
 pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres::Error> {
-    let sql = "SELECT agent_id, model, reasoning_effort FROM memory.agents WHERE deleted_at IS NULL ORDER BY agent_id";
+    let sql = "SELECT agent_id, model, reasoning_effort FROM world.agents WHERE deleted_at IS NULL ORDER BY agent_id";
     for row in client.query(sql, &[]).await? {
         let (agent, model, effort): (&str, Option<&str>, &str) =
             (row.get(0), row.get(1), row.get(2));

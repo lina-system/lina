@@ -12,7 +12,7 @@ pub(crate) async fn goal(store: &Store, agent: &str, title: &str) -> (GoalId, Uu
         .scoped(&agent, async |transaction| {
             Ok(transaction
                 .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
                      VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.')
                      RETURNING conversation_id",
                     &[&agent.as_str()],

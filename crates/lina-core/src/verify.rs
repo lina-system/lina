@@ -6,9 +6,9 @@ use crate::run_result::{Outcome, RunResult};
 use crate::store::{Store, StoreError};
 use crate::work::{self, Check, RunId, TaskKind};
 
-const RUN: &str = "SELECT t.kind, r.result, ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause, r.exit_code
-    FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
-const CHECKING: &str = "SELECT run_id FROM work.runs WHERE state = 'checking' ORDER BY state_at";
+const RUN: &str = "SELECT t.kind, r.result, ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause, r.exit_code
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
+const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' ORDER BY state_at";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {

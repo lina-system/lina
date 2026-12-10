@@ -13,7 +13,7 @@ use super::{Completion, Embed, MAX_TEXT, Message, ModelError, Purpose, Request, 
 use crate::failure::Cause;
 use crate::store::{Store, StoreError, Transaction};
 
-const RECORD: &str = "INSERT INTO memory.model_calls
+const RECORD: &str = "INSERT INTO public.model_calls
         (agent_id, purpose, turn_id, run_id, model, usage, started_at, duration_ms, first_token_ms, failed)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 

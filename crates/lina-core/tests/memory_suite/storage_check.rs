@@ -95,7 +95,7 @@ impl Scratch {
             i64::try_from(bytes.len()).unwrap(),
             c.map(|_| "films"),
         );
-        ex! { self.o, "INSERT INTO work.artifacts (run_id, name, sha256, bytes, repo, commit, large) VALUES ($1, $2, $3, $4, $5, $6, $7)", run.0, name, sha, size, repo, c, large };
+        ex! { self.o, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, repo, commit, large) VALUES ($1, $2, $3, $4, $5, $6, $7)", run.0, name, sha, size, repo, c, large };
     }
     async fn check(&self, url: &str) -> Output {
         let forge = format!("file://{}/{{repo}}.git", self.dir.display());
@@ -185,7 +185,7 @@ async fn a_whole_restore_exits_0_and_prints_the_three_points() {
         commit(&films, "film.mp4", Some(&film_ptr)),
     );
     s.row(run, "film.mp4", b"a film", Some(&fh), true).await;
-    ex! { s.o, "INSERT INTO work.area_repos (area) VALUES ('unused')" };
+    ex! { s.o, "INSERT INTO goals.area_repos (area) VALUES ('unused')" };
     let out = s
         .check(&fake_store(vec![("files", film, 6), ("files-brain", voice, 12)]).await)
         .await;
@@ -241,7 +241,7 @@ async fn a_file_the_removal_pass_removed_is_not_lost() {
         (cancelled, "cancelled"),
         (proven, "proven"),
     ] {
-        ex! { s.o, "UPDATE work.runs SET state = $2, verified_by = CASE WHEN $2 IN ('proven', 'accepted', 'rejected') THEN 'alpha' END WHERE run_id = $1", r.0, st };
+        ex! { s.o, "UPDATE goals.runs SET state = $2, verified_by = CASE WHEN $2 IN ('proven', 'accepted', 'rejected') THEN 'alpha' END WHERE run_id = $1", r.0, st };
     }
     for (r, n, b, l) in [
         (rejected, "draft.md", &b"draft"[..], false),

@@ -1,17 +1,17 @@
-//! Stored one-shot and lasting approval grants in `memory.call_grants`.
+//! Stored one-shot and lasting approval grants in `permissions.call_grants`.
 
 use uuid::Uuid;
 
 use crate::store::{AgentId, StoreError, Transaction};
 
 const GRANT: &str =
-    "INSERT INTO memory.call_grants (agent_id, conversation_id, content_version, summary)
+    "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary)
     VALUES ($1, $2, $3, $4)
     ON CONFLICT (conversation_id, content_version)
         DO UPDATE SET summary = excluded.summary, granted_at = now(), used_at = NULL";
-const TAKE: &str = "UPDATE memory.call_grants SET used_at = now()
+const TAKE: &str = "UPDATE permissions.call_grants SET used_at = now()
     WHERE conversation_id = $1 AND content_version = $2 AND summary = $3 AND used_at IS NULL";
-const LASTS: &str = "SELECT count(*) FROM memory.call_grants WHERE conversation_id = $1 AND content_version = ANY($2)";
+const LASTS: &str = "SELECT count(*) FROM permissions.call_grants WHERE conversation_id = $1 AND content_version = ANY($2)";
 
 pub async fn grant(
     tx: &Transaction<'_>,

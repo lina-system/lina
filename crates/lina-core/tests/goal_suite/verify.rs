@@ -43,7 +43,7 @@ async fn end(s: &Store, claimed: &Claimed, result: &str) {
     assert!(end_run(s, claimed.run, claimed.claim, Some(result)).await);
 }
 async fn states(s: &Store, run: RunId) -> (String, String) {
-    let sql = "SELECT r.state, t.state FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1";
+    let sql = "SELECT r.state, t.state FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
     row2(s, sql, &[&run.0]).await
 }
 async fn wait_run_state(s: &Store, run: RunId, target: &str) {
@@ -116,13 +116,13 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     let (_, task, run) = queued_with(&s, None).await;
     end(&s, &claim(&s, machine).await, named).await;
     wait_run_state(&s, run, "rejected").await;
-    let csql = "SELECT cause FROM work.runs WHERE run_id = $1";
+    let csql = "SELECT cause FROM goals.runs WHERE run_id = $1";
     assert_eq!(
         q1::<String>(&s, csql, &[&run.0]).await,
         "exit: notes.md was not uploaded"
     );
 
-    let fsql = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'queued'";
+    let fsql = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'queued'";
     let run = RunId(wait_id(&s, "the rejected run has no follow-up", fsql, task.0).await);
     let claimed = claim(&s, machine).await;
     assert_eq!(claimed.run, run);
@@ -230,7 +230,7 @@ async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
     gate.send(()).unwrap();
     wait_run_state(&s, run, "proven").await;
     assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
-    let csql = "SELECT count(*) FROM work.runs WHERE task_id = $1";
+    let csql = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
     assert_eq!(q1::<i64>(&s, csql, &[&task.0]).await, 1);
 }
 

@@ -12,18 +12,18 @@ use super::settings_check::check;
 use super::{exec, lock, query_map, query_opt_col};
 use crate::store::{StoreError, Transaction};
 
-const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM work.settings WHERE rev = $1";
-const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM work.settings ORDER BY rev DESC LIMIT 1";
+const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings WHERE rev = $1";
+const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
 const PREVIOUS: &str =
-    "SELECT settings FROM work.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
-const INSERT: &str = "INSERT INTO work.settings (rev, by, base, settings, changes, rollback_of)
+    "SELECT settings FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
+const INSERT: &str = "INSERT INTO public.settings (rev, by, base, settings, changes, rollback_of)
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING rev, extract(epoch FROM at)::float8, by, base, settings";
-const EVENT: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('settings', $1, $2)";
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('settings', $1, $2)";
 const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
         'rev', 'r' || rev, 'at', extract(epoch FROM at)::float8, 'by', by, 'base', 'r' || base,
         'changes', changes, 'rollback_of', 'r' || rollback_of))
-    FROM work.settings ORDER BY rev DESC LIMIT $1";
+    FROM public.settings ORDER BY rev DESC LIMIT $1";
 
 pub struct SettingsRevision {
     pub rev: i32,

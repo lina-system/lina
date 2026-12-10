@@ -9,11 +9,11 @@ use crate::work::{self, EndedBy, Source, TodoId};
 
 const BUDGET: usize = 1_000;
 const KEEPER: &str =
-    "SELECT judgement AND state = 'open' FROM work.todos WHERE todo_id = $1 AND keeper = $2";
-const ENDED: &str = "SELECT answer, ended_by FROM work.todos
+    "SELECT judgement AND state = 'open' FROM goals.todos WHERE todo_id = $1 AND keeper = $2";
+const ENDED: &str = "SELECT answer, ended_by FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'done'";
 const NOT_KEPT: &str = "no open to-do you keep has that id";
-const WORD: &str = "SELECT message_id, content FROM memory.messages
+const WORD: &str = "SELECT message_id, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
 const NO_SOURCE: &str = "todo_close needs a source: this_turn, earlier or evidence";

@@ -10,9 +10,9 @@ use crate::work;
 
 const BUDGET: usize = 1_000;
 
-const OPENED: &str = "UPDATE memory.messages SET native = coalesce(native, '{}')
+const OPENED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
         || jsonb_build_object('opened', coalesce(native -> 'opened', '[]') || to_jsonb($2::text))
-    WHERE message_id = (SELECT message_id FROM memory.messages
+    WHERE message_id = (SELECT message_id FROM talk.messages
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 

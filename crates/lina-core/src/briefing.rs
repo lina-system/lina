@@ -17,14 +17,14 @@ const PERSON_HEADING: &str = "## The person";
 const RELATIONSHIP_HEADING: &str = "## You and the person";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
-const RULES: &str = "SELECT statement, to_char(said_at AT TIME ZONE (SELECT timezone FROM memory.agents WHERE agent_id = $1), 'YYYY-MM-DD')
+const RULES: &str = "SELECT statement, to_char(said_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
     FROM memory.standing_rules WHERE kind = 'conduct' AND status = 'active' AND scope IN ('all', 'agent') ORDER BY scope <> 'all', said_at, rule_id";
-const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM memory.agents WHERE agent_id = $1), 'YYYY-MM-DD')
-    FROM brain.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
+const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
+    FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
 const OWN_PAGE: &str =
-    "SELECT slug, compiled_truth FROM brain.pages WHERE person = 'owner' AND agent_id <> '*'";
+    "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*'";
 const LINES: &str = "SELECT '- ' || text || ' (' || at || CASE WHEN grade = 'external' THEN ', from someone else, line:' ELSE ', line:' END || line_id || ')'
-    FROM brain.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed_by IS NOT NULL)
+    FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed_by IS NOT NULL)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
 const SHARED_PAGE: &str = "person:owner";
 

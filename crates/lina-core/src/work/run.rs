@@ -16,12 +16,12 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 const CORE: &str = "core";
 
-const QUEUE: &str = "INSERT INTO work.runs (run_id, task_id, attempt, brief, started_by, tool)
-    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM work.runs WHERE task_id = t.task_id), $3, $4, $5
-    FROM work.tasks t JOIN work.goals g USING (goal_id)
+const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool)
+    SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5
+    FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
-    RETURNING (SELECT goal_id FROM work.tasks WHERE task_id = $2)";
+    RETURNING (SELECT goal_id FROM goals.tasks WHERE task_id = $2)";
 
 fn claim_sql() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
@@ -32,19 +32,19 @@ fn claim_sql() -> &'static str {
             "t.needs->'joined'",
         );
         format!(
-            "UPDATE work.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
+            "UPDATE goals.runs r SET state = 'running', machine_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
-        gpu = work.gpu_for(m.facts, task.needs->'joined', $6)
-    FROM work.tasks task, work.machines m
+        gpu = goals.gpu_for(m.facts, task.needs->'joined', $6)
+    FROM goals.tasks task, goals.machines m
     WHERE r.run_id = (
-        SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id), work.machines f
+        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), goals.machines f
         WHERE f.machine_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND {fit}
           AND coalesce(q.tool, t.tool) IS DISTINCT FROM 'subagent'
           AND (q.pin IS NULL OR q.pin = $1 OR q.state_at < now() - interval '5 minutes')
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
-          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
+          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)
         ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id AND m.machine_id = $1
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
@@ -54,11 +54,11 @@ fn claim_sql() -> &'static str {
     SQL.as_str()
 }
 
-const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_random_uuid(),
+const START: &str = "UPDATE goals.runs r SET state = 'running', claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $1), tool = 'subagent', state_at = now()
-    FROM work.tasks task
+    FROM goals.tasks task
     WHERE r.run_id = (
-        SELECT q.run_id FROM work.runs q JOIN work.tasks t USING (task_id)
+        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND coalesce(q.tool, t.tool) = 'subagent'
         ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
@@ -67,17 +67,17 @@ const START: &str = "UPDATE work.runs r SET state = 'running', claim = gen_rando
         task.skills, task.secrets, r.gpu";
 
 const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool
-    FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
-const NEEDS_SET: &str = "UPDATE work.tasks t SET needs = $2
-    FROM (SELECT needs FROM work.tasks WHERE task_id = $1) AS was
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
+const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
+    FROM (SELECT needs FROM goals.tasks WHERE task_id = $1) AS was
     WHERE t.task_id = $1 AND was.needs->'joined' IS DISTINCT FROM $2::jsonb->'joined'
     RETURNING t.task_id";
-const VERSION_SET: &str = "UPDATE work.tasks SET needs = $2 WHERE task_id = $1";
-const RENEW: &str = "UPDATE work.runs SET lease_until = now() + make_interval(secs => $3)
+const VERSION_SET: &str = "UPDATE goals.tasks SET needs = $2 WHERE task_id = $1";
+const RENEW: &str = "UPDATE goals.runs SET lease_until = now() + make_interval(secs => $3)
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 /// Plain subagent runs only: a machine's run stays held until another machine takes it or the person cancels it.
 const LAPSED: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
+    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.machine_id IS NULL AND r.lease_until < now()";
 
 fn open_sql() -> &'static str {
@@ -90,10 +90,10 @@ fn open_sql() -> &'static str {
         );
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool
-    FROM work.runs r JOIN work.tasks t USING (task_id), work.machines m
+    FROM goals.runs r JOIN goals.tasks t USING (task_id), goals.machines m
     WHERE m.machine_id = $3 AND r.state = 'running' AND r.machine_id IS NOT NULL
       AND {fit}
-      AND (t.needs->'joined'->>'gpu_memory' IS NULL OR work.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
+      AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
       AND r.lease_until < now()
           - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
     ORDER BY r.lease_until FOR UPDATE OF r SKIP LOCKED LIMIT 1"
@@ -129,14 +129,14 @@ pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: 
         rows.iter()
             .map(|(n, j)| {
                 format!(
-                    "({run_tool} IS DISTINCT FROM '{n}' OR work.machine_has({facts}, '{j}'::jsonb))"
+                    "({run_tool} IS DISTINCT FROM '{n}' OR goals.machine_has({facts}, '{j}'::jsonb))"
                 )
             })
             .collect::<Vec<_>>()
             .join(" AND ")
     };
     format!(
-        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND work.machine_has({facts}, {needs}) AND ({row}))"
+        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND goals.machine_has({facts}, {needs}) AND ({row}))"
     )
 }
 
@@ -156,28 +156,28 @@ fn tool_rows() -> Vec<(&'static str, String)> {
 }
 
 const SILENT: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM work.runs r JOIN work.tasks t USING (task_id)
+    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.machine_id IS NOT NULL
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
-const MOVE: &str = "UPDATE work.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
+const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
-    FROM work.tasks t
+    FROM goals.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
     RETURNING t.task_id, t.goal_id";
 const WAITS: &str =
-    "UPDATE work.runs r SET state = 'queued', claim = NULL, lease_until = NULL, tool = t.tool,
+    "UPDATE goals.runs r SET state = 'queued', claim = NULL, lease_until = NULL, tool = t.tool,
         machine_id = NULL, gpu = NULL, not_before = $3, cause = $4, state_at = now()
-    FROM work.tasks t
+    FROM goals.tasks t
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
     RETURNING t.goal_id";
-const TASK_DONE: &str = "UPDATE work.tasks SET state = 'done', state_at = now() WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
-const NOTE_RUNNING: &str = "SELECT tool FROM work.runs WHERE run_id = $1 AND state = 'running'";
+const TASK_DONE: &str = "UPDATE goals.tasks SET state = 'done', state_at = now() WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
+const NOTE_RUNNING: &str = "SELECT tool FROM goals.runs WHERE run_id = $1 AND state = 'running'";
 const NOTE_LEAVE: &str =
-    "INSERT INTO work.run_notes (note_id, run_id, words) VALUES (gen_random_uuid(), $1, $2)";
+    "INSERT INTO goals.run_notes (note_id, run_id, words) VALUES (gen_random_uuid(), $1, $2)";
 const NOTE_HAND: &str = "WITH handed AS (
-        UPDATE work.run_notes SET handed_at = now() WHERE run_id = ANY ($1) AND handed_at IS NULL
+        UPDATE goals.run_notes SET handed_at = now() WHERE run_id = ANY ($1) AND handed_at IS NULL
         RETURNING run_id, words, at)
     SELECT run_id, words FROM handed ORDER BY at";
 

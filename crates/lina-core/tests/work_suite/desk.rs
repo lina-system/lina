@@ -136,12 +136,12 @@ impl Desk {
     async fn ran(&self, g: GoalId, r: &str, c: &str) -> (TaskId, RunId) {
         let t = plan(&self.s, g, &[new_task("Write the notes", &[])]).await[0];
         let run = queue(&self.s, t, None).await.unwrap();
-        ex! { &self.s, "INSERT INTO work.artifacts (run_id, name, sha256, bytes, repo, commit) VALUES ($1, 'notes.md', '\\x00', 1, $2, $3)", run.0, r, c };
+        ex! { &self.s, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, repo, commit) VALUES ($1, 'notes.md', '\\x00', 1, $2, $3)", run.0, r, c };
         (t, run)
     }
     async fn verified(&self, task: TaskId, run: RunId) {
-        ex! { &self.s, "UPDATE work.runs SET state = 'accepted', verified_by = 'alpha' WHERE run_id = $1", run.0 };
-        ex! { &self.s, "UPDATE work.tasks SET state = 'done' WHERE task_id = $1", task.0 };
+        ex! { &self.s, "UPDATE goals.runs SET state = 'accepted', verified_by = 'alpha' WHERE run_id = $1", run.0 };
+        ex! { &self.s, "UPDATE goals.tasks SET state = 'done' WHERE task_id = $1", task.0 };
     }
     async fn raw(&self, m: Method, p: &str, b: Vec<u8>) -> reqwest::Response {
         api_req(m, &self.core, p, Some(TOKEN), Some(OWNER_ADDRESS))
@@ -295,7 +295,7 @@ async fn desk_tree_tracks_moved_areas_absent_repos_and_opened_floor() {
     eq! { (areas.len(), &areas[0]["area"], entries.len(), &entries[0]["path"], &entries[0]["goal"]["id"]), (1, &json!("album"), 1, &json!(id), &json!(id)), "{tree}" };
 
     let d = Desk::open("desk_tree_started_floor", &["inbox"], Some("album")).await;
-    ex! { &d.s, "UPDATE work.goals SET created_at = to_timestamp(1796512860.9) WHERE goal_id = $1", d.goal.0 };
+    ex! { &d.s, "UPDATE goals.goals SET created_at = to_timestamp(1796512860.9) WHERE goal_id = $1", d.goal.0 };
     let tree = d.tree().await;
     let folder = &tree["areas"][0]["repos"][0]["entries"][0];
     eq! { (&folder["path"], &folder["goal"]["started_at"], &folder["changed_at"]), (&json!(d.goal.0.to_string()), &json!(1_796_512_860), &json!(1_796_512_860)), "{tree}" };
@@ -481,7 +481,7 @@ async fn the_brain_repository_is_listed_read_and_saved_and_the_index_takes_the_s
     d.assert_save("brain", &commit, &format!("Save {page}"), page, ripe);
     let mut compiled: Option<String> = None;
     for _ in 0..30 {
-        compiled = sh! { &d.s, |tx| Ok(tx.query_opt("SELECT compiled_truth FROM brain.pages WHERE path = 'peach.md'", &[]).await?.map(|r| r.get(0))) };
+        compiled = sh! { &d.s, |tx| Ok(tx.query_opt("SELECT compiled_truth FROM memory.pages WHERE path = 'peach.md'", &[]).await?.map(|r| r.get(0))) };
         if compiled.as_deref() == Some(ripe) {
             break;
         }

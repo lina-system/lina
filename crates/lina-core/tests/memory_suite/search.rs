@@ -16,22 +16,22 @@ const CORPUS: &[(&str, &str, &str, &str, bool)] = &[
 
 async fn insert(o: &Client, uid: &str, agent: &str, role: &str, content: &str, nfd: bool) {
     let scope = if agent == "*" { "agents" } else { "agent" };
-    ex! { o, "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', $2, $3, $4, CASE WHEN $6 THEN normalize($5, NFD) ELSE $5 END, 'x', now())", uid, agent, role, scope, content, nfd };
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', $2, $3, $4, CASE WHEN $6 THEN normalize($5, NFD) ELSE $5 END, 'x', now())", uid, agent, role, scope, content, nfd };
 }
 
 async fn corpus(o: &Client) {
     for &(u, a, r, c, n) in CORPUS {
         insert(o, u, a, r, c, n).await;
     }
-    batch! { o, "UPDATE memory.messages SET forgotten_at = now() WHERE uid = 'a:forgotten';
-         INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:long', 'agent', 'a', 'assistant', 'agent', repeat('x ', 15000) || '복숭아통조림 귤', 'x', now());
-         INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) SELECT 'bulk:' || who || ':' || i, 'agent', who, 'user', 'agent', i || '번째 귤 복숭아통조림 ' || who, 'x', now() FROM generate_series(1, 12) AS i, unnest(ARRAY['a', 'b']) AS who;
-         INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) SELECT 'filler:' || i, 'agent', CASE WHEN i % 2 = 0 THEN 'a' ELSE 'b' END, 'user', 'agent', repeat(md5(i::text), 4), 'x', now() FROM generate_series(1, 6000) AS i;
-         ANALYZE memory.messages;" };
+    batch! { o, "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:forgotten';
+         INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:long', 'agent', 'a', 'assistant', 'agent', repeat('x ', 15000) || '복숭아통조림 귤', 'x', now());
+         INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) SELECT 'bulk:' || who || ':' || i, 'agent', who, 'user', 'agent', i || '번째 귤 복숭아통조림 ' || who, 'x', now() FROM generate_series(1, 12) AS i, unnest(ARRAY['a', 'b']) AS who;
+         INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) SELECT 'filler:' || i, 'agent', CASE WHEN i % 2 = 0 THEN 'a' ELSE 'b' END, 'user', 'agent', repeat(md5(i::text), 4), 'x', now() FROM generate_series(1, 6000) AS i;
+         ANALYZE talk.messages;" };
 }
 
 async fn scanned(o: &Client, term: &str) -> Vec<String> {
-    let mut uids: Vec<String> = rows! { o, "SELECT uid FROM memory.messages WHERE (agent_id = 'a' OR scope = 'agents') AND role IS DISTINCT FROM 'tool' AND forgotten_at IS NULL AND strpos(lower(normalize(content, NFC)), $1) > 0", term };
+    let mut uids: Vec<String> = rows! { o, "SELECT uid FROM talk.messages WHERE (agent_id = 'a' OR scope = 'agents') AND role IS DISTINCT FROM 'tool' AND forgotten_at IS NULL AND strpos(lower(normalize(content, NFC)), $1) > 0", term };
     uids.sort();
     uids
 }
@@ -80,7 +80,7 @@ async fn a_search_for_a_short_term_a_compound_word_or_a_particle_word_is_answere
     corpus(&o).await;
     batch! { o, "SET lina.agent_id = 'a'" };
     let scans = async || -> i64 {
-        q1! { o, "SELECT idx_scan FROM pg_stat_user_indexes WHERE schemaname = 'memory' AND indexrelname = 'messages_grams'" }
+        q1! { o, "SELECT idx_scan FROM pg_stat_user_indexes WHERE schemaname = 'talk' AND indexrelname = 'messages_grams'" }
     };
     for q in ["귤", "숭아", "복숭아를"] {
         let before = scans().await;
@@ -120,7 +120,7 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
     let o = owner(&db).await;
     insert(&o, "a:peach", "a", "user", "복숭아 a의 것", false).await;
     insert(&o, "*:peach", "*", "user", "복숭아 모두의 것", false).await;
-    ex! { o, "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:plum', 'agent', 'a', 'user', 'agents', '자두 모두가 읽는 a의 것', 'x', now())" };
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:plum', 'agent', 'a', 'user', 'agents', '자두 모두가 읽는 a의 것', 'x', now())" };
     let s = store(&db, 1).await;
     let query = vector(&[1.0]);
     for (uid, emb) in [
@@ -128,8 +128,8 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
         ("*:peach", &vector(&[0.6, 0.8])),
         ("a:plum", &vector(&[0.0, 1.0])),
     ] {
-        let mid: i64 = q1! { o, "SELECT message_id FROM memory.messages WHERE uid = $1", uid };
-        sc! { &s, "a", |tx| { tx.execute("SELECT vec.put('msg', $1, 'm', $2::text::vector, md5(content)) FROM memory.messages WHERE message_id = $1", &[&mid, emb]).await?; Ok(()) } };
+        let mid: i64 = q1! { o, "SELECT message_id FROM talk.messages WHERE uid = $1", uid };
+        sc! { &s, "a", |tx| { tx.execute("SELECT memory.put_vector('msg', $1, 'm', $2::text::vector, md5(content)) FROM talk.messages WHERE message_id = $1", &[&mid, emb]).await?; Ok(()) } };
     }
     let read = async |a: &str| srows! { &s, a, "SELECT ref FROM memory.search(ARRAY['귤'], $1::text::vector, 'm', 50)", query => |r| r.get::<_, String>(0) };
     eq! { (read("b").await, read("a").await), (vec!["msg:*:peach".into(), "msg:a:plum".into()], vec!["msg:a:peach".into(), "msg:*:peach".into(), "msg:a:plum".into()]) };
@@ -146,14 +146,14 @@ async fn hits_that_tie_come_in_the_byte_order_of_their_references_whatever_the_d
         ("a:y-b", "귤 하나"),
         ("a:ya", "자두 셋"),
     ] {
-        ex! { o, "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', 'a', 'user', 'agent', $2, 'x', '2026-01-01T00:00:00Z')", uid, content };
+        ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', 'a', 'user', 'agent', $2, 'x', '2026-01-01T00:00:00Z')", uid, content };
     }
     let s = store(&db, 1).await;
     let (near, far) = (vector(&[1.0]), vector(&[0.0, 1.0]));
     let search = async |term: &str, query: &str| {
         sc! { &s, "a", |tx| {
             for (uid, emb) in [("a:x-b", &near), ("a:xa", &near), ("a:ya", &far)] {
-                tx.execute("SELECT vec.put('msg', message_id, 'm', $2::text::vector, md5(content)) FROM memory.messages WHERE uid = $1", &[&uid, emb]).await?;
+                tx.execute("SELECT memory.put_vector('msg', message_id, 'm', $2::text::vector, md5(content)) FROM talk.messages WHERE uid = $1", &[&uid, emb]).await?;
             }
             Ok(trows! { tx, "SELECT ref FROM memory.search(ARRAY[$1], $2::text::vector, 'm', 2)", term, query => |r| r.get::<_, String>(0) })
         } }

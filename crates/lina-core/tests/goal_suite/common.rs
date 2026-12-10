@@ -334,7 +334,7 @@ pub async fn open_todo(s: &Store, agent: &str, new: NewTodo<'_>) -> TodoId {
 }
 pub async fn goal_conv(s: &Store, agent: &str) -> Uuid {
     let prompt = format!("You drive one goal of {agent}.");
-    let sql = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', $2) RETURNING conversation_id";
+    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', $2) RETURNING conversation_id";
     sq1(s, agent, sql, &[&agent, &prompt]).await
 }
 pub async fn open_goal(
@@ -363,11 +363,11 @@ pub async fn one_task(s: &Store) -> (GoalId, Uuid, TaskId) {
     (g, c, t[0])
 }
 pub async fn task_state(s: &Store, task: TaskId) -> String {
-    let sql = "SELECT state FROM work.tasks WHERE task_id = $1";
+    let sql = "SELECT state FROM goals.tasks WHERE task_id = $1";
     q1(s, sql, &[&task.0]).await
 }
 pub async fn todo_state(s: &Store, todo: Uuid) -> String {
-    let sql = "SELECT state FROM work.todos WHERE todo_id = $1";
+    let sql = "SELECT state FROM goals.todos WHERE todo_id = $1";
     q1(s, sql, &[&todo]).await
 }
 pub async fn stand(s: &Store, goal: GoalId) -> Stand {
@@ -401,7 +401,7 @@ pub struct Run {
 }
 async fn runs_where(s: &Store, col: &str, id: Uuid) -> Vec<Run> {
     let sql = format!(
-        "SELECT r.run_id, r.attempt, r.state, r.started_by, r.verified_by, r.cause, r.brief, r.not_before, r.claim FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.{col} = $1 ORDER BY t.n, r.attempt"
+        "SELECT r.run_id, r.attempt, r.state, r.started_by, r.verified_by, r.cause, r.brief, r.not_before, r.claim FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.{col} = $1 ORDER BY t.n, r.attempt"
     );
     let to_run = |r: Row| Run {
         id: RunId(r.get(0)),
@@ -427,19 +427,19 @@ pub async fn goal_runs(s: &Store, goal: GoalId) -> Vec<Run> {
     runs_where(s, "goal_id", goal.0).await
 }
 pub async fn goal_state(s: &Store, goal: GoalId) -> String {
-    let sql = "SELECT state FROM work.goals WHERE goal_id = $1";
+    let sql = "SELECT state FROM goals.goals WHERE goal_id = $1";
     q1(s, sql, &[&goal.0]).await
 }
 pub async fn settled(s: &Store, conv: Uuid) -> bool {
-    let sql = "SELECT NOT EXISTS (SELECT FROM memory.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+    let sql = "SELECT NOT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
     sq1(s, "alpha", sql, &[&conv]).await
 }
 pub async fn app_turns(s: &Store) -> Vec<String> {
-    let sql = "SELECT t.state FROM memory.turns t JOIN memory.conversations c USING (conversation_id) WHERE c.kind <> 'goal' ORDER BY t.seq";
+    let sql = "SELECT t.state FROM talk.turns t JOIN talk.conversations c USING (conversation_id) WHERE c.kind <> 'goal' ORDER BY t.seq";
     scol1(s, "alpha", sql, &[]).await
 }
 pub async fn pointing(s: &Store, item: Uuid) -> i64 {
-    let sql = "SELECT count(*) FROM memory.messages WHERE native #>> '{ref,id}' = $1::uuid::text";
+    let sql = "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,id}' = $1::uuid::text";
     sq1(s, "alpha", sql, &[&item]).await
 }
 pub fn api(core: &Core) -> &str {

@@ -44,8 +44,8 @@ impl Fx {
         sc! { &self.store, "a", |tx| lines::rewrite(tx, &self.sess, None, from, new, sz).await }
     }
     async fn rows(&self) -> (Vec<String>, i64) {
-        let rows = rows! { self.owner, "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq", self.sess.id };
-        let sz = q1! { self.owner, "SELECT coalesce(sum(octet_length(line) + 1), 0)::bigint FROM memory.session_lines WHERE conversation_id = $1", self.sess.id };
+        let rows = rows! { self.owner, "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq", self.sess.id };
+        let sz = q1! { self.owner, "SELECT coalesce(sum(octet_length(line) + 1), 0)::bigint FROM talk.session_lines WHERE conversation_id = $1", self.sess.id };
         (rows, sz)
     }
     async fn msgs(
@@ -58,7 +58,7 @@ impl Fx {
         Option<String>,
         bool,
     )> {
-        rows! { self.owner, "SELECT role, content, tool_calls, tool_call_id, tool_name, turn_id IS NULL FROM memory.messages WHERE conversation_id = $1 ORDER BY message_id", self.sess.id.to_string() => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) }
+        rows! { self.owner, "SELECT role, content, tool_calls, tool_call_id, tool_name, turn_id IS NULL FROM talk.messages WHERE conversation_id = $1 ORDER BY message_id", self.sess.id.to_string() => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) }
     }
     async fn start(&self, name: &str) -> (Handle, UnboundedReceiver<Report>, PathBuf, PathBuf) {
         let dir = tmp_dir(&format!("session-lines-{name}"));
@@ -171,12 +171,11 @@ async fn a_line_is_one_row_byte_for_byte_with_the_message_rows_it_says() {
     let (rows, total) = f.rows().await;
     eq! { (&rows, total as u64), (&vec![odd.clone(), u, said, res], sz(&rows)) };
     let len: i32 =
-        q1! { f.owner, "SELECT octet_length(line) FROM memory.session_lines WHERE seq = 0" };
+        q1! { f.owner, "SELECT octet_length(line) FROM talk.session_lines WHERE seq = 0" };
     eq! { len, odd.len() as i32 };
-    let by_s: i64 = q1! { f.owner, "SELECT count(*) FROM memory.messages WHERE session_id = $1::uuid::text AND conversation_id = $1::uuid::text", f.sess.id };
+    let by_s: i64 = q1! { f.owner, "SELECT count(*) FROM talk.messages WHERE session_id = $1::uuid::text AND conversation_id = $1::uuid::text", f.sess.id };
     eq! { by_s, 2 };
-    let uids: Vec<String> =
-        rows! { f.owner, "SELECT uid FROM memory.messages ORDER BY message_id" };
+    let uids: Vec<String> = rows! { f.owner, "SELECT uid FROM talk.messages ORDER BY message_id" };
     let c = f.sess.id.simple();
     eq! { uids, [format!("agent:a:{c}:m1:0"), format!("agent:a:{c}:m2:0")] };
     let calls = json!([{"id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{\"query\":\"build status\"}"}}]);
@@ -301,7 +300,7 @@ async fn stop_timing_keeps_quick_late_lines_and_cuts_held_lines() {
             json!({"type": "line", "line": if hold { "held" } else { "late" }}),
         ]);
         if hold {
-            batch! { f.owner, "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.line = 'held' THEN PERFORM pg_advisory_xact_lock(477); END IF; RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON memory.session_lines FOR EACH ROW EXECUTE FUNCTION memory.hold(); SELECT pg_advisory_lock(477);" };
+            batch! { f.owner, "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.line = 'held' THEN PERFORM pg_advisory_xact_lock(477); END IF; RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON talk.session_lines FOR EACH ROW EXECUTE FUNCTION memory.hold(); SELECT pg_advisory_lock(477);" };
         }
         say(&h, "await", Value::Array(list));
         ok! { matches!(rep(&mut reps).await, Some(Report::Event(Event::Piece { .. }))) };
@@ -318,7 +317,7 @@ async fn stop_timing_keeps_quick_late_lines_and_cuts_held_lines() {
             eq! { rep(&mut reps).await, Some(Report::End(End::Store)) };
             ok! { handed.elapsed() >= Duration::from_millis(900) };
             eq! { f.rows().await.0, ["early"] };
-            batch! { f.owner, "DROP TRIGGER hold ON memory.session_lines; SELECT pg_advisory_unlock(477);" };
+            batch! { f.owner, "DROP TRIGGER hold ON talk.session_lines; SELECT pg_advisory_unlock(477);" };
         } else {
             eq! { rep(&mut reps).await, Some(Report::Event(Event::Line("late".into()))) };
             drop(h);

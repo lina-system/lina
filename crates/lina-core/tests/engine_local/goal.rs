@@ -47,7 +47,7 @@ async fn fixture(name: &str) -> Fixture {
     let owner = owner_client(&database).await;
     let conversation: Uuid = owner
         .query_one(
-            "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
              VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id",
             &[],
         )
@@ -88,19 +88,26 @@ impl Fixture {
         wait_until("the turns never ended", async || {
             let turns: Vec<(Uuid, String)> = self
                 .owner
-                .query("SELECT turn_id, state FROM memory.turns WHERE conversation_id = $1 ORDER BY seq", &[&self.conversation])
+                .query(
+                    "SELECT turn_id, state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+                    &[&self.conversation],
+                )
                 .await
                 .unwrap()
                 .iter()
                 .map(|r| (r.get(0), r.get(1)))
                 .collect();
-            (turns.len() >= count && turns[..count].iter().all(|(_, s)| s != "queued" && s != "running")).then_some(turns)
+            (turns.len() >= count
+                && turns[..count]
+                    .iter()
+                    .all(|(_, s)| s != "queued" && s != "running"))
+            .then_some(turns)
         })
         .await
     }
 
     async fn rows(&self, turn: Uuid, role: &str) -> Vec<String> {
-        col(&self.owner, "SELECT content FROM memory.messages WHERE turn_id = $1 AND role = $2 ORDER BY message_id", &[&turn, &role]).await
+        col(&self.owner, "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = $2 ORDER BY message_id", &[&turn, &role]).await
     }
 
     async fn count(&self, sql: &str) -> i64 {
@@ -144,7 +151,7 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
     ]);
     f.owner
         .execute(
-            "UPDATE memory.conversations SET stale = true WHERE conversation_id = $1",
+            "UPDATE talk.conversations SET stale = true WHERE conversation_id = $1",
             &[&f.conversation],
         )
         .await
@@ -172,14 +179,14 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
     assert_eq!(offered, GOAL_TOOLS);
     assert_eq!(f.rows(turns[0].0, "assistant").await, ["One.\n\nTwo."]);
     assert_eq!(
-        f.count("SELECT count(*) FROM memory.session_lines WHERE conversation_id = $1")
+        f.count("SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1")
             .await,
         0
     );
     assert_eq!(fs::read_to_string(&f.stand_in.record).unwrap(), "[]");
     let purposes: Vec<String> = col(
         &f.owner,
-        "SELECT purpose FROM memory.model_calls WHERE turn_id = $1",
+        "SELECT purpose FROM public.model_calls WHERE turn_id = $1",
         &[&turns[0].0],
     )
     .await;
@@ -257,12 +264,12 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
 
     let todo: Uuid = scalar(
         &f.owner,
-        "SELECT item_id FROM work.items WHERE conversation_id = $1 LIMIT 1",
+        "SELECT item_id FROM goals.items WHERE conversation_id = $1 LIMIT 1",
         &[&f.conversation],
     )
     .await;
     let before = f.ended(1).await.len();
-    f.owner.execute("UPDATE memory.turns SET state = 'interrupted' WHERE conversation_id = $1 AND state IN ('queued', 'running')", &[&f.conversation]).await.unwrap();
+    f.owner.execute("UPDATE talk.turns SET state = 'interrupted' WHERE conversation_id = $1 AND state IN ('queued', 'running')", &[&f.conversation]).await.unwrap();
     let said = f.stand_in.of("say").len();
     let core = f.core(&[]);
     f.stand_in
@@ -309,13 +316,13 @@ async fn a_running_goal_turn_is_said_the_persons_words_before_its_next_step() {
     .await;
     let goal: Uuid = scalar(
         &f.owner,
-        "SELECT item_id FROM work.items WHERE conversation_id = $1 AND kind = 'goal'",
+        "SELECT item_id FROM goals.items WHERE conversation_id = $1 AND kind = 'goal'",
         &[&f.conversation],
     )
     .await;
     let said: i64 = f.owner.query_one(
-        "WITH app AS (INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id)
-         INSERT INTO memory.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
+        "WITH app AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id)
+         INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
          SELECT 'alpha:said', 'agent', 'alpha', conversation_id, 'user', 'owner', 'agent', $1, 'x', now(), $2 FROM app RETURNING message_id",
         &[&format!("[LINA app] 2026-01-01 10:00 UTC\n\n{words}"), &json!({"ref": {"kind": "item", "id": goal.to_string()}})],
     ).await.unwrap().get(0);
@@ -350,7 +357,7 @@ async fn a_running_goal_turn_is_said_the_persons_words_before_its_next_step() {
     assert_eq!(rows.last().map(String::as_str), Some(note), "{rows:?}");
     let told: Option<String> = scalar(
         &f.owner,
-        "SELECT native ->> 'told' FROM memory.messages WHERE message_id = $1",
+        "SELECT native ->> 'told' FROM talk.messages WHERE message_id = $1",
         &[&said],
     )
     .await;

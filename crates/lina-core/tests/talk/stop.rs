@@ -4,7 +4,7 @@ use super::*;
 
 const STOPPED: Duration = Duration::from_secs(5);
 const UNREAD: usize = 16 << 20;
-const REL: &str = "DROP TRIGGER hold ON memory.messages; SELECT pg_advisory_unlock(1089);";
+const REL: &str = "DROP TRIGGER hold ON talk.messages; SELECT pg_advisory_unlock(1089);";
 
 fn streamed(frames: &[Frame]) -> String {
     data(frames, "assistant.delta")
@@ -528,7 +528,8 @@ async fn stop_closes_open_cards_and_withdraws_them() {
         assert!(card["todo"]["options"] == json!(["approve", "reject"]));
         closed(&core, vs(&card, "id"), json!({"option": "approve"})).await;
         assert!(
-            db_cnt(&db, "memory.call_grants").await == 0 && turns(&db).await == ["interrupted"]
+            db_cnt(&db, "permissions.call_grants").await == 0
+                && turns(&db).await == ["interrupted"]
         );
         say_ok(&core, "Go on.").await;
         let (id, res) = results(&last_body(&m)).pop().unwrap();

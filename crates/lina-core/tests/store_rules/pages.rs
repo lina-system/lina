@@ -11,19 +11,19 @@ async fn page_for(client: &Client, name: &str, codes: &[&str], make: bool) -> Op
     let codes: Vec<String> = codes.iter().map(|c| (*c).to_owned()).collect();
     one(
         client,
-        "SELECT brain.page_for('organization', $1, $2::text[], false, $3)",
+        "SELECT memory.page_for('organization', $1, $2::text[], false, $3)",
         &[&name, &codes, &make],
     )
     .await
 }
 
 async fn count(owner: &Client) -> i64 {
-    count_of(owner, "SELECT count(*) FROM brain.pages", &[]).await
+    count_of(owner, "SELECT count(*) FROM memory.pages", &[]).await
 }
 
 async fn refused_page(owner: &Client, slug: &str, title: &str, codes: &[&str]) -> String {
     let codes: Vec<String> = codes.iter().map(|c| (*c).to_owned()).collect();
-    let sql = "INSERT INTO brain.pages (slug, type, title, compiled_truth, codes) VALUES ($1, 'organization', $2, '', $3::text[])";
+    let sql = "INSERT INTO memory.pages (slug, type, title, compiled_truth, codes) VALUES ($1, 'organization', $2, '', $3::text[])";
     owner
         .execute(sql, &[&slug, &title, &codes])
         .await
@@ -42,7 +42,7 @@ async fn three_names_for_one_company_land_on_one_page() {
     table! { |n| { assert_eq!(page_for(&alpha, n, &["KRX:005930"], false).await.as_deref(), Some(SLUG)); }; "삼성전자"; "005930"; }
     let name = |a: &str| (a.to_owned(), SLUG.to_owned(), "name".to_owned());
     check! {
-        q3::<String, String, String>(&owner, "SELECT alias, slug, origin FROM brain.aliases ORDER BY alias COLLATE \"C\"", &[]).await => [name("005930"), name("삼성전자")];
+        q3::<String, String, String>(&owner, "SELECT alias, slug, origin FROM memory.aliases ORDER BY alias COLLATE \"C\"", &[]).await => [name("005930"), name("삼성전자")];
         page_for(&alpha, "삼성전자", &[], false).await.as_deref() => Some(SLUG);
         count(&owner).await => 1;
     }
@@ -73,7 +73,7 @@ async fn two_codes_that_differ_never_join_two_pages() {
     check! {
         page_for(&alpha, "Hanwha", &["krx:000880"], false).await => Some(first.clone());
         page_for(&alpha, "Hanwha", &["krx:009830"], false).await => Some(second.clone());
-        q2::<String, Vec<String>>(&owner, "SELECT slug, codes FROM brain.pages ORDER BY slug", &[]).await => [(first, vec!["krx:000880".to_owned()]), (second, vec!["krx:009830".to_owned()])];
+        q2::<String, Vec<String>>(&owner, "SELECT slug, codes FROM memory.pages ORDER BY slug", &[]).await => [(first, vec!["krx:000880".to_owned()]), (second, vec!["krx:009830".to_owned()])];
         page_for(&alpha, "Hanwha", &[], false).await => None;
         page_for(&alpha, "Hanwha", &[], true).await => None;
         count(&owner).await => 2;
@@ -84,7 +84,7 @@ async fn two_codes_that_differ_never_join_two_pages() {
 async fn an_imported_alias_names_its_page() {
     let (db, owner) = open_owner("page_imported_alias").await;
     let alpha = agent(&db, "alpha").await;
-    exec(&owner, "INSERT INTO brain.pages (slug, path, type, title, compiled_truth) VALUES ('street-works', 'street-works.md', 'organization', 'Street Works', ''); INSERT INTO brain.aliases (alias_key, slug, alias, origin) VALUES ('strasse', 'street-works', 'Straße', 'frontmatter');").await;
+    exec(&owner, "INSERT INTO memory.pages (slug, path, type, title, compiled_truth) VALUES ('street-works', 'street-works.md', 'organization', 'Street Works', ''); INSERT INTO memory.aliases (alias_key, slug, alias, origin) VALUES ('strasse', 'street-works', 'Straße', 'frontmatter');").await;
     let msg = refused_page(&owner, "organization:second", "straße", &[]).await;
     check! { page_for(&alpha, "STRAßE", &[], false).await.as_deref() => Some("street-works"); msg.contains("street-works") => true; }
 }
@@ -93,9 +93,9 @@ async fn an_imported_alias_names_its_page() {
 async fn a_page_titled_as_the_person_is_not_the_persons() {
     let (db, owner) = open_owner("page_person_title").await;
     let alpha = agent(&db, "alpha").await;
-    exec(&owner, "INSERT INTO brain.pages (slug, path, type, title, compiled_truth) VALUES ('owner', 'owner.md', 'person', 'Owner', '')").await;
+    exec(&owner, "INSERT INTO memory.pages (slug, path, type, title, compiled_truth) VALUES ('owner', 'owner.md', 'person', 'Owner', '')").await;
     check! {
-        one::<Option<String>>(&alpha, "SELECT brain.person_page('owner', false)", &[]).await.as_deref() => Some("person:owner");
+        one::<Option<String>>(&alpha, "SELECT memory.person_page('owner', false)", &[]).await.as_deref() => Some("person:owner");
         count(&owner).await => 2;
     }
 }
@@ -115,11 +115,11 @@ async fn one_page_never_holds_two_codes_of_one_scheme() {
     seq! { tokio::time::sleep(std::time::Duration::from_millis(300)).await; exec(&alpha, "COMMIT").await; }
     check! {
         other.await.unwrap() => None;
-        one::<Vec<String>>(&owner, "SELECT codes FROM brain.pages WHERE slug = $1", &[&page]).await => ["krx:000880"];
+        one::<Vec<String>>(&owner, "SELECT codes FROM memory.pages WHERE slug = $1", &[&page]).await => ["krx:000880"];
     }
     let err = owner
         .execute(
-            "UPDATE brain.pages SET codes = codes || 'KRX:009830'::text WHERE slug = $1",
+            "UPDATE memory.pages SET codes = codes || 'KRX:009830'::text WHERE slug = $1",
             &[&page],
         )
         .await

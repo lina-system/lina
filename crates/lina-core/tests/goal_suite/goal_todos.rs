@@ -7,7 +7,7 @@ const QUEUED: &str = "queued: Collect vendors";
 const SHADE: &str = "Which shade?";
 
 async fn wakes(s: &Store, goal: GoalId) -> i32 {
-    let sql = "SELECT wakes FROM work.goals WHERE goal_id = $1";
+    let sql = "SELECT wakes FROM goals.goals WHERE goal_id = $1";
     q1(s, sql, &[&goal.0]).await
 }
 async fn waiting(s: &Store, goal: GoalId) -> Stand {
@@ -130,7 +130,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
     wait_asked(&m, "goal", 2).await;
     wait_settled(&s, conv).await;
 
-    let q = "SELECT concat_ws('|', state, coalesce(answer, '-'), coalesce(note, '-'), coalesce(ended_by, '-')) FROM work.todos WHERE todo_id = $1";
+    let q = "SELECT concat_ws('|', state, coalesce(answer, '-'), coalesce(note, '-'), coalesce(ended_by, '-')) FROM goals.todos WHERE todo_id = $1";
     let got: String = q1(&s, q, &[&qid]).await;
     assert_eq!(got, "done|-|답은 아직 없음|agent");
 
@@ -146,7 +146,7 @@ async fn a_session_that_closes_its_own_question_leaves_no_answer_and_asks_again_
     wait_asked(&m, "goal", 4).await;
     wait_settled(&s, conv).await;
 
-    let wsql = "SELECT todo_id, state, answer FROM work.todos WHERE goal_id = $1 AND what = 'Which shade?'";
+    let wsql = "SELECT todo_id, state, answer FROM goals.todos WHERE goal_id = $1 AND what = 'Which shade?'";
     let rows = query(&s, wsql, &[&goal.0]).await;
     assert_eq!(rows.len(), 1, "a second to-do was opened");
     assert_eq!(rows[0].get::<_, Uuid>("todo_id"), qid);
@@ -198,7 +198,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
         (&t["note"], &t["answered_by"], &t["answer_source"]),
         (&json!(line), &json!("agent"), &json!("earlier"))
     );
-    let sql = "SELECT concat_ws(' | ', origin, message_id, sentence) FROM work.decisions WHERE todo_id = $1";
+    let sql = "SELECT concat_ws(' | ', origin, message_id, sentence) FROM goals.decisions WHERE todo_id = $1";
     let decision: String = sq1(&s, "alpha", sql, &[&todo.0]).await;
     assert_eq!(decision, format!("agent | Which class time? -> {line}"));
 
@@ -235,7 +235,7 @@ async fn a_judgement_asked_again_is_not_ended_by_the_rest() {
     })
     .await;
     assert_eq!(ans, Answered::Ended(vec![size]));
-    let sql = "SELECT state, judgement FROM work.todos WHERE todo_id = $1";
+    let sql = "SELECT state, judgement FROM goals.todos WHERE todo_id = $1";
     let (state, judgement): (String, bool) = row2(&s, sql, &[&question.0]).await;
     assert_eq!((state.as_str(), judgement), ("open", true));
 }
@@ -249,7 +249,7 @@ async fn the_same_words_on_another_task_hold_that_task() {
     let second = ask(&s, shade(goal, Some(tasks[1]), false)).await;
     assert_ne!(second, first);
 
-    let sql = "SELECT todo_id, task_id FROM work.todos WHERE what = $1 AND state = 'open' ORDER BY created_at, todo_id";
+    let sql = "SELECT todo_id, task_id FROM goals.todos WHERE what = $1 AND state = 'open' ORDER BY created_at, todo_id";
     let open: Vec<(Uuid, Option<Uuid>)> = rows2(&s, sql, &[&SHADE]).await;
     assert_eq!(
         open,
@@ -257,7 +257,7 @@ async fn the_same_words_on_another_task_hold_that_task() {
     );
 
     let _core = driver(&db, &Magpie::start(Vec::new()));
-    let rsql = "SELECT count(*) FROM work.runs WHERE task_id = $1";
+    let rsql = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
     let runs_n = async |t: TaskId| q1::<i64>(&s, rsql, &[&t.0]).await;
     until("the free task never started", async || {
         runs_n(tasks[2]).await > 0
@@ -271,7 +271,7 @@ async fn a_question_asked_again_takes_a_given_due_date_and_keeps_its_own_otherwi
     let (_db, s) = store("goal_reask_due").await;
     let (goal, _) = open_with_tasks(&s, &["Mix the paint"]).await;
     let ymd = |m, d| chrono::NaiveDate::from_ymd_opt(2026, m, d).unwrap();
-    let dsql = "SELECT due::text FROM work.todos WHERE todo_id = $1";
+    let dsql = "SELECT due::text FROM goals.todos WHERE todo_id = $1";
     let due = async |todo: TodoId| q1::<Option<String>>(&s, dsql, &[&todo.0]).await;
     let question = ask(&s, shade(goal, None, false)).await;
     assert_eq!(due(question).await, None);

@@ -299,7 +299,7 @@ async fn a_device_whose_service_answers_404_or_410_is_removed_and_the_other_stil
     eq! { ds[2].read_shown(to_phone), show(todo, "Pick the venue") };
     let phone_ep = format!("{}/phone", st.svc.origin);
     until("the gone devices are removed", async || {
-        let got: Vec<String> = sh! { &st.s, |tx| Ok(tx.query("SELECT endpoint FROM work.push_subscriptions", &[]).await?.iter().map(|r| r.get(0)).collect()) };
+        let got: Vec<String> = sh! { &st.s, |tx| Ok(tx.query("SELECT endpoint FROM public.push_subscriptions", &[]).await?.iter().map(|r| r.get(0)).collect()) };
         got == [phone_ep.clone()]
     }).await;
 }
@@ -311,7 +311,7 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
     let first = st.open("Pick the venue").await;
     eq! { phone.read_shown(&st.svc.after(1).await[0]), show(first, "Pick the venue") };
     until("core recorded first push", async || {
-        let n: i64 = q1! { &st.s, "SELECT count(*) FROM work.pushes" };
+        let n: i64 = q1! { &st.s, "SELECT count(*) FROM public.pushes" };
         n == 1
     })
     .await;

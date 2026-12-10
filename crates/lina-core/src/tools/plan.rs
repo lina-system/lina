@@ -19,13 +19,13 @@ use crate::work::{self, Content, NewTask, Notice, Origin, TaskKind};
 
 const BUDGET: usize = 4_000;
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
-    FROM work.tasks t LEFT JOIN work.goals g ON g.task_id = t.task_id
+    FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
-const PROVEN: &str = "SELECT DISTINCT k FROM work.machines m,
+const PROVEN: &str = "SELECT DISTINCT k FROM goals.machines m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";
-const CITED: &str = "SELECT message_id FROM memory.messages
+const CITED: &str = "SELECT message_id FROM talk.messages
     WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
       AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
           ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END

@@ -80,7 +80,7 @@ async fn night(db: &Database, core: &Core) -> String {
         .count();
     db_batch(
         db,
-        "UPDATE work.routines SET next_due = now() WHERE job = 'nightly'",
+        "UPDATE goals.routines SET next_due = now() WHERE job = 'nightly'",
     )
     .await;
     let dl = Instant::now() + WAIT;
@@ -99,22 +99,22 @@ async fn night(db: &Database, core: &Core) -> String {
 }
 
 async fn compiled(db: &Database, slug: &str) -> String {
-    let q = "SELECT compiled_truth FROM brain.pages WHERE slug = $1";
+    let q = "SELECT compiled_truth FROM memory.pages WHERE slug = $1";
     q1(db, q, &[&slug]).await
 }
 
 async fn add_line(db: &Database, slug: &str, grade: &str, text: &str) {
-    let sql = "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text) VALUES ('*', $1, '2026-01-01', $2, $3)";
+    let sql = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', $1, '2026-01-01', $2, $3)";
     db_exec(db, sql, &[&slug, &grade, &text]).await;
 }
 
 async fn line_count(db: &Database, text: &str) -> i64 {
-    let q = "SELECT count(*) FROM brain.lines WHERE text = $1";
+    let q = "SELECT count(*) FROM memory.lines WHERE text = $1";
     q1(db, q, &[&text]).await
 }
 
 async fn confirmed_by(db: &Database, text: &str) -> Option<String> {
-    let q = "SELECT m.uid FROM brain.lines AS l LEFT JOIN memory.messages AS m ON m.message_id = l.confirmed_by WHERE l.text = $1";
+    let q = "SELECT m.uid FROM memory.lines AS l LEFT JOIN talk.messages AS m ON m.message_id = l.confirmed_by WHERE l.text = $1";
     q1(db, q, &[&text]).await
 }
 
@@ -131,7 +131,7 @@ fn in_room(room: &str, nid: &str, text: &str) -> Value {
 
 async fn page(db: &Database, person: &str) -> String {
     let slug = format!("person:{person}");
-    let sql = "INSERT INTO brain.pages (slug, agent_id, person, type, title, compiled_truth) VALUES ($1, '*', $2, 'person', $2, '')";
+    let sql = "INSERT INTO memory.pages (slug, agent_id, person, type, title, compiled_truth) VALUES ($1, '*', $2, 'person', $2, '')";
     db_exec(db, sql, &[&slug, &person]).await;
     slug
 }
@@ -186,7 +186,7 @@ async fn nightly_confirmation_by_person_and_sources() {
             "Juniper Vale told me the Elm Street bakery closes in May.",
         )
         .await;
-        let q = "SELECT uid FROM memory.messages WHERE agent_id = 'alpha' AND speaker = 'owner'";
+        let q = "SELECT uid FROM talk.messages WHERE agent_id = 'alpha' AND speaker = 'owner'";
         let said: String = db_one(&db, q).await;
         pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [2]}]}));
         let both = format!("{ROWS} {BAKERY}");
@@ -224,10 +224,10 @@ async fn nightly_confirmation_by_person_and_sources() {
             "Juniper Vale told me the Elm Street bakery closes in May.",
         )
         .await;
-        let sql = "INSERT INTO memory.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, conversation_id, turn_id, ts)
+        let sql = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, conversation_id, turn_id, ts)
              SELECT m.uid || '#' || left(md5($1), 16), m.source, m.agent_id, m.scope, m.role, m.speaker, $1,
                  encode(sha256(convert_to($1, 'UTF8')), 'hex'), m.conversation_id, m.turn_id, m.ts
-             FROM memory.messages AS m WHERE m.agent_id = 'alpha' AND m.speaker = 'owner'";
+             FROM talk.messages AS m WHERE m.agent_id = 'alpha' AND m.speaker = 'owner'";
         assert_eq!(
             db_exec(&db, sql, &[&"Never mind what I said a moment ago."]).await,
             1
@@ -266,7 +266,7 @@ async fn nightly_confirmation_by_person_and_sources() {
         pj(&s, K::Con, json!({"compiled_truth": ROWS}));
         night(&db, &core).await;
         assert!(
-            db_cnt(&db, "brain.lines WHERE confirmed_by IS NOT NULL").await == 0
+            db_cnt(&db, "memory.lines WHERE confirmed_by IS NOT NULL").await == 0
                 && compiled(&db, PAGE).await == ROWS
         );
         append(
@@ -350,7 +350,7 @@ async fn nightly_routine_keep_and_budgets() {
             &[("LINA_STORE_OWNER_DSN", &dsn)],
             &["--spool", sp.to_str().unwrap()],
         );
-        let q = "SELECT EXISTS (SELECT FROM memory.messages WHERE source = 'messages')";
+        let q = "SELECT EXISTS (SELECT FROM talk.messages WHERE source = 'messages')";
         until("keep ran", || async {
             db_one::<bool>(&db, q).await.then_some(())
         })
@@ -444,12 +444,12 @@ async fn nightly_validation_and_standing_lines() {
         add_line(&db, &slug, "agent", "Fern lives in Porto.").await;
         let gone = page(&db, "Gone Ashby").await;
         add_line(&db, &gone, "agent", "Gone keeps goats.").await;
-        let sql = "UPDATE brain.lines SET state = 'replaced',
-                replaced_by = (SELECT line_id FROM brain.lines WHERE text = 'Fern lives in Porto.')
+        let sql = "UPDATE memory.lines SET state = 'replaced',
+                replaced_by = (SELECT line_id FROM memory.lines WHERE text = 'Fern lives in Porto.')
              WHERE text = 'Fern lives in Lisbon.';
-             UPDATE brain.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up'
+             UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up'
              WHERE text IN ('Fern drinks oat milk.', 'Gone keeps goats.');
-             UPDATE brain.pages SET compiled_truth = 'Gone keeps goats.' WHERE person = 'Gone Ashby'";
+             UPDATE memory.pages SET compiled_truth = 'Gone keeps goats.' WHERE person = 'Gone Ashby'";
         db_batch(&db, sql).await;
         let (m, _s) = model();
         let core = Core::start(&db, &m);

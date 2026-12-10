@@ -222,7 +222,7 @@ async fn db_turns(db: &Database) -> Vec<String> {
     let ag = AgentId::new("alpha");
     let r = store.scoped(&ag, async |tx| {
         let rows = tx
-            .query("SELECT state FROM memory.turns ORDER BY seq", &[])
+            .query("SELECT state FROM talk.turns ORDER BY seq", &[])
             .await?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     });
@@ -496,7 +496,7 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     set_routine(&store, "beta", "other", "2030-06-01T00:00:00Z").await;
     assert_eq!(tick(&store, instant("2031-01-01T00:00:00Z")).await.len(), 2);
     let yid = yearly.0;
-    let fsql = format!("SELECT turn_id FROM work.fires WHERE routine_id = '{yid}'");
+    let fsql = format!("SELECT turn_id FROM goals.fires WHERE routine_id = '{yid}'");
     let fired: Uuid = scalar(&store, &fsql).await;
 
     let listed = e.autos("alpha").await;
@@ -522,7 +522,7 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     assert!(act("pause", "alpha", yearly.0).await.1 == paused);
     assert!(auto_changes(&store, cursor).await.0 == [yearly.0]);
     assert_eq!(tick(&store, instant("2100-01-01T00:00:00Z")).await.len(), 1);
-    let csql = format!("SELECT count(*) FROM work.fires WHERE routine_id = '{yid}'");
+    let csql = format!("SELECT count(*) FROM goals.fires WHERE routine_id = '{yid}'");
     assert_eq!(scalar::<i64>(&store, &csql).await, 1);
 
     let cursor = store.last_event().await.unwrap();
@@ -533,7 +533,7 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     assert!(act("resume", "alpha", yearly.0).await.1 == resumed);
     assert_eq!(auto_changes(&store, cursor).await.0, [yearly.0]);
 
-    let q = "SELECT routine_id FROM work.routines WHERE job = 'keep'";
+    let q = "SELECT routine_id FROM goals.routines WHERE job = 'keep'";
     let job: Uuid = scalar(&store, q).await;
     for p in [
         format!("/agents/beta/automations/{}/pause", yearly.0),
@@ -565,9 +565,9 @@ async fn run_now_queues_one_turn_and_remove_keeps_the_fires() {
     let (events, cursor) = auto_changes(&store, cursor).await;
     assert!(events == [yearly.0]);
 
-    let sql = "SELECT m.content, t.state FROM memory.turns t
-        JOIN work.routines r ON r.conversation_id = t.conversation_id
-        JOIN memory.messages m ON m.turn_id = t.turn_id AND m.role = 'user'
+    let sql = "SELECT m.content, t.state FROM talk.turns t
+        JOIN goals.routines r ON r.conversation_id = t.conversation_id
+        JOIN talk.messages m ON m.turn_id = t.turn_id AND m.role = 'user'
         WHERE t.turn_id = $1 AND r.routine_id = $2";
     let ag = AgentId::new("alpha");
     let check = async || {
@@ -584,7 +584,7 @@ async fn run_now_queues_one_turn_and_remove_keeps_the_fires() {
     let (st, _) = e.call(Method::DELETE, &p, Some(OWNER_ADDRESS), None).await;
     assert!(st == 204 && auto_changes(&store, cursor).await.0 == [yearly.0]);
     assert!(e.autos("alpha").await.is_empty());
-    let csql = format!("SELECT count(*) FROM work.fires WHERE routine_id = '{yid}'");
+    let csql = format!("SELECT count(*) FROM goals.fires WHERE routine_id = '{yid}'");
     assert!(scalar::<i64>(&store, &csql).await == 1);
     let (st, body) = e.call(Method::DELETE, &p, Some(OWNER_ADDRESS), None).await;
     assert!(st == 404 && body["error"]["code"] == "unknown_automation");
@@ -1020,7 +1020,7 @@ async fn a_stop_leaves_the_call_unrun_and_ends_its_card() {
 
     let store = Store::connect(&e.db.app_dsn(), 1).await.unwrap();
     let sql = "SELECT role, jsonb_array_length(tool_calls), tool_call_id
-        FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id";
+        FROM talk.messages JOIN talk.turns USING (turn_id) ORDER BY seq, message_id";
     let ag = AgentId::new("alpha");
     let q = store.scoped(&ag, async |tx| {
         let rs = tx.query(sql, &[]).await?;

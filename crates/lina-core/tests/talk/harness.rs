@@ -302,7 +302,7 @@ pub fn as_stored(msg: &Value) -> Value {
 }
 
 pub async fn turns(db: &Database) -> Vec<String> {
-    db_col(db, "SELECT state FROM memory.turns").await
+    db_col(db, "SELECT state FROM talk.turns").await
 }
 
 pub fn workdir(db: &Database, name: &str) -> PathBuf {
@@ -339,7 +339,7 @@ pub async fn owner(db: &Database) -> Client {
 
 pub async fn hold(own: &Client, when: &str) {
     let sql = format!(
-        "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {when} THEN PERFORM pg_advisory_xact_lock(1089); END IF; RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON memory.messages FOR EACH ROW EXECUTE FUNCTION memory.hold(); SELECT pg_advisory_lock(1089);"
+        "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {when} THEN PERFORM pg_advisory_xact_lock(1089); END IF; RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON talk.messages FOR EACH ROW EXECUTE FUNCTION memory.hold(); SELECT pg_advisory_lock(1089);"
     );
     own.batch_execute(&sql).await.unwrap();
 }
@@ -359,7 +359,7 @@ pub async fn held(own: &Client) {
 pub async fn states(db: &Database) -> Vec<(String, String)> {
     q2(
         db,
-        "SELECT call_id, state FROM memory.tool_calls ORDER BY call_id",
+        "SELECT call_id, state FROM talk.tool_calls ORDER BY call_id",
         &[],
     )
     .await
@@ -394,8 +394,8 @@ pub async fn stop(core: &Core, agent: &str, token: Option<&str>) -> reqwest::Res
 pub type Stored = (String, String, Option<i32>, Option<String>);
 
 pub async fn stored(db: &Database) -> (Vec<String>, Vec<Stored>) {
-    let q1 = "SELECT state FROM memory.turns ORDER BY seq";
-    let q2 = "SELECT role, content, jsonb_array_length(tool_calls), tool_call_id FROM memory.messages JOIN memory.turns USING (turn_id) ORDER BY seq, message_id";
+    let q1 = "SELECT state FROM talk.turns ORDER BY seq";
+    let q2 = "SELECT role, content, jsonb_array_length(tool_calls), tool_call_id FROM talk.messages JOIN talk.turns USING (turn_id) ORDER BY seq, message_id";
     store(db)
         .await
         .scoped(&AgentId::new("alpha"), async |tx| {
@@ -496,7 +496,7 @@ pub async fn failed(
     assert!(told == *error);
     let row = db_row(
         db,
-        "SELECT turn_id::text, state, error, cause FROM memory.turns",
+        "SELECT turn_id::text, state, error, cause FROM talk.turns",
     )
     .await;
     let (state, text, cause): (&str, String, &str) = (row.get(1), row.get(2), row.get(3));

@@ -7,7 +7,7 @@ use super::{Ctx, Needs, Step, Tools, conv_goal, goal_task, parse_args, refuse};
 use crate::work::{self, Noted, RunId};
 
 const BUDGET: usize = 1_000;
-const RUNNING: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'running'";
+const RUNNING: &str = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'running'";
 
 #[derive(Deserialize)]
 struct Arguments {

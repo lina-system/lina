@@ -22,7 +22,7 @@ use crate::wire::session::Event;
 use crate::work::{self, Claimed, End};
 
 const AGENT: &str =
-    "SELECT g.agent FROM work.tasks t JOIN work.goals g USING (goal_id) WHERE t.task_id = $1";
+    "SELECT g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id) WHERE t.task_id = $1";
 const REPLIES: usize = 8;
 const SYSTEM: &str = "You are a plain subagent of LINA, started for one short look-up. Do the task you are given with \
 what you know and the tools you have. When you are done, reply with the result of your run as your final reply and \

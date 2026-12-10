@@ -29,7 +29,7 @@ async fn areas(s: &Store) -> Vec<String> {
 }
 async fn standing(s: &Store, title: &str) -> (Uuid, Option<String>, String) {
     shared(s, async |tx| {
-        let sql = "SELECT goal_id, area, state FROM work.goals WHERE title = $1";
+        let sql = "SELECT goal_id, area, state FROM goals.goals WHERE title = $1";
         let r = tx.query_one(sql, &[&title]).await?;
         Ok((r.get(0), r.get(1), r.get(2)))
     })
@@ -37,7 +37,7 @@ async fn standing(s: &Store, title: &str) -> (Uuid, Option<String>, String) {
 }
 async fn work_events(s: &Store, goal: Uuid) -> i64 {
     let sql =
-        "SELECT count(*) FROM memory.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
+        "SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
     q1(s, sql, &[&goal.to_string()]).await
 }
 async fn assert_standing(
@@ -195,10 +195,10 @@ async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox
         "{none} {blank_res}"
     );
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.goals", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.goals", &[]).await,
         2
     );
-    let csql = "SELECT count(*) FROM memory.conversations WHERE kind = 'goal'";
+    let csql = "SELECT count(*) FROM talk.conversations WHERE kind = 'goal'";
     assert_eq!(sq1::<i64>(&s, "alpha", csql, &[]).await, 2);
     assert!(areas(&s).await.is_empty());
     for title in [TITLE, "Blank area"] {
@@ -212,7 +212,7 @@ async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox
 async fn the_refusal_names_the_areas() {
     let (db, s) = store("goal_area_list").await;
     let mut names: Vec<String> = (0..21).map(|n| format!("area-{n:02}")).collect();
-    let isql = "INSERT INTO work.area_repos (area) VALUES ($1)";
+    let isql = "INSERT INTO goals.area_repos (area) VALUES ($1)";
     for name in names.iter().rev() {
         exec(&s, isql, &[name]).await;
     }
@@ -230,7 +230,7 @@ async fn the_refusal_names_the_areas() {
         expected
     );
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.goals", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.goals", &[]).await,
         0
     );
     assert!(areas(&s).await.is_empty());

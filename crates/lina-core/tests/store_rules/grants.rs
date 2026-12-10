@@ -10,12 +10,12 @@ use uuid::Uuid;
 
 use crate::*;
 
-const TASTE: &str = "INSERT INTO memory.tastes (agent_id, target_kind, label, valence, strength, status, origin) VALUES (public.lina_current_agent(), 'method', $1, 'like', 0.4, 'active', 'outcome') RETURNING id";
-const MESSAGE: &str = "INSERT INTO memory.messages (agent_id, uid, source, content_sha256) VALUES (public.lina_current_agent(), $1, $2, 'synthetic')";
-const EVIDENCE: &str = "INSERT INTO memory.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note) VALUES (public.lina_current_agent(), $1, $2, $3, '2026-01-01', 'outcome', 1, 0.15, 'fixture')";
-const EVENT: &str = "INSERT INTO memory.taste_events (agent_id, taste_id, reason, changed_by, to_strength) VALUES (public.lina_current_agent(), $1, $2, 'review', 0.4)";
+const TASTE: &str = "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin) VALUES (public.lina_current_agent(), 'method', $1, 'like', 0.4, 'active', 'outcome') RETURNING id";
+const MESSAGE: &str = "INSERT INTO talk.messages (agent_id, uid, source, content_sha256) VALUES (public.lina_current_agent(), $1, $2, 'synthetic')";
+const EVIDENCE: &str = "INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note) VALUES (public.lina_current_agent(), $1, $2, $3, '2026-01-01', 'outcome', 1, 0.15, 'fixture')";
+const EVENT: &str = "INSERT INTO world.taste_events (agent_id, taste_id, reason, changed_by, to_strength) VALUES (public.lina_current_agent(), $1, $2, 'review', 0.4)";
 const RECORD: &str = "SELECT memory.record_standing_rule($1::uuid, $2::text, 'conduct', $3::text, $4::text, NULL, $5::text, $6::text)";
-const TURNS: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, role, content, content_sha256, speaker, grade, ts) VALUES
+const TURNS: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, content, content_sha256, speaker, grade, ts) VALUES
     ('owner', 'agent', 'alpha', 'one', 'user', 'Use short lines', 'fixture', 'owner', NULL, '2025-01-01'),
     ('agent', 'agent', 'alpha', 'one', 'assistant', 'OK', 'fixture', 'agent', NULL, now()),
     ('outside', 'agent', 'beta', 'one', 'user', 'Different rule', 'fixture', 'owner', NULL, now()),
@@ -46,15 +46,15 @@ async fn rec(
 #[tokio::test]
 async fn the_taste_voicing_measurements_keep_each_agent_to_its_own_rows() {
     let (db, o) = open_owner("grants_taste_voicing").await;
-    let sql = "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_policy p ON p.polrelid = c.oid AND p.polname = 'lina_agent_rows' WHERE n.nspname = 'memory' AND c.relname = 'taste_voice_measurements'";
+    let sql = "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_policy p ON p.polrelid = c.oid AND p.polname = 'lina_agent_rows' WHERE n.nspname = 'world' AND c.relname = 'taste_voice_measurements'";
     let want = [("taste_voice_measurements".into(), true, true)];
-    let m = "INSERT INTO memory.taste_voice_measurements (agent_id, turn_id, task_kind, length, steps) VALUES ($1, 'turn', 'editing', 120, ARRAY['tests'])";
+    let m = "INSERT INTO world.taste_voice_measurements (agent_id, turn_id, task_kind, length, steps) VALUES ($1, 'turn', 'editing', 120, ARRAY['tests'])";
     let alpha = agent(&db, "alpha").await;
     run(&alpha, m, &[&"alpha"]).await;
     check! {
         q3::<String, bool, bool>(&o, sql, &[]).await => want;
         err_code(alpha.execute(m, &[&"beta"]).await) => SqlState::INSUFFICIENT_PRIVILEGE;
-        query_strs(&agent(&db, "beta").await, "SELECT turn_id FROM memory.taste_voice_measurements").await.is_empty() => true;
+        query_strs(&agent(&db, "beta").await, "SELECT turn_id FROM world.taste_voice_measurements").await.is_empty() => true;
     }
 }
 
@@ -69,7 +69,7 @@ async fn an_agent_sees_only_its_own_tastes_evidence_and_history() {
     }; "1"; "2"; }
     table! { |r| { run(&alpha, EVENT, &[&taste, &r]).await; }; "created"; "strength_changed"; "status_changed"; }
     let seen = async |c: &Client| {
-        r3::<i64, i64, i64>(c, "SELECT (SELECT count(*) FROM memory.tastes), (SELECT count(*) FROM memory.taste_evidence), (SELECT count(*) FROM memory.taste_events)", &[]).await
+        r3::<i64, i64, i64>(c, "SELECT (SELECT count(*) FROM world.tastes), (SELECT count(*) FROM world.taste_evidence), (SELECT count(*) FROM world.taste_events)", &[]).await
     };
     let beta = agent(&db, "beta").await;
     check! { seen(&alpha).await => (1, 2, 3); seen(&beta).await => (0, 0, 0); one::<i64>(&beta, TASTE, &[&"grid sorting"]).await != taste => true; }
@@ -81,8 +81,8 @@ async fn taste_history_is_append_only_with_fixed_reasons() {
     let alpha = agent(&db, "alpha").await;
     let taste: i64 = one(&alpha, TASTE, &[&"grid sorting"]).await;
     seq! { run(&alpha, EVENT, &[&taste, &"created"]).await; errs! { alpha.execute(EVENT, &[&taste, &"grid sorting"]).await => SqlState::CHECK_VIOLATION; } }
-    refused! { &alpha, SqlState::CHECK_VIOLATION => "UPDATE memory.taste_events SET reason = 'status_changed'"; "DELETE FROM memory.taste_events"; }
-    check! { query_strs(&alpha, "SELECT reason FROM memory.taste_events").await => ["created"]; }
+    refused! { &alpha, SqlState::CHECK_VIOLATION => "UPDATE world.taste_events SET reason = 'status_changed'"; "DELETE FROM world.taste_events"; }
+    check! { query_strs(&alpha, "SELECT reason FROM world.taste_events").await => ["created"]; }
 }
 
 #[tokio::test]
@@ -92,8 +92,8 @@ async fn taste_evidence_cites_only_live_journals_and_turns_of_its_own_agent_and_
     let taste: i64 = one(&alpha, TASTE, &[&"grid sorting"]).await;
     table! { |(uid, src)| { run(&alpha, MESSAGE, &[&uid, &src]).await; }; ("journal", "heart"); ("turn", "agent"); ("forgotten_journal", "heart"); ("forgotten_turn", "agent"); }
     seq! {
-        exec(&alpha, "UPDATE memory.messages SET forgotten_at = now() WHERE uid LIKE 'forgotten_%'").await;
-        exec(&alpha, "INSERT INTO memory.messages (agent_id, uid, source, speaker, speaker_ref, role, content_sha256) VALUES ('alpha', 'other_agent', 'agent', 'agent', 'agent:beta', 'assistant', 'synthetic'), ('alpha', 'unnamed_agent', 'agent', 'agent', NULL, 'assistant', 'synthetic'), ('alpha', 'outsider', 'agent', 'outside', 'relay:guest', 'user', 'synthetic')").await;
+        exec(&alpha, "UPDATE talk.messages SET forgotten_at = now() WHERE uid LIKE 'forgotten_%'").await;
+        exec(&alpha, "INSERT INTO talk.messages (agent_id, uid, source, speaker, speaker_ref, role, content_sha256) VALUES ('alpha', 'other_agent', 'agent', 'agent', 'agent:beta', 'assistant', 'synthetic'), ('alpha', 'unnamed_agent', 'agent', 'agent', NULL, 'assistant', 'synthetic'), ('alpha', 'outsider', 'agent', 'outside', 'relay:guest', 'user', 'synthetic')").await;
     }
     let beta = agent(&db, "beta").await;
     table! { |(uid, src)| { run(&beta, MESSAGE, &[&uid, &src]).await; }; ("foreign_journal", "heart"); ("foreign_turn", "agent"); }
@@ -102,7 +102,7 @@ async fn taste_evidence_cites_only_live_journals_and_turns_of_its_own_agent_and_
         ("journal", &["turn", "missing"]); ("journal", &["turn", "forgotten_turn"]); ("journal", &["turn", "foreign_turn"]);
         ("journal", &["journal"]); ("journal", &["turn", "other_agent"]); ("journal", &["turn", "unnamed_agent"]); ("journal", &["turn", "outsider"]);
     }
-    seq! { run(&alpha, EVIDENCE, &[&taste, &"journal", &vec!["turn"]]).await; assert_eq!(one::<Vec<String>>(&alpha, "SELECT message_uids FROM memory.taste_evidence", &[]).await, ["turn"]); }
+    seq! { run(&alpha, EVIDENCE, &[&taste, &"journal", &vec!["turn"]]).await; assert_eq!(one::<Vec<String>>(&alpha, "SELECT message_uids FROM world.taste_evidence", &[]).await, ["turn"]); }
 }
 
 #[tokio::test]
@@ -113,9 +113,9 @@ async fn forgetting_a_taste_scrubs_it_and_its_evidence_and_keeps_its_history() {
     let no_turns: &[&str] = &[];
     seq! {
         run(&alpha, MESSAGE, &[&"journal", &"heart"]).await; run(&alpha, EVIDENCE, &[&taste, &"journal", &no_turns]).await;
-        run(&alpha, EVENT, &[&taste, &"created"]).await; run(&alpha, "UPDATE memory.tastes SET status = 'forgotten', forgotten_by = 'owner' WHERE id = $1", &[&taste]).await;
+        run(&alpha, EVENT, &[&taste, &"created"]).await; run(&alpha, "UPDATE world.tastes SET status = 'forgotten', forgotten_by = 'owner' WHERE id = $1", &[&taste]).await;
     }
-    let r = alpha.query_one("SELECT id, target_kind, label_hash, forgotten_on = CURRENT_DATE, forgotten_by, label FROM memory.tastes", &[]).await.unwrap();
+    let r = alpha.query_one("SELECT id, target_kind, label_hash, forgotten_on = CURRENT_DATE, forgotten_by, label FROM world.tastes", &[]).await.unwrap();
     let got = (
         r.get::<_, i64>(0),
         r.get::<_, String>(1),
@@ -126,8 +126,8 @@ async fn forgetting_a_taste_scrubs_it_and_its_evidence_and_keeps_its_history() {
     );
     check! {
         got => (taste, "method".into(), Sha256::digest(b"grid sorting").to_vec(), true, "owner".into(), None);
-        count_of(&alpha, "SELECT count(*) FROM memory.taste_evidence", &[]).await => 0;
-        query_strs(&alpha, "SELECT reason FROM memory.taste_events ORDER BY event_id").await => ["created", "forgotten"];
+        count_of(&alpha, "SELECT count(*) FROM world.taste_evidence", &[]).await => 0;
+        query_strs(&alpha, "SELECT reason FROM world.taste_events ORDER BY event_id").await => ["created", "forgotten"];
         err_code(alpha.execute(EVIDENCE, &[&taste, &"journal", &no_turns]).await) => SqlState::FOREIGN_KEY_VIOLATION;
         err_code(alpha.query_one(TASTE, &[&"grid sorting"]).await) => SqlState::EXCLUSION_VIOLATION;
     }
@@ -137,7 +137,7 @@ async fn forgetting_a_taste_scrubs_it_and_its_evidence_and_keeps_its_history() {
 async fn a_forgotten_taste_holds_its_label_for_90_days() {
     let db = support::database("grants_taste_cooldown");
     let alpha = agent(&db, "alpha").await;
-    let sql = "INSERT INTO memory.tastes (agent_id, target_kind, label_hash, status, first_seen, forgotten_on, forgotten_by) VALUES ('alpha', 'method', $1, 'forgotten', CURRENT_DATE - 100, CURRENT_DATE - $2::int, 'owner')";
+    let sql = "INSERT INTO world.tastes (agent_id, target_kind, label_hash, status, first_seen, forgotten_on, forgotten_by) VALUES ('alpha', 'method', $1, 'forgotten', CURRENT_DATE - 100, CURRENT_DATE - $2::int, 'owner')";
     table! { |(label, age)| { run(&alpha, sql, &[&Sha256::digest(label.as_bytes()).to_vec(), &age]).await; }; ("grid sorting", 89); ("tile sorting", 90); }
     seq! { errs! { alpha.query_one(TASTE, &[&"grid sorting"]).await => SqlState::EXCLUSION_VIOLATION; } alpha.query_one(TASTE, &[&"tile sorting"]).await.unwrap(); }
 }
@@ -146,21 +146,21 @@ async fn a_forgotten_taste_holds_its_label_for_90_days() {
 async fn an_expired_candidate_goes_with_its_old_evidence_and_leaves_its_history() {
     let db = support::database("grants_taste_expiry");
     let alpha = agent(&db, "alpha").await;
-    let taste: i64 = one(&alpha, "INSERT INTO memory.tastes (agent_id, target_kind, label, valence, strength, status, origin, first_seen) VALUES ('alpha', 'method', 'grid sorting', 'like', 0.15, 'candidate', 'outcome', CURRENT_DATE - 14) RETURNING id", &[]).await;
+    let taste: i64 = one(&alpha, "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin, first_seen) VALUES ('alpha', 'method', 'grid sorting', 'like', 0.15, 'candidate', 'outcome', CURRENT_DATE - 14) RETURNING id", &[]).await;
     let no_turns: &[&str] = &[];
-    let expire = "DELETE FROM memory.tastes WHERE id = $1";
+    let expire = "DELETE FROM world.tastes WHERE id = $1";
     seq! {
         run(&alpha, EVENT, &[&taste, &"created"]).await; run(&alpha, EVENT, &[&taste, &"strength_changed"]).await;
         run(&alpha, MESSAGE, &[&"journal", &"heart"]).await; run(&alpha, EVIDENCE, &[&taste, &"journal", &no_turns]).await;
-        exec(&alpha, "UPDATE memory.taste_evidence SET observed_on = CURRENT_DATE - 13").await;
+        exec(&alpha, "UPDATE world.taste_evidence SET observed_on = CURRENT_DATE - 13").await;
         assert_eq!(err_code(alpha.execute(expire, &[&taste]).await), SqlState::FOREIGN_KEY_VIOLATION);
-        exec(&alpha, "UPDATE memory.taste_evidence SET observed_on = CURRENT_DATE - 14").await;
+        exec(&alpha, "UPDATE world.taste_evidence SET observed_on = CURRENT_DATE - 14").await;
     }
-    let q = "SELECT (SELECT count(*) FROM memory.tastes), (SELECT count(*) FROM memory.taste_evidence), (SELECT array_agg(reason ORDER BY event_id) FROM memory.taste_events WHERE taste_id = $1)";
+    let q = "SELECT (SELECT count(*) FROM world.tastes), (SELECT count(*) FROM world.taste_evidence), (SELECT array_agg(reason ORDER BY event_id) FROM world.taste_events WHERE taste_id = $1)";
     check! {
         run(&alpha, expire, &[&taste]).await => 1;
         r3::<i64, i64, Vec<String>>(&alpha, q, &[&taste]).await => (0, 0, vec!["created".into(), "strength_changed".into()]);
-        err_code(alpha.execute("DELETE FROM memory.taste_events WHERE taste_id = $1", &[&taste]).await) => SqlState::CHECK_VIOLATION;
+        err_code(alpha.execute("DELETE FROM world.taste_events WHERE taste_id = $1", &[&taste]).await) => SqlState::CHECK_VIOLATION;
         err_code(alpha.execute(EVENT, &[&taste, &"correction"]).await) => SqlState::FOREIGN_KEY_VIOLATION;
     }
 }
@@ -168,7 +168,7 @@ async fn an_expired_candidate_goes_with_its_old_evidence_and_leaves_its_history(
 #[tokio::test]
 async fn only_an_owner_turn_of_the_calling_agents_session_records_a_standing_rule() {
     let (db, o) = turns("grants_rule_owner_turn").await;
-    let note: String = one(&o, "INSERT INTO memory.message_parts (message_id, ordinal, agent_id, kind, content) SELECT message_id, 1, agent_id, 'reply_quote', 'Keep every line' FROM memory.messages WHERE uid = 'owner' RETURNING 'note:' || part_id", &[]).await;
+    let note: String = one(&o, "INSERT INTO talk.message_parts (message_id, ordinal, agent_id, kind, content) SELECT message_id, 1, agent_id, 'reply_quote', 'Keep every line' FROM talk.messages WHERE uid = 'owner' RETURNING 'note:' || part_id", &[]).await;
     let alpha = agent(&db, "alpha").await;
     let rule = Uuid::new_v4();
     let r = |u, s| rec(&alpha, rule, u, "agent", "agent:alpha", s, "active");

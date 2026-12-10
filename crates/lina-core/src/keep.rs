@@ -1,5 +1,5 @@
 //! `lina-core keep <spool file>`: stores each external message of the collectors' append-only spool once in
-//! memory.messages. Checks, digest, and row shape match hermes_cli/external_messages.py so Python-fed stores duplicate nothing.
+//! talk.messages. Checks, digest, and row shape match hermes_cli/external_messages.py so Python-fed stores duplicate nothing.
 
 pub mod channels;
 pub mod passes;
@@ -23,8 +23,8 @@ const CURSOR: &str =
 const SET_CURSOR: &str = "INSERT INTO memory.external_message_cursors (spool, byte_offset, prefix_sha256)
      VALUES ($1, $2, $3)
      ON CONFLICT (spool) DO UPDATE SET byte_offset = EXCLUDED.byte_offset, prefix_sha256 = EXCLUDED.prefix_sha256";
-const BASE_DIGEST: &str = "SELECT native->>'payload_sha256' FROM memory.messages WHERE uid = $1";
-const PUT: &str = "INSERT INTO memory.messages
+const BASE_DIGEST: &str = "SELECT native->>'payload_sha256' FROM talk.messages WHERE uid = $1";
+const PUT: &str = "INSERT INTO talk.messages
          (uid, source, agent_id, scope, role, content, author, conversation_id, ts, native, content_sha256)
      VALUES ($1, 'messages', NULL, 'agents', 'user', $2, $3, $4, $5::text::timestamptz, $6, $7)
      ON CONFLICT (uid) DO NOTHING";

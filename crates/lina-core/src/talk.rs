@@ -26,44 +26,44 @@ use crate::wire::lines::Conversation;
 use crate::work::{self, EndedBy};
 
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
-     FROM memory.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
+     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
-    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
      VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
 const CONVERSATION: &str =
-    "SELECT conversation_id FROM memory.conversations WHERE agent_id = $1 AND kind = 'app'";
+    "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
-    "SELECT conversation_id FROM memory.conversations WHERE conversation_id = $1 FOR UPDATE";
+    "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
 const QUEUE_TURN: &str =
-    "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
      VALUES ($1, $2, $3, 'queued', $4, $5)";
 const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
-const USER_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
      VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(), $7)";
-const PAUSED: &str = "SELECT system_prompt FROM memory.conversations AS c
-     WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM memory.turns AS t
+const PAUSED: &str = "SELECT system_prompt FROM talk.conversations AS c
+     WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
 const RENDERED: &str =
-    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+    "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1";
 const UNKNOWN: &str =
-    "UPDATE memory.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 const START_TURN: &str =
-    "UPDATE memory.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
-const COMPLETE: &str = "UPDATE memory.turns SET state = 'complete', usage = $2, ended_at = now()
+    "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
+const COMPLETE: &str = "UPDATE talk.turns SET state = 'complete', usage = $2, ended_at = now()
      WHERE turn_id = $1 AND state = 'running'";
 /// Includes `queued`: a turn can fail or be stopped before starting.
-const FAIL: &str = "UPDATE memory.turns SET state = 'failed', error = $2, cause = $3, resets_at = $4, ended_at = now()
+const FAIL: &str = "UPDATE talk.turns SET state = 'failed', error = $2, cause = $3, resets_at = $4, ended_at = now()
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
-const INTERRUPT: &str = "UPDATE memory.turns SET state = 'interrupted', ended_at = now()
+const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at = now()
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
-const LAST: &str = "SELECT uid FROM memory.messages
+const LAST: &str = "SELECT uid FROM talk.messages
      WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
-const KIND: &str = "SELECT kind FROM memory.conversations WHERE conversation_id = $1";
+const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
 
 pub enum Admission {
     Admitted(Turn),

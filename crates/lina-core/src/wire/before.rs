@@ -13,9 +13,9 @@ use crate::store::{StoreError, Transaction};
 
 const CONVERSATION: &str = "SELECT c.kind, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
         CASE WHEN NOT c.stale THEN c.summary END, coalesce(c.after_turn, 0), c.stale,
-        to_char(coalesce((SELECT max(s.made_at) FROM memory.summaries AS s WHERE s.conversation_id = c.conversation_id),
+        to_char(coalesce((SELECT max(s.made_at) FROM talk.summaries AS s WHERE s.conversation_id = c.conversation_id),
                          c.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-    FROM memory.conversations AS c WHERE c.conversation_id = $1";
+    FROM talk.conversations AS c WHERE c.conversation_id = $1";
 const HITS: &str = "SELECT ref FROM memory.search($1, NULL, NULL, 50)";
 const SUMMARY_ID: &str = "00000000";
 const API: &str = "openai-completions";
@@ -187,10 +187,10 @@ pub(crate) const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, message
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
         messages.native->'parts' AS parts, turns.turn_id IS DISTINCT FROM $2 AS ended,
         messages.message_id, messages.tool_name, turns.model, turns.seq
-    FROM memory.messages JOIN memory.turns USING (turn_id)
+    FROM talk.messages JOIN talk.turns USING (turn_id)
     WHERE turns.conversation_id = $1
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
-        AND turns.seq <= coalesce((SELECT own.seq FROM memory.turns AS own WHERE own.turn_id = $2), turns.seq)
+        AND turns.seq <= coalesce((SELECT own.seq FROM talk.turns AS own WHERE own.turn_id = $2), turns.seq)
         AND CASE WHEN $3::boolean THEN turns.turn_id = $2 ELSE turns.seq > $4 END
     ORDER BY turns.seq, messages.message_id";
 

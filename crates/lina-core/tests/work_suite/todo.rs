@@ -8,11 +8,11 @@ use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::{
     api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
-    owner, plan, start_gated, store,
+    plan, start_gated, store,
 };
 
 async fn detail(s: &Store, id: Uuid) -> Vec<String> {
-    q1! { s, "SELECT detail FROM work.items WHERE item_id = $1", id }
+    q1! { s, "SELECT detail FROM goals.items WHERE item_id = $1", id }
 }
 
 #[tokio::test]
@@ -38,45 +38,6 @@ async fn an_open_to_do_s_detail_carries_no_awaited_value() {
     eq! { (detail(&s, asked).await, detail(&s, task.0).await, detail(&s, goal.0).await), (vec![], waiting.clone(), waiting) };
 }
 
-#[tokio::test]
-async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
-    let db = db_init("todo_opened_by_migration", &["alpha"]);
-    let s = store(&db, 1).await;
-    for (what, why, once_key) in [
-        ("persons", "", None),
-        ("agents", "The plan waits on it.", None),
-        ("cores", "", Some("drive:ask")),
-    ] {
-        open_todo(
-            &s,
-            "alpha",
-            NewTodo {
-                why,
-                once_key,
-                ..new_todo(None, None, what)
-            },
-        )
-        .await;
-    }
-    let owner = owner(&db).await;
-    owner.batch_execute("DROP FUNCTION memory.search(text[], vector, text, integer); ALTER TABLE work.todos DROP COLUMN opened_by").await.unwrap();
-    owner
-        .batch_execute(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../services/store/migrations/0122_todo_opened_by.sql"
-        )))
-        .await
-        .unwrap();
-    let marks: Vec<(String, String)> = owner
-        .query("SELECT what, opened_by FROM work.todos ORDER BY what", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    eq! { marks, [("agents", "agent"), ("cores", "agent"), ("persons", "person")].map(|(w, m)| (w.into(), m.into())) };
-}
-
 async fn open_key(s: &Store, what: &str, key: Option<&str>, by: Option<EndedBy>) -> TodoId {
     let todo = open_todo(
         s,
@@ -94,10 +55,10 @@ async fn open_key(s: &Store, what: &str, key: Option<&str>, by: Option<EndedBy>)
     todo
 }
 async fn todo_row(s: &Store, todo: TodoId) -> (String, Option<String>, Option<String>) {
-    sh! { s, |tx| { let r = tx.query_one("SELECT state, answer, ended_by FROM work.todos WHERE todo_id = $1", &[&todo.0]).await?; Ok((r.get(0), r.get(1), r.get(2))) } }
+    sh! { s, |tx| { let r = tx.query_one("SELECT state, answer, ended_by FROM goals.todos WHERE todo_id = $1", &[&todo.0]).await?; Ok((r.get(0), r.get(1), r.get(2))) } }
 }
 async fn cursor(s: &Store) -> i64 {
-    q1! { s, "SELECT coalesce(max(seq), 0) FROM memory.events" }
+    q1! { s, "SELECT coalesce(max(seq), 0) FROM public.events" }
 }
 async fn post_reopen(core: &Core, id: Uuid, from: Option<&str>) -> (u16, Value) {
     api_json(

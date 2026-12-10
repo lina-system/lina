@@ -34,18 +34,18 @@ async fn work_search_returns_the_work_record_to_every_agent() {
     set_agents(&db, &["a", "b"]);
     let o = owner(&db).await;
     let goal = async |o: &Client, t: &str, d: &str, st: &str| -> String {
-        q1! { o, "WITH c AS (INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'a', 'goal', 'x') RETURNING conversation_id) INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, state) SELECT gen_random_uuid(), 'a', conversation_id, $1, $2, $3 FROM c RETURNING goal_id::text", t, d, st }
+        q1! { o, "WITH c AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'a', 'goal', 'x') RETURNING conversation_id) INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state) SELECT gen_random_uuid(), 'a', conversation_id, $1, $2, $3 FROM c RETURNING goal_id::text", t, d, st }
     };
     let todo = async |o: &Client, w: &str, by: &str, st: &str| -> String {
         let eb: Option<&str> = (st == "done").then_some(by);
-        q1! { o, "INSERT INTO work.todos (todo_id, keeper, what, opened_by, state, ended_by) VALUES (gen_random_uuid(), 'a', $1, $2, $3, $4) RETURNING todo_id::text", w, by, st, eb }
+        q1! { o, "INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by) VALUES (gen_random_uuid(), 'a', $1, $2, $3, $4) RETURNING todo_id::text", w, by, st, eb }
     };
     let dec = async |o: &Client, g: &str, s: Option<&str>, d: Option<&str>, orig: &str| -> i64 {
         let (g, d) = (
             Uuid::parse_str(g).unwrap(),
             d.map(|t| serde_json::from_str::<Value>(t).unwrap()),
         );
-        q1! { o, "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin) VALUES ($1, 'a', $2, $3, $4) RETURNING decision_id", g, s, d, orig }
+        q1! { o, "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin) VALUES ($1, 'a', $2, $3, $4) RETURNING decision_id", g, s, d, orig }
     };
     let folded = goal(&o, "Zephyrquill", "onward", "open").await;
     let compound = goal(&o, "복숭아통조림", "jar", "stopped").await;
@@ -65,7 +65,7 @@ async fn work_search_returns_the_work_record_to_every_agent() {
         )
         .await,
     );
-    ex! { o, "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:privy', 'agent', 'a', 'user', 'agent', 'privyloom stays here', 'x', now())" };
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:privy', 'agent', 'a', 'user', 'agent', 'privyloom stays here', 'x', now())" };
     let s = store(&db, 1).await;
 
     let hits_z = shared_hits(&s, "zephyrquill").await;

@@ -871,9 +871,9 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
 async fn large_row(store: &Store, run: RunId, bytes: &[u8], state: &str, days: i64) {
     let sha = Sha256::digest(bytes).to_vec();
     shared(store, async |tx| {
-        tx.execute("INSERT INTO work.artifacts (run_id, name, sha256, bytes, large) VALUES ($1, 'film.mp4', $2, $3, true)", &[&run.0, &sha, &(bytes.len() as i64)]).await?;
+        tx.execute("INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large) VALUES ($1, 'film.mp4', $2, $3, true)", &[&run.0, &sha, &(bytes.len() as i64)]).await?;
         if state != "queued" {
-            let sql = format!("UPDATE work.runs SET state = $2, state_at = now() - interval '{days} days' WHERE run_id = $1");
+            let sql = format!("UPDATE goals.runs SET state = $2, state_at = now() - interval '{days} days' WHERE run_id = $1");
             tx.execute(&sql, &[&run.0, &state]).await?;
         }
         Ok(())
@@ -1018,7 +1018,7 @@ async fn the_removal_pass_removes_nothing_on_a_day_a_repository_cannot_be_read()
     large_row(&store, run, b"long ago", "cancelled", 8).await;
     shared(&store, async |tx| {
         tx.execute(
-            "UPDATE work.goals SET area = 'film' WHERE goal_id = $1",
+            "UPDATE goals.goals SET area = 'film' WHERE goal_id = $1",
             &[&goal.0],
         )
         .await?;

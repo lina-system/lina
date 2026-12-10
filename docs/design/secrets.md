@@ -18,7 +18,7 @@ Core reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at startup (never via co
 
 ## In a run (`lina-runner`)
 
-Tasks declare `secrets: [{item, field, env, file?}]`. On claim (outside the DB lock, 20s timeout), the core resolves values into `Given.secrets` (base64), logs `work.secret_uses`, injects env vars or `0600` key files (`tasks/<id>/secrets/`, cleaned on start and exit), masks `log.txt` output, and scans outgoing `git rev-list` commits, trees, and blobs (`GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any detected leak aborts the run as `unverified` (`cause: secrets: ...`) before those git pushes, `RESULT.md`, or staged uploads leave the machine.
+Tasks declare `secrets: [{item, field, env, file?}]`. On claim (outside the DB lock, 20s timeout), the core resolves values into `Given.secrets` (base64), logs `permissions.secret_uses`, injects env vars or `0600` key files (`tasks/<id>/secrets/`, cleaned on start and exit), masks `log.txt` output, and scans outgoing `git rev-list` commits, trees, and blobs (`GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any detected leak aborts the run as `unverified` (`cause: secrets: ...`) before those git pushes, `RESULT.md`, or staged uploads leave the machine.
 
 **What this does not stop.** The worker's coding tool is a program driven by a model, with the secret variable in its environment, and its outbound web requests are not inspected. LINA puts no secret value into its own model requests, but a tool whose model prints or sends the variable puts it into that tool's own requests. The brief forbids it, and the mask and outgoing checks catch a value printed or written as it is. A value whose form is changed, encoded, or split passes both the mask and the check. The single vault and the service-account token's permissions bound what can be lost.
 
@@ -29,5 +29,5 @@ Tasks declare `secrets: [{item, field, env, file?}]`. On claim (outside the DB l
 ## The token
 
 - Keep `LINA_SECRETS_TOKEN` in the service environment alongside `LINA_STORE_DSN`, validated with `lina-core secrets check --secrets <vault>`.
-- Missing/invalid items or offline backend queue/refuse cleanly (`work.connections` tracks last real vault check per item).
+- Missing/invalid items or offline backend queue/refuse cleanly (`permissions.connections` tracks last real vault check per item).
 - Write operations never retry automatically on timeout to prevent duplicate writes.

@@ -239,18 +239,18 @@ impl Todo {
 }
 
 /// `$3` is NULL for a secret answer, which is never stored.
-const ANSWERED: &str = "UPDATE memory.tool_calls SET answer = $3, answered_at = now()
+const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = now()
     WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
 const ASKED_IN: &str =
     "SELECT DISTINCT conversation_id, question ->> 'kind', question ->> 'version'
-    FROM memory.tool_calls WHERE turn_id = $1 AND question IS NOT NULL AND answered_at IS NULL";
+    FROM talk.tool_calls WHERE turn_id = $1 AND question IS NOT NULL AND answered_at IS NULL";
 const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
-    FROM memory.turns AS mine
-        JOIN memory.turns AS stopped ON stopped.conversation_id = mine.conversation_id
+    FROM talk.turns AS mine
+        JOIN talk.turns AS stopped ON stopped.conversation_id = mine.conversation_id
             AND stopped.seq < mine.seq AND stopped.state = 'interrupted'
-        JOIN memory.tool_calls AS calls ON calls.turn_id = stopped.turn_id
+        JOIN talk.tool_calls AS calls ON calls.turn_id = stopped.turn_id
     WHERE mine.turn_id = $1 AND calls.question IS NOT NULL AND calls.answered_at IS NULL
-        AND NOT EXISTS (SELECT FROM memory.turns AS later
+        AND NOT EXISTS (SELECT FROM talk.turns AS later
             WHERE later.conversation_id = mine.conversation_id AND later.seq > stopped.seq
                 AND later.seq < mine.seq AND later.state <> 'interrupted')
     ORDER BY stopped.seq, calls.asked_at, calls.call_id";

@@ -12,11 +12,11 @@ fn kept(v: &Value) -> String {
 }
 
 async fn page(db: &Database, slug: &str, agent: &str) {
-    db_exec(db, "INSERT INTO brain.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ($1, $2, 'person', 'owner', '', 'owner')", &[&slug, &agent]).await;
+    db_exec(db, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ($1, $2, 'person', 'owner', '', 'owner')", &[&slug, &agent]).await;
 }
 
 async fn line(db: &Database, slug: &str, grade: &str, text: &str) -> i64 {
-    q1(db, "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text) SELECT agent_id, slug, '2026-11-20', $1, $2 FROM brain.pages WHERE slug = $3 RETURNING line_id", &[&grade, &text, &slug]).await
+    q1(db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) SELECT agent_id, slug, '2026-11-20', $1, $2 FROM memory.pages WHERE slug = $3 RETURNING line_id", &[&grade, &text, &slug]).await
 }
 
 #[tokio::test]
@@ -84,7 +84,7 @@ async fn remember_shared_own_replaces_and_similarity() {
             line(&db, PAGE, "agent", OLD).await,
             line(&db, PAGE, "agent", ENDED).await,
         );
-        db_exec(&db, "UPDATE brain.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up' WHERE line_id = $1", &[&ended]).await;
+        db_exec(&db, "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'gave_up' WHERE line_id = $1", &[&ended]).await;
         let cs = rcalls! {
             "call_old" => open {"ref": format!("line:{old}")};
             "call_ended" => open {"ref": format!("line:{ended}")};
@@ -157,7 +157,7 @@ async fn remember_shared_own_replaces_and_similarity() {
             beside != first
                 && res(&sent[5], "call_again") == json!({"kept": beside, "known": true})
         );
-        assert!(db_cnt(&db, "brain.lines").await == 2);
+        assert!(db_cnt(&db, "memory.lines").await == 2);
     }
     {
         let db = alpha_db("talk_remember_external");
@@ -178,7 +178,7 @@ async fn remember_shared_own_replaces_and_similarity() {
                 && near["similar"]["grade"] == "external"
         );
         lacks! { &near.to_string(); "Ivo Pell" };
-        assert!(db_cnt(&db, "brain.lines").await == 1);
+        assert!(db_cnt(&db, "memory.lines").await == 1);
     }
 }
 
@@ -208,7 +208,7 @@ async fn remember_refusals_and_page_scope() {
             assert!(res(&sent[1], c)["error"].is_string());
         }
         has! { &str_in(&sent[1..=1], "call_agent"); "Validation failed for tool \"remember\":", "about" };
-        assert!(db_cnt(&db, "brain.lines").await == 0);
+        assert!(db_cnt(&db, "memory.lines").await == 0);
     }
     {
         let db = alpha_db("talk_remember_no_message");
@@ -219,13 +219,13 @@ async fn remember_refusals_and_page_scope() {
             until_requests(&m, 1).await;
             db_batch(
                 &db,
-                "UPDATE memory.messages SET forgotten_at = now() WHERE role = 'user'",
+                "UPDATE talk.messages SET forgotten_at = now() WHERE role = 'user'",
             )
             .await;
             open.send(()).unwrap();
         });
         has! { vs(&res(&m.requests()[1], "call_keep"), "error"); "no message of the person's" };
-        assert!(db_cnt(&db, "brain.lines").await == 0);
+        assert!(db_cnt(&db, "memory.lines").await == 0);
     }
     // 2. Page scope in search & open.
     const SHARED_LINE: &str = "Rowan keeps bees on the roof.";

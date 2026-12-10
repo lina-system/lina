@@ -40,10 +40,10 @@ const READ_LIMIT: Duration = Duration::from_secs(20);
 const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
 pub(super) const TICK: Duration = Duration::from_secs(10);
 
-const AGENT: &str = "SELECT goals.agent FROM work.runs AS runs
-    JOIN work.tasks USING (task_id) JOIN work.goals AS goals USING (goal_id) WHERE runs.run_id = $1";
+const AGENT: &str = "SELECT goals.agent FROM goals.runs AS runs
+    JOIN goals.tasks USING (task_id) JOIN goals.goals AS goals USING (goal_id) WHERE runs.run_id = $1";
 const KIND: &str =
-    "SELECT t.kind FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1";
+    "SELECT t.kind FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
 
 #[derive(Deserialize)]
 struct Join {
@@ -175,7 +175,7 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
         .await?;
     let role: String = tx
         .query_one(
-            "SELECT role FROM memory.agents WHERE agent_id = $1",
+            "SELECT role FROM world.agents WHERE agent_id = $1",
             &[&agent],
         )
         .await?

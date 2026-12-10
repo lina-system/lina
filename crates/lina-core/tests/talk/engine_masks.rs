@@ -204,7 +204,7 @@ async fn engine_search_web_search_variants_mentions_and_broken_args() {
         assert!(turns(&db).await == ["complete"]);
         let read = results(&m.requests()[1].body);
         assert!(read.len() == 1 && read[0].1.contains("https://example.test/plums"));
-        let q = "SELECT s.kind, s.origin, m.tool_call_id, s.body FROM memory.sources s JOIN memory.messages m USING (message_id) WHERE s.turn_id = m.turn_id";
+        let q = "SELECT s.kind, s.origin, m.tool_call_id, s.body FROM memory.sources s JOIN talk.messages m USING (message_id) WHERE s.turn_id = m.turn_id";
         let kept: Vec<(String, String, String, String)> = db_rows(&db, q)
             .await
             .iter()

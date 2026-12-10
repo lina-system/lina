@@ -600,7 +600,7 @@ fn listed<'a>(body: &'a Value, id: &str) -> &'a Value {
 }
 
 async fn assistant_at(store: &Store, agent: &str, conv: &str, uid: &str, at: &str) {
-    let q = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', $2, $3, $3, 'assistant', 'agent', 'On my own.', encode(sha256(convert_to('On my own.', 'UTF8')), 'hex'), $4::text::timestamptz)";
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts) VALUES ($1, 'agent', $2, $3, $3, 'assistant', 'agent', 'On my own.', encode(sha256(convert_to('On my own.', 'UTF8')), 'hex'), $4::text::timestamptz)";
     store
         .scoped(&AgentId::new(agent), async |tx| {
             tx.execute(q, &[&uid, &agent, &conv, &at]).await?;
@@ -626,7 +626,7 @@ async fn the_agents_read_gives_each_conversation_s_last_message_time() {
         let b = get_ok(&core, "GET /agents", "/agents").await;
         eq! { listed(&b, "alpha")["last_message_at"].as_f64() => exp; listed(&b, "beta").get("last_message_at").is_none() => true; }
     };
-    let q = "SELECT conversation_id::text FROM memory.conversations WHERE agent_id = 'alpha' AND kind = 'app'";
+    let q = "SELECT conversation_id::text FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'";
     let app: String = store
         .scoped(&AgentId::new("alpha"), async |tx| {
             Ok(tx.query_one(q, &[]).await?.get(0))
@@ -652,7 +652,7 @@ async fn a_task_handed_to_another_agent_shows_its_agent_and_its_doer() {
 async fn a_task_reads_the_to_do_it_waits_for_and_the_time_of_that_to_do() {
     let (_db, store, _m, core, goal, _) = trip("contract_task_since").await;
     let planned = plan_t(&store, goal, &["Book the train"]).await[0];
-    let q = "UPDATE work.tasks SET state_at = state_at - interval '1 hour' WHERE task_id = $1";
+    let q = "UPDATE goals.tasks SET state_at = state_at - interval '1 hour' WHERE task_id = $1";
     sh! { &store, |tx| tx.execute(q, &[&planned.0]).await?; Ok(()) };
     let meta = ("", &[][..], "", false);
     let asked = ask(&store, "alpha", (None, Some(planned)), "Which class?", meta).await;
@@ -745,7 +745,7 @@ async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_it
     seq! {
         eq! { ans_ok(&core, day.0, json!({"text": "Tuesday"})).await => [day.0.to_string()]; item(&core, goal.0).await["goal"]["decisions"] => json!([dec("Which day? -> Tuesday", None)]); ans_ok(&core, cs.0, json!({"rest": "as_recommended"})).await => [cs.0.to_string(), ss.0.to_string()]; }
         let read = item(&core, goal.0).await;
-        let q = "SELECT todo_id FROM work.decisions WHERE goal_id = $1 ORDER BY decision_id";
+        let q = "SELECT todo_id FROM goals.decisions WHERE goal_id = $1 ORDER BY decision_id";
         let named: Vec<Uuid> = sh! { &store, |tx| Ok(mapv(&tx.query(q, &[&goal.0]).await?, |r| r.get(0))) };
         eq! { read["goal"]["decisions"] => json!([dec("Which day? -> Tuesday", None), dec("Which colour? -> Red", None), dec("Which size? -> Large", None)]); read["goal"]["decided"] => json!(["Which day? -> Tuesday", "Which colour? -> Red", "Which size? -> Large"]); named => [day.0, cs.0, ss.0]; }
     }
@@ -848,9 +848,9 @@ async fn a_revised_to_do_keeps_its_id_and_card_one_event_arrives_and_a_new_optio
 #[tokio::test]
 async fn a_to_do_added_with_no_agent_is_kept_by_lina_agent() {
     let (db, store, _m, core) = setup_core("contract_lina_agent", vec![]).await;
-    let before = count_sql(&store, "SELECT count(*)::bigint FROM work.todos").await;
+    let before = count_sql(&store, "SELECT count(*)::bigint FROM goals.todos").await;
     let body = json!({"text": "Buy milk"});
-    seq! { assert_err(&post(&core, "POST /work/items", "/work/items", body.clone()).await, 400, "no_agent"); assert_eq!(count_sql(&store, "SELECT count(*)::bigint FROM work.todos").await, before); db.lina_core(&["person", "set", "--lina-agent", "beta"]); }
+    seq! { assert_err(&post(&core, "POST /work/items", "/work/items", body.clone()).await, 400, "no_agent"); assert_eq!(count_sql(&store, "SELECT count(*)::bigint FROM goals.todos").await, before); db.lina_core(&["person", "set", "--lina-agent", "beta"]); }
     let kept = post(&core, "POST /work/items", "/work/items", body).await;
     seq! { assert_eq!(kept.status, 201, "{}", kept.body); check!(kept.json(); "kind" => "todo", "agent" => "beta"); }
 }

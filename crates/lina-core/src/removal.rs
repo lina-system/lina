@@ -21,12 +21,12 @@ const SCRATCH: [&str; 2] = ["tool-results", "scratch"];
 
 const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancelled')),
         extract(epoch FROM max(r.state_at))::bigint
-    FROM work.artifacts a JOIN work.runs r USING (run_id)
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id)
     WHERE a.large AND a.commit IS NULL GROUP BY a.sha256";
 
 const STAGED_RUNS: &str = "SELECT u.run_id, r.state, extract(epoch FROM r.state_at)::bigint,
-        EXISTS (SELECT 1 FROM work.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
-    FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN work.runs r USING (run_id)";
+        EXISTS (SELECT 1 FROM goals.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
+    FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN goals.runs r USING (run_id)";
 
 type StagedRun = (String, i64, bool);
 

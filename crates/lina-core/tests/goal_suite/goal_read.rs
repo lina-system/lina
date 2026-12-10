@@ -14,8 +14,7 @@ async fn said(db: &Database, words: &str) -> String {
         .await
         .unwrap();
     tokio::spawn(conn);
-    let sql =
-        "SELECT uid::text FROM memory.messages WHERE role = 'user' AND strpos(content, $1) > 0";
+    let sql = "SELECT uid::text FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
     owner.query_one(sql, &[&words]).await.unwrap().get(0)
 }
 fn home_with_skill() -> PathBuf {
@@ -172,7 +171,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         .to_owned();
     assert!(sub_err.contains("does not load skills"));
 
-    let gsql = "SELECT goal_id FROM work.goals WHERE agent = 'alpha'";
+    let gsql = "SELECT goal_id FROM goals.goals WHERE agent = 'alpha'";
     let goal_id = GoalId(sq1(&s, "alpha", gsql, &[]).await);
     until("the run was not queued", async || {
         !goal_runs(&s, goal_id).await.is_empty()
@@ -185,7 +184,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         "{}",
         runs[0].brief
     );
-    let tsql = "SELECT title, skills FROM work.tasks WHERE goal_id = $1 ORDER BY n";
+    let tsql = "SELECT title, skills FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
     let tasks: Vec<(String, Vec<String>)> = rows2(&s, tsql, &[&goal_id.0]).await;
     assert_eq!(tasks, [("Collect vendors".into(), vec![SKILL.into()])]);
 }
@@ -224,7 +223,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
         .to_owned();
     assert!(sub_err.contains("takes no needs"));
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.tasks", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.tasks", &[]).await,
         0
     );
 }

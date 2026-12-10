@@ -33,7 +33,7 @@ const NAME_LENGTH: usize = 64;
 const CONNECTIONS_LIST: &str =
     "SELECT jsonb_build_object('name', title, 'vault', vault, 'ok', error IS NULL,
         'at', extract(epoch FROM read_at)::bigint, 'error', error)
-    FROM work.connections WHERE vault = $1 ORDER BY title";
+    FROM permissions.connections WHERE vault = $1 ORDER BY title";
 const MAX_AVATAR_BYTES: u64 = 1 << 20;
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
 const AVATAR_CACHE: &str = "private, max-age=3600";

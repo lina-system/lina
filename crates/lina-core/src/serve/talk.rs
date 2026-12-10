@@ -47,7 +47,7 @@ const TICK: Duration = Duration::from_secs(10);
 const GAP: Duration = Duration::from_millis(300);
 
 const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
-    FROM work.items i LEFT JOIN work.goals g ON g.conversation_id = i.conversation_id WHERE i.item_id = $1";
+    FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id WHERE i.item_id = $1";
 
 #[derive(Default, Deserialize)]
 struct TalkRequest {

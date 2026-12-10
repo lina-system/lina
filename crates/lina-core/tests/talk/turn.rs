@@ -58,10 +58,10 @@ async fn turn_stream_replay_bubbles_and_agents() {
                     (reply.clone(), json!("assistant"), json!("Hello, owner."))
                 ]
         );
-        let ts: Vec<String> = db_col(&db, "SELECT state FROM memory.turns").await;
+        let ts: Vec<String> = db_col(&db, "SELECT state FROM talk.turns").await;
         let rows = db_rows(
             &db,
-            "SELECT uid, role, content FROM memory.messages ORDER BY message_id",
+            "SELECT uid, role, content FROM talk.messages ORDER BY message_id",
         )
         .await;
         let msgs: Vec<(String, String, String)> = rows
@@ -162,7 +162,7 @@ async fn turn_stream_replay_bubbles_and_agents() {
         let run_e = f0(&f, "run.completed");
         assert!(run_e["message_id"] == *ids[1] && run_e["usage"] == Value::Null);
         assert!(
-            db_one::<Option<Value>>(&db, "SELECT usage FROM memory.turns")
+            db_one::<Option<Value>>(&db, "SELECT usage FROM talk.turns")
                 .await
                 .is_none()
         );

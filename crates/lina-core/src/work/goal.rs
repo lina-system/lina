@@ -9,53 +9,53 @@ use super::{
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
-    "INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
+    "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
-const LINK: &str = "UPDATE work.goals SET task_id = $2 WHERE goal_id = $1";
+const LINK: &str = "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1";
 /// Single statement so inserting the old title and updating the current title share a snapshot.
 const RENAME: &str = "WITH old AS (
-        SELECT goal_id, title FROM work.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
+        SELECT goal_id, title FROM goals.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
     kept AS (
-        INSERT INTO work.goal_titles (goal_id, n, title)
-        SELECT goal_id, coalesce((SELECT max(n) FROM work.goal_titles WHERE goal_id = old.goal_id), 0) + 1, title
+        INSERT INTO goals.goal_titles (goal_id, n, title)
+        SELECT goal_id, coalesce((SELECT max(n) FROM goals.goal_titles WHERE goal_id = old.goal_id), 0) + 1, title
         FROM old RETURNING goal_id),
     renamed AS (
-        UPDATE work.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
+        UPDATE goals.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
         FROM old WHERE g.goal_id = old.goal_id RETURNING g.goal_id)
     SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id";
-const STOP: &str = "UPDATE work.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
+const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
-const FIRST: &str = "SELECT t.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
+const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
     WHERE g.goal_id = $1 AND t.state = 'planned'";
-const PARTS: &str = "SELECT g.goal_id FROM work.goals g JOIN work.tasks t USING (task_id)
+const PARTS: &str = "SELECT g.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
-const LIVE_RUNS: &str = "SELECT r.run_id FROM work.runs r JOIN work.tasks t USING (task_id)
+const LIVE_RUNS: &str = "SELECT r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
-const RESUME: &str = "UPDATE work.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0
+const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0
     WHERE goal_id = $1 AND state = 'stopped'";
-const DONE: &str = "UPDATE work.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
+const DONE: &str = "UPDATE goals.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
         state_at = now(), changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
-      AND NOT EXISTS (SELECT FROM work.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
-      AND NOT EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
+      AND NOT EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
+      AND NOT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
                       WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
-const HAND_BACK: &str = "UPDATE work.tasks t SET state = 'done', state_at = now(), line = g.line
-    FROM work.goals g WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
+const HAND_BACK: &str = "UPDATE goals.tasks t SET state = 'done', state_at = now(), line = g.line
+    FROM goals.goals g WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
     RETURNING t.task_id, t.goal_id";
-const AREA: &str = "UPDATE work.goals SET area = $2, changed_at = now(), wake_tries = 0
+const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
-const RETRO: &str = "INSERT INTO work.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
-const KNOWN: &str = "SELECT FROM work.goals WHERE goal_id = $1";
-const CURRENT_AREA: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
-const WAKE: &str = "UPDATE work.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
-const FOLDERS: &str = "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done' FROM work.goals";
-const LINE_SET: &str = "WITH g AS (UPDATE work.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
-         t AS (UPDATE work.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
-         w AS (UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
+const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
+const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
+const CURRENT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
+const WAKE: &str = "UPDATE goals.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
+const FOLDERS: &str = "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done' FROM goals.goals";
+const LINE_SET: &str = "WITH g AS (UPDATE goals.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
+         t AS (UPDATE goals.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
+         w AS (UPDATE goals.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
-const DECISION_ADD: &str = "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM work.goals WHERE goal_id = $1";
-const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM work.decisions
+const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM goals.goals WHERE goal_id = $1";
+const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 
 pub async fn goal_open(
@@ -161,7 +161,7 @@ async fn remember(tx: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
     if valid_area(area) {
         exec(
             tx,
-            "INSERT INTO work.area_repos (area) VALUES ($1) ON CONFLICT DO NOTHING",
+            "INSERT INTO goals.area_repos (area) VALUES ($1) ON CONFLICT DO NOTHING",
             &[&area],
         )
         .await?;
@@ -311,7 +311,7 @@ pub async fn line_set(tx: &Transaction<'_>, item: Uuid, line: &str) -> Result<bo
     if matches!(kind, Kind::Task) {
         exec(
             tx,
-            "UPDATE work.runs SET line = NULLIF($2, '') WHERE task_id = $1 AND state = 'running'",
+            "UPDATE goals.runs SET line = NULLIF($2, '') WHERE task_id = $1 AND state = 'running'",
             &[&item, &line],
         )
         .await?;

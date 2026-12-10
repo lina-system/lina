@@ -12,7 +12,7 @@ pub(crate) const ASKING: &str = "Write one sentence for the person in the langua
     reference is empty, write in English. Name the channel, the machine when a line names one, and what happened. \
     Reply with that sentence alone. Say that reading stops until the person lifts the hold when a line says so.";
 
-const DUE: &str = "SELECT kind, data FROM channel.notices_due($1::text::timestamptz)";
+const DUE: &str = "SELECT kind, data FROM memory.channel_notices_due($1::text::timestamptz)";
 
 /// Writes due channel notices for the person's LINA agent (no-op if unset so nothing is marked told).
 pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {

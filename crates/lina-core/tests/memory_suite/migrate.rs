@@ -1,5 +1,6 @@
-//! What `lina-core migrate` leaves of the tables no code reads and of the roles honcho and lina_refiner (migrations
-//! 0204 and 0205): on a store that starts empty, and on one restored from a dump of v0.0.1-alpha.1.
+//! What `lina-core migrate` makes of a store that starts empty and of one restored from a dump of v0.0.1-alpha.1: the
+//! tables no code reads and the roles honcho and lina_refiner are gone (migrations 0204 and 0205), and every table
+//! that stays is in the schema of its domain with its rows (migration 0206).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,6 +30,8 @@ const ROWS: &str = "
     INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ada', '{1,2}', 'We met at the station.');
     INSERT INTO brain.pages (slug, type, title, compiled_truth, content_sha256) VALUES ('peach', 'concept', 'Peach', 'A fruit.', 'x');
     INSERT INTO brain.atoms (page_slug, claim) VALUES ('peach', 'A peach is a fruit.');
+    INSERT INTO roster.people (name) VALUES ('Ada');
+    INSERT INTO channel.accounts (channel, key) VALUES ('talk', 'a-1');
     INSERT INTO brain.roots (path, mapping) VALUES ('wiki', '{}');
     INSERT INTO brain.pages (slug, page_id, root_id, path, type, title, compiled_truth, content_sha256)
         SELECT 'plum', 7, root_id, 'plum.md', 'concept', 'Plum', 'A fruit.', 'x' FROM brain.roots;
@@ -53,14 +56,27 @@ const DROPPED: &[&str] = &[
     "memory.message_source_speakers", "work.corrections", "work.goal_retro",
 ];
 
-/// What must be gone after migrations 0204 and 0205 and is still there.
+/// Where migration 0206 moved a table of v0.0.1-alpha.1, or its own name when it stays where it was.
+fn moved(table: &str) -> String {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../services/store/renames.tsv"
+    ))
+    .lines()
+    .map(|line| line.split('\t').collect::<Vec<_>>())
+    .find(|fields| fields[0] == "table" && fields[1] == table)
+    .map_or(table, |fields| fields[2])
+    .to_owned()
+}
+
+/// What must be gone after migrations 0204 to 0206 and is still there.
 async fn left(c: &Client) -> Vec<String> {
     let dropped: Vec<String> = DROPPED.iter().map(|t| (*t).to_owned()).collect();
-    rows! { c, "SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname IN ('ctx', 'ltm')
+    rows! { c, "SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname IN ('ctx', 'ltm', 'brain', 'channel', 'reports', 'roster', 'vec', 'work')
         UNION ALL SELECT 'role ' || rolname FROM pg_roles WHERE rolname IN ('honcho', 'lina_refiner')
         UNION ALL SELECT 'table ' || n.nspname || '.' || c.relname FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
             WHERE n.nspname || '.' || c.relname = ANY ($1)
-        UNION ALL SELECT 'column brain.pages.' || attname FROM pg_attribute WHERE attrelid = 'brain.pages'::regclass AND attname = 'root_id' AND NOT attisdropped
+        UNION ALL SELECT 'column memory.pages.' || attname FROM pg_attribute WHERE attrelid = 'memory.pages'::regclass AND attname = 'root_id' AND NOT attisdropped
         UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE proname ~ 'rule_offer'
         ORDER BY 1", dropped }
 }
@@ -95,17 +111,20 @@ async fn migrate_as_alpha_1(c: &Client) {
 }
 
 #[tokio::test]
-async fn a_store_migrated_from_empty_has_no_unread_table_and_neither_dropped_role() {
+async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
     let honcho: i64 = q1! { c, "SELECT count(*) FROM pg_roles WHERE rolname = 'honcho'" };
     eq! { honcho, 0, "the first start makes no role honcho" };
     store.migrate("lina");
     eq! { left(&c).await, Vec::<String>::new() };
+    let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
+    eq! { schemas, ["goals", "memory", "permissions", "public", "talk", "world"] };
 }
 
 #[tokio::test]
-async fn a_restored_alpha_1_dump_keeps_the_rows_of_every_table_that_stays_and_loses_the_unread_tables_and_the_roles()
+async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
@@ -120,21 +139,29 @@ async fn a_restored_alpha_1_dump_keeps_the_rows_of_every_table_that_stays_and_lo
     let before = counts(&c).await;
     eq! { (before["work.setting"], before["brain.atoms"], before["ctx.metadata"], before["work.goal"]), (2, 1, 2, 1), "the restored store holds the rows of the tables that go" };
     eq! { (before["brain.roots"], before["memory.word_list"], before["memory.word_pairs"]), (1, 1, 1), "and of the tables that only tests read" };
+    let ledger = "SELECT version FROM memory.schema_migrations ORDER BY version";
+    let ran: Vec<String> = rows! { c, ledger };
     store.migrate("lina");
     let after = counts(&c).await;
-    // The ledger is the one table a migration run writes.
+
+    // The ledger is the one table a migration run writes: it moved with its rows and gained the later migrations.
+    let ledger: Vec<String> = rows! { c, &ledger.replace("memory.", "public.") };
+    eq! { ledger[..ran.len()], ran[..] };
+    ok! { ledger.len() > ran.len() && ledger.last().map(String::as_str) > Some(ALPHA_1) };
     let rest = |counts: BTreeMap<String, i64>| -> BTreeMap<String, i64> {
         counts
             .into_iter()
-            .filter(|(table, _)| table != "memory.schema_migrations")
+            .filter(|(table, _)| !table.ends_with(".schema_migrations"))
             .collect()
     };
     let stays: BTreeMap<String, i64> = rest(before)
         .into_iter()
         .filter(|(table, _)| !table.starts_with("ctx.") && !DROPPED.contains(&table.as_str()))
+        .map(|(table, rows)| (moved(&table), rows))
         .collect();
     let after = rest(after);
     eq! { after, stays };
-    eq! { (after["memory.messages"], after["brain.pages"], after["work.settings"], after["memory.conversations"]), (2, 2, 1, 2) };
+    eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"]), (2, 2, 1, 2) };
+    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
     eq! { left(&c).await, Vec::<String>::new() };
 }

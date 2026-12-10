@@ -13,16 +13,16 @@ use crate::store::Transaction;
 use crate::work;
 
 const BUDGET: usize = 4_000;
-const NOW: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
-const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM work.decisions
+const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
+const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'agent' AND tier = 3 AND sentence IS NOT NULL
     ORDER BY decision_id";
 const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
-    FROM work.tasks WHERE goal_id = $1 AND state = 'planned'
+    FROM goals.tasks WHERE goal_id = $1 AND state = 'planned'
     UNION ALL
     SELECT t.n, r.attempt, 'run ' || r.attempt || ' of task ' || t.n || ' (' || t.title || ') is ' || r.state
         || ' and has no verdict'
-    FROM work.runs r JOIN work.tasks t USING (task_id)
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
     ORDER BY 1, 2";
 

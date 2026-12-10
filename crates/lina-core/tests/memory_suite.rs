@@ -148,7 +148,7 @@ mod helpers {
         let id = Uuid::new_v4();
         ex!(
             c,
-            "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, $3, '')",
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, $3, '')",
             id,
             agent,
             kind

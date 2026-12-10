@@ -355,9 +355,9 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         }
         assert_eq!(e.m.requests().len(), count);
         let dsn = e.db.owner_dsn();
-        let sql = "SELECT (SELECT count(*) FROM work.goals), (SELECT count(*) FROM work.goals WHERE wakes <> 0), \
-            (SELECT count(*) FROM work.todos), (SELECT count(*) FROM work.runs), \
-            (SELECT count(*) FROM memory.turns t JOIN memory.conversations c USING (conversation_id) WHERE c.kind = 'goal')";
+        let sql = "SELECT (SELECT count(*) FROM goals.goals), (SELECT count(*) FROM goals.goals WHERE wakes <> 0), \
+            (SELECT count(*) FROM goals.todos), (SELECT count(*) FROM goals.runs), \
+            (SELECT count(*) FROM talk.turns t JOIN talk.conversations c USING (conversation_id) WHERE c.kind = 'goal')";
         let rt = tokio::runtime::Runtime::new().unwrap();
         let r = rt.block_on(async {
             let (c, conn) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();

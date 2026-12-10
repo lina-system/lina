@@ -18,7 +18,7 @@ async fn get(core: &Core, etag: Option<&str>) -> reqwest::Response {
     r.send().await.unwrap()
 }
 async fn turn(o: &Client, a: &str, k: &str, st: &str, u: Option<Value>, at: f64) {
-    o.execute("INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, usage, ended_at) SELECT gen_random_uuid(), $1, conversation_id, $3, 'test-model', 'medium', $4, to_timestamp($5::float8) FROM memory.conversations WHERE agent_id = $1 AND kind = $2 LIMIT 1", &[&a, &k, &st, &u, &at]).await.unwrap();
+    o.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, usage, ended_at) SELECT gen_random_uuid(), $1, conversation_id, $3, 'test-model', 'medium', $4, to_timestamp($5::float8) FROM talk.conversations WHERE agent_id = $1 AND kind = $2 LIMIT 1", &[&a, &k, &st, &u, &at]).await.unwrap();
 }
 async fn call(
     o: &Client,
@@ -28,7 +28,7 @@ async fn call(
     u: Option<Value>,
     at: f64,
 ) {
-    o.execute("INSERT INTO memory.model_calls (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, failed) VALUES ($1, $2, $3, 'test-model', $4::jsonb, to_timestamp($5::float8), 10, $4::jsonb IS NULL)", &[&a, &p, &t, &u, &at]).await.unwrap();
+    o.execute("INSERT INTO public.model_calls (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, failed) VALUES ($1, $2, $3, 'test-model', $4::jsonb, to_timestamp($5::float8), 10, $4::jsonb IS NULL)", &[&a, &p, &t, &u, &at]).await.unwrap();
 }
 fn tok(n: i64) -> Option<Value> {
     Some(json!({"total_tokens": n}))
@@ -55,7 +55,7 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
     set_agents(&db, &["beta", "gamma"]);
     let o = owner(&db).await;
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
-    o.execute("INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) SELECT gen_random_uuid(), a, k, '' FROM unnest(ARRAY['alpha', 'beta']) AS a, unnest(ARRAY['app', 'goal']) AS k WHERE a = 'alpha' OR k = 'app'", &[]).await.unwrap();
+    o.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) SELECT gen_random_uuid(), a, k, '' FROM unnest(ARRAY['alpha', 'beta']) AS a, unnest(ARRAY['app', 'goal']) AS k WHERE a = 'alpha' OR k = 'app'", &[]).await.unwrap();
 
     let now: f64 = o
         .query_one("SELECT extract(epoch FROM now())::float8", &[])
@@ -148,7 +148,7 @@ async fn the_calls_are_summed_by_agent_and_purpose_and_a_turn_with_calls_is_not_
     let db = db_init("usage_agents_calls", &["alpha", "beta"]);
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let o = owner(&db).await;
-    o.execute("INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', ''), (gen_random_uuid(), 'beta', 'goal', '')", &[]).await.unwrap();
+    o.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', ''), (gen_random_uuid(), 'beta', 'goal', '')", &[]).await.unwrap();
     let now: f64 = o
         .query_one("SELECT extract(epoch FROM now())::float8", &[])
         .await
@@ -159,7 +159,7 @@ async fn the_calls_are_summed_by_agent_and_purpose_and_a_turn_with_calls_is_not_
     turn(&o, "alpha", "app", "complete", tok(300), when).await;
     let tid: uuid::Uuid = o
         .query_one(
-            "SELECT turn_id FROM memory.turns WHERE agent_id = 'alpha'",
+            "SELECT turn_id FROM talk.turns WHERE agent_id = 'alpha'",
             &[],
         )
         .await

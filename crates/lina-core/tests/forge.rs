@@ -191,7 +191,7 @@ impl Ctx {
         let forge = Git::new(&forge_url(&forge_dir), &forge_dir);
         let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
         let owner = AgentId::new("alpha");
-        let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
         let conv: Uuid = store
             .scoped(&owner, async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
             .await
@@ -271,7 +271,7 @@ impl Ctx {
             .shared(async |tx| {
                 Ok(tx
                     .query_one(
-                        "SELECT state FROM work.runs WHERE run_id = $1",
+                        "SELECT state FROM goals.runs WHERE run_id = $1",
                         &[&cl.run.0],
                     )
                     .await?
@@ -304,7 +304,7 @@ impl Ctx {
         h
     }
     async fn rows(&self, run: RunId) -> Vec<(String, String, Option<String>)> {
-        let q = "SELECT name, encode(sha256, 'hex'), commit FROM work.artifacts WHERE run_id = $1 ORDER BY name";
+        let q = "SELECT name, encode(sha256, 'hex'), commit FROM goals.artifacts WHERE run_id = $1 ORDER BY name";
         self.shared(async |tx| {
             Ok(tx
                 .query(q, &[&run.0])
@@ -438,7 +438,7 @@ async fn a_proven_runs_files_are_committed_once_under_the_goals_folder_of_its_ar
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, b).unwrap();
     }
-    let q = "UPDATE work.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1";
+    let q = "UPDATE goals.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1";
     c.shared(async |tx| {
         tx.execute(q, &[&r.0]).await?;
         Ok(())
@@ -680,7 +680,7 @@ async fn a_save_to_the_goals_inbox_folder_after_the_move_moves_on_the_next_pass(
 #[tokio::test]
 async fn a_goal_whose_newer_files_went_straight_to_the_area_keeps_both_versions() {
     let (c, g, r, inbox) = Ctx::given("move-newer").await;
-    let q = "SELECT machine_id FROM work.machines WHERE name = 'box'";
+    let q = "SELECT machine_id FROM goals.machines WHERE name = 'box'";
     let m: Uuid = c
         .shared(async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
         .await;

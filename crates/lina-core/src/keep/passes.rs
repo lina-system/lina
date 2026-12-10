@@ -13,31 +13,31 @@ const REFUSED: &[&str] = &[
     "rate_limited",
 ];
 
-const GOOD: &str = "INSERT INTO channel.passes (channel, machine, good_at, good_messages)
+const GOOD: &str = "INSERT INTO memory.channel_passes (channel, machine, good_at, good_messages)
      VALUES ($1, $2, $3::text::timestamptz, $4)
      ON CONFLICT (channel, machine) DO UPDATE SET good_at = EXCLUDED.good_at,
          good_messages = EXCLUDED.good_messages,
-         told = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity') THEN false ELSE passes.told END,
-         lifted = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity'::timestamptz) THEN false ELSE passes.lifted END
-     WHERE passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(passes.good_at, '-infinity')";
+         told = CASE WHEN EXCLUDED.good_at > coalesce(channel_passes.failed_at, '-infinity') THEN false ELSE channel_passes.told END,
+         lifted = CASE WHEN EXCLUDED.good_at > coalesce(channel_passes.failed_at, '-infinity'::timestamptz) THEN false ELSE channel_passes.lifted END
+     WHERE channel_passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(channel_passes.good_at, '-infinity')";
 
-const FAILED: &str = "INSERT INTO channel.passes (channel, machine, failed_at, failed_code, held_at)
+const FAILED: &str = "INSERT INTO memory.channel_passes (channel, machine, failed_at, failed_code, held_at)
      VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END)
      ON CONFLICT (channel, machine) DO UPDATE SET failed_at = EXCLUDED.failed_at,
          failed_code = EXCLUDED.failed_code,
-         told = CASE WHEN passes.lifted OR ($5::boolean AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity'))
-             THEN false ELSE passes.told END,
+         told = CASE WHEN channel_passes.lifted OR ($5::boolean AND EXCLUDED.failed_at > coalesce(channel_passes.good_at, '-infinity'))
+             THEN false ELSE channel_passes.told END,
          lifted = false,
-         held_at = coalesce(passes.held_at, CASE WHEN $5::boolean
-             AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity') THEN EXCLUDED.failed_at END)
-     WHERE passes.held_at IS NULL AND EXCLUDED.failed_at > coalesce(passes.failed_at, '-infinity')";
+         held_at = coalesce(channel_passes.held_at, CASE WHEN $5::boolean
+             AND EXCLUDED.failed_at > coalesce(channel_passes.good_at, '-infinity') THEN EXCLUDED.failed_at END)
+     WHERE channel_passes.held_at IS NULL AND EXCLUDED.failed_at > coalesce(channel_passes.failed_at, '-infinity')";
 
 /// Lifting keeps failed_at/told so an older replay neither re-holds nor re-notifies; `lifted` arms the next failure.
-const LIFT: &str = "UPDATE channel.passes SET held_at = NULL, told = true, lifted = true
+const LIFT: &str = "UPDATE memory.channel_passes SET held_at = NULL, told = true, lifted = true
      WHERE channel = $1 AND machine = $2 AND held_at IS NOT NULL";
 
 const HELD: &str =
-    "SELECT held_at IS NOT NULL FROM channel.passes WHERE channel = $1 AND machine = $2";
+    "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = $1 AND machine = $2";
 
 async fn is_held(client: &Client, channel: &str, machine: &str) -> Result<bool, Error> {
     Ok(client

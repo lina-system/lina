@@ -26,7 +26,7 @@ async fn running(db_name: &str, tool: &str) -> (Database, Store, RunId) {
 }
 
 async fn notes(s: &Store) -> Vec<(Uuid, String)> {
-    sc! { s, "alpha", |tx| Ok(tx.query("SELECT run_id, words FROM work.run_notes", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect()) }
+    sc! { s, "alpha", |tx| Ok(tx.query("SELECT run_id, words FROM goals.run_notes", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect()) }
 }
 
 #[tokio::test]
@@ -39,7 +39,7 @@ async fn a_running_run_of_a_tool_that_takes_no_message_gets_no_note() {
 #[tokio::test]
 async fn a_note_is_stored_once_pointing_at_its_run_and_writes_no_message() {
     let (_db, s, run) = running("run_note_once", "claude").await;
-    let before: i64 = q1! { &s, "SELECT count(*) FROM memory.messages" };
+    let before: i64 = q1! { &s, "SELECT count(*) FROM talk.messages" };
     eq! { sc! { &s, "alpha", |tx| work::run_note(tx, run, "Use the new list.").await }, Noted::Left };
-    eq! { (notes(&s).await, q1! { &s, "SELECT count(*) FROM memory.messages" }), (vec![(run.0, "Use the new list.".into())], before) };
+    eq! { (notes(&s).await, q1! { &s, "SELECT count(*) FROM talk.messages" }), (vec![(run.0, "Use the new list.".into())], before) };
 }

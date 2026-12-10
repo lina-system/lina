@@ -29,7 +29,7 @@ async fn call_rows(db: &Database) -> Vec<Value> {
     let q = "SELECT jsonb_build_object('call', c.call_id, 'agent', c.agent_id, 'tool', c.tool_name,
         'state', c.state, 'writes', c.writes, 'asked', c.question IS NOT NULL, 'answer', c.answer,
         'turn', t.seq - min(t.seq) OVER ())
-     FROM memory.tool_calls c JOIN memory.turns t USING (turn_id) ORDER BY t.seq, c.call_id";
+     FROM talk.tool_calls c JOIN talk.turns t USING (turn_id) ORDER BY t.seq, c.call_id";
     db_col(db, q).await
 }
 
@@ -167,7 +167,7 @@ async fn call_records_clarify_bash_and_secrets() {
         );
         let rows = db_rows(
             &db,
-            "SELECT agent, action, call_id FROM work.secret_uses ORDER BY use_id",
+            "SELECT agent, action, call_id FROM permissions.secret_uses ORDER BY use_id",
         )
         .await;
         let uses: Vec<(String, String, String)> = rows
@@ -190,7 +190,7 @@ async fn call_records_clarify_bash_and_secrets() {
                     row("call_again", "secrets", 1, false, None)
                 ]
         );
-        lacks! { &db_one::<String>(&db, "SELECT string_agg(c::text, ' ') FROM memory.tool_calls c").await; SECRET };
+        lacks! { &db_one::<String>(&db, "SELECT string_agg(c::text, ' ') FROM talk.tool_calls c").await; SECRET };
         lacks! { &hist(&core).await.to_string(); SECRET };
     }
 }
@@ -214,9 +214,9 @@ async fn call_records_cut_off_and_repeated_ids() {
             &["--secrets", VAULT],
         );
         let hold_conn = owner(&db).await;
-        hold_conn.batch_execute("CREATE FUNCTION work.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(249); RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON work.secret_uses FOR EACH ROW EXECUTE FUNCTION work.hold(); SELECT pg_advisory_lock(249);").await.unwrap();
+        hold_conn.batch_execute("CREATE FUNCTION goals.hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(249); RETURN NEW; END $$; CREATE TRIGGER hold BEFORE INSERT ON permissions.secret_uses FOR EACH ROW EXECUTE FUNCTION goals.hold(); SELECT pg_advisory_lock(249);").await.unwrap();
         let running = async |call: &str| {
-            let q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted) AND EXISTS (SELECT FROM memory.tool_calls WHERE call_id = $1 AND state = 'staged')";
+            let q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted) AND EXISTS (SELECT FROM talk.tool_calls WHERE call_id = $1 AND state = 'staged')";
             until(&format!("{call} staged"), || async {
                 q1::<bool>(&db, q, &[&call]).await.then_some(())
             })
@@ -225,7 +225,7 @@ async fn call_records_cut_off_and_repeated_ids() {
         let state = async |call: &str| -> String {
             q1(
                 &db,
-                "SELECT state FROM memory.tool_calls WHERE call_id = $1",
+                "SELECT state FROM talk.tool_calls WHERE call_id = $1",
                 &[&call],
             )
             .await
@@ -260,7 +260,7 @@ async fn call_records_cut_off_and_repeated_ids() {
         assert!(
             db_cnt(
                 &db,
-                "memory.messages WHERE role = 'tool' AND tool_call_id = 'call_died'"
+                "talk.messages WHERE role = 'tool' AND tool_call_id = 'call_died'"
             )
             .await
                 == 1

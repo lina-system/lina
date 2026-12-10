@@ -17,18 +17,18 @@ macro_rules! endable {
 
 // 1-day window avoids announcing pre-deploy goals; `end` hash changes if a resumed goal ends again.
 const ENDS: &str = concat!(
-    "SELECT goal_id, agent FROM work.goals WHERE ",
+    "SELECT goal_id, agent FROM goals.goals WHERE ",
     endable!(),
     " ORDER BY state_at, goal_id"
 );
 const END: &str = concat!(
-    r#"SELECT goal_id, conversation_id, title, state, state_why, line, md5(goal_id::text || '/' || extract(epoch FROM state_at)::text)::uuid AS "end" FROM work.goals WHERE goal_id = $1 AND "#,
+    r#"SELECT goal_id, conversation_id, title, state, state_why, line, md5(goal_id::text || '/' || extract(epoch FROM state_at)::text)::uuid AS "end" FROM goals.goals WHERE goal_id = $1 AND "#,
     endable!()
 );
-const TOLD: &str = "SELECT EXISTS (SELECT FROM memory.turns WHERE turn_id = $1)";
-const FILES: &str = "SELECT a.name || ': open file:' || a.run_id || '/' || a.name FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('proven', 'accepted') ORDER BY t.n, r.attempt, a.name";
-const REPORTS: &str = "SELECT v.title || ' (report ' || r.report_id || '): ' || v.summary, v.body FROM reports.report r JOIN reports.report_version v ON v.report_id = r.report_id AND v.version = r.version WHERE r.goal = $1 ORDER BY r.created_at, r.report_id";
-const FINISH: &str = "SELECT content FROM memory.messages WHERE turn_id = (SELECT turn_id FROM memory.turns WHERE conversation_id = $1 AND state = 'complete' ORDER BY seq DESC LIMIT 1) AND role = 'assistant' AND content <> '' ORDER BY message_id";
+const TOLD: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE turn_id = $1)";
+const FILES: &str = "SELECT a.name || ': open file:' || a.run_id || '/' || a.name FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('proven', 'accepted') ORDER BY t.n, r.attempt, a.name";
+const REPORTS: &str = "SELECT v.title || ' (report ' || r.report_id || '): ' || v.summary, v.body FROM goals.reports r JOIN goals.report_versions v ON v.report_id = r.report_id AND v.version = r.version WHERE r.goal = $1 ORDER BY r.created_at, r.report_id";
+const FINISH: &str = "SELECT content FROM talk.messages WHERE turn_id = (SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'complete' ORDER BY seq DESC LIMIT 1) AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WHY: &str = "Why you are woken: this goal ended. Tell the person in your own words, at most a few sentences: \
     point to its files and reports above; write no result, comparison or table of your own (lina#1698), and say \

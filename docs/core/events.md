@@ -4,4 +4,4 @@
 
 `since` tracks `seq`: omitted sends an empty resync at head; known `seq` replays newer events in order; unknown/stale `seq` resyncs at head. Batches flush at most every 300 ms, with empty keepalives every 3 s.
 
-`memory.events` (`0037_core_events.sql`, store notify on commit) records `talk` (`message`), `reports` (`created`), `work` ([work.md](work.md), [notices.md](notices.md), [pairing.md](pairing.md)), and `settings` (`revised` | `rolled_back`).
+`public.events` (`0037_core_events.sql`, store notify on commit) records `talk` (`message`), `reports` (`created`), `work` ([work.md](work.md), [notices.md](notices.md), [pairing.md](pairing.md)), and `settings` (`revised` | `rolled_back`).

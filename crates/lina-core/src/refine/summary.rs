@@ -20,28 +20,28 @@ const CLIP_TAIL: usize = 800;
 
 const TURNS: &str = "WITH marked AS (
         SELECT t.turn_id, t.conversation_id, t.seq, t.state,
-            EXISTS (SELECT FROM memory.summaries AS s
+            EXISTS (SELECT FROM talk.summaries AS s
                     WHERE s.conversation_id = t.conversation_id AND s.depth = 0
                         AND int8range(s.from_turn, s.to_turn, '[]') @> t.seq) AS covered
-        FROM memory.turns AS t
+        FROM talk.turns AS t
     ), placed AS (
         SELECT *, coalesce(lag(covered) OVER (PARTITION BY conversation_id ORDER BY seq), false) AS after_cover FROM marked
     )
     SELECT p.conversation_id, p.seq, p.state IN ('complete', 'failed', 'interrupted'), p.after_cover,
         (SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)
-         FROM memory.messages AS m WHERE m.turn_id = p.turn_id)::bigint
+         FROM talk.messages AS m WHERE m.turn_id = p.turn_id)::bigint
     FROM placed AS p WHERE NOT p.covered ORDER BY p.conversation_id, p.seq";
 
 const MESSAGES: &str = "SELECT m.role, coalesce(m.content, ''), m.tool_calls
-    FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+    FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
 
 const NODES: &str = "WITH marked AS (
         SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text,
-            EXISTS (SELECT FROM memory.summaries AS up
+            EXISTS (SELECT FROM talk.summaries AS up
                     WHERE up.conversation_id = s.conversation_id AND up.depth = s.depth + 1
                         AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
-        FROM memory.summaries AS s
+        FROM talk.summaries AS s
     ), placed AS (
         SELECT *,
             coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held,
@@ -50,13 +50,13 @@ const NODES: &str = "WITH marked AS (
     )
     SELECT conversation_id, depth, from_turn, to_turn, text,
         after_held OR EXISTS (
-            SELECT FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+            SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
             WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL
         ) AS broken
     FROM placed WHERE NOT held ORDER BY conversation_id, depth, from_turn";
 
 const INSERT: &str =
-    "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+    "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
     VALUES (public.lina_current_agent(), $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING";
 
 pub struct Summary {

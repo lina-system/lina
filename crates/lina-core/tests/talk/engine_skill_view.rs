@@ -37,7 +37,7 @@ fn start_deploy(db: &str, rs: Vec<Reply>) -> (Database, Magpie, Core) {
 async fn answered_with(db: &Database, m: &Magpie, reqs: usize, val: &str) -> Core {
     let core = Core::start(db, m);
     say(&core, "Hello.").await;
-    let conv: Uuid = db_one(db, "SELECT conversation_id FROM memory.turns LIMIT 1").await;
+    let conv: Uuid = db_one(db, "SELECT conversation_id FROM talk.turns LIMIT 1").await;
     let key = format!("question:{conv}:clarify:5ec2e7:{VAR}");
     let what = format!("The skill 'deploy' needs {VAR}. Enter its value.");
     let todo = open_todo(db, "alpha", &what, Some(&key), &["Skip".into()]).await;
@@ -70,11 +70,11 @@ async fn held_nowhere(db: &Database, m: &Magpie, core: &Core) {
     lacks! { &core.stderr().join("\n"); SECRET };
     let own = owner(db).await;
     for tbl in [
-        "work.todos",
-        "memory.messages",
-        "memory.tool_calls",
-        "memory.turns",
-        "memory.session_lines",
+        "goals.todos",
+        "talk.messages",
+        "talk.tool_calls",
+        "talk.turns",
+        "talk.session_lines",
         "memory.sources",
     ] {
         let q = format!("SELECT count(*) FROM {tbl} AS k WHERE strpos(to_jsonb(k)::text, $1) > 0");
@@ -294,7 +294,7 @@ async fn secret_masking_in_outputs_files_and_subagents() {
             "mask" => {
                 held_nowhere(&db, &m, &core).await;
                 let lines: Vec<Value> =
-                    db_col(&db, "SELECT to_jsonb(l) FROM memory.session_lines l").await;
+                    db_col(&db, "SELECT to_jsonb(l) FROM talk.session_lines l").await;
                 assert!(lines.iter().any(|l| l.to_string().contains(MASK)));
             }
             "long" => {
@@ -304,7 +304,7 @@ async fn secret_masking_in_outputs_files_and_subagents() {
             "escaped" => {
                 let esc = serde_json::to_string(val).unwrap();
                 let esc = esc.trim_matches('"');
-                let lines: Vec<String> = db_col(&db, "SELECT line FROM memory.session_lines").await;
+                let lines: Vec<String> = db_col(&db, "SELECT line FROM talk.session_lines").await;
                 assert!(!lines.is_empty());
                 let reqs: Vec<_> = m.requests().iter().map(|r| r.body.to_string()).collect();
                 for t in [
@@ -319,7 +319,7 @@ async fn secret_masking_in_outputs_files_and_subagents() {
                 has! { &out; &format!("{MASK}\u{2026}") };
                 lacks! { &out; "synth", "synthetic-s" };
                 held_nowhere(&db, &m, &core).await;
-                let q = "SELECT count(*) FROM memory.session_lines AS k WHERE strpos(to_jsonb(k)::text, 'synth') > 0";
+                let q = "SELECT count(*) FROM talk.session_lines AS k WHERE strpos(to_jsonb(k)::text, 'synth') > 0";
                 assert!(db_one::<i64>(&db, q).await == 0);
             }
             _ => unreachable!(),
@@ -365,7 +365,7 @@ async fn secret_masking_in_outputs_files_and_subagents() {
         held_nowhere(&db, &m, &core).await;
         has! { &result(&m, "call_task"); MASK };
         let lines: Vec<String> =
-            db_col(&db, "SELECT to_jsonb(l)::text FROM memory.session_lines l").await;
+            db_col(&db, "SELECT to_jsonb(l)::text FROM talk.session_lines l").await;
         assert!(
             lines
                 .iter()
@@ -389,7 +389,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
         lacks! { &format!("{first:?}"); SECRET };
         lacks! { &hist(&core).await.to_string(); SECRET };
         held_nowhere(&db, &m, &core).await;
-        let todo = db_row(&db, "SELECT answer, ended_by, state FROM work.todos").await;
+        let todo = db_row(&db, "SELECT answer, ended_by, state FROM goals.todos").await;
         assert!(
             todo.get::<_, Option<String>>(0).is_none()
                 && todo.get::<_, Option<String>>(1).as_deref() == Some("person")
@@ -403,7 +403,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
         let (db, m, core) = start_deploy("engine_skills_typed", r);
         say(&core, "Deploy the site.").await;
         carded(&m, "call_view");
-        let conv: Uuid = db_one(&db, "SELECT conversation_id FROM memory.turns LIMIT 1").await;
+        let conv: Uuid = db_one(&db, "SELECT conversation_id FROM talk.turns LIMIT 1").await;
         let key = format!("question:{conv}:clarify:0a1b2c");
         let other = open_todo(
             &db,
@@ -417,7 +417,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
         settled(&db, &m, 4).await;
         let rows = db_rows(
             &db,
-            "SELECT todo_id, state, answer FROM work.todos WHERE once_key LIKE 'question:%'",
+            "SELECT todo_id, state, answer FROM goals.todos WHERE once_key LIKE 'question:%'",
         )
         .await;
         assert!(rows.len() == 2);
@@ -450,7 +450,7 @@ async fn skill_view_secret_card_skip_refusal_and_restart() {
         assert!(
             db_cnt(
                 &db,
-                "work.todos WHERE answer IS NOT NULL OR state <> 'open'"
+                "goals.todos WHERE answer IS NOT NULL OR state <> 'open'"
             )
             .await
                 == 0

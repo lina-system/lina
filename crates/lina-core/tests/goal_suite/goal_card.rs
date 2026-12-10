@@ -15,11 +15,11 @@ fn core_line(line: &str) -> bool {
 }
 
 async fn check_stuck(s: &Store, goal: GoalId, exp_stand: &[&str]) {
-    let usql = "UPDATE work.goals SET wake_tries = $2 WHERE goal_id = $1";
+    let usql = "UPDATE goals.goals SET wake_tries = $2 WHERE goal_id = $1";
     exec(s, usql, &[&goal.0, &3_i32]).await;
-    let dsql = "SELECT detail FROM work.goal_stand WHERE goal_id = $1";
+    let dsql = "SELECT detail FROM goals.goal_stand WHERE goal_id = $1";
     assert_eq!(q1::<Vec<String>>(s, dsql, &[&goal.0]).await, exp_stand);
-    let isql = "SELECT state, line, detail FROM work.items WHERE item_id = $1";
+    let isql = "SELECT state, line, detail FROM goals.items WHERE item_id = $1";
     let (st, ln, det): (String, String, Vec<String>) = shared(s, async |tx| {
         let r = tx.query_one(isql, &[&goal.0]).await?;
         Ok((r.get(0), r.get(1), r.get(2)))
@@ -33,7 +33,7 @@ async fn check_stuck(s: &Store, goal: GoalId, exp_stand: &[&str]) {
     assert_eq!(
         q1::<Value>(
             s,
-            "SELECT waits FROM work.items WHERE item_id = $1",
+            "SELECT waits FROM goals.items WHERE item_id = $1",
             &[&goal.0]
         )
         .await,
@@ -44,7 +44,7 @@ async fn check_stuck(s: &Store, goal: GoalId, exp_stand: &[&str]) {
 async fn waits(s: &Store, goal: GoalId) -> Value {
     q1(
         s,
-        "SELECT waits FROM work.items WHERE item_id = $1",
+        "SELECT waits FROM goals.items WHERE item_id = $1",
         &[&goal.0],
     )
     .await

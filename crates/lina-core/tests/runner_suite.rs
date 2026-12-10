@@ -79,7 +79,7 @@ async fn open_goal(store: &Store, title: &str) -> GoalId {
     let owner = AgentId::new("alpha");
     let conv: Uuid = store
         .scoped(&owner, async |tx| {
-            let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+            let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
             Ok(tx.query_one(q, &[]).await?.get(0))
         })
         .await
@@ -189,7 +189,7 @@ async fn run_lease(
     shared(store, async |tx| {
         let r = tx
             .query_one(
-                "SELECT state, cause, machine_id, lease_until, result FROM work.runs WHERE run_id = $1",
+                "SELECT state, cause, machine_id, lease_until, result FROM goals.runs WHERE run_id = $1",
                 &[&run.0],
             )
             .await?;
@@ -206,7 +206,7 @@ async fn run_info(
     shared(store, async |tx| {
         let r = tx
             .query_one(
-                "SELECT state, cause, exit_code, result, head FROM work.runs WHERE run_id = $1",
+                "SELECT state, cause, exit_code, result, head FROM goals.runs WHERE run_id = $1",
                 &[&run.0],
             )
             .await?;
@@ -219,7 +219,7 @@ async fn run_info(
 async fn run_state(store: &Store, run: RunId) -> String {
     shared(store, async |tx| {
         Ok(tx
-            .query_one("SELECT state FROM work.runs WHERE run_id = $1", &[&run.0])
+            .query_one("SELECT state FROM goals.runs WHERE run_id = $1", &[&run.0])
             .await?
             .get(0))
     })
@@ -254,7 +254,7 @@ async fn polls(store: &Store, machine: MachineId, n: usize) {
         shared(store, async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT seen_at FROM work.machines WHERE machine_id = $1",
+                    "SELECT seen_at FROM goals.machines WHERE machine_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -527,7 +527,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     assert_eq!(names_in(&folder), ["state.json", "tasks"]);
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
-        let r = tx.query_one("SELECT machine_id, facts, tools, seen_at IS NOT NULL FROM work.machines WHERE name = 'box'", &[]).await?;
+        let r = tx.query_one("SELECT machine_id, facts, tools, seen_at IS NOT NULL FROM goals.machines WHERE name = 'box'", &[]).await?;
         Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
     }).await;
     assert_eq!(
@@ -558,7 +558,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         h.shared(async |tx| {
             let r = tx
                 .query_one(
-                    "SELECT state, machine_id FROM work.runs WHERE run_id = $1",
+                    "SELECT state, machine_id FROM goals.runs WHERE run_id = $1",
                     &[&run.0],
                 )
                 .await?;
@@ -601,7 +601,10 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         let f: Value = h
             .shared(async |tx| {
                 Ok(tx
-                    .query_one("SELECT facts FROM work.machines WHERE name = 'marked'", &[])
+                    .query_one(
+                        "SELECT facts FROM goals.machines WHERE name = 'marked'",
+                        &[],
+                    )
                     .await?
                     .get(0))
             })
@@ -668,7 +671,7 @@ async fn researched(name: &str) -> Researched {
             .shared(async |tx| {
                 Ok(tx
                     .query_opt(
-                        "SELECT state FROM work.tasks WHERE task_id = $1",
+                        "SELECT state FROM goals.tasks WHERE task_id = $1",
                         &[&research.0],
                     )
                     .await?
@@ -696,7 +699,7 @@ async fn a_task_after_another_starts_with_its_files() {
         r.h.shared(async |tx| {
             Ok(tx
                 .query_opt(
-                    "SELECT result FROM work.runs WHERE run_id = $1 AND state = 'proven'",
+                    "SELECT result FROM goals.runs WHERE run_id = $1 AND state = 'proven'",
                     &[&run.0],
                 )
                 .await?
@@ -724,7 +727,7 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     let mut r = researched("run_after_stopped").await;
     r._runner = None;
     let (run, sha): (Uuid, Vec<u8>) = r.h.shared(async |tx| {
-        let row = tx.query_one("SELECT a.run_id, a.sha256 FROM work.artifacts a JOIN work.runs r USING (run_id) WHERE r.task_id = $1 AND a.name = 'lund.md'", &[&r.research.0]).await?;
+        let row = tx.query_one("SELECT a.run_id, a.sha256 FROM goals.artifacts a JOIN goals.runs r USING (run_id) WHERE r.task_id = $1 AND a.name = 'lund.md'", &[&r.research.0]).await?;
         Ok((row.get(0), row.get(1)))
     }).await;
     let staged = artifacts::blob(&r.h.core.home, RunId(run), &sha);

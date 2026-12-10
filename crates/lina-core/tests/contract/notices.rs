@@ -19,7 +19,7 @@ async fn mark(c: &Core, id: &str) -> Answer {
     post_empty(c, "POST /notices/{id}/read", &p).await
 }
 async fn events(s: &Store, notice: &str) -> i64 {
-    sh! { s, |tx| Ok(tx.query_one("SELECT count(*) FROM memory.events WHERE source = 'work' AND kind = 'notice' AND id = $1", &[&notice]).await?.get(0)) }
+    sh! { s, |tx| Ok(tx.query_one("SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'notice' AND id = $1", &[&notice]).await?.get(0)) }
 }
 fn notice_ids(r: &Value) -> Vec<String> {
     mapv(arr(&r["notices"]), |n| n["id"].as_str().unwrap().to_owned())
@@ -119,10 +119,10 @@ async fn a_goal_session_s_notice_is_its_agent_s_word_and_never_a_to_do_or_a_card
     let (read, told) = until_call(msg, &magpie, "call_notice", wait_fn).await;
     let n = &read["notices"][0];
     let id = n["id"].as_str().unwrap();
-    let chat_q = "SELECT count(*) FROM memory.messages m JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text WHERE c.agent_id = 'alpha' AND c.kind = 'app' AND NOT (coalesce(m.native, '{}') ?| ARRAY['ended', 'note'])";
+    let chat_q = "SELECT count(*) FROM talk.messages m JOIN talk.conversations c ON m.conversation_id = c.conversation_id::text WHERE c.agent_id = 'alpha' AND c.kind = 'app' AND NOT (coalesce(m.native, '{}') ?| ARRAY['ended', 'note'])";
     seq! {
         check!(n; "kind" => "word", "agent" => "alpha", "sentence" => line, "item_id" => json!(goal.0), "data" => Value::Null, "read" => false);
-        eq! { told => json!({"notice_id": id}); read["unread"] => 1; events(&store, id).await => 1; count_sql(&store, "SELECT count(*) FROM work.todos").await => 0; count_scoped(&store, "alpha", chat_q).await => 0; }
+        eq! { told => json!({"notice_id": id}); read["unread"] => 1; events(&store, id).await => 1; count_sql(&store, "SELECT count(*) FROM goals.todos").await => 0; count_scoped(&store, "alpha", chat_q).await => 0; }
     }
 }
 
@@ -219,7 +219,7 @@ async fn seed_paged(s: &Store) -> (Vec<uuid::Uuid>, uuid::Uuid) {
         let mut sorted = ids.clone(); sorted.sort();
         let (lo, hi) = (sorted[0], sorted[1]);
         let rest: Vec<_> = ids.into_iter().filter(|id| *id != lo && *id != hi).collect();
-        let q = "UPDATE work.notices SET at = timestamptz '2020-01-01 00:00:00+00' + make_interval(secs => $2) WHERE notice_id = $1";
+        let q = "UPDATE talk.notices SET at = timestamptz '2020-01-01 00:00:00+00' + make_interval(secs => $2) WHERE notice_id = $1";
         seq! { for (i, id) in rest.iter().enumerate().take(99) { tx.execute(q, &[id, &(199.0 - i as f64)]).await?; } tx.execute(q, &[&hi, &100_f64]).await?; tx.execute(q, &[&lo, &100_f64]).await?; for (i, id) in rest.iter().skip(99).enumerate() { tx.execute(q, &[id, &(99.0 - i as f64)]).await?; } }
         let mut exp = rest[..99].to_vec(); seq! { exp.extend([hi, lo]); exp.extend_from_slice(&rest[99..]); }
         Ok((exp, hi))

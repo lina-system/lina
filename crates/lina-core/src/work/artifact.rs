@@ -7,43 +7,44 @@ use super::{Claim, GoalId, RunId, TaskId, exec, exec_hit, exists, lock, query_ma
 use crate::forge;
 use crate::store::{AgentId, StoreError, Transaction};
 
-const ADD: &str = "INSERT INTO work.artifacts (run_id, name, sha256, bytes, large)
-    SELECT run_id, $3, $4, $5, $6 FROM work.runs
+const ADD: &str = "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large)
+    SELECT run_id, $3, $4, $5, $6 FROM goals.runs
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
     ON CONFLICT (run_id, name) DO UPDATE SET sha256 = EXCLUDED.sha256, bytes = EXCLUDED.bytes,
       large = EXCLUDED.large";
-const HELD: &str = "SELECT 1 FROM work.runs WHERE run_id = $1 AND claim = $2 AND state = 'running'";
-const BLOB_USED: &str = "SELECT 1 FROM work.artifacts WHERE run_id = $1 AND sha256 = $2 LIMIT 1";
+const HELD: &str =
+    "SELECT 1 FROM goals.runs WHERE run_id = $1 AND claim = $2 AND state = 'running'";
+const BLOB_USED: &str = "SELECT 1 FROM goals.artifacts WHERE run_id = $1 AND sha256 = $2 LIMIT 1";
 const ONE: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
-    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
     WHERE a.run_id = $1 AND a.name = $2";
 const KEPT: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.large
-    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-    JOIN work.goals g USING (goal_id)
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g USING (goal_id)
     WHERE a.run_id = $1 AND a.name = $2 AND r.state IN ('proven', 'accepted') AND g.agent = $3";
 const AFTER: &str =
     "SELECT d.n, d.title, a.run_id, a.name, a.sha256, a.bytes, a.commit, d.goal_id, a.repo, a.large
-    FROM work.tasks t
-    JOIN work.tasks d ON d.goal_id = t.goal_id AND d.n = ANY (t.after)
-    JOIN LATERAL (SELECT run_id FROM work.runs r
+    FROM goals.tasks t
+    JOIN goals.tasks d ON d.goal_id = t.goal_id AND d.n = ANY (t.after)
+    JOIN LATERAL (SELECT run_id FROM goals.runs r
                   WHERE r.task_id = d.task_id AND r.state IN ('proven', 'accepted')
                   ORDER BY r.attempt DESC LIMIT 1) r ON true
-    JOIN work.artifacts a ON a.run_id = r.run_id
+    JOIN goals.artifacts a ON a.run_id = r.run_id
     WHERE t.task_id = $1 ORDER BY d.n, a.name";
-const AREAS: &str = "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL ORDER BY area";
-pub const AREA_REPOS: &str = "SELECT area FROM work.area_repos UNION
-    SELECT area FROM work.goals WHERE area IS NOT NULL AND area <> 'inbox' AND area <> 'brain' ORDER BY 1";
+const AREAS: &str = "SELECT DISTINCT area FROM goals.goals WHERE area IS NOT NULL ORDER BY area";
+pub const AREA_REPOS: &str = "SELECT area FROM goals.area_repos UNION
+    SELECT area FROM goals.goals WHERE area IS NOT NULL AND area <> 'inbox' AND area <> 'brain' ORDER BY 1";
 const LOOKUP: &str = "SELECT a.run_id, t.task_id, t.goal_id, a.commit, a.accepted_at IS NOT NULL
-    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-    JOIN work.goals g USING (goal_id)
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g USING (goal_id)
     WHERE coalesce(g.area, $4) = $1 AND t.goal_id = $2 AND a.name = $3
     ORDER BY r.not_before, r.run_id";
-const ACCEPT: &str = "UPDATE work.artifacts a SET accepted_at = now()
-    FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id)
+const ACCEPT: &str = "UPDATE goals.artifacts a SET accepted_at = now()
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE a.run_id = r.run_id AND coalesce(g.area, $4) = $1 AND t.goal_id = $2 AND a.name = $3
       AND a.accepted_at IS NULL";
-const ACCEPT_GOAL: &str = "UPDATE work.artifacts a SET accepted_at = now()
-    FROM work.runs r JOIN work.tasks t USING (task_id)
+const ACCEPT_GOAL: &str = "UPDATE goals.artifacts a SET accepted_at = now()
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.accepted_at IS NULL";
 
 pub struct Touch {
@@ -165,7 +166,7 @@ pub async fn artifact(
         .map(|r| artifact_at(&r, 0)))
 }
 
-/// Checks `proven`/`accepted` and goal ownership because `work.artifacts` has no agent scope column.
+/// Checks `proven`/`accepted` and goal ownership because `goals.artifacts` has no agent scope column.
 pub async fn artifact_kept(
     tx: &Transaction<'_>,
     agent: &AgentId,

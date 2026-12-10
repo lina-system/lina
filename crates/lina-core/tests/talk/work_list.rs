@@ -26,7 +26,7 @@ fn lines(v: &Value, key: &str) -> Vec<String> {
 
 async fn goal(st: &Store, agent: &str, title: &str) -> Uuid {
     let id = AgentId::new(agent);
-    let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.') RETURNING conversation_id";
+    let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.') RETURNING conversation_id";
     let conv: Uuid = st
         .scoped(&id, async |tx| Ok(tx.query_one(q, &[&agent]).await?.get(0)))
         .await
@@ -38,7 +38,7 @@ async fn goal(st: &Store, agent: &str, title: &str) -> Uuid {
 }
 
 async fn view_line(st: &Store, id: Uuid) -> String {
-    let q = "SELECT title, state, detail, line FROM work.items WHERE item_id = $1";
+    let q = "SELECT title, state, detail, line FROM goals.items WHERE item_id = $1";
     let (t, s, det, l): (String, String, Vec<String>, String) = st
         .shared(async |tx| {
             let r = tx.query_one(q, &[&id]).await?;
@@ -92,7 +92,7 @@ async fn add_todo(
         .unwrap()
         .unwrap()
         .0;
-    let q = "UPDATE work.todos SET created_at = timestamptz '2026-01-01' + make_interval(mins => $2) WHERE todo_id = $1";
+    let q = "UPDATE goals.todos SET created_at = timestamptz '2026-01-01' + make_interval(mins => $2) WHERE todo_id = $1";
     st.shared(async |tx| {
         tx.execute(q, &[&id, &min]).await?;
         Ok(())
@@ -346,7 +346,7 @@ async fn work_search_from_another_agent_finds_the_goal_the_todo_and_the_decision
         vs(&opened, "goal").to_owned(),
         vs(&asked, "todo").to_owned(),
     );
-    let q = "INSERT INTO work.decisions (goal_id, agent, sentence, origin) VALUES ($1, 'alpha', $2, 'agent') RETURNING decision_id";
+    let q = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin) VALUES ($1, 'alpha', $2, 'agent') RETURNING decision_id";
     let dec: i64 = q1(&db, q, &[&Uuid::parse_str(&g).unwrap(), &TOK]).await;
     drop(c1);
 

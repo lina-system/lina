@@ -201,7 +201,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
     let conv: Uuid = vs(&hist(&core).await, "session_id").parse().unwrap();
     let (st, own) = (store(&db).await, AgentId::new("alpha"));
     let goal = st.scoped(&own, async |tx| {
-        let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
         let place: Uuid = tx.query_one(q, &[]).await?.get(0);
         work::goal_open(tx, &own, place, "Move the calendar", "do it", None, None).await
     }).await.unwrap();
@@ -224,7 +224,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
     let uid = card().await.expect("first card");
     let src: String = q1(
         &db,
-        "SELECT source FROM memory.messages WHERE uid = $1",
+        "SELECT source FROM talk.messages WHERE uid = $1",
         &[&uid],
     )
     .await;
@@ -265,7 +265,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
         text().await == before && item_json(&core, &goal.0.to_string()).await["state"] == "stopped"
     );
     let refused = st.scoped(&own, async |tx| {
-        let sql = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, native) VALUES ('agent:alpha:second-card', 'agent', 'alpha', $1, $1, 'assistant', 'agent', '', '', jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text)))";
+        let sql = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, native) VALUES ('agent:alpha:second-card', 'agent', 'alpha', $1, $1, 'assistant', 'agent', '', '', jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text)))";
         tx.execute(sql, &[&conv.to_string(), &goal.0.to_string()]).await?;
         Ok(())
     }).await;

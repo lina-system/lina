@@ -121,18 +121,18 @@ str_enum!(enum Kind [Clone, Copy] {
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-const EVENT: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('work', $1, $2)";
-const TOUCH: &str = "UPDATE work.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
-const CONN_PUT: &str = "INSERT INTO work.connections (vault, title, read_at, error)
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('work', $1, $2)";
+const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+const CONN_PUT: &str = "INSERT INTO permissions.connections (vault, title, read_at, error)
     SELECT DISTINCT $1::text, title, now(), $3::text FROM unnest($2::text[]) AS title
     ON CONFLICT (vault, title) DO UPDATE SET read_at = excluded.read_at, error = excluded.error
-    WHERE work.connections.read_at <= excluded.read_at";
-const SECRET_USE_ADD: &str = "INSERT INTO work.secret_uses
+    WHERE permissions.connections.read_at <= excluded.read_at";
+const SECRET_USE_ADD: &str = "INSERT INTO permissions.secret_uses
         (agent, action, title, item, field, vault, shared_with, run_id, conversation_id, call_id)
     SELECT coalesce(
-        (SELECT g.agent FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id)
+        (SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
          WHERE r.run_id = $7),
-        (SELECT c.agent_id FROM memory.tool_calls c WHERE c.conversation_id = $8 AND c.call_id = $9)),
+        (SELECT c.agent_id FROM talk.tool_calls c WHERE c.conversation_id = $8 AND c.call_id = $9)),
         $1, $2, $3, $4, $5, $6, $7, $8, $9";
 
 /// Writers queue here before any row write so they never deadlock on lock order and `seq` order is commit order.

@@ -96,7 +96,7 @@ impl CoreLock {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        client.execute("SELECT memory.recover_turns()", &[]).await?;
+        client.execute("SELECT talk.recover_turns()", &[]).await?;
         Ok(CoreLock {
             _client: client,
             connection,
@@ -221,12 +221,12 @@ impl Store {
     }
 
     pub async fn last_event(&self) -> Result<i64, StoreError> {
-        let sql = "SELECT coalesce(max(seq), 0) FROM memory.events";
+        let sql = "SELECT coalesce(max(seq), 0) FROM public.events";
         Ok(self.pool.get().await?.query_one(sql, &[]).await?.get(0))
     }
 
     pub async fn events_after(&self, seq: i64) -> Result<Vec<EventRow>, StoreError> {
-        let sql = "SELECT seq, source, kind, id, floor(extract(epoch FROM at))::bigint FROM memory.events WHERE seq > $1 ORDER BY seq";
+        let sql = "SELECT seq, source, kind, id, floor(extract(epoch FROM at))::bigint FROM public.events WHERE seq > $1 ORDER BY seq";
         let rows = self.pool.get().await?.query(sql, &[&seq]).await?;
         Ok(rows
             .iter()

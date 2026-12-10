@@ -1,8 +1,8 @@
 # Routines
 
-`lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>] [--state on|off]` creates or updates a routine in the agent's app conversation (`work.routines`, `LINA_STORE_DSN`).
+`lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>] [--state on|off]` creates or updates a routine in the agent's app conversation (`goals.routines`, `LINA_STORE_DSN`).
 
-`lina-core serve` ticks every `10s`: in one transaction per due `on` routine, advances `next_due` past now, records one fire in `work.fires` (`missed` counts skipped slots), and queues a turn prefixed `[LINA routine]` with speaker `gateway`. Interrupted turns stay `on` for the next slot.
+`lina-core serve` ticks every `10s`: in one transaction per due `on` routine, advances `next_due` past now, records one fire in `goals.fires` (`missed` counts skipped slots), and queues a turn prefixed `[LINA routine]` with speaker `gateway`. Interrupted turns stay `on` for the next slot.
 
 ## Automations
 

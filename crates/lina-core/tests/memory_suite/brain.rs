@@ -25,14 +25,14 @@ async fn seen(s: &Store, a: &str) -> Seen {
     sc! { s, a, |tx| Ok(Seen(
         tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0),
         sorted(tx, "SELECT ref FROM memory.search(ARRAY['복숭아', 'owner'], NULL, NULL, 50)").await?,
-        sorted(tx, "SELECT slug FROM brain.pages").await?,
-        sorted(tx, "SELECT line_id FROM brain.lines").await?,
-        sorted(tx, "SELECT line_id FROM brain.line_sources").await?,
+        sorted(tx, "SELECT slug FROM memory.pages").await?,
+        sorted(tx, "SELECT line_id FROM memory.lines").await?,
+        sorted(tx, "SELECT line_id FROM memory.line_sources").await?,
     )) }
 }
 
 async fn insert_peach(c: &Client, text: &str) {
-    ex! { c, "INSERT INTO memory.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:peach', 'agent', 'a', 'user', 'owner', 'agent', $1, 'x', now())", text };
+    ex! { c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:peach', 'agent', 'a', 'user', 'owner', 'agent', $1, 'x', now())", text };
 }
 
 #[tokio::test]
@@ -44,7 +44,7 @@ async fn on_one_connection_an_agent_reads_the_shared_page_and_line_and_nothing_o
     let (backend, sh, pr) = sc! { &s, "a", |tx| {
         let mut ls = Vec::new();
         for (p, t) in [(false, "복숭아를 좋아한다"), (true, "우리는 복숭아 농장에 갔다")] {
-            ls.push(tx.query_one("SELECT brain.add_line(brain.person_page('owner', $1), NULL, current_date, $2, ARRAY(SELECT message_id FROM memory.messages WHERE uid = 'a:peach'))", &[&p, &t]).await?.get(0));
+            ls.push(tx.query_one("SELECT memory.add_line(memory.person_page('owner', $1), NULL, current_date, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:peach'))", &[&p, &t]).await?.get(0));
         }
         Ok((tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0), ls[0], ls[1]))
     } };
@@ -103,19 +103,19 @@ impl Repo {
         Vec<(i64, String, String, String)>,
     ) {
         self.sync().await;
-        sc! { &self.2, "a", |tx| Ok((trows! { tx, "SELECT slug, path, type, title, compiled_truth FROM brain.pages WHERE path IS NOT NULL" => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)) }, trows! { tx, "SELECT line_id, at::text, grade, text FROM brain.lines WHERE page_slug = '복숭아-농부' ORDER BY line_id" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) })) }
+        sc! { &self.2, "a", |tx| Ok((trows! { tx, "SELECT slug, path, type, title, compiled_truth FROM memory.pages WHERE path IS NOT NULL" => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)) }, trows! { tx, "SELECT line_id, at::text, grade, text FROM memory.lines WHERE page_slug = '복숭아-농부' ORDER BY line_id" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) })) }
     }
     async fn synced(&self, o: &Client) -> Vec<(String, String, String)> {
         self.sync().await;
-        rows! { o, "SELECT path, title, compiled_at::text FROM brain.pages ORDER BY slug" => |r| (r.get(0), r.get(1), r.get(2)) }
+        rows! { o, "SELECT path, title, compiled_at::text FROM memory.pages ORDER BY slug" => |r| (r.get(0), r.get(1), r.get(2)) }
     }
     async fn sources(&self) -> Vec<(i64, String, String)> {
         self.sync().await;
-        sc! { &self.2, "a", |tx| Ok(trows! { tx, "SELECT line_id, l.text, m.uid FROM brain.line_sources JOIN brain.lines AS l USING (line_id) JOIN memory.messages AS m USING (message_id)" => |r| (r.get(0), r.get(1), r.get(2)) }) }
+        sc! { &self.2, "a", |tx| Ok(trows! { tx, "SELECT line_id, l.text, m.uid FROM memory.line_sources JOIN memory.lines AS l USING (line_id) JOIN talk.messages AS m USING (message_id)" => |r| (r.get(0), r.get(1), r.get(2)) }) }
     }
     async fn marks(&self) -> Vec<(String, String)> {
         self.sync().await;
-        sc! { &self.2, "a", |tx| Ok(trows! { tx, "SELECT path, coalesce(marked_person, '') FROM brain.pages WHERE path IS NOT NULL ORDER BY path" => |r| (r.get(0), r.get(1)) }) }
+        sc! { &self.2, "a", |tx| Ok(trows! { tx, "SELECT path, coalesce(marked_person, '') FROM memory.pages WHERE path IS NOT NULL ORDER BY path" => |r| (r.get(0), r.get(1)) }) }
     }
 }
 

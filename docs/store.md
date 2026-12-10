@@ -24,7 +24,7 @@ All persistent state lives in PostgreSQL with `pgvector` under `services/store/`
 
 ## Migrations
 
-`lina-core migrate` connects with `LINA_STORE_OWNER_DSN` and applies pending `NNNN_<name>.sql` files from `services/store/migrations/` inside individual transactions recorded in `memory.schema_migrations`.
+`lina-core migrate` connects with `LINA_STORE_OWNER_DSN` and applies pending `NNNN_<name>.sql` files from `services/store/migrations/` inside individual transactions recorded in `public.schema_migrations`.
 - Never edit or delete an already applied migration.
 - Never add destructive `DROP` / `DELETE` / `TRUNCATE` statements (`scripts/ci/check_migration_data.py`). A migration that must drop is named in that script's `REVIEWED_DROPS` by the pull request that reviews, object by object, what it drops; `CASCADE`, `DELETE` and `TRUNCATE` stay refused there.
 - Migrations `0002`, `0003` and `0015` grant to a role `honcho`, and `0204` drops it with the schemas `ctx` and `ltm`. The first-start script makes `ctx` for those early migrations and no longer makes the role: `lina-core migrate` makes it, without login, on a store that has not run `0002`. A role belongs to the cluster, so `0204` takes its login and password away and drops it once no other database of the cluster holds a grant to it.

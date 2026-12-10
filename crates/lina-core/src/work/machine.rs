@@ -12,32 +12,32 @@ use super::{
 use crate::store::{AgentId, StoreError, Transaction};
 
 const ASKED_OF: &str = "SELECT m.machine_id,
-        EXISTS (SELECT 1 FROM work.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
+        EXISTS (SELECT 1 FROM goals.runs r WHERE r.machine_id = m.machine_id AND r.state = 'running'),
         jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
-    FROM work.machines m WHERE m.name = $1 AND m.removed_at IS NULL";
+    FROM goals.machines m WHERE m.name = $1 AND m.removed_at IS NULL";
 const ASK: &str =
-    "INSERT INTO work.machine_asks (ask_id, machine_id, action, target) VALUES ($1, $2, $3, $4)
+    "INSERT INTO goals.machine_asks (ask_id, machine_id, action, target) VALUES ($1, $2, $3, $4)
     ON CONFLICT (machine_id, action, target) WHERE ended_at IS NULL DO NOTHING";
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
-const END: &str = "UPDATE work.machine_asks a SET state = $4, ended_at = now()
-    FROM work.machines m
+const END: &str = "UPDATE goals.machine_asks a SET state = $4, ended_at = now()
+    FROM goals.machines m
     WHERE m.machine_id = a.machine_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
       AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
     RETURNING a.machine_id";
 const INVITE: &str =
-    "INSERT INTO work.machines (machine_id, name, keeper, join_code_sha256, join_until)
+    "INSERT INTO goals.machines (machine_id, name, keeper, join_code_sha256, join_until)
     VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))";
-const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM work.machines
+const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM goals.machines
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
-const JOIN: &str = "UPDATE work.machines
+const JOIN: &str = "UPDATE goals.machines
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
     RETURNING machine_id";
-const SEEN: &str = "UPDATE work.machines SET seen_at = now(),
+const SEEN: &str = "UPDATE goals.machines SET seen_at = now(),
         tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
     WHERE machine_id = $1";
 const FACTS: &str =
-    "UPDATE work.machines SET facts = $2 WHERE machine_id = $1 AND facts IS DISTINCT FROM $2";
+    "UPDATE goals.machines SET facts = $2 WHERE machine_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.machine_id, m.failing AS was, m.tools AS working, (
@@ -46,8 +46,8 @@ const FAILING: &str = "WITH next AS (
                 'since', coalesce(m.failing->(f->>'tool')->'since',
                                   to_jsonb(floor(extract(epoch FROM now()))::bigint)))), '{}')
             FROM jsonb_array_elements($2) AS f) AS failing
-        FROM work.machines m WHERE m.machine_id = $1)
-    UPDATE work.machines m SET failing = next.failing FROM next
+        FROM goals.machines m WHERE m.machine_id = $1)
+    UPDATE goals.machines m SET failing = next.failing FROM next
     WHERE m.machine_id = next.machine_id AND m.failing IS DISTINCT FROM next.failing
     RETURNING m.name, m.keeper, (
         SELECT coalesce(jsonb_agg(jsonb_build_object(
@@ -55,28 +55,29 @@ const FAILING: &str = "WITH next AS (
             'since', t.value->'since') ORDER BY t.key), '[]')
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
-const REMOVE: &str = "UPDATE work.machines
+const REMOVE: &str = "UPDATE goals.machines
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE machine_id = $1 AND removed_at IS NULL";
-const BY_TOKEN: &str = "SELECT machine_id FROM work.machines
+const BY_TOKEN: &str = "SELECT machine_id FROM goals.machines
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
 const PAIRING_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const PAIRING_START: &str = "INSERT INTO work.pairings (pairing_id, name, code_sha256, code_until)
+const PAIRING_START: &str =
+    "INSERT INTO permissions.pairings (pairing_id, name, code_sha256, code_until)
     VALUES ($1, $2, sha256(convert_to($3, 'UTF8')), now() + make_interval(secs => $4))";
-const PAIRING_PENDING: &str = "SELECT EXISTS (SELECT 1 FROM work.pairings
+const PAIRING_PENDING: &str = "SELECT EXISTS (SELECT 1 FROM permissions.pairings
     WHERE code_sha256 = sha256(convert_to($1, 'UTF8')) AND code_until > now() AND removed_at IS NULL)";
-const PAIRING_REDEEM: &str = "UPDATE work.pairings
+const PAIRING_REDEEM: &str = "UPDATE permissions.pairings
     SET code_sha256 = NULL, code_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8')), paired_at = now()
     WHERE code_sha256 = sha256(convert_to($1, 'UTF8')) AND code_until > now() AND removed_at IS NULL
     RETURNING pairing_id, name";
-const PAIRING_REMOVE: &str = "UPDATE work.pairings
+const PAIRING_REMOVE: &str = "UPDATE permissions.pairings
     SET removed_at = now(), code_sha256 = NULL, code_until = NULL, token_sha256 = NULL
     WHERE pairing_id = $1 AND removed_at IS NULL";
-const PAIRING_BY_TOKEN: &str = "SELECT pairing_id FROM work.pairings
+const PAIRING_BY_TOKEN: &str = "SELECT pairing_id FROM permissions.pairings
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 const PAIRED: &str =
-    "SELECT pairing_id, name, extract(epoch FROM paired_at)::bigint FROM work.pairings
+    "SELECT pairing_id, name, extract(epoch FROM paired_at)::bigint FROM permissions.pairings
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL ORDER BY paired_at, pairing_id";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

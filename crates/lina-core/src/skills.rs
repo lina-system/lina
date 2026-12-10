@@ -11,7 +11,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Turn};
 
 const TOLD: &str =
-    "SELECT content FROM memory.messages WHERE conversation_id = $1 AND native ? 'skills'";
+    "SELECT content FROM talk.messages WHERE conversation_id = $1 AND native ? 'skills'";
 const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load each one \
                     that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \
                     for its kind of work.\n";

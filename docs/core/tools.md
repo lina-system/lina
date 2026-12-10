@@ -45,7 +45,7 @@ Searches the caller's own conversations, shared (`scope = 'agents'`) messages, t
 Lists, adds, changes, archives, deletes, and shares items in `--secrets <vault>` ([secrets.md](secrets.md), [design/secrets.md](../design/secrets.md)):
 - Actions: `list` (`[title]`), `add`, `change`, `archive`, `delete`, `share` (`addresses`, `expires_in`, `once`).
 - Field sources: `generate` (32 random alnum), `file` (`path` inside conversation `$TMPDIR`, deleted after write), `text` (`concealed: true` for typed secrets).
-- `delete` and `share` always require an approval card (`secret_delete` / `secret_share`); `add`/`change`/`archive` record `work.secret_uses` rows (and goal tier-2 decisions/notices in goal turns) without exposing secret values.
+- `delete` and `share` always require an approval card (`secret_delete` / `secret_share`); `add`/`change`/`archive` record `permissions.secret_uses` rows (and goal tier-2 decisions/notices in goal turns) without exposing secret values.
 
 ### `skill_view` & `skills_list`
 - `skills_list`: scans `<LINA_HOME>/profiles/<agent>/skills` (higher priority) then `<LINA_HOME>/skills`, skipping dot/symlink folders, duplicate same-tier names, and roles the agent cannot run (`roles: []` or `disable-model-invocation: true` = user-only). New role-allowed skills are announced once per conversation in a user note (`{"skills": true}`). Goal turns receive library skill folders in their opening note instead of these tools.

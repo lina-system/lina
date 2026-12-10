@@ -9,8 +9,8 @@ use tokio::time::{self, Instant};
 use crate::store::{self, AgentId, EventRow, Store, StoreError, Transaction};
 
 /// Appends wait for each other until commit, so `seq` order is commit order and a reader never skips a row.
-pub(crate) const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.events', 0))";
-const APPEND: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('talk', 'message', $1)";
+pub(crate) const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+const APPEND: &str = "INSERT INTO public.events (source, kind, id) VALUES ('talk', 'message', $1)";
 /// An idle socket gets an empty batch this often, so idle limits on the way do not close it.
 const IDLE: Duration = Duration::from_secs(3);
 /// The contract sends a batch at most this often, so changes close together go in one batch.

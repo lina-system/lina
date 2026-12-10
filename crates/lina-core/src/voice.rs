@@ -32,18 +32,19 @@ use checks::{Check, ConversationCheck};
 const POOL_SIZE: usize = 2;
 const ANSWERS: usize = 8;
 
-const AGENT_SQL: &str = "INSERT INTO memory.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
+const AGENT_SQL: &str =
+    "INSERT INTO world.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
 const PAGE_SQL: &str =
-    "INSERT INTO brain.pages (slug, agent_id, type, title, compiled_truth, person)
+    "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
     VALUES ('person:owner@' || $1::text, $1, 'person', 'person:owner@' || $1::text, '', 'owner')";
-const LINE_SQL: &str = "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text)
+const LINE_SQL: &str = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
     VALUES ($1, 'person:owner@' || $1::text, $2::text::date, 'agent', $3)";
-const WINDOW_SQL: &str = "UPDATE memory.agents SET context_window = $2 WHERE agent_id = $1";
+const WINDOW_SQL: &str = "UPDATE world.agents SET context_window = $2 WHERE agent_id = $1";
 const CUT_SQL: &str =
-    "SELECT after_turn FROM memory.conversations WHERE agent_id = $1 AND kind = 'app'";
-const ITEM_SQL: &str = "SELECT kind, title, line FROM work.items WHERE item_id = $1";
-const RAISED_SQL: &str = "SELECT what, options, once_key FROM work.todos
+    "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
+const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
+const RAISED_SQL: &str = "SELECT what, options, once_key FROM goals.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 const RUBRIC: &str = "You judge two answers to the same situation. The message is one JSON object: `rubric` is a list \

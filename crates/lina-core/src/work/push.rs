@@ -13,9 +13,9 @@ macro_rules! wanted {
             SELECT 'todo:' || i.item_id AS tag, i.item_id::text AS target,
                    floor(extract(epoch FROM i.since))::bigint AS at, i.title,
                    coalesce(a.name, i.agent) || coalesce(' · ' || g.title, '') AS body
-            FROM work.items i
-            LEFT JOIN work.agents a ON a.id = i.agent
-            LEFT JOIN work.goals g ON g.goal_id = i.goal_id
+            FROM goals.items i
+            LEFT JOIN world.agent_list a ON a.id = i.agent
+            LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
             WHERE i.on_person),
         wanted AS (
             SELECT tag, json_build_object('v', 1, 'type', 'show', 'tag', tag, 'kind', 'ask', 'target', target,
@@ -27,36 +27,36 @@ macro_rules! wanted {
 }
 
 const SUBSCRIBE: &str =
-    "INSERT INTO work.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at)
+    "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at)
     VALUES (left(encode(sha256(convert_to($1, 'UTF8')), 'hex'), 32), $1, $2, $3, $4)
     ON CONFLICT (endpoint) DO NOTHING RETURNING subscription_id";
 const REFRESH: &str =
-    "UPDATE work.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, updated_at = now()
+    "UPDATE public.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, updated_at = now()
     WHERE endpoint = $1 RETURNING subscription_id";
 /// Seed a new device with already-open items so it only gets changes from now on.
 const SEED: &str = concat!(
     wanted!(),
-    "INSERT INTO work.pushes (subscription_id, tag, message) SELECT $1, tag, message FROM wanted"
+    "INSERT INTO public.pushes (subscription_id, tag, message) SELECT $1, tag, message FROM wanted"
 );
-const UNSUBSCRIBE: &str = "DELETE FROM work.push_subscriptions WHERE endpoint = $1";
-const EXPIRE: &str = "DELETE FROM work.push_subscriptions WHERE expires_at <= now()";
+const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint = $1";
+const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
 const OWED: &str = concat!(
     wanted!(),
     "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, w.tag, w.message, false AS close
-    FROM work.push_subscriptions s CROSS JOIN wanted w
-    LEFT JOIN work.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
+    FROM public.push_subscriptions s CROSS JOIN wanted w
+    LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
     WHERE p.message IS DISTINCT FROM w.message
     UNION ALL
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, p.tag,
            json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true
-    FROM work.pushes p JOIN work.push_subscriptions s USING (subscription_id)
+    FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
     WHERE NOT EXISTS (SELECT FROM wanted w WHERE w.tag = p.tag)
     ORDER BY subscription_id, tag"
 );
-const SHOWN: &str = "INSERT INTO work.pushes (subscription_id, tag, message) VALUES ($1, $2, $3)
+const SHOWN: &str = "INSERT INTO public.pushes (subscription_id, tag, message) VALUES ($1, $2, $3)
     ON CONFLICT (subscription_id, tag) DO UPDATE SET message = EXCLUDED.message";
-const CLOSED: &str = "DELETE FROM work.pushes WHERE subscription_id = $1 AND tag = $2";
-const GONE: &str = "DELETE FROM work.push_subscriptions WHERE subscription_id = $1";
+const CLOSED: &str = "DELETE FROM public.pushes WHERE subscription_id = $1 AND tag = $2";
+const GONE: &str = "DELETE FROM public.push_subscriptions WHERE subscription_id = $1";
 
 #[derive(Clone)]
 pub struct Subscription {

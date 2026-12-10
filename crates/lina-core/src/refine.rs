@@ -24,7 +24,7 @@ use crate::services::Services;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::talk;
 
-const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
+const AGENTS: &str = "SELECT id FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
 const CURRENT_AGENT: &str = "SELECT public.lina_current_agent()";
 const NOTE: &str = "INSERT INTO memory.refine_passed (refiner, subject, reason) VALUES ($1, $2, $3)
     ON CONFLICT (refiner, subject) DO NOTHING";

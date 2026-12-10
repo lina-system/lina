@@ -26,7 +26,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[tokio::test]
 async fn images_validation_storage_and_replay() {
     let empty_db =
-        "SELECT (SELECT count(*) FROM memory.turns) + (SELECT count(*) FROM memory.messages)";
+        "SELECT (SELECT count(*) FROM talk.turns) + (SELECT count(*) FROM talk.messages)";
     // 1. Over 20 MiB rejected with 413 image_too_large; invalid image URLs rejected with 400 invalid_image.
     {
         let (db, m, core) = start_alpha("images_too_large", vec![]);
@@ -85,7 +85,7 @@ async fn images_validation_storage_and_replay() {
         assert!(first["content"].as_array().unwrap().len() == 2 && first["content"][1] == image());
         let row = db_row(
             &db,
-            "SELECT content, native->'parts' FROM memory.messages WHERE role = 'user'",
+            "SELECT content, native->'parts' FROM talk.messages WHERE role = 'user'",
         )
         .await;
         assert!(
@@ -145,7 +145,7 @@ async fn engine_images_blobs_steers_refusals_and_lines() {
             fs::remove_dir_all(core.home.join("engine/blobs")).unwrap();
         }
         if rebuild_lines {
-            assert!(db_exec(&db, "DELETE FROM memory.session_lines", &[]).await > 0);
+            assert!(db_exec(&db, "DELETE FROM talk.session_lines", &[]).await > 0);
             db.lina_core(&["data", "lines"]);
         }
         say(&core, "And now?").await;
@@ -163,7 +163,7 @@ async fn engine_images_blobs_steers_refusals_and_lines() {
                     && sent[1][..sent[0].len()] == sent[0][..]
             );
         } else if remove_blobs {
-            let lines: Vec<String> = db_col(&db, "SELECT line FROM memory.session_lines").await;
+            let lines: Vec<String> = db_col(&db, "SELECT line FROM talk.session_lines").await;
             let data = url().split_once(',').unwrap().1.to_owned();
             assert!(
                 lines.iter().any(|l| l.contains(&data))

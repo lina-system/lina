@@ -1,4 +1,4 @@
-//! remember: stores one declarative line about the person on a brain page via `brain.remember_line`.
+//! remember: stores one declarative line about the person on a brain page via `memory.remember_line`.
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse};
 use crate::redact;
@@ -11,15 +11,15 @@ const MAX_CHARS: usize = 300;
 
 const SOURCE: &str = "SELECT m.message_id,
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE a.timezone, 'YYYY-MM-DD')
-    FROM memory.messages AS m, memory.agents AS a
+    FROM talk.messages AS m, world.agents AS a
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND a.agent_id = $2
     ORDER BY m.message_id DESC LIMIT 1";
-const PAGE: &str = "SELECT brain.person_page('owner', $1)";
+const PAGE: &str = "SELECT memory.person_page('owner', $1)";
 const REMEMBER: &str =
-    "SELECT outcome, line_id FROM brain.remember_line($1, $2::text::date, $3, $4, $5, $6)";
+    "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6)";
 const LINE: &str =
-    "SELECT l.at::text, l.grade, l.text, l.replaced_by FROM brain.lines AS l WHERE l.line_id = $1";
+    "SELECT l.at::text, l.grade, l.text, l.replaced_by FROM memory.lines AS l WHERE l.line_id = $1";
 
 #[derive(Deserialize)]
 struct Arguments {

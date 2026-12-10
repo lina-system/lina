@@ -4,10 +4,10 @@
 //! (crate::serve::items). An approval given there is a stored grant (crate::ask::grant) that lets the call through
 //! once when it comes again.
 //!
-//! Each host tool call, and each call of the engine's own tools that became a card, has a row of `memory.tool_calls`
+//! Each host tool call, and each call of the engine's own tools that became a card, has a row of `talk.tool_calls`
 //! under the model's call id: the history reads its question from it (crate::talk::history) and the record of secret
 //! uses its agent (crate::work::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
-//! of its own, so recovery (memory.recover_turns) must add none.
+//! of its own, so recovery (talk.recover_turns) must add none.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -38,25 +38,25 @@ const UNKEPT: &str = "This call did not run: the core could not store its record
 
 /// A call id comes from the model. One the conversation has already keeps its first row.
 const STAGE: &str =
-    "INSERT INTO memory.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+    "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
     VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
 
 /// What the call asked the person, with the content version its to-do is keyed by (crate::ask::todo::answered). A call
 /// of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the statement's,
 /// never before the creation of the to-do that was open for it.
-const QUESTION: &str = "INSERT INTO memory.tool_calls AS calls
+const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
         (conversation_id, call_id, agent_id, turn_id, state, tool_name, question, asked_at)
     VALUES ($1, $2, $3, $4, 'done', $5, $6, clock_timestamp())
     ON CONFLICT (conversation_id, call_id)
         DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at
         WHERE calls.turn_id = excluded.turn_id";
 
-const DONE: &str = "UPDATE memory.tool_calls SET state = 'done'
+const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
     WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
 
 /// A call a stopped or failed turn left with no result.
 const UNKNOWN: &str =
-    "UPDATE memory.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 
 pub struct Host<'a> {
     pub store: &'a Store,

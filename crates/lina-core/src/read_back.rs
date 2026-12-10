@@ -17,17 +17,17 @@ use uuid::Uuid;
 
 use crate::{Error, owner_store, set_agent};
 
-const AGENTS: &str = "SELECT a.agent_id, c.conversation_id FROM memory.agents AS a \
-    LEFT JOIN memory.conversations AS c ON c.agent_id = a.agent_id AND c.kind = 'app' \
+const AGENTS: &str = "SELECT a.agent_id, c.conversation_id FROM world.agents AS a \
+    LEFT JOIN talk.conversations AS c ON c.agent_id = a.agent_id AND c.kind = 'app' \
     WHERE a.model IS NOT NULL AND a.deleted_at IS NULL ORDER BY a.agent_id";
 
 const SAID: &str = "SELECT m.uid, m.content, m.forgotten_at IS NOT NULL \
-    FROM memory.messages AS m JOIN memory.turns AS t USING (turn_id) \
+    FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id) \
     WHERE t.conversation_id = $1 AND m.content <> '' \
     AND (m.role = 'user' OR (m.role = 'assistant' AND t.state IN ('complete', 'interrupted'))) \
     ORDER BY t.seq, m.message_id";
 
-const LINES: &str = "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq";
+const LINES: &str = "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq";
 const MODEL: &str = "read-back";
 /// Fewer distinct terms than this can fall below search's hit cap among common rows.
 const DISTINCT: usize = 6;

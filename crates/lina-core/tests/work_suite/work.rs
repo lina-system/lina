@@ -109,7 +109,7 @@ impl Rec {
         sh! { &self.s, |tx| work::run_take(tx, m, &[t.into()], &[], HOLD, LEASE).await }
     }
     async fn stand(&self, g: GoalId) -> (work::Stand, SystemTime) {
-        sh! { &self.s, |tx| Ok((work::stand(tx, g).await?.unwrap(), tx.query_one("SELECT changed_at FROM work.goals WHERE goal_id = $1", &[&g.0]).await?.get(0))) }
+        sh! { &self.s, |tx| Ok((work::stand(tx, g).await?.unwrap(), tx.query_one("SELECT changed_at FROM goals.goals WHERE goal_id = $1", &[&g.0]).await?.get(0))) }
     }
     async fn st(&self, g: GoalId, rd: Reading, det: &[&str]) {
         let (s, _) = self.stand(g).await;
@@ -122,15 +122,15 @@ impl Rec {
         q1! { &self.s, sql, id }
     }
     async fn rst(&self, r: RunId) -> String {
-        self.one("SELECT state FROM work.runs WHERE run_id = $1", r.0)
+        self.one("SELECT state FROM goals.runs WHERE run_id = $1", r.0)
             .await
     }
     async fn tst(&self, t: TaskId) -> String {
-        self.one("SELECT state FROM work.tasks WHERE task_id = $1", t.0)
+        self.one("SELECT state FROM goals.tasks WHERE task_id = $1", t.0)
             .await
     }
     async fn age(&self, run: RunId, ran: &str, silent: &str) {
-        ex! { &self.s, &format!("UPDATE work.runs SET lease_until = now() - interval '{silent}', state_at = now() - interval '{silent}' - interval '{ran}' WHERE run_id = $1"), run.0 };
+        ex! { &self.s, &format!("UPDATE goals.runs SET lease_until = now() - interval '{silent}', state_at = now() - interval '{silent}' - interval '{ran}' WHERE run_id = $1"), run.0 };
     }
     async fn evs(&self, cur: i64) -> (Vec<(String, String, String)>, i64) {
         let evs = self.s.events_after(cur).await.unwrap();
@@ -206,7 +206,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     eq! { (cl.run, cl.task), (run, one) };
     w! { w, "run", run.0, Waiting, &["run on box: one"] };
 
-    ex! { &r.s, "INSERT INTO memory.events (source, kind, id) VALUES ('talk', 'message', 'alpha')" };
+    ex! { &r.s, "INSERT INTO public.events (source, kind, id) VALUES ('talk', 'message', 'alpha')" };
     ok! { r.end(run, cl.claim).await };
     w.step(
         vec![
@@ -225,7 +225,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     }
     ok! { r.verd(run, Verdict::Accepted, "fine").await };
     w! { w, &[("run", run.0), ("task", one.0)], Waiting, &["to start: two"] };
-    let wakes: (i32, i32) = sh! { &r.s, |tx| { let r = tx.query_one("SELECT wake_tries, wakes FROM work.goals WHERE goal_id = $1", &[&goal.0]).await?; Ok((r.get(0), r.get(1))) } };
+    let wakes: (i32, i32) = sh! { &r.s, |tx| { let r = tx.query_one("SELECT wake_tries, wakes FROM goals.goals WHERE goal_id = $1", &[&goal.0]).await?; Ok((r.get(0), r.get(1))) } };
     eq! { wakes, (0, 3) };
     let opened = open_todo(&r.s, "alpha", new_todo(Some(goal), None, "pick a name"))
         .await
@@ -242,7 +242,7 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     ok! { sh! { &r.s, |tx| work::goal_done(tx, goal, Some("one is done"), &["small tasks".into()], &["flaky tests".into()]).await } };
     w! { w, "goal", goal.0, Done, &[] };
     let (worked, failed, redos): (Option<Vec<String>>, Option<Vec<String>>, Value) = sh! { &r.s, |tx| {
-        let r = tx.query_one("SELECT r.worked, r.failed, (SELECT jsonb_agg(jsonb_build_object('task', t.title, 'what', 'task dropped', 'cause', t.state_why)) FROM work.tasks AS t WHERE t.goal_id = r.goal_id AND t.state = 'dropped') FROM work.retros AS r WHERE r.goal_id = $1", &[&goal.0]).await?;
+        let r = tx.query_one("SELECT r.worked, r.failed, (SELECT jsonb_agg(jsonb_build_object('task', t.title, 'what', 'task dropped', 'cause', t.state_why)) FROM goals.tasks AS t WHERE t.goal_id = r.goal_id AND t.state = 'dropped') FROM goals.retros AS r WHERE r.goal_id = $1", &[&goal.0]).await?;
         Ok((r.get(0), r.get(1), r.get(2)))
     } };
     eq! { (worked, failed, redos), (Some(vec!["small tasks".into()]), Some(vec!["flaky tests".into()]), json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])) };
@@ -285,10 +285,10 @@ async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
     };
     let ((), (mut seen, cur)) = tokio::join!(writers, reader);
     seen.extend(r.s.events_after(cur).await.unwrap().iter().map(|e| e.seq));
-    let table: Vec<i64> = sh! { &r.s, |tx| Ok(tx.query("SELECT seq FROM memory.events WHERE seq > $1 ORDER BY seq", &[&start]).await?.iter().map(|r| r.get(0)).collect()) };
+    let table: Vec<i64> = sh! { &r.s, |tx| Ok(tx.query("SELECT seq FROM public.events WHERE seq > $1 ORDER BY seq", &[&start]).await?.iter().map(|r| r.get(0)).collect()) };
     eq! { (seen, table.len()), (table.clone(), 2 * N * 2) };
     ok! { table.windows(2).all(|p| p[0] < p[1]) };
-    let tasks: Vec<(String, Uuid, Option<String>, String)> = sh! { &r.s, |tx| Ok(tx.query("SELECT t.title, t.goal_id, t.repo, g.agent FROM work.tasks t JOIN work.goals g USING (goal_id) ORDER BY t.n", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()) };
+    let tasks: Vec<(String, Uuid, Option<String>, String)> = sh! { &r.s, |tx| Ok(tx.query("SELECT t.title, t.goal_id, t.repo, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id) ORDER BY t.n", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()) };
     eq! { tasks.len(), 2 * N };
     for (title, gid, repo, agent) in tasks {
         eq! { (gid, agent.as_str(), repo.as_deref()), (goal.0, "alpha", title.split_once(' ').map(|(r, _)| r)) };
@@ -305,7 +305,7 @@ async fn an_interrupted_hand_off_resumes_without_a_second_run() {
         r.goal("hand off").await,
     );
     let task = r.t(goal, "one").await;
-    let runs = "SELECT count(*)::text FROM work.runs WHERE task_id = $1";
+    let runs = "SELECT count(*)::text FROM goals.runs WHERE task_id = $1";
     let cur = r.s.last_event().await.unwrap();
     let failed = r.s.shared(async |tx| {
         ok! { work::run_queue(tx, task, work::NewRun { brief: "go", started_by: work::StartedBy::Plan, tool: None }).await?.is_some() };
@@ -332,7 +332,7 @@ async fn an_interrupted_hand_off_resumes_without_a_second_run() {
         agent: AgentId::new("alpha"),
     };
     eq! { (r.q(task, None).await, r.c(m, "codex").await.run), (None, run) };
-    eq! { (r.one(runs, task.0).await, r.one("SELECT count(*)::text FROM memory.events WHERE source = 'work' AND id = $1::uuid::text", run.0).await), ("1".into(), "2".into()) };
+    eq! { (r.one(runs, task.0).await, r.one("SELECT count(*)::text FROM public.events WHERE source = 'work' AND id = $1::uuid::text", run.0).await), ("1".into(), "2".into()) };
 }
 
 #[tokio::test]
@@ -348,16 +348,16 @@ async fn reading_the_record_changes_no_row() {
         .await
         .unwrap();
     let tables = [
-        "work.machines",
-        "work.goals",
-        "work.tasks",
-        "work.runs",
-        "work.artifacts",
-        "work.todos",
-        "work.retros",
-        "work.routines",
-        "work.fires",
-        "memory.events",
+        "goals.machines",
+        "goals.goals",
+        "goals.tasks",
+        "goals.runs",
+        "goals.artifacts",
+        "goals.todos",
+        "goals.retros",
+        "goals.routines",
+        "goals.fires",
+        "public.events",
     ];
     let fp = async || {
         sh! { &r.s, |tx| {
@@ -511,7 +511,7 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
             },
         )
     };
-    let tables: (bool, bool) = sh! { &r.s, |tx| { let r = tx.query_one("SELECT to_regclass('work.todos') IS NOT NULL, to_regclass('work.waits') IS NULL", &[]).await?; Ok((r.get(0), r.get(1))) } };
+    let tables: (bool, bool) = sh! { &r.s, |tx| { let r = tx.query_one("SELECT to_regclass('goals.todos') IS NOT NULL, to_regclass('work.waits') IS NULL", &[]).await?; Ok((r.get(0), r.get(1))) } };
     eq! { tables, (true, true) };
     let (by_beta, by_alpha) = (
         open("beta", "call the bank", Some("bank")).await.unwrap(),
@@ -519,12 +519,12 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
     );
     eq! { open("beta", "call the bank again", Some("bank")).await, None };
     let open_todos = async || -> Vec<(Uuid, String, String, Option<Uuid>)> {
-        sh! { &r.s, |tx| Ok(tx.query("SELECT todo_id, keeper, what, goal_id FROM work.todos WHERE state = 'open' ORDER BY keeper, created_at", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()) }
+        sh! { &r.s, |tx| Ok(tx.query("SELECT todo_id, keeper, what, goal_id FROM goals.todos WHERE state = 'open' ORDER BY keeper, created_at", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()) }
     };
     eq! { open_todos().await, [(by_alpha.0, "alpha".into(), "buy milk".into(), None), (by_beta.0, "beta".into(), "call the bank".into(), None)] };
     ok! { close_todo(&r.s, by_alpha, Some("done"), EndedBy::Agent(Source::Evidence)).await };
     eq! { sh! { &r.s, |tx| work::todo_answer(tx, by_beta, Answer::Text("done")).await }, Answered::Ended(vec![by_beta]) };
-    let ended: Vec<String> = sh! { &r.s, |tx| Ok(tx.query("SELECT ended_by FROM work.todos WHERE todo_id = ANY ($1) ORDER BY keeper", &[&vec![by_alpha.0, by_beta.0]]).await?.iter().map(|r| r.get(0)).collect()) };
+    let ended: Vec<String> = sh! { &r.s, |tx| Ok(tx.query("SELECT ended_by FROM goals.todos WHERE todo_id = ANY ($1) ORDER BY keeper", &[&vec![by_alpha.0, by_beta.0]]).await?.iter().map(|r| r.get(0)).collect()) };
     eq! { ended, ["agent", "person"] };
     ok! { open_todos().await.is_empty() };
 }
@@ -533,7 +533,7 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
 async fn the_store_refuses_a_state_outside_the_table() {
     let r = Rec::new("work_bad_state", 2).await;
     let (task, run) = r.q1(r.goal("guarded").await, "one").await;
-    let goal = GoalId(q1! { &r.s, "SELECT goal_id FROM work.tasks WHERE task_id = $1", task.0 });
+    let goal = GoalId(q1! { &r.s, "SELECT goal_id FROM goals.tasks WHERE task_id = $1", task.0 });
     let todo = open_todo(&r.s, "alpha", new_todo(Some(goal), None, "ok?"))
         .await
         .unwrap();
@@ -543,7 +543,7 @@ async fn the_store_refuses_a_state_outside_the_table() {
         ("runs", "run_id", run.0),
         ("todos", "todo_id", todo.0),
     ] {
-        let sql = format!("UPDATE work.{table} SET state = 'paused' WHERE {col} = $1");
+        let sql = format!("UPDATE goals.{table} SET state = 'paused' WHERE {col} = $1");
         match r
             .s
             .shared(async |tx| tx.execute(&sql, &[&id]).await.map_err(Into::into))
@@ -552,7 +552,7 @@ async fn the_store_refuses_a_state_outside_the_table() {
             Err(StoreError::Postgres(e)) => {
                 eq! { e.code(), Some(&SqlState::CHECK_VIOLATION), "{table}" }
             }
-            other => panic!("work.{table} took paused: {other:?}"),
+            other => panic!("goals.{table} took paused: {other:?}"),
         }
     }
 }
@@ -575,8 +575,8 @@ async fn a_silent_machine_s_run_is_held_until_its_hold_is_over() {
     r.age(run, "30 hours", "13 hours").await;
     let taken = r.take(second, "codex").await.expect("hold is over");
     ne! { taken.run, run };
-    eq! { r.one("SELECT state || ' ' || cause FROM work.runs WHERE run_id = $1", run.0).await, "rejected lost" };
-    eq! { r.one("SELECT state || ' ' || machine_id FROM work.runs WHERE run_id = $1", taken.run.0).await, format!("running {}", second.0) };
+    eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "rejected lost" };
+    eq! { r.one("SELECT state || ' ' || machine_id FROM goals.runs WHERE run_id = $1", taken.run.0).await, format!("running {}", second.0) };
     ok! { !r.end(run, cl.claim).await };
 }
 
@@ -612,11 +612,11 @@ async fn the_person_cancels_only_a_silent_run_and_its_next_attempt_is_queued() {
     let ss = async |h: Duration| r.item(task.0, h).await["task"]["runs"][0]["silent_since"].clone();
     let cancel = async |h: Duration| sh! { &r.s, |tx| work::run_cancel_silent(tx, run, h).await };
     eq! { (ss(HOLD).await, cancel(HOLD).await, r.rst(run).await), (Value::Null, false, "running".into()) };
-    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM work.machines WHERE machine_id = $1", m.0).await;
+    let seen = r.one("SELECT floor(extract(epoch FROM seen_at))::bigint::text FROM goals.machines WHERE machine_id = $1", m.0).await;
     eq! { ss(Duration::ZERO).await.to_string(), seen };
     ok! { cancel(Duration::ZERO).await };
-    eq! { r.one("SELECT state || ' ' || cause FROM work.runs WHERE run_id = $1", run.0).await, "cancelled lost" };
-    eq! { r.one("SELECT state || ' ' || started_by FROM work.runs WHERE task_id = $1 AND attempt = 2", task.0).await, "queued rule" };
+    eq! { r.one("SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1", run.0).await, "cancelled lost" };
+    eq! { r.one("SELECT state || ' ' || started_by FROM goals.runs WHERE task_id = $1 AND attempt = 2", task.0).await, "queued rule" };
     ok! { !r.end(run, cl.claim).await };
 }
 
@@ -688,7 +688,7 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
     let until = SystemTime::now() + Duration::from_millis(150);
     ok! { sh! { &r.s, |tx| work::run_waits(tx, run, cl.claim, until, "usage limit").await } };
     let item = r.item(ts[0].0, LEASE).await;
-    let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(machine_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM work.runs WHERE run_id = $1", run.0).await;
+    let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(machine_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM goals.runs WHERE run_id = $1", run.0).await;
     eq! { (&item["task"]["runs"][0]["state"], &item["task"]["runs"][0]["machine"], row.as_str()), (&json!("queued"), &Value::Null, "<null> <null> <null>") };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "not_before not passed" };
     tokio::time::sleep(Duration::from_millis(200)).await;

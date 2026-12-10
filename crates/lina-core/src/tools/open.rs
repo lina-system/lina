@@ -20,22 +20,22 @@ const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZO
         length(coalesce(content, '')) AS length,
         concat(coalesce(author, speaker_ref, speaker),
                CASE WHEN source = 'messages' THEN ' in ' || conversation_id END) AS origin
-    FROM memory.messages WHERE uid = $1 AND forgotten_at IS NULL";
+    FROM talk.messages WHERE uid = $1 AND forgotten_at IS NULL";
 
 const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
-    FROM memory.summaries AS s, LATERAL (SELECT coalesce(CASE WHEN s.depth = 0 THEN
+    FROM talk.summaries AS s, LATERAL (SELECT coalesce(CASE WHEN s.depth = 0 THEN
             (SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
                     || coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
                                                    || (c.call -> 'function' ->> 'arguments'), '')
                                  FROM jsonb_array_elements(m.tool_calls) AS c (call)), ''),
                     E'\\n\\n' ORDER BY t.seq, m.message_id)
-             FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+             FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
              WHERE t.conversation_id = s.conversation_id AND t.seq BETWEEN s.from_turn AND s.to_turn
                  AND m.forgotten_at IS NULL)
         ELSE
             (SELECT string_agg('[sum:' || d.summary_id || E']\\n' || d.text, E'\\n\\n' ORDER BY d.from_turn)
-             FROM memory.summaries AS d
+             FROM talk.summaries AS d
              WHERE d.conversation_id = s.conversation_id AND d.depth = s.depth - 1
                  AND d.from_turn >= s.from_turn AND d.to_turn <= s.to_turn)
         END, '') AS text) AS body
@@ -43,21 +43,21 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
 
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
-        ARRAY(SELECT 'msg:' || m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
+        ARRAY(SELECT 'msg:' || m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
               WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id),
         coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
         l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
         l.contested_with
-    FROM brain.lines AS l LEFT JOIN brain.lines AS successor ON successor.line_id = l.replaced_by
+    FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
     WHERE l.line_id = $1";
 
 const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
         p.agent_id = '*' AS is_shared,
-        (SELECT 'page:' || other.slug FROM brain.pages AS other
+        (SELECT 'page:' || other.slug FROM memory.pages AS other
          WHERE p.person IS NOT NULL AND other.person = p.person
              AND other.agent_id = CASE WHEN p.agent_id = '*' THEN public.lina_current_agent() ELSE '*' END) AS other
-    FROM brain.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
+    FROM memory.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
             (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
                                    || CASE l.state
                                           WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
@@ -68,28 +68,29 @@ const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, lengt
                                                || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
                                       END, E'\\n'
                                ORDER BY l.at, l.line_id)
-             FROM brain.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
+             FROM memory.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
     WHERE p.slug = $1";
 
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         'agent', substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
-    FROM work.goals AS g, LATERAL (SELECT concat_ws(' ', g.title, g.direction, nullif(g.line, '')) AS text) AS body
+    FROM goals.goals AS g, LATERAL (SELECT concat_ws(' ', g.title, g.direction, nullif(g.line, '')) AS text) AS body
     WHERE g.goal_id = $1";
 
 const TODO: &str = "SELECT to_char(t.state_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         CASE WHEN t.opened_by = 'person' THEN 'owner' ELSE 'agent' END,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
-    FROM work.todos AS t, LATERAL (SELECT concat_ws(' ', t.what, nullif(t.why, ''), nullif(t.line, ''),
+    FROM goals.todos AS t, LATERAL (SELECT concat_ws(' ', t.what, nullif(t.why, ''), nullif(t.line, ''),
         nullif(t.note, ''), nullif(t.answer, '')) AS text) AS body
     WHERE t.todo_id = $1";
 
 const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         CASE d.origin WHEN 'person' THEN 'owner' WHEN 'agent' THEN 'agent' ELSE d.origin END,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
-    FROM work.decisions AS d, LATERAL (SELECT coalesce(d.sentence, d.data::text) AS text) AS body
+    FROM goals.decisions AS d, LATERAL (SELECT coalesce(d.sentence, d.data::text) AS text) AS body
     WHERE d.decision_id = $1";
 
-const TITLED: &str = "SELECT goal_id FROM work.goals WHERE title = $1 ORDER BY created_at, goal_id";
+const TITLED: &str =
+    "SELECT goal_id FROM goals.goals WHERE title = $1 ORDER BY created_at, goal_id";
 const REFS: &str =
     "msg:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
 

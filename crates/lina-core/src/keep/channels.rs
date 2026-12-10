@@ -15,29 +15,30 @@ use crate::Error;
 
 /// Serializes intake and roster ops so extract marks cannot skip lower ids committed after higher ones.
 pub const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
-const OWN: &str = "INSERT INTO channel.accounts (channel, key, read_since) VALUES ($1, $2, now())
-     ON CONFLICT (channel, key) DO UPDATE SET read_since = COALESCE(accounts.read_since, EXCLUDED.read_since)
+const OWN: &str = "INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES ($1, $2, now())
+     ON CONFLICT (channel, key) DO UPDATE SET read_since = COALESCE(channel_accounts.read_since, EXCLUDED.read_since)
      RETURNING account_id";
-const ACCOUNT: &str = "INSERT INTO channel.accounts (channel, key, name, phone, mail) VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (channel, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, accounts.name),
-         phone = COALESCE(EXCLUDED.phone, accounts.phone), mail = COALESCE(EXCLUDED.mail, accounts.mail)
+const ACCOUNT: &str = "INSERT INTO memory.channel_accounts (channel, key, name, phone, mail) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (channel, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, channel_accounts.name),
+         phone = COALESCE(EXCLUDED.phone, channel_accounts.phone), mail = COALESCE(EXCLUDED.mail, channel_accounts.mail)
      RETURNING account_id";
-const ROOM: &str = "INSERT INTO channel.rooms (account_id, key, name) VALUES ($1, $2, $3)
-     ON CONFLICT (account_id, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, rooms.name)
-         WHERE NOT rooms.left_out
+const ROOM: &str = "INSERT INTO memory.channel_rooms (account_id, key, name) VALUES ($1, $2, $3)
+     ON CONFLICT (account_id, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, channel_rooms.name)
+         WHERE NOT channel_rooms.left_out
      RETURNING room_id";
-const MESSAGE: &str = "INSERT INTO channel.messages (room_id, key, sender, ts, text, attachments, live)
+const MESSAGE: &str = "INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, attachments, live)
      VALUES ($1, $2, $3, $4::text::timestamptz, $5, $6, $4::text::timestamptz > (
-         SELECT own.read_since FROM channel.rooms AS r JOIN channel.accounts AS own USING (account_id)
+         SELECT own.read_since FROM memory.channel_rooms AS r JOIN memory.channel_accounts AS own USING (account_id)
          WHERE r.room_id = $1))
      ON CONFLICT (room_id, key) DO UPDATE SET sender = EXCLUDED.sender, ts = EXCLUDED.ts, text = EXCLUDED.text,
          attachments = EXCLUDED.attachments
-     WHERE (messages.sender, messages.ts, messages.text, messages.attachments)
+     WHERE (channel_messages.sender, channel_messages.ts, channel_messages.text, channel_messages.attachments)
          IS DISTINCT FROM (EXCLUDED.sender, EXCLUDED.ts, EXCLUDED.text, EXCLUDED.attachments)";
-const LEAVE_OUT: &str = "UPDATE channel.rooms AS r SET left_out = true FROM channel.accounts AS own
+const LEAVE_OUT: &str =
+    "UPDATE memory.channel_rooms AS r SET left_out = true FROM memory.channel_accounts AS own
      WHERE own.account_id = r.account_id AND own.channel = $1 AND own.key = $2 AND r.key = $3
      RETURNING r.room_id";
-const FORGET: &str = "DELETE FROM channel.messages WHERE room_id = $1";
+const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
 
 #[derive(Deserialize)]
 struct Line {

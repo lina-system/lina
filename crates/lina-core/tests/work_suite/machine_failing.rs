@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use lina_core::store::AgentId;
-use lina_core::work::{self, Ask, Asked, FailingTool, Failure, FailureKind, NewTodo, OpenedBy, Os};
+use lina_core::work::{self, Ask, Asked, FailingTool, Failure, FailureKind, Os};
 use serde_json::{Value, json};
 
-use crate::{facts, new_todo, open_todo, owner, set_agents, store, support};
+use crate::{facts, set_agents, store, support};
 
 #[tokio::test]
 async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no_todo() {
@@ -35,38 +35,8 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
     let second = poll(&[claude(FailureKind::Version, None)]).await;
     eq! { second[0]["failure"], json!({"kind": "version", "exitCode": null, "tail": "not signed in", "since": since}) };
     eq! { sh! { &s, |tx| work::machine_ask(tx, "box", Ask::SignIn { runner: "claude" }).await }, Asked::Started };
-    let n: i64 = q1! { &s, "SELECT count(*) FROM work.todos" };
+    let n: i64 = q1! { &s, "SELECT count(*) FROM goals.todos" };
     eq! { (poll(&[]).await, n), (json!([]), 0) };
-}
-
-#[tokio::test]
-async fn the_migration_ends_an_open_tool_todo_as_the_cores_with_no_answer() {
-    let db = support::database("machine_failing_migration");
-    set_agents(&db, &["alpha"]);
-    let s = store(&db, 1).await;
-    let new = NewTodo {
-        why: "why",
-        recommend: "recommend",
-        once_key: Some("tool:box:claude"),
-        opened_by: OpenedBy::Agent,
-        ..new_todo(None, None, "claude on machine box failed its proof run")
-    };
-    open_todo(&s, "alpha", new).await;
-    let o = owner(&db).await;
-    o.batch_execute("ALTER TABLE work.machines DROP COLUMN failing")
-        .await
-        .unwrap();
-    o.batch_execute(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../services/store/migrations/0115_machine_failing_tools.sql"
-    )))
-    .await
-    .unwrap();
-    let r = o
-        .query_one("SELECT state, ended_by, answer FROM work.todos", &[])
-        .await
-        .unwrap();
-    eq! { (r.get::<_, String>(0), r.get::<_, Option<String>>(1), r.get::<_, Option<String>>(2)), ("done".into(), Some("core".into()), None) };
 }
 
 #[test]

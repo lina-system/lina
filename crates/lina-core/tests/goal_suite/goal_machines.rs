@@ -149,7 +149,7 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
         json!({"error": REFUSED}),
     ];
     assert_eq!(tool_results(&asked(&m, "goal")[3]), exp);
-    let tsql = "SELECT n, tool, state FROM work.tasks WHERE goal_id = $1 ORDER BY n";
+    let tsql = "SELECT n, tool, state FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
     let tasks: Vec<(i32, Option<String>, String)> = query(&s, tsql, &[&goal.0])
         .await
         .iter()

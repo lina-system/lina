@@ -293,7 +293,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
                     .iter()
                     .flatten()
                     .all(|m| !m.to_string().contains("incomplete todo"))
-                && db_cnt(&db, "memory.model_calls").await == 2
+                && db_cnt(&db, "public.model_calls").await == 2
         );
         assert!(
             frames

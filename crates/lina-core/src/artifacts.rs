@@ -215,7 +215,7 @@ pub async fn read(
     }
 }
 
-/// Like [`read`], re-checking `work.artifacts` if a concurrent forge pass committed and unstaged the blob.
+/// Like [`read`], re-checking `goals.artifacts` if a concurrent forge pass committed and unstaged the blob.
 pub async fn read_settled(
     store: &Store,
     home: &Path,

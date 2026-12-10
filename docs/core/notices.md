@@ -1,13 +1,13 @@
 # Notices
 
-One-line informational entries in `work.notices` (`0153_work_notices.sql`, `crates/lina-core/src/work/notice.rs`) — never a to-do, card, or goal state change.
+One-line informational entries in `talk.notices` (`0153_work_notices.sql`, `crates/lina-core/src/work/notice.rs`) — never a to-do, card, or goal state change.
 
 ## Kinds & writers
 
 - `word`: written directly by [`notice`](tools.md#notice) or tier-2 `plan` decisions in goal turns.
 - `secret_write`: written by [`secrets`](tools.md#secrets) mutations inside goal turns (`{action, title, vault, fields|restorable}`).
 - `tool_failing`: newly broken tool reported on machine poll (`{machine, tools: [{tool, kind, exit_code, since}]}`).
-- `channel_failing` / `channel_silent`: emitted by `drive::pass` via `channel.notices_due` for enabled channels (`channels.<name>` = `true`).
+- `channel_failing` / `channel_silent`: emitted by `drive::pass` via `memory.channel_notices_due` for enabled channels (`channels.<name>` = `true`).
 
 ## The agent's sentence
 

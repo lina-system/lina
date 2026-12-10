@@ -17,25 +17,25 @@ const KEYS: [&str; 4] = ["who", "when", "what", "source_id"];
 const TOO_LONG: &str = "too long for the model";
 const UNREADABLE: &str = "the answer could not be read";
 
-/// Excludes versions already written by Python extract (`brain.extracted.last_at >= m.observed_at`).
+/// Excludes versions already written by Python extract (`memory.extracted.last_at >= m.observed_at`).
 const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''),
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'),
         concat_ws(' in ', m.author, m.conversation_id)
-    FROM memory.messages AS m
+    FROM talk.messages AS m
     WHERE m.source = 'messages' AND m.forgotten_at IS NULL
         AND m.message_id > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
                                      WHERE mark.refiner = 'extract' AND mark.subject = '*'), 0)
-        AND NOT EXISTS (SELECT FROM brain.extracted AS done
+        AND NOT EXISTS (SELECT FROM memory.extracted AS done
                         WHERE done.source_ref = 'msg:' || split_part(m.uid, '#', 1) AND done.outcome = 'written'
                             AND done.last_at >= m.observed_at)
     ORDER BY m.message_id LIMIT 1";
 
-const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin FROM channel.extract_next($1) AS n";
+const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin FROM memory.channel_extract_next($1) AS n";
 
 macro_rules! line {
     ($add:literal, $source:literal) => {
         concat!(
-            "WITH page AS (SELECT brain.page_for('person', $1, '{}', false, false) AS slug) SELECT ",
+            "WITH page AS (SELECT memory.page_for('person', $1, '{}', false, false) AS slug) SELECT ",
             $add, "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ", $source, ") FROM page"
         )
     };
@@ -62,10 +62,10 @@ impl Source {
     const ALL: [Self; 2] = [Self::Kept, Self::Channel];
     const fn spec(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Kept => (NEXT, line!("brain.add_line", "ARRAY[$4::bigint]"), "*"),
+            Self::Kept => (NEXT, line!("memory.add_line", "ARRAY[$4::bigint]"), "*"),
             Self::Channel => (
                 CHANNEL_NEXT,
-                line!("brain.add_channel_line", "$4::bigint"),
+                line!("memory.add_channel_line", "$4::bigint"),
                 "channel",
             ),
         }

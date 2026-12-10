@@ -45,14 +45,14 @@ macro_rules! report_summary {
 const REPORTS_LIST: &str = concat!(
     "SELECT jsonb_build_object(",
     report_summary!(),
-    ") FROM work.reports WHERE version = newest AND ($1::text IS NULL OR item_id = $1) ORDER BY updated_at DESC, report_id"
+    ") FROM goals.report_items WHERE version = newest AND ($1::text IS NULL OR item_id = $1) ORDER BY updated_at DESC, report_id"
 );
 const REPORT_ONE: &str = concat!(
     "SELECT jsonb_build_object(", report_summary!(),
     ", 'body', body, 'shownVersion', version, 'versions', (
         SELECT jsonb_agg(jsonb_build_object('version', w.version, 'at', extract(epoch FROM w.at)::bigint, 'title', w.title, 'summary', w.summary) ORDER BY w.version)
-        FROM work.reports w WHERE w.report_id = r.report_id))
-    FROM work.reports r WHERE report_id = $1 AND version = coalesce($2::bigint, newest)"
+        FROM goals.report_items w WHERE w.report_id = r.report_id))
+    FROM goals.report_items r WHERE report_id = $1 AND version = coalesce($2::bigint, newest)"
 );
 
 macro_rules! notice_obj {
@@ -64,20 +64,20 @@ macro_rules! notice_obj {
 const NOTICES_LIST: &str = concat!(
     "SELECT ",
     notice_obj!(),
-    " FROM work.notices ORDER BY at DESC, notice_id DESC LIMIT $1"
+    " FROM talk.notices ORDER BY at DESC, notice_id DESC LIMIT $1"
 );
 /// Keyset pagination by `(at, notice_id)` so notices sharing `at` are neither skipped nor repeated.
 const NOTICES_BEFORE: &str = concat!(
     "SELECT ",
     notice_obj!(),
-    " FROM work.notices WHERE (at, notice_id) < (SELECT at, notice_id FROM work.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
+    " FROM talk.notices WHERE (at, notice_id) < (SELECT at, notice_id FROM talk.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
 );
-const NOTICES_UNREAD: &str = "SELECT count(*) FROM work.notices WHERE read_at IS NULL";
-const NOTICE_HAS: &str = "SELECT FROM work.notices WHERE notice_id = $1";
+const NOTICES_UNREAD: &str = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
+const NOTICE_HAS: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
 const NOTICE_ONE: &str = concat!(
     "SELECT ",
     notice_obj!(),
-    " FROM work.notices WHERE notice_id = $1"
+    " FROM talk.notices WHERE notice_id = $1"
 );
 
 pub(super) fn routes() -> Router<Arc<App>> {

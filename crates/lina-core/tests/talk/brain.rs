@@ -58,7 +58,7 @@ async fn refined(db: &Database) {
 type Line = (i64, String, String, String, Vec<String>);
 
 async fn lines(db: &Database) -> Vec<Line> {
-    let q = "SELECT l.line_id, l.page_slug, l.grade, l.text, ARRAY(SELECT m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id) WHERE s.line_id = l.line_id ORDER BY m.message_id) FROM brain.lines AS l WHERE NOT l.in_file ORDER BY l.line_id";
+    let q = "SELECT l.line_id, l.page_slug, l.grade, l.text, ARRAY(SELECT m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id) WHERE s.line_id = l.line_id ORDER BY m.message_id) FROM memory.lines AS l WHERE NOT l.in_file ORDER BY l.line_id";
     db_rows(db, q)
         .await
         .iter()
@@ -67,7 +67,11 @@ async fn lines(db: &Database) -> Vec<Line> {
 }
 
 async fn told_to_a(db: &Database) -> Vec<String> {
-    db_col(db, "SELECT uid FROM memory.messages WHERE agent_id = 'a' AND role = 'user' ORDER BY message_id").await
+    db_col(
+        db,
+        "SELECT uid FROM talk.messages WHERE agent_id = 'a' AND role = 'user' ORDER BY message_id",
+    )
+    .await
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -121,7 +125,7 @@ fn person_refine(r: &Request) -> bool {
 }
 
 async fn marked_agents(db: &Database) -> Vec<String> {
-    db_col(db, "SELECT c.agent_id FROM memory.refine_marks AS mark JOIN memory.conversations AS c ON c.conversation_id::text = mark.subject WHERE mark.refiner = 'person' ORDER BY c.agent_id").await
+    db_col(db, "SELECT c.agent_id FROM memory.refine_marks AS mark JOIN talk.conversations AS c ON c.conversation_id::text = mark.subject WHERE mark.refiner = 'person' ORDER BY c.agent_id").await
 }
 
 async fn until_marked(db: &Database, agents: &[&str]) {
@@ -136,7 +140,7 @@ async fn until_marked(db: &Database, agents: &[&str]) {
 }
 
 async fn backdate(db: &Database, agent: &str, iv: &str) {
-    db_exec(db, "UPDATE memory.messages SET ts = now() - $2::text::interval, observed_at = now() - $2::text::interval WHERE agent_id = $1", &[&agent, &iv]).await;
+    db_exec(db, "UPDATE talk.messages SET ts = now() - $2::text::interval, observed_at = now() - $2::text::interval WHERE agent_id = $1", &[&agent, &iv]).await;
 }
 
 #[tokio::test]
@@ -214,7 +218,7 @@ async fn shared_page_discovery_and_indexed_file_search() {
         until("indexed line", || async {
             (q1::<i64>(
                 &db,
-                "SELECT count(*) FROM brain.lines WHERE in_file AND text = $1",
+                "SELECT count(*) FROM memory.lines WHERE in_file AND text = $1",
                 &[&LINE],
             )
             .await
@@ -229,7 +233,7 @@ async fn shared_page_discovery_and_indexed_file_search() {
         lacks! { s; "# Persona", "# Fixed rules", "# Live context", "persona slot", "rules slot", "context slot" };
         let found = results(&sent[1].body);
         assert!(found.len() == 1 && found[0].1.contains(LINE), "{found:?}");
-        assert!(q1::<i64>(&db, "SELECT count(*) FROM memory.messages WHERE agent_id = 'a' AND role = 'assistant' AND content = $1", &[&ANS]).await == 1);
+        assert!(q1::<i64>(&db, "SELECT count(*) FROM talk.messages WHERE agent_id = 'a' AND role = 'assistant' AND content = $1", &[&ANS]).await == 1);
     }
 }
 
@@ -534,13 +538,13 @@ async fn quiet_hour_timing_and_too_long_batch_recovery() {
         const CONC: &str = "주인이 제일 좋아하는 간식은 복숭아통조림이다";
         let (db, _, _) = start_agents("talk_brain_too_long", &["a", "b"], vec![]);
         let conv = uuid::Uuid::from_u128(1);
-        let qc = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'a', 'app', '')";
+        let qc = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'a', 'app', '')";
         db_exec(&db, qc, &[&conv]).await;
         let add_turn = async |uid: &str, text: &str| -> i64 {
-            let q = "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES (gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium') RETURNING turn_id, seq";
+            let q = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES (gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium') RETURNING turn_id, seq";
             let row = qrow(&db, q, &[&conv]).await;
             let (turn, seq): (uuid::Uuid, i64) = (row.get(0), row.get(1));
-            let qm = "INSERT INTO memory.messages (uid, source, agent_id, conversation_id, role, scope, content, content_sha256, ts, turn_id, speaker) VALUES ($1, 'agent', 'a', $2, 'user', 'agent', $3, 'x', now(), $4, 'owner')";
+            let qm = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, scope, content, content_sha256, ts, turn_id, speaker) VALUES ($1, 'agent', 'a', $2, 'user', 'agent', $3, 'x', now(), $4, 'owner')";
             db_exec(&db, qm, &[&uid, &conv.to_string(), &text, &turn]).await;
             seq
         };

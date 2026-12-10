@@ -13,17 +13,17 @@ use super::{
 };
 use crate::store::{AgentId, StoreError, Transaction};
 
-const OPEN: &str = "INSERT INTO work.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
+const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
                                            once_key, options, due, judgement, same_as, opened_by, shown_at)
-    VALUES ($1, $2, coalesce((SELECT goal_id FROM work.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
+    VALUES ($1, $2, coalesce((SELECT goal_id FROM goals.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
             $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
-const APPROVAL: &str = "UPDATE work.todos SET approval = $2 WHERE todo_id = $1";
+const APPROVAL: &str = "UPDATE goals.todos SET approval = $2 WHERE todo_id = $1";
 
 macro_rules! due {
     () => {
-        "WITH newest AS (SELECT settings FROM work.settings ORDER BY rev DESC LIMIT 1),
+        "WITH newest AS (SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1),
         rule AS (
             SELECT coalesce((SELECT (settings #>> '{todos,ceiling}')::bigint FROM newest), 5) AS ceiling,
                    coalesce((SELECT settings #> '{todos,times}' FROM newest), '[\"09:00\", \"18:00\"]') AS times,
@@ -35,11 +35,11 @@ macro_rules! due {
             GROUP BY rule.local),
         room AS (
             SELECT greatest(rule.ceiling - count(w.todo_id), 0) AS n
-            FROM rule LEFT JOIN work.todos w
+            FROM rule LEFT JOIN goals.todos w
                 ON w.at_set_time AND (w.shown_at AT TIME ZONE $2)::date = rule.local::date
             GROUP BY rule.ceiling),
         due AS (
-            SELECT w.todo_id, w.keeper, w.created_at FROM work.todos w JOIN slot ON w.created_at <= slot.at
+            SELECT w.todo_id, w.keeper, w.created_at FROM goals.todos w JOIN slot ON w.created_at <= slot.at
             WHERE w.state = 'open' AND w.shown_at IS NULL
             ORDER BY w.created_at, w.todo_id
             LIMIT (SELECT n FROM room)) "
@@ -52,22 +52,22 @@ const DUE_HELD: &str = concat!(
 );
 const SHOW: &str = concat!(
     due!(),
-    "UPDATE work.todos SET shown_at = $1, at_set_time = true WHERE todo_id = $3 AND todo_id IN (SELECT todo_id FROM due)"
+    "UPDATE goals.todos SET shown_at = $1, at_set_time = true WHERE todo_id = $3 AND todo_id IN (SELECT todo_id FROM due)"
 );
 
 macro_rules! busy {
     ($goal:literal, $task:literal) => {
         concat!(
-            "(EXISTS (SELECT FROM work.runs r JOIN work.tasks t USING (task_id)
+            "(EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
                      WHERE t.goal_id = ", $goal, " AND r.state IN ('queued', 'running', 'checking'))
-              OR EXISTS (SELECT FROM work.tasks t
+              OR EXISTS (SELECT FROM goals.tasks t
                      WHERE t.goal_id = ", $goal, " AND t.task_id IS DISTINCT FROM ", $task,
             " AND t.state = 'planned' AND t.doer IS NULL
-                       AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
-                       AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d
+                       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
+                       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d
                                             WHERE d.goal_id = t.goal_id AND d.state = 'done')
-                       AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open'))
-              OR EXISTS (SELECT FROM work.tasks t JOIN work.goals l ON l.task_id = t.task_id AND l.state = 'open'
+                       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'))
+              OR EXISTS (SELECT FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'open'
                      WHERE t.goal_id = ", $goal, " AND t.state = 'planned'))"
         )
     };
@@ -75,56 +75,56 @@ macro_rules! busy {
 
 const BUSY: &str = concat!("SELECT ", busy!("$1", "$2::uuid"));
 const IDLE: &str = concat!(
-    "SELECT held.todo_id, held.keeper FROM work.todos held
+    "SELECT held.todo_id, held.keeper FROM goals.todos held
     WHERE held.state = 'open' AND held.shown_at IS NULL AND held.goal_id IS NOT NULL AND NOT ",
     busy!("held.goal_id", "NULL::uuid"),
     " ORDER BY held.created_at, held.todo_id"
 );
-const RELEASE: &str = "UPDATE work.todos SET shown_at = now() WHERE todo_id = $1 AND state = 'open' AND shown_at IS NULL";
+const RELEASE: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1 AND state = 'open' AND shown_at IS NULL";
 /// Core-raised to-dos touch `changed_at` without resetting `wake_tries`, so no-op wakes still count as stuck.
-const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
-const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1";
-const CLOSE: &str = "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
+const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = $1";
+const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
+const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement, once_key, created_at";
-const ONCE_KEY: &str = "SELECT once_key FROM work.todos WHERE todo_id = $1";
-const REOPEN: &str = "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
+const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
-        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM work.todos other WHERE other.once_key = work.todos.once_key AND other.state = 'open'))
+        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
-const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
-const REVISE: &str = "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
+const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
+const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id";
-const ASKED: &str = "SELECT todo_id FROM work.todos
+const ASKED: &str = "SELECT todo_id FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent'
         AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
         AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
-const DUE: &str = "UPDATE work.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
 const STATE: &str =
-    "SELECT state, options, recommend, goal_id, judgement FROM work.todos WHERE todo_id = $1";
-const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM work.items WHERE item_id = $1)";
-const RECOMMENDED: &str = "SELECT todo_id, recommend FROM work.todos
+    "SELECT state, options, recommend, goal_id, judgement FROM goals.todos WHERE todo_id = $1";
+const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
+const RECOMMENDED: &str = "SELECT todo_id, recommend FROM goals.todos
     WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
     ORDER BY created_at, todo_id";
 const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
-    FROM work.todos w LEFT JOIN work.goals g ON g.goal_id = w.goal_id LEFT JOIN work.tasks t ON t.task_id = w.task_id
+    FROM goals.todos w LEFT JOIN goals.goals g ON g.goal_id = w.goal_id LEFT JOIN goals.tasks t ON t.task_id = w.task_id
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
         AND cardinality(w.options) > 0 AND w.options @> $2 AND w.options <@ $2
     ORDER BY w.created_at, w.todo_id";
-const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement FROM work.todos
+const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
         AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
-const ADOPT: &str = "UPDATE work.todos
+const ADOPT: &str = "UPDATE goals.todos
     SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
     WHERE todo_id = $1
         AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
              OR NOT judgement AND $4)
     RETURNING goal_id";
 const GROUP: &str =
-    "SELECT other.todo_id FROM work.todos other JOIN work.todos todo ON todo.todo_id = $1
+    "SELECT other.todo_id FROM goals.todos other JOIN goals.todos todo ON todo.todo_id = $1
     WHERE other.todo_id <> todo.todo_id AND other.keeper = todo.keeper AND other.state = 'open'
         AND coalesce(other.same_as, other.todo_id) = coalesce(todo.same_as, todo.todo_id)
         AND NOT (other.judgement AND $2)

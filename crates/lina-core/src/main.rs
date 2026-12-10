@@ -169,7 +169,7 @@ async fn query_strings(client: &Client, sql: &str) -> Result<Vec<String>, Error>
 async fn area_repos(client: &Client) -> Result<(Vec<String>, Vec<String>), Error> {
     let current = query_strings(
         client,
-        "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL",
+        "SELECT DISTINCT area FROM goals.goals WHERE area IS NOT NULL",
     )
     .await?;
     Ok((
@@ -468,9 +468,16 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
 }
 
 async fn migrate_run(client: &mut Client) -> Result<(), Error> {
-    let ledger = "CREATE TABLE IF NOT EXISTS memory.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());";
+    // The ledger lived in schema memory until the store took the domain names. Each migration is recorded in its own
+    // transaction, so no migration can move the table it is recorded in: it moves here, before it is read.
+    let ledger = "DO $$ BEGIN
+            IF to_regclass('public.schema_migrations') IS NULL AND to_regclass('memory.schema_migrations') IS NOT NULL THEN
+                ALTER TABLE memory.schema_migrations SET SCHEMA public;
+            END IF;
+        END $$;
+        CREATE TABLE IF NOT EXISTS public.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());";
     client.batch_execute(ledger).await?;
-    let applied = query_strings(client, "SELECT version FROM memory.schema_migrations").await?;
+    let applied = query_strings(client, "SELECT version FROM public.schema_migrations").await?;
     let pending = MIGRATIONS
         .iter()
         .filter(|(v, ..)| !applied.iter().any(|d| d == v));
@@ -489,7 +496,7 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
         let tx = client.transaction().await?;
         tx.batch_execute(sql).await?;
         tx.execute(
-            "INSERT INTO memory.schema_migrations (version, name) VALUES ($1, $2)",
+            "INSERT INTO public.schema_migrations (version, name) VALUES ($1, $2)",
             &[&version, &name],
         )
         .await?;
@@ -520,12 +527,13 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     })?;
     let tx = client.transaction().await?;
     for id in [lina_agent, watch_agent].into_iter().flatten() {
-        let sql = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1 AND model IS NOT NULL)";
+        let sql =
+            "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
         if !tx.query_one(sql, &[&id]).await?.get::<_, bool>(0) {
             return Err(Error::NoAgent(id.to_owned()));
         }
     }
-    let sql = "INSERT INTO work.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
+    let sql = "INSERT INTO world.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
         ON CONFLICT (singleton) DO UPDATE SET lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent), \
         watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent), name = coalesce(EXCLUDED.name, p.name)";
     tx.execute(sql, &[&lina_agent, &watch_agent, &name]).await?;
@@ -534,8 +542,8 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
 }
 
 async fn data_lines(owner: &mut ClientWrapper) -> Result<(), Error> {
-    let sql = "SELECT c.agent_id, c.conversation_id FROM memory.conversations AS c \
-        WHERE NOT EXISTS (SELECT FROM memory.session_lines AS l WHERE l.conversation_id = c.conversation_id) \
+    let sql = "SELECT c.agent_id, c.conversation_id FROM talk.conversations AS c \
+        WHERE NOT EXISTS (SELECT FROM talk.session_lines AS l WHERE l.conversation_id = c.conversation_id) \
         ORDER BY c.agent_id, c.created_at, c.conversation_id";
     let (mut written, mut stale) = (0, 0);
     for row in &owner.query(sql, &[]).await? {
@@ -646,7 +654,7 @@ async fn secrets_check(flags: &[&str]) -> Result<(), Error> {
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
-    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM memory.turns WHERE turn_id = $1 AND state = 'failed'";
+    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM talk.turns WHERE turn_id = $1 AND state = 'failed'";
     let row = client.query_opt(sql, &[&turn]).await?.ok_or_else(missing)?;
     println!("{}: {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
     Ok(())

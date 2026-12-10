@@ -30,7 +30,7 @@ impl Served {
         let s = store(&db, 1).await;
         let m = sh! { &s, |tx| {
             let m = work::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?;
-            tx.execute("UPDATE work.machines SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE machine_id = $1", &[&m.0]).await?;
+            tx.execute("UPDATE goals.machines SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE machine_id = $1", &[&m.0]).await?;
             Ok(m)
         } };
         let (dir, magpie) = (
@@ -101,10 +101,10 @@ impl Served {
         sh! { &self.s, |tx| work::run_claim(tx, self.m, &["codex".into()], &[], Duration::from_secs(60)).await }.expect("takes run")
     }
     async fn asks(&self) -> Vec<(String, String, String)> {
-        sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM work.machine_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
+        sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM goals.machine_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
     }
     async fn events(&self) -> Vec<String> {
-        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM memory.events WHERE source = 'work' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
+        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'work' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
     }
 }
 
@@ -183,7 +183,7 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_addre
     let (read, body) = s.runners().await;
     eq! { read, json!([r_row("claude", None, false), r_row("codex", Some("signed_in"), false)]) };
     answers.push(body);
-    let rows: Vec<String> = sh! { &s.s, |tx| Ok(tx.query("SELECT row_to_json(e)::text FROM memory.events e", &[]).await?.iter().map(|r| r.get(0)).collect()) };
+    let rows: Vec<String> = sh! { &s.s, |tx| Ok(tx.query("SELECT row_to_json(e)::text FROM public.events e", &[]).await?.iter().map(|r| r.get(0)).collect()) };
     drop(s.core);
     let output = ["stdout", "stderr"].map(|f| fs::read_to_string(s.dir.join(f)).unwrap());
     for text in answers.into_iter().chain(output).chain(rows) {

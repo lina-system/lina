@@ -281,7 +281,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
                     END IF;
                     RETURN NULL;
                 END $$;
-            CREATE CONSTRAINT TRIGGER hold AFTER INSERT ON memory.messages
+            CREATE CONSTRAINT TRIGGER hold AFTER INSERT ON talk.messages
                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION memory.hold();
             SELECT pg_advisory_lock(1089);",
         )
@@ -321,7 +321,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
     assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
 
     owner
-        .batch_execute("SELECT pg_advisory_unlock(1089); DROP TRIGGER hold ON memory.messages;")
+        .batch_execute("SELECT pg_advisory_unlock(1089); DROP TRIGGER hold ON talk.messages;")
         .await
         .unwrap();
 
@@ -329,7 +329,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         let states: Vec<String> = store
             .scoped(&AgentId::new("alpha"), async |tx| {
                 Ok(tx
-                    .query("SELECT state FROM memory.turns ORDER BY seq", &[])
+                    .query("SELECT state FROM talk.turns ORDER BY seq", &[])
                     .await?
                     .iter()
                     .map(|r| r.get(0))
@@ -346,7 +346,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         .scoped(&AgentId::new("alpha"), async |tx| {
             Ok(tx
                 .query(
-                    "SELECT role, content FROM memory.messages ORDER BY message_id",
+                    "SELECT role, content FROM talk.messages ORDER BY message_id",
                     &[],
                 )
                 .await?

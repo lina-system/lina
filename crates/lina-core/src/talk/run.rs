@@ -52,21 +52,21 @@ pub struct Engine {
 const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, agents.timezone,
-        to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM work.person),
-        EXISTS (SELECT FROM memory.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
-    FROM memory.turns JOIN memory.conversations USING (conversation_id)
-        JOIN memory.agents ON agents.agent_id = turns.agent_id
+        to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers
+    FROM talk.turns JOIN talk.conversations USING (conversation_id)
+        JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
-const OPENING: &str = "SELECT message_id, content, native->'parts' FROM memory.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
-const SEQ: &str = "SELECT seq FROM memory.turns WHERE turn_id = $1";
-const NOTES: &str = "SELECT content FROM memory.messages
+const OPENING: &str = "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
+const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
+const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 const NO_OWN_TOOLS: &str = "This tool is not available here.";
-const READ_ROW: &str = "SELECT message_id FROM memory.messages
+const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
-const SAID: &str = "SELECT uid, content FROM memory.messages
+const SAID: &str = "SELECT uid, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];

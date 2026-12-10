@@ -20,12 +20,12 @@ const TOO_LONG: &str = "too long for the model";
 
 const CHARS: &str = "char_length(coalesce(m.content, ''))";
 const HEARD: &str = "(SELECT max(coalesce(heard.ts, heard.observed_at))
-    FROM memory.messages AS heard WHERE heard.conversation_id = t.conversation_id::text)";
+    FROM talk.messages AS heard WHERE heard.conversation_id = t.conversation_id::text)";
 const PAST: &str = "m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
     AND t.state IN ('complete', 'failed', 'interrupted')
     AND t.seq > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
                           WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)
-    AND NOT EXISTS (SELECT FROM memory.turns AS running
+    AND NOT EXISTS (SELECT FROM talk.turns AS running
                     WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq
                         AND running.state NOT IN ('complete', 'failed', 'interrupted'))";
 
@@ -34,14 +34,14 @@ fn said_sql() -> String {
         "SELECT t.conversation_id, t.seq, m.message_id, coalesce(m.content, ''),
             to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'),
             coalesce((SELECT left(a.content, $2)
-                      FROM memory.messages AS a JOIN memory.turns AS earlier ON earlier.turn_id = a.turn_id
+                      FROM talk.messages AS a JOIN talk.turns AS earlier ON earlier.turn_id = a.turn_id
                       WHERE earlier.conversation_id = t.conversation_id AND a.role = 'assistant'
                           AND a.forgotten_at IS NULL AND coalesce(a.content, '') <> ''
                           AND (earlier.seq, a.message_id) < (t.seq, m.message_id)
                       ORDER BY earlier.seq DESC, a.message_id DESC LIMIT 1), ''),
             {CHARS},
             coalesce({HEARD} <= now() - ($3::bigint * interval '1 second'), false)
-        FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+        FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
         WHERE {PAST} ORDER BY t.conversation_id, t.seq, m.message_id"
     )
 }
@@ -52,7 +52,7 @@ fn wait_sql() -> String {
         FROM (
             SELECT {HEARD} AS heard, t.past
             FROM (SELECT t.conversation_id, sum({CHARS})::bigint AS past
-                  FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+                  FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
                   WHERE {PAST} GROUP BY t.conversation_id) AS t
             WHERE t.past >= $2 AND t.past < $3
                 AND {HEARD} > coalesce($4::timestamptz, now()) - ($1::bigint * interval '1 second')
@@ -60,10 +60,10 @@ fn wait_sql() -> String {
     )
 }
 
-const LINE: &str = "SELECT brain.add_line(brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL, $2::text::date, $3, $4)";
-const HELD: &str = "SELECT l.text FROM brain.lines AS l
+const LINE: &str = "SELECT memory.add_line(memory.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL, $2::text::date, $3, $4)";
+const HELD: &str = "SELECT l.text FROM memory.lines AS l
     WHERE l.state IN ('current', 'contested')
-        AND EXISTS (SELECT 1 FROM brain.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
+        AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
     ORDER BY l.line_id";
 
 const EXTRACT: &str = "You read the messages a person sent to their agent and write down the explicit atomic facts \

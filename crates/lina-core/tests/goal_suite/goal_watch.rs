@@ -7,7 +7,7 @@ async fn stuck_goal(s: &Store) -> GoalId {
     let agent = AgentId::new("beta");
     let conv = goal_conv(s, "beta").await;
     let msg = format!("The code word is {PRIVATE}.");
-    let sql = "INSERT INTO memory.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts) VALUES ('beta:private', 'agent', 'beta', $1, 'user', 'owner', 'agent', $2, 'x', now())";
+    let sql = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts) VALUES ('beta:private', 'agent', 'beta', $1, 'user', 'owner', 'agent', $2, 'x', now())";
     scoped(s, "beta", async |tx| {
         tx.execute(sql, &[&conv.to_string(), &msg]).await?;
         Ok(())

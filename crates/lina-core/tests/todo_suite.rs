@@ -188,7 +188,7 @@ async fn open_goal(
     ts: &[NewTask],
 ) -> (GoalId, Uuid, Vec<TaskId>) {
     let ag = AgentId::new(AGENT);
-    let sql = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
         VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id";
     let conv: Uuid = scoped(s, async |tx| Ok(tx.query_one(sql, &[]).await?.get(0))).await;
     let (goal, tasks) = shared(s, async |tx| {
@@ -260,7 +260,7 @@ async fn scalar<T: for<'a> FromSql<'a>>(s: &Store, sql: &str) -> T {
     q1(s, sql, &[]).await
 }
 async fn runs(s: &Store, task: TaskId) -> i64 {
-    let q = "SELECT count(*) FROM work.runs WHERE task_id = $1";
+    let q = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
     one_id(s, q, task.0).await
 }
 async fn queue_run(s: &Store, task: TaskId, brief: &str, tool: Option<&str>) -> RunId {
@@ -328,7 +328,7 @@ impl Ch {
         db.lina_core(&["person", "set", "--lina-agent", AGENT]);
         let client = owner(&db).await;
         let ch = on.map_or(json!({}), |on| json!({"talk": on}));
-        let sql = "INSERT INTO work.settings (rev, at, by, base, settings) VALUES (1, now() - interval '3 days', '{\"kind\": \"cli\"}', 0, $1)";
+        let sql = "INSERT INTO public.settings (rev, at, by, base, settings) VALUES (1, now() - interval '3 days', '{\"kind\": \"cli\"}', 0, $1)";
         let body = json!({"channels": ch});
         client.execute(sql, &[&body]).await.unwrap();
         Self { db, client }
@@ -393,15 +393,15 @@ impl Ch {
         self.client.query_one(sql, &[]).await.unwrap().get(0)
     }
     async fn count(&self) -> i64 {
-        self.scalar("SELECT count(*) FROM channel.passes").await
+        self.scalar("SELECT count(*) FROM memory.channel_passes")
+            .await
     }
     async fn row(&self) -> String {
-        let q =
-            "SELECT p::text FROM channel.passes AS p WHERE channel = 'talk' AND machine = 'mac-a'";
+        let q = "SELECT p::text FROM memory.channel_passes AS p WHERE channel = 'talk' AND machine = 'mac-a'";
         self.scalar(q).await
     }
     async fn notices(&self) -> Vec<Notice> {
-        let q = "SELECT kind, data, sentence FROM work.notices ORDER BY at, notice_id";
+        let q = "SELECT kind, data, sentence FROM talk.notices ORDER BY at, notice_id";
         let rs = self.client.query(q, &[]).await.unwrap();
         rs.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()
     }
@@ -461,7 +461,8 @@ async fn a_failed_pass_is_one_notice_until_a_good_pass_and_the_row_holds_both() 
     ch.bad("0 seconds", "no_access").await;
     assert!(ch.until_told(2).await.len() == 2 && ch.settled_len().await == 2);
 
-    let sql = "SELECT good_messages, failed_code, good_at < failed_at, told FROM channel.passes
+    let sql =
+        "SELECT good_messages, failed_code, good_at < failed_at, told FROM memory.channel_passes
                WHERE channel = 'talk' AND machine = 'mac-a'";
     let r = ch.client.query_one(sql, &[]).await.unwrap();
     assert!(r.get::<_, i32>(0) == 0 && r.get::<_, String>(1) == "no_access");
@@ -486,7 +487,7 @@ async fn notices_fall_back_to_core_sentence_and_warn_on_silent_channel() {
     let s = "talk has not been read since a while.";
     let (m2, _c2) = ch2.boot(vec![text(s), text(s)]);
     let got = ch2.until_told(1).await;
-    let q = "SELECT extract(epoch FROM good_at)::bigint FROM channel.passes";
+    let q = "SELECT extract(epoch FROM good_at)::bigint FROM memory.channel_passes";
     let since: i64 = ch2.scalar(q).await;
     let d = json!({"channel": "talk", "since": since});
     let exp = ("channel_silent".into(), d, Some(s.into()));
@@ -509,7 +510,7 @@ async fn quiet_and_unswitched_channels_give_no_notice() {
         ch.ok("2 days", "5").await;
         ch.bad("1 hour", "no_access").await;
         let (m, _c) = ch.boot(vec![]);
-        let told: bool = ch.scalar("SELECT told FROM channel.passes").await;
+        let told: bool = ch.scalar("SELECT told FROM memory.channel_passes").await;
         let settled = ch.settled().await.is_empty();
         assert!(settled && !told && m.requests().is_empty(), "{s}");
     }
@@ -566,7 +567,7 @@ async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts
     let at = ch.ago("0 seconds").await;
     ch.pass(&at, "2");
     assert!(ch.settled_len().await == 1);
-    let sql = "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL FROM channel.passes";
+    let sql = "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL FROM memory.channel_passes";
     let r = ch.client.query_one(sql, &[&at]).await.unwrap();
     assert!(r.get::<_, bool>(0) && r.get::<_, bool>(1));
 }
@@ -603,7 +604,9 @@ async fn lift_replay_fault_escalation_and_non_hold_faults() {
     let t3 = ch3.until_told(1).await;
     assert!(t3[0].1 == failing("store_unreadable", false) && ch3.held() == "not held");
     ch3.ok("0 seconds", "1").await;
-    let gm: i32 = ch3.scalar("SELECT good_messages FROM channel.passes").await;
+    let gm: i32 = ch3
+        .scalar("SELECT good_messages FROM memory.channel_passes")
+        .await;
     assert!(gm == 1);
 }
 
@@ -619,7 +622,7 @@ async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again(
 
     ch.pass(&t1, "9");
     let at = async |col: &str, time: &str| {
-        let sql = format!("SELECT {col} = $1::text::timestamptz, told FROM channel.passes");
+        let sql = format!("SELECT {col} = $1::text::timestamptz, told FROM memory.channel_passes");
         let r = ch.client.query_one(&sql, &[&time]).await.unwrap();
         (r.get::<_, bool>(0), r.get::<_, bool>(1))
     };
@@ -633,13 +636,12 @@ async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again(
 async fn a_delayed_good_pass_after_a_lift_preserves_lifted_and_tells_the_next_fault() {
     let ch = Ch::start("channel_pass_delayed_good_after_lift", Some(true)).await;
     let due = async || -> Vec<(String, Value)> {
-        let q = "SELECT kind, data FROM channel.notices_due(now())";
+        let q = "SELECT kind, data FROM memory.channel_notices_due(now())";
         let rs = ch.client.query(q, &[]).await.unwrap();
         rs.into_iter().map(|r| (r.get(0), r.get(1))).collect()
     };
     let state = async || -> (bool, bool) {
-        let q =
-            "SELECT told, lifted FROM channel.passes WHERE channel = 'talk' AND machine = 'mac-a'";
+        let q = "SELECT told, lifted FROM memory.channel_passes WHERE channel = 'talk' AND machine = 'mac-a'";
         let r = ch.client.query_one(q, &[]).await.unwrap();
         (r.get(0), r.get(1))
     };
@@ -703,7 +705,7 @@ async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
     let planned = tool_result(&goal[1], "call_plan");
     assert!(planned["tasks"][0]["title"] == "Pick a shop", "{planned}");
 
-    let q = "SELECT task_id FROM work.tasks WHERE title = 'Pick a shop'";
+    let q = "SELECT task_id FROM goals.tasks WHERE title = 'Pick a shop'";
     let id: Uuid = scalar(&s, q).await;
     let item = read_item(&c, id).await;
     assert!(item["task"]["purpose"] == PURPOSE && item["task"]["done_when"] == CHECK);
@@ -740,7 +742,7 @@ async fn plan_refuses_a_task_with_no_purpose() {
     let blanks = tool_result(&goal[2], "call_blank");
     assert!(blanks["error"] == "every task needs a title, a purpose and a done_when");
     drop(c);
-    assert!(scalar::<i64>(&s, "SELECT count(*) FROM work.tasks").await == 0);
+    assert!(scalar::<i64>(&s, "SELECT count(*) FROM goals.tasks").await == 0);
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
@@ -815,7 +817,7 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
     post_app(&c, "Render a clip.").await;
     wait_goal(&m, 2).await;
 
-    let q = "SELECT needs FROM work.tasks ORDER BY n";
+    let q = "SELECT needs FROM goals.tasks ORDER BY n";
     let needs: Vec<Value> = q_all(&s, q, &[], |r| r.get(0)).await;
     let joined = json!({"gpu_memory": 8000, "steady": true});
     assert!(needs.len() == 2 && needs[0]["own"] == json!({}) && needs[0]["joined"] == joined);
@@ -924,14 +926,14 @@ async fn a_tick_on_a_done_goals_to_do_wakes_nothing() {
     let magpie = Magpie::start(vec![text("This wake should not happen.")]);
     let core = Core::start_with_args(&db, &magpie, GOAL_DRIVER_ON);
     tokio::time::sleep(Duration::from_millis(800)).await;
-    let n: i64 = scalar(&s, "SELECT count(*) FROM memory.turns").await;
+    let n: i64 = scalar(&s, "SELECT count(*) FROM talk.turns").await;
     assert!(n == 0 && magpie.requests().is_empty());
 
     let (st, _) = answer_item(&core, todo, &json!({"text": ""})).await;
     assert!(st == StatusCode::OK && read_item(&core, todo).await["state"] == "done");
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        assert!(scalar::<i64>(&s, "SELECT count(*) FROM memory.turns").await == 0);
+        assert!(scalar::<i64>(&s, "SELECT count(*) FROM talk.turns").await == 0);
         assert!(magpie.requests().is_empty());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1026,7 +1028,7 @@ async fn results(m: &Magpie, requests: usize) -> Vec<Value> {
     ms.iter().filter_map(f).collect()
 }
 async fn stored_secrets(s: &Store, goal: GoalId) -> Vec<Value> {
-    let q = "SELECT secrets FROM work.tasks WHERE goal_id = $1 ORDER BY n";
+    let q = "SELECT secrets FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
     q_all(s, q, &[&goal.0], |r| r.get::<_, Json<Value>>(0).0).await
 }
 struct ClaimEnv {
@@ -1066,7 +1068,7 @@ impl ClaimEnv {
         poll(&self.core, &self.token).await
     }
     async fn run(&self, id: RunId) -> (String, Option<String>, i32, f64) {
-        let sql = "SELECT state, cause, attempt, extract(epoch FROM not_before - now())::float8 FROM work.runs WHERE run_id = $1";
+        let sql = "SELECT state, cause, attempt, extract(epoch FROM not_before - now())::float8 FROM goals.runs WHERE run_id = $1";
         shared(&self.store, async |tx| {
             let r = tx.query_one(sql, &[&id.0]).await?;
             Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
@@ -1113,8 +1115,7 @@ async fn poll(core: &str, token: &str) -> Value {
     r.json::<Value>().await.unwrap()["run"].take()
 }
 async fn uses(s: &Store) -> Vec<UseRow> {
-    let sql =
-        "SELECT action, title, item, field, vault, run_id FROM work.secret_uses ORDER BY use_id";
+    let sql = "SELECT action, title, item, field, vault, run_id FROM permissions.secret_uses ORDER BY use_id";
     let f = |r: &Row| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
     q_all(s, sql, &[], f).await
 }
@@ -1219,7 +1220,7 @@ async fn a_claim_the_backend_does_not_answer_waits_and_goes_out_later_as_the_sam
     assert!(env.connections().await == c_err);
 
     env.stand_in().away(None);
-    let uq = "UPDATE work.runs SET not_before = now() WHERE run_id = $1";
+    let uq = "UPDATE goals.runs SET not_before = now() WHERE run_id = $1";
     exec(&env.store, uq, &[&run_id.0]).await;
     let given = env.poll().await;
     let pw64 = STANDARD.encode(MAIL_PW);
@@ -1243,7 +1244,7 @@ async fn a_claim_reads_the_vault_after_its_commit_and_hands_nothing_once_its_run
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let dropped = env.store.shared(async |tx| {
-        let sql = "SELECT task_id, goal_id FROM work.runs JOIN work.tasks USING (task_id) WHERE run_id = $1";
+        let sql = "SELECT task_id, goal_id FROM goals.runs JOIN goals.tasks USING (task_id) WHERE run_id = $1";
         let r = tx.query_one(sql, &[&run_id.0]).await?;
         work::plan_change(tx, GoalId(r.get(1)), &[], &[(TaskId(r.get(0)), "not needed")]).await
     });
@@ -1378,8 +1379,8 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
 }
 async fn asked_count(s: &Store, count: i64) {
     until("the goal session did not ask", async || {
-        let todos: i64 = scalar(s, "SELECT count(*) FROM work.todos").await;
-        let sql = "SELECT EXISTS (SELECT FROM memory.turns WHERE state IN ('queued', 'running'))";
+        let todos: i64 = scalar(s, "SELECT count(*) FROM goals.todos").await;
+        let sql = "SELECT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
         let pending: bool = scoped(s, async |tx| Ok(tx.query_one(sql, &[]).await?.get(0))).await;
         todos == count && !pending
     })
@@ -1403,7 +1404,7 @@ async fn listed(s: &Store) -> Vec<String> {
     out
 }
 async fn carded(s: &Store) -> Vec<String> {
-    let q = "SELECT w.what FROM memory.messages m JOIN work.todos w ON w.todo_id::text = m.native #>> '{ref,id}' ORDER BY w.created_at, w.todo_id";
+    let q = "SELECT w.what FROM talk.messages m JOIN goals.todos w ON w.todo_id::text = m.native #>> '{ref,id}' ORDER BY w.created_at, w.todo_id";
     scoped(s, async |tx| {
         Ok(tx.query(q, &[]).await?.iter().map(|r| r.get(0)).collect())
     })
@@ -1573,7 +1574,7 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
     let day = today(zone);
     let options = ["oak".to_owned(), "ash".to_owned()];
     let top = insert_todo(&s, held(None, "Which top?", &options)).await;
-    let uq = "UPDATE work.goals SET wakes = 1 WHERE goal_id = $1";
+    let uq = "UPDATE goals.goals SET wakes = 1 WHERE goal_id = $1";
     exec(&s, uq, &[&goal.0]).await;
     let same = json!({"what": "Which top, then?", "why": "The order waits on it.", "judgement": true,
         "options": options, "same_as": top.0.to_string(), "due": day.to_string()});
@@ -1687,7 +1688,7 @@ fn result_of(m: &Magpie, of: &str, n: usize) -> Value {
     serde_json::from_str(last(&asked(m, of)[n])["content"].as_str().unwrap()).unwrap()
 }
 async fn cards(s: &Store, todo: Uuid) -> i64 {
-    let q = "SELECT count(*) FROM memory.messages WHERE native->'ref'->>'id' = $1::uuid::text";
+    let q = "SELECT count(*) FROM talk.messages WHERE native->'ref'->>'id' = $1::uuid::text";
     scoped(s, async |tx| Ok(tx.query_one(q, &[&todo]).await?.get(0))).await
 }
 fn told_the_answer(m: &Magpie) {
@@ -1702,7 +1703,7 @@ fn told_the_answer(m: &Magpie) {
     assert!(ms.iter().any(ok), "{ms:?}");
 }
 async fn todos(s: &Store) -> Vec<(Uuid, String, Option<String>, Option<Uuid>)> {
-    let q = "SELECT todo_id, state, answer, goal_id FROM work.todos ORDER BY created_at, todo_id";
+    let q = "SELECT todo_id, state, answer, goal_id FROM goals.todos ORDER BY created_at, todo_id";
     q_all(s, q, &[], |r| (r.get(0), r.get(1), r.get(2), r.get(3))).await
 }
 fn release_task(verb: &str, past: &str) -> NewTask {
@@ -1730,13 +1731,13 @@ async fn answer(c: &Core, todo: Uuid, body: Value) {
 async fn todo_by_what(s: &Store, what: &str) -> Uuid {
     q1(
         s,
-        "SELECT todo_id FROM work.todos WHERE what = $1",
+        "SELECT todo_id FROM goals.todos WHERE what = $1",
         &[&what],
     )
     .await
 }
 async fn decision_row(s: &Store) -> (Uuid, Option<Uuid>, Option<Uuid>, bool) {
-    let q = "SELECT todo_id, goal_id, task_id, judgement FROM work.todos WHERE what = $1";
+    let q = "SELECT todo_id, goal_id, task_id, judgement FROM goals.todos WHERE what = $1";
     shared(s, async |tx| {
         let r = tx.query_one(q, &[&WHAT]).await?;
         Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
@@ -1744,7 +1745,7 @@ async fn decision_row(s: &Store) -> (Uuid, Option<Uuid>, Option<Uuid>, bool) {
     .await
 }
 async fn item_state(s: &Store, id: Uuid) -> String {
-    one_id(s, "SELECT state FROM work.items WHERE item_id = $1", id).await
+    one_id(s, "SELECT state FROM goals.items WHERE item_id = $1", id).await
 }
 async fn held_on_the_person(s: &Store, g: GoalId, t: TaskId) {
     until("waiting", async || {
@@ -1759,17 +1760,17 @@ async fn held_on_the_person(s: &Store, g: GoalId, t: TaskId) {
 async fn answered_to_the_goal(s: &Store, m: &Magpie, goal: GoalId, task: TaskId) {
     let app_asked = asked(m, "app").len();
     until("released", async || runs(s, task).await == 1).await;
-    let brief: String = one_id(s, "SELECT brief FROM work.runs WHERE task_id = $1", task.0).await;
+    let brief: String = one_id(s, "SELECT brief FROM goals.runs WHERE task_id = $1", task.0).await;
     assert!(brief.contains(&format!("{WHAT} -> {LATER}")), "{brief}");
-    let dq = "SELECT string_agg(sentence, '|') FROM work.decisions WHERE goal_id = $1";
+    let dq = "SELECT string_agg(sentence, '|') FROM goals.decisions WHERE goal_id = $1";
     let decided: String = one_id(s, dq, goal.0).await;
     assert!(decided.contains(&format!("{WHAT} -> {LATER}")), "{decided}");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(asked(m, "app").len() == app_asked);
     let sql = "SELECT count(DISTINCT t.turn_id), coalesce(string_agg(m.content, '' ORDER BY t.seq), '')
-        FROM memory.turns t JOIN work.goals g ON g.conversation_id = t.conversation_id
-        JOIN memory.messages m ON m.turn_id = t.turn_id
-        WHERE g.goal_id = $1 AND strpos(m.content, $2) > 0 AND t.created_at >= (SELECT state_at FROM work.todos WHERE what = $3)";
+        FROM talk.turns t JOIN goals.goals g ON g.conversation_id = t.conversation_id
+        JOIN talk.messages m ON m.turn_id = t.turn_id
+        WHERE g.goal_id = $1 AND strpos(m.content, $2) > 0 AND t.created_at >= (SELECT state_at FROM goals.todos WHERE what = $3)";
     let wake = "Why you are woken: a to-do of this goal was answered";
     let (turns, digest): (i64, String) = scoped(s, async |tx| {
         let r = tx.query_one(sql, &[&goal.0, &wake, &WHAT]).await?;
@@ -1869,7 +1870,7 @@ async fn different_and_judgement_retitled_decisions_follow_open_and_rest_rules()
     post_app(&c1, "Leave both release dates to me.").await;
     let rows1 = todos(&s1).await;
     assert!(rows1.len() == 2);
-    let sq = "SELECT same_as FROM work.todos WHERE todo_id = $1";
+    let sq = "SELECT same_as FROM goals.todos WHERE todo_id = $1";
     for (todo, state, ..) in &rows1 {
         let same: Option<Uuid> = one_id(&s1, sq, *todo).await;
         assert!(state == "open" && cards(&s1, *todo).await == 1 && same.is_none());
@@ -1912,7 +1913,7 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
         Ok((first, second))
     })
     .await;
-    let sq = "SELECT same_as FROM work.todos WHERE todo_id = $1";
+    let sq = "SELECT same_as FROM goals.todos WHERE todo_id = $1";
     let linked: Option<Uuid> = one_id(&s, sq, second.0).await;
     assert!(linked == Some(first.0));
     let m = Magpie::start(vec![]);
@@ -1924,7 +1925,7 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
     for (_, st, ans, _) in &ts {
         assert!((st.as_str(), ans.as_deref()) == ("done", Some(LATER)));
     }
-    let dq = "SELECT goal_id, sentence, todo_id FROM work.decisions";
+    let dq = "SELECT goal_id, sentence, todo_id FROM goals.decisions";
     let mut decided: Vec<(Uuid, String, Uuid)> =
         q_all(&s, dq, &[], |r| (r.get(0), r.get(1), r.get(2))).await;
     decided.sort();
@@ -1967,7 +1968,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
     for task in [first, second] {
         assert!(item_state(&s, task.0).await == "waiting" && runs(&s, task).await == 0);
     }
-    let sql = "SELECT todo_id, task_id, same_as FROM work.todos WHERE cardinality(options) > 0 ORDER BY created_at, todo_id";
+    let sql = "SELECT todo_id, task_id, same_as FROM goals.todos WHERE cardinality(options) > 0 ORDER BY created_at, todo_id";
     let rows: Vec<(Uuid, Uuid, Option<Uuid>)> =
         q_all(&s, sql, &[], |r| (r.get(0), r.get(1), r.get(2))).await;
     let links: Vec<_> = rows.iter().map(|r| (r.1, r.2)).collect();
@@ -1977,7 +1978,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
     for task in [first, second] {
         until("released", async || runs(&s, task).await == 1).await;
     }
-    let sq = "SELECT state FROM work.todos WHERE todo_id = $1";
+    let sq = "SELECT state FROM goals.todos WHERE todo_id = $1";
     for (todo, ..) in &rows {
         assert!(one_id::<String>(&s, sq, *todo).await == "done");
     }

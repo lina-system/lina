@@ -1,6 +1,6 @@
 # Talk
 
-`0034_core_turns.sql` adds `memory.conversations` (`kind`: `app|goal|part`, partial unique index on `app` per agent), `memory.turns` (`queued|running|complete|failed|interrupted`, unique `running` per conversation), and `memory.messages.turn_id`. All talk queries run under `Store::scoped` (`--cors-origin` sets CORS).
+`0034_core_turns.sql` adds `talk.conversations` (`kind`: `app|goal|part`, partial unique index on `app` per agent), `talk.turns` (`queued|running|complete|failed|interrupted`, unique `running` per conversation), and `talk.messages.turn_id`. All talk queries run under `Store::scoped` (`--cors-origin` sets CORS).
 
 ## How a turn is stored
 
@@ -17,10 +17,10 @@ Built by `crates/lina-core/src/briefing.rs` in `Store::scoped`:
 
 ## Model calls, images & references
 
-- Every model invocation records telemetry (no text) in `memory.model_calls` tagged by `purpose` (`turn`, `goal_turn`, `summary`, `extraction`, `promotion`, `consolidation`, `person`, `sentence`, `subagent`, `comparison`) and summed by `GET /api/lina/usage/agents`.
+- Every model invocation records telemetry (no text) in `public.model_calls` tagged by `purpose` (`turn`, `goal_turn`, `summary`, `extraction`, `promotion`, `consolidation`, `person`, `sentence`, `subagent`, `comparison`) and summed by `GET /api/lina/usage/agents`.
 - **Images**: `<= 20 MiB` total `data:image/*;base64,...` (`413 image_too_large`, `400 invalid_image`, max 4,000 chars message text).
 - **References**: expands up to 16 `@file:<path>` (inside agent workdir, respecting `.env`/credential deny rules, UTF-8, redacted) and `@url:<https?>` (20s timeout) tokens into `--- Attached Context ---`, capped at half the agent's `context_window` (`413 references_too_large`).
 
 ## The stop path
 
-`POST /api/lina/agents/{agent}/talk/stop` answers `204` immediately, aborts the running engine turn and queued turns as `interrupted`, emits `tool.failed` + `run.cancelled` + `done`, and recovers crashed `running` turns on startup via `memory.recover_turns()` ([lock.md](lock.md)).
+`POST /api/lina/agents/{agent}/talk/stop` answers `204` immediately, aborts the running engine turn and queued turns as `interrupted`, emits `tool.failed` + `run.cancelled` + `done`, and recovers crashed `running` turns on startup via `talk.recover_turns()` ([lock.md](lock.md)).

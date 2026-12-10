@@ -37,19 +37,19 @@ const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh",
 /// A runner the settings may still name after it was removed (lina#973); it is no runner.
 const REMOVED_RUNNER: &str = "omo";
 
-/// A call's tokens by purpose from `memory.model_calls`, falling back to ended turns without call rows.
+/// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows.
 const AGENT_USAGE_SUMS: &str = "WITH edge AS (
         SELECT now() AS at,
             date_trunc('day', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS day,
             date_trunc('week', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS week,
             date_trunc('month', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS month
     ), spent AS (
-        SELECT started_at AS happened, purpose, usage FROM memory.model_calls
+        SELECT started_at AS happened, purpose, usage FROM public.model_calls
         UNION ALL
         SELECT turns.ended_at, CASE conversations.kind WHEN 'goal' THEN 'goal_turn' ELSE 'turn' END, turns.usage
-        FROM memory.turns JOIN memory.conversations USING (conversation_id)
+        FROM talk.turns JOIN talk.conversations USING (conversation_id)
         WHERE turns.state = 'complete' AND turns.ended_at IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM memory.model_calls WHERE model_calls.turn_id = turns.turn_id)
+            AND NOT EXISTS (SELECT 1 FROM public.model_calls WHERE model_calls.turn_id = turns.turn_id)
     ), counted AS (
         SELECT happened, purpose, greatest(0, CASE
             WHEN jsonb_typeof(usage -> 'total_tokens') = 'number'

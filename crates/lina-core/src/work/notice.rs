@@ -6,33 +6,33 @@ use uuid::Uuid;
 use super::{Kind, NoticeId, event, exec, exists, lock, lock_exec_event, query_col, query_map};
 use crate::store::{AgentId, StoreError, Transaction};
 
-const ADD: &str = "INSERT INTO work.notices (notice_id, agent, kind, data, sentence, item_id)
+const ADD: &str = "INSERT INTO talk.notices (notice_id, agent, kind, data, sentence, item_id)
     VALUES ($1, $2, $3, $4, $5, $6)";
 /// Claims owed notices (`sentence = ''`), skipping goals with queued/running turns so session requests run first.
-const OWED: &str = "UPDATE work.notices n SET sentence = ''
+const OWED: &str = "UPDATE talk.notices n SET sentence = ''
     WHERE n.agent = $1 AND n.sentence IS NULL
-      AND NOT EXISTS (SELECT FROM work.goals g JOIN memory.turns t ON t.conversation_id = g.conversation_id
+      AND NOT EXISTS (SELECT FROM goals.goals g JOIN talk.turns t ON t.conversation_id = g.conversation_id
                       WHERE g.goal_id = n.item_id AND t.state IN ('queued', 'running'))
     RETURNING n.notice_id, n.kind, n.data,
-        (SELECT g.title FROM work.goals g WHERE g.goal_id = n.item_id),
-        (SELECT left(m.content, 300) FROM memory.messages m
-             JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
+        (SELECT g.title FROM goals.goals g WHERE g.goal_id = n.item_id),
+        (SELECT left(m.content, 300) FROM talk.messages m
+             JOIN talk.conversations c ON m.conversation_id = c.conversation_id::text
          WHERE c.agent_id = n.agent AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
          ORDER BY m.message_id DESC LIMIT 1)";
-const SAY: &str = "UPDATE work.notices SET sentence = $2 WHERE notice_id = $1 AND sentence = ''";
+const SAY: &str = "UPDATE talk.notices SET sentence = $2 WHERE notice_id = $1 AND sentence = ''";
 const REFERENCE_OF: &str = "SELECT coalesce(
-    (SELECT g.title FROM work.goals g WHERE g.goal_id = $1),
-    (SELECT left(m.content, 300) FROM memory.messages m
-         JOIN memory.conversations c ON m.conversation_id = c.conversation_id::text
+    (SELECT g.title FROM goals.goals g WHERE g.goal_id = $1),
+    (SELECT left(m.content, 300) FROM talk.messages m
+         JOIN talk.conversations c ON m.conversation_id = c.conversation_id::text
      WHERE c.agent_id = $2 AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
      ORDER BY m.message_id DESC LIMIT 1), '')";
 const READ: &str =
-    "UPDATE work.notices SET read_at = now() WHERE notice_id = $1 AND read_at IS NULL";
+    "UPDATE talk.notices SET read_at = now() WHERE notice_id = $1 AND read_at IS NULL";
 /// Aliases target so subquery scans the full table, including same-`at` notices.
-const READ_THROUGH: &str = "UPDATE work.notices AS notice SET read_at = now()
+const READ_THROUGH: &str = "UPDATE talk.notices AS notice SET read_at = now()
     WHERE notice.read_at IS NULL
-      AND notice.at <= (SELECT cursor.at FROM work.notices AS cursor WHERE cursor.notice_id = $1)";
-const KNOWN: &str = "SELECT FROM work.notices WHERE notice_id = $1";
+      AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)";
+const KNOWN: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Notice<'a> {

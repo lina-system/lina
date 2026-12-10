@@ -18,29 +18,29 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Kind, Opener, Turn};
 use crate::work::{self, GoalId, TaskId};
 
-const CONVERSATION: &str = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'goal', $3)";
-const STORED: &str = "SELECT system_prompt FROM memory.conversations WHERE conversation_id = $1";
+const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'goal', $3)";
+const STORED: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1";
 const RENDERED: &str =
-    "UPDATE memory.conversations SET system_prompt = $2 WHERE conversation_id = $1";
-const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM work.goals WHERE conversation_id = $1";
-const TASK: &str = "SELECT task_id FROM work.tasks WHERE goal_id = $1 AND n = $2";
+    "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
+const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
 
 /// Goal reading, decisions (data fallback for own writes), open to-dos, run/wake counts, and opening message id.
 const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
-        ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')' FROM work.decisions d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
-        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') FROM work.todos w LEFT JOIN work.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
-        (SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
+        ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')' FROM goals.decisions d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
+        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
+        (SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
-        (SELECT m.message_id FROM memory.messages m WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text ORDER BY m.message_id DESC LIMIT 1)
-    FROM work.goals g JOIN work.goal_stand s USING (goal_id) WHERE g.goal_id = $1";
+        (SELECT m.message_id FROM talk.messages m WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text ORDER BY m.message_id DESC LIMIT 1)
+    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1";
 
 static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
-        CASE WHEN r.state IN ('proven', 'accepted') THEN ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END, m.name
-    FROM work.tasks t JOIN work.items i ON i.item_id = t.task_id LEFT JOIN work.runs r ON r.task_id = t.task_id
-        LEFT JOIN work.machines m ON m.machine_id = r.machine_id LEFT JOIN work.goals l ON l.task_id = t.task_id
+        CASE WHEN r.state IN ('proven', 'accepted') THEN ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name) END, m.name
+    FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
+        LEFT JOIN goals.machines m ON m.machine_id = r.machine_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 ORDER BY t.n, r.attempt",
         crate::work::no_machine()
     )
@@ -48,14 +48,14 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 
 /// Proven tools on joined machines (tools that failed proof are omitted by the runner).
 const PROVEN: &str =
-    "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM work.machines m,
+    "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM goals.machines m,
     jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
 
 const NEEDED: &str = "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, exit %s, since %s',
         f.key, m.name, f.value->>'kind', coalesce(f.value->>'exit_code', 'none'),
         to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
-    FROM work.tasks t JOIN work.goals g ON g.goal_id = t.goal_id JOIN work.machines m ON m.keeper = g.agent AND m.removed_at IS NULL
+    FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN goals.machines m ON m.keeper = g.agent AND m.removed_at IS NULL
     CROSS JOIN LATERAL jsonb_each(m.failing) AS f
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.tool = f.key AND t.tool <> 'subagent' ORDER BY m.name, f.key";
 
@@ -64,30 +64,30 @@ macro_rules! undelivered {
         concat!(
             "messages.agent_id = $1 AND messages.role = 'user' AND messages.speaker = 'owner'
           AND messages.native #>> '{ref,id}' = $2 AND messages.conversation_id <> $3
-          AND (NOT (messages.native ? 'told') OR EXISTS (SELECT FROM memory.turns
+          AND (NOT (messages.native ? 'told') OR EXISTS (SELECT FROM talk.turns
               WHERE turns.conversation_id = $3::uuid AND turns.turn_id::text = messages.native ->> 'told' AND turns.state IN (", $states, ")))"
         )
     };
 }
 
 const SAID: &str = concat!(
-    "WITH told AS (UPDATE memory.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
+    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
     undelivered!("'failed', 'interrupted'"),
     " RETURNING message_id, content) SELECT message_id, content FROM told ORDER BY message_id"
 );
 
 /// Interrupted turns wait for the next turn so owner stop doesn't re-wake; failed turns wake until last `$4` all failed/interrupted.
 const UNTOLD: &str = concat!(
-    "SELECT EXISTS (SELECT FROM memory.messages WHERE ",
+    "SELECT EXISTS (SELECT FROM talk.messages WHERE ",
     undelivered!("'failed'"),
-    " AND (NOT (messages.native ? 'told') OR (SELECT count(*) FROM (SELECT turns.state FROM memory.turns
+    " AND (NOT (messages.native ? 'told') OR (SELECT count(*) FROM (SELECT turns.state FROM talk.turns
         WHERE turns.conversation_id = $3::uuid ORDER BY turns.seq DESC LIMIT $4) AS last WHERE last.state IN ('failed', 'interrupted')) < $4))"
 );
 
 /// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
 const GOALS: &str = "SELECT i.item_id, i.title, i.state, s.detail, i.line, coalesce(a.name, i.agent), w.watches
-    FROM work.items i JOIN work.goal_stand s ON s.goal_id = i.item_id LEFT JOIN work.agents a ON a.id = i.agent
-    CROSS JOIN (SELECT EXISTS (SELECT FROM work.person WHERE watch_agent = $1) AS watches) w
+    FROM goals.items i JOIN goals.goal_stand s ON s.goal_id = i.item_id LEFT JOIN world.agent_list a ON a.id = i.agent
+    CROSS JOIN (SELECT EXISTS (SELECT FROM world.person WHERE watch_agent = $1) AS watches) w
     WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1) ORDER BY i.born, i.item_id";
 
 macro_rules! place {
@@ -95,7 +95,7 @@ macro_rules! place {
 }
 macro_rules! todos {
     ($cols:expr, $rest:literal) => {
-        concat!("SELECT ", $cols, " FROM work.todos w LEFT JOIN work.goals g ON g.goal_id = w.goal_id LEFT JOIN work.tasks t ON t.task_id = w.task_id WHERE w.keeper = $1 AND ", $rest)
+        concat!("SELECT ", $cols, " FROM goals.todos w LEFT JOIN goals.goals g ON g.goal_id = w.goal_id LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.keeper = $1 AND ", $rest)
     };
 }
 macro_rules! line {
@@ -120,7 +120,7 @@ const OTHERS: &str = concat!(
 const ANSWERED: &str = concat!(
     todos!(answered_line!(), "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS DISTINCT FROM $2
         AND NOT (w.goal_id IS NULL AND coalesce(w.answer, '') = '')
-        AND w.state_at > (SELECT created_at FROM memory.turns WHERE conversation_id = $3::uuid AND turn_id <> $4 ORDER BY seq DESC LIMIT 1)"),
+        AND w.state_at > (SELECT created_at FROM talk.turns WHERE conversation_id = $3::uuid AND turn_id <> $4 ORDER BY seq DESC LIMIT 1)"),
     " ORDER BY w.state_at, w.todo_id"
 );
 const LIVE_TODOS: &str = concat!(
@@ -129,13 +129,13 @@ const LIVE_TODOS: &str = concat!(
 );
 const ANSWERED_APP: &str = concat!(
     todos!(answered_line!(), "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS NOT NULL
-        AND w.state_at > coalesce((SELECT max(ts) FROM memory.messages WHERE conversation_id = $2::uuid::text AND native ? 'note'),
-            (SELECT created_at FROM memory.turns WHERE conversation_id = $2::uuid AND turn_id <> $3 ORDER BY seq DESC LIMIT 1))"),
+        AND w.state_at > coalesce((SELECT max(ts) FROM talk.messages WHERE conversation_id = $2::uuid::text AND native ? 'note'),
+            (SELECT created_at FROM talk.turns WHERE conversation_id = $2::uuid AND turn_id <> $3 ORDER BY seq DESC LIMIT 1))"),
     " ORDER BY w.state_at, w.todo_id"
 );
 
 const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stopped"];
-const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM memory.messages WHERE conversation_id = $1 AND native ? 'note' ORDER BY message_id DESC LIMIT 1";
+const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM talk.messages WHERE conversation_id = $1 AND native ? 'note' ORDER BY message_id DESC LIMIT 1";
 const EARLIER: usize = 8;
 const WORDS: &str = "the person wrote in this goal's conversation; their message follows.";
 pub(crate) const UNSERVED: &str = "the core no longer serves this agent";

@@ -179,7 +179,7 @@ mod helpers {
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {
-        let conv: Uuid = sc! { s, agent, |tx| Ok(tx.query_one("INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.') RETURNING conversation_id", &[&agent]).await?.get(0)) };
+        let conv: Uuid = sc! { s, agent, |tx| Ok(tx.query_one("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You are a LINA agent.') RETURNING conversation_id", &[&agent]).await?.get(0)) };
         sh! { s, |tx| cw::goal_open(tx, &AgentId::new(agent), conv, title, "do it", area, None).await }
     }
     pub async fn plan(s: &Store, goal: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
@@ -250,7 +250,7 @@ mod helpers {
             .unwrap()
     }
     pub async fn events_after(s: &Store, seq: i64) -> Vec<(String, String, String)> {
-        sh! { s, |tx| Ok(tx.query("SELECT source, kind, id FROM memory.events WHERE seq > $1 ORDER BY seq", &[&seq]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
+        sh! { s, |tx| Ok(tx.query("SELECT source, kind, id FROM public.events WHERE seq > $1 ORDER BY seq", &[&seq]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
     }
     pub fn git_cmd(dir: &Path, args: &[&str]) -> Vec<u8> {
         let out = Command::new("git")

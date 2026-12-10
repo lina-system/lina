@@ -20,7 +20,7 @@ fn src(k: &str, o: &str, c: &str, b: &str) -> (String, String, String, String) {
 }
 
 async fn sources(db: &Database) -> Vec<(String, String, String, String)> {
-    let q = "SELECT s.kind, s.origin, m.tool_call_id, s.body, s.sha256, s.bytes, m.role, s.turn_id = m.turn_id FROM memory.sources s JOIN memory.messages m USING (message_id) ORDER BY s.source_id";
+    let q = "SELECT s.kind, s.origin, m.tool_call_id, s.body, s.sha256, s.bytes, m.role, s.turn_id = m.turn_id FROM memory.sources s JOIN talk.messages m USING (message_id) ORDER BY s.source_id";
     let rows = db_rows(db, q).await;
     let mut kept: Vec<_> = rows
         .iter()
@@ -114,7 +114,7 @@ async fn file_and_web_page_sources_on_engine() {
         let g = given(&m);
         has! { &g; "entry 3 of the log" };
         lacks! { &g; "entry 30 of the log" };
-        let q = "memory.session_lines WHERE line LIKE '%entry 30 of the log%'";
+        let q = "talk.session_lines WHERE line LIKE '%entry 30 of the log%'";
         assert_eq!(db_cnt(&db, q).await, 0);
     }
     // 2. Deduplicated per file, missing/empty skipped; keys/secrets redacted.
@@ -282,11 +282,8 @@ async fn mcp_sources_and_spans() {
                 src("file", &fp, "call_zfile", &file)
             ]
         );
-        let stored_t: Vec<String> = db_col(
-            &db,
-            "SELECT content FROM memory.messages WHERE role = 'tool'",
-        )
-        .await;
+        let stored_t: Vec<String> =
+            db_col(&db, "SELECT content FROM talk.messages WHERE role = 'tool'").await;
         assert!(stored_t.len() == 4 && stored_t.iter().all(|c| !c.contains("\"source\"")));
         let read = results(&m.requests()[1].body);
         assert!(read.len() == 4 && read.iter().all(|(_, c)| !c.contains("\"source\"")));

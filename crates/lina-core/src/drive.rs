@@ -20,38 +20,38 @@ use crate::talk::{self, Turn};
 use crate::verify;
 use crate::work::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
 
-const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM work.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
-const GOAL_STATE: &str = "SELECT state, wakes, title FROM work.goals WHERE goal_id = $1";
-pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM memory.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
-const RUNS: &str = "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
-const LIVE: &str = "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
+const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
+const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
+pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
+const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
 const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
-    FROM work.tasks t JOIN LATERAL (SELECT * FROM work.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
+    FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
-      AND (SELECT count(*) FROM work.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
-             AND f.attempt >= (SELECT coalesce(max(o.attempt), 0) FROM work.runs o WHERE o.task_id = t.task_id AND o.started_by <> 'rule')) <= $2
-      AND (SELECT count(*) FROM work.runs a WHERE a.task_id = t.task_id AND a.cause <> 'lost') < $3
-      AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
+      AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
+             AND f.attempt >= (SELECT coalesce(max(o.attempt), 0) FROM goals.runs o WHERE o.task_id = t.task_id AND o.started_by <> 'rule')) <= $2
+      AND (SELECT count(*) FROM goals.runs a WHERE a.task_id = t.task_id AND a.cause <> 'lost') < $3
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
 
-const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM work.tasks t
-    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM work.runs r WHERE r.task_id = t.task_id)
-      AND t.after <@ ARRAY(SELECT d.n FROM work.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
-      AND NOT EXISTS (SELECT FROM work.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
+const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
+      AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open') ORDER BY t.n";
 
 /// Person answers after last admitted turn (missed by its digest) or agent answers after last turn ended; core ends ignored.
-const ANSWERED: &str = "SELECT EXISTS (SELECT FROM work.todos w,
+const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
         (SELECT coalesce(max(created_at), '-infinity') AS admitted, coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS ended
-         FROM memory.turns WHERE conversation_id = $2) t
+         FROM talk.turns WHERE conversation_id = $2) t
     WHERE w.goal_id = $1 AND w.state = 'done'
       AND (w.ended_by = 'person' AND w.state_at > t.admitted OR w.ended_by = 'agent' AND w.state_at > t.ended))";
 
-const FAILED: &str = "SELECT error FROM memory.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
-const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM work.todos WHERE task_id = $1 AND state = 'done' AND answer IS NOT NULL ORDER BY created_at, todo_id";
-const SKILLS: &str = "SELECT skills FROM work.tasks WHERE task_id = $1";
-const ZONE: &str = "SELECT timezone FROM memory.agents WHERE agent_id = $1";
-const OWED: &str = "SELECT DISTINCT agent FROM work.notices WHERE sentence IS NULL ORDER BY agent";
+const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
+const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || answer FROM goals.todos WHERE task_id = $1 AND state = 'done' AND answer IS NOT NULL ORDER BY created_at, todo_id";
+const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
+const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
+const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
 const SAID: &str = "the person said something about this goal";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";

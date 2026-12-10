@@ -1,4 +1,4 @@
-//! Brain index sync (lina#1032): keeps `brain.index` converged with the forge brain head.
+//! Brain index sync (lina#1032): keeps `memory.index` converged with the forge brain head.
 
 mod page;
 
@@ -35,7 +35,7 @@ pub async fn sync(store: &Store, forge: &impl Forge) -> Result<(), IndexError> {
     let pages = page::pages(forge.files(BRAIN, &head, ".md").await?);
     store
         .shared(async |tx| {
-            tx.execute("SELECT brain.index($1, $2)", &[&head, &Json(&pages)])
+            tx.execute("SELECT memory.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
             Ok(())
         })

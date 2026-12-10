@@ -18,16 +18,16 @@ use super::server::Core;
 use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
 
 const TABLES: [&str; 10] = [
-    "work.machines",
-    "work.goals",
-    "work.tasks",
-    "work.runs",
-    "work.artifacts",
-    "work.todos",
-    "work.retros",
-    "work.routines",
-    "work.fires",
-    "memory.events",
+    "goals.machines",
+    "goals.goals",
+    "goals.tasks",
+    "goals.runs",
+    "goals.artifacts",
+    "goals.todos",
+    "goals.retros",
+    "goals.routines",
+    "goals.fires",
+    "public.events",
 ];
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
 const CLAUDE_SAID: &str = "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --input-format stream-json --output-format stream-json --verbose";
@@ -70,7 +70,7 @@ async fn second_attempt(store: &Store, task: TaskId) -> Option<Uuid> {
     shared(store, async |tx| {
         Ok(tx
             .query_opt(
-                "SELECT run_id FROM work.runs WHERE task_id = $1 AND attempt = 2",
+                "SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2",
                 &[&task.0],
             )
             .await?
@@ -91,7 +91,7 @@ async fn stored_facts(h: &Harness, id: lina_core::work::MachineId) -> Value {
     h.shared(async |tx| {
         Ok(tx
             .query_one(
-                "SELECT facts FROM work.machines WHERE machine_id = $1",
+                "SELECT facts FROM goals.machines WHERE machine_id = $1",
                 &[&id.0],
             )
             .await?
@@ -161,7 +161,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (second_machine, second_token) = h.join("second").await;
     h.shared(async |tx| {
         tx.execute(
-            "UPDATE work.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
+            "UPDATE goals.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
             &[],
         )
         .await?;
@@ -505,7 +505,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
         h.shared(async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT claim FROM work.runs WHERE run_id = $1",
+                    "SELECT claim FROM goals.runs WHERE run_id = $1",
                     &[&run_id.0],
                 )
                 .await?
@@ -544,7 +544,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
         .shared(async |tx| {
             let r = tx
                 .query_one(
-                    "SELECT count(*), count(handed_at) FROM work.run_notes WHERE run_id = $1",
+                    "SELECT count(*), count(handed_at) FROM goals.run_notes WHERE run_id = $1",
                     &[&run_id.0],
                 )
                 .await?;
@@ -598,7 +598,7 @@ async fn resumed(
         .shared(async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT attempt FROM work.runs WHERE run_id = $1",
+                    "SELECT attempt FROM goals.runs WHERE run_id = $1",
                     &[&run_id.0],
                 )
                 .await?
@@ -778,7 +778,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     let (_, _, run) = queued_task(&h, other(), "printf done > RESULT.md").await;
     h.shared(async |tx| {
         tx.execute(
-            "UPDATE work.runs SET tool = 'claude' WHERE run_id = $1",
+            "UPDATE goals.runs SET tool = 'claude' WHERE run_id = $1",
             &[&run.0],
         )
         .await?;

@@ -18,10 +18,10 @@ use crate::work::{self, GoalId, NewTodo, OpenedBy, Same, TodoId};
 
 const BUDGET: usize = 1_000;
 const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
-    AND NOT EXISTS (SELECT FROM memory.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
-    AND NOT EXISTS (SELECT FROM memory.messages
+    AND NOT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
+    AND NOT EXISTS (SELECT FROM talk.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
-const KEPT: &str = "SELECT state FROM work.goals WHERE goal_id = $1 AND agent = $2";
+const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 
 #[derive(Deserialize)]
 struct Arguments {

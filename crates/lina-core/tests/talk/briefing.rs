@@ -11,14 +11,14 @@ const PERSONA: &str = "Alpha answers warmly.";
 
 async fn page(own: &Client, slug: &str, agent: &str, path: Option<&str>, text: &str) {
     let (marked, person) = (path.map(|_| "owner"), path.is_none().then_some("owner"));
-    let sql = "INSERT INTO brain.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, person, marked_person, compiled_at) VALUES ($1, $2, $3, 'person', $1, $4, $5, $6, $7, '2026-11-20 12:00+00')";
+    let sql = "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, person, marked_person, compiled_at) VALUES ($1, $2, $3, 'person', $1, $4, $5, $6, $7, '2026-11-20 12:00+00')";
     own.execute(sql, &[&slug, &agent, &path, &text, &path, &person, &marked])
         .await
         .unwrap();
 }
 
 async fn line(own: &Client, slug: &str, at: &str, grade: &str, text: &str) -> i64 {
-    let sql = "INSERT INTO brain.lines (agent_id, page_slug, at, grade, text) SELECT agent_id, slug, $2::text::date, $3, $4 FROM brain.pages WHERE slug = $1 RETURNING line_id";
+    let sql = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) SELECT agent_id, slug, $2::text::date, $3, $4 FROM memory.pages WHERE slug = $1 RETURNING line_id";
     own.query_one(sql, &[&slug, &at, &grade, &text])
         .await
         .unwrap()
@@ -108,7 +108,7 @@ async fn briefing_layout_empty_and_marked_files() {
             "Rowan sees a dentist.",
         )
         .await;
-        let sql = "WITH yes AS (INSERT INTO memory.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('alpha:yes', 'agent', 'alpha', 'user', 'owner', 'agent', 'yes', 'x', now()) RETURNING message_id) UPDATE brain.lines SET confirmed_by = (SELECT message_id FROM yes) WHERE line_id = $1";
+        let sql = "WITH yes AS (INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('alpha:yes', 'agent', 'alpha', 'user', 'owner', 'agent', 'yes', 'x', now()) RETURNING message_id) UPDATE memory.lines SET confirmed_by = (SELECT message_id FROM yes) WHERE line_id = $1";
         own.execute(sql, &[&dentist]).await.unwrap();
         let cal = "Rowan likes the calendar first.";
         page(&own, "person:owner@alpha", "alpha", None, cal).await;
@@ -188,7 +188,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
         const ADDED: &str = "Rowan keeps Fridays free.";
         let db = alpha_db("talk_briefing_frozen");
         let own = owner(&db).await;
-        own.execute("UPDATE memory.agents SET context_window = 4000, timezone = 'Etc/GMT+12' WHERE agent_id = 'alpha'", &[]).await.unwrap();
+        own.execute("UPDATE world.agents SET context_window = 4000, timezone = 'Etc/GMT+12' WHERE agent_id = 'alpha'", &[]).await.unwrap();
         rule(&own, "*", "2026-11-02", "Answer in short sentences.").await;
         page(&own, "person:owner", "*", None, "").await;
         line(
@@ -232,7 +232,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
                     core = Core::start(&db, &m);
                 }
                 12 => {
-                    own.execute("UPDATE memory.agents SET timezone = 'Pacific/Kiritimati' WHERE agent_id = 'alpha'", &[]).await.unwrap();
+                    own.execute("UPDATE world.agents SET timezone = 'Pacific/Kiritimati' WHERE agent_id = 'alpha'", &[]).await.unwrap();
                 }
                 _ => {}
             }
@@ -301,12 +301,12 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
         say(&core, "hi").await;
         let first = newest(&m);
         own.execute(
-            "UPDATE brain.pages SET compiled_truth = 'Rowan Vale keeps hens now.' WHERE slug = $1",
+            "UPDATE memory.pages SET compiled_truth = 'Rowan Vale keeps hens now.' WHERE slug = $1",
             &[&FILE],
         )
         .await
         .unwrap();
-        own.execute("UPDATE memory.turns SET ended_at = ended_at - interval '30 minutes' WHERE agent_id = 'alpha'", &[]).await.unwrap();
+        own.execute("UPDATE talk.turns SET ended_at = ended_at - interval '30 minutes' WHERE agent_id = 'alpha'", &[]).await.unwrap();
         say(&core, "back again").await;
         assert!(newest(&m) == first);
     }
@@ -330,27 +330,28 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
         say(&core, "hi").await;
         has! { &newest(&m); "keeps bees" };
         own.execute(
-            "UPDATE memory.conversations SET summary = $1 WHERE agent_id = 'alpha'",
+            "UPDATE talk.conversations SET summary = $1 WHERE agent_id = 'alpha'",
             &[&BLK],
         )
         .await
         .unwrap();
         own.execute(
-            "UPDATE brain.pages SET compiled_truth = $2 WHERE slug = $1",
+            "UPDATE memory.pages SET compiled_truth = $2 WHERE slug = $1",
             &[&FILE, &HENS],
         )
         .await
         .unwrap();
         say(&core, "still there?").await;
         lacks! { &newest(&m); HENS };
-        let age = "UPDATE memory.turns SET ended_at = ended_at - interval '1 day' WHERE agent_id = 'alpha'";
+        let age =
+            "UPDATE talk.turns SET ended_at = ended_at - interval '1 day' WHERE agent_id = 'alpha'";
         own.execute(age, &[]).await.unwrap();
         say(&core, "back again").await;
         has! { &newest(&m); HENS };
         assert!(
             db_one::<Option<String>>(
                 &db,
-                "SELECT summary FROM memory.conversations WHERE agent_id = 'alpha'"
+                "SELECT summary FROM talk.conversations WHERE agent_id = 'alpha'"
             )
             .await
             .as_deref()
@@ -358,7 +359,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
         );
         own.execute(age, &[]).await.unwrap();
         own.execute(
-            "UPDATE brain.pages SET compiled_truth = $2 WHERE slug = $1",
+            "UPDATE memory.pages SET compiled_truth = $2 WHERE slug = $1",
             &[&FILE, &GOATS],
         )
         .await
@@ -375,9 +376,14 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
         let own = owner(&db).await;
         rule(&own, "*", "2026-11-02", "Answer in short sentences.").await;
         say(&core, "hi").await;
-        let q = "SELECT xmin::text FROM memory.conversations WHERE agent_id = 'alpha'";
+        let q = "SELECT xmin::text FROM talk.conversations WHERE agent_id = 'alpha'";
         let before: String = db_one(&db, q).await;
-        own.execute("UPDATE memory.turns SET ended_at = ended_at - interval '1 day' WHERE agent_id = 'alpha'", &[]).await.unwrap();
+        own.execute(
+            "UPDATE talk.turns SET ended_at = ended_at - interval '1 day' WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
         say(&core, "back again").await;
         assert!(
             db_one::<String>(&db, q).await == before
@@ -443,7 +449,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
     let told = async |agent: &str| -> String {
         let goal: String = q1(
             &db,
-            "SELECT goal_id::text FROM work.goals WHERE agent = $1",
+            "SELECT goal_id::text FROM goals.goals WHERE agent = $1",
             &[&agent],
         )
         .await;
@@ -479,7 +485,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
     assert!(
         db_one::<String>(
             &db,
-            "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'a' AND kind = 'goal'"
+            "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'a' AND kind = 'goal'"
         )
         .await
             == again

@@ -15,7 +15,7 @@ async fn message(o: &Client, uid: &str, ag: Option<&str>, role: &str, room: &str
         None => ("messages", "agents"),
     };
     let speaker = (ag.is_some() && role == "user").then_some("owner");
-    let q = "INSERT INTO memory.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, conversation_id) VALUES ($1, $2, $3, $4, $5, $6, 'the ferry leaves at nine', 'x', $7) RETURNING message_id, speaker, grade";
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, conversation_id) VALUES ($1, $2, $3, $4, $5, $6, 'the ferry leaves at nine', 'x', $7) RETURNING message_id, speaker, grade";
     let (id, s, g): (i64, String, String) =
         r3(o, q, &[&uid, &source, &ag, &scope, &role, &speaker, &room]).await;
     let want = match (ag, role) {
@@ -30,7 +30,7 @@ async fn message(o: &Client, uid: &str, ag: Option<&str>, role: &str, room: &str
 async fn confirmed_by(o: &Client, line: i64) -> Option<i64> {
     one(
         o,
-        "SELECT confirmed_by FROM brain.lines WHERE line_id = $1 AND grade = 'external'",
+        "SELECT confirmed_by FROM memory.lines WHERE line_id = $1 AND grade = 'external'",
         &[&line],
     )
     .await
@@ -50,14 +50,14 @@ async fn confirm_line_takes_the_persons_message_to_the_caller_or_an_external_one
     let alpha = agent(&db, "alpha").await;
     let page: String = one(
         &alpha,
-        "SELECT brain.person_page('person:tavi', false)",
+        "SELECT memory.person_page('person:tavi', false)",
         &[],
     )
     .await;
     let add = async |t: &str| {
         one::<i64>(
             &alpha,
-            "SELECT brain.add_line($1, NULL, current_date, $2, ARRAY[$3::bigint])",
+            "SELECT memory.add_line($1, NULL, current_date, $2, ARRAY[$3::bigint])",
             &[&page, &t, &source],
         )
         .await
@@ -67,11 +67,11 @@ async fn confirm_line_takes_the_persons_message_to_the_caller_or_an_external_one
         add("the ferry is red").await,
     );
     table! { |by| { seq! {
-        assert_refused(&alpha, &format!("SELECT brain.confirm_line({first}, {by})"), SqlState::INSUFFICIENT_PRIVILEGE).await;
+        assert_refused(&alpha, &format!("SELECT memory.confirm_line({first}, {by})"), SqlState::INSUFFICIENT_PRIVILEGE).await;
         assert_eq!(confirmed_by(&o, first).await, None);
     } }; reply; to_beta; same_room; }
     table! { |(line, by)| { seq! {
-        run(&alpha, "SELECT brain.confirm_line($1, $2)", &[&line, &by]).await;
+        run(&alpha, "SELECT memory.confirm_line($1, $2)", &[&line, &by]).await;
         assert_eq!(confirmed_by(&o, line).await, Some(by));
     } }; (first, to_alpha); (second, other_room); }
 }

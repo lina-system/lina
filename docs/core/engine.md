@@ -89,7 +89,7 @@ Core spawns engines in an isolated process group inheriting only `PATH`, `HOME`,
 
 ## The `lina` entry
 
-`lina-engine` (`engine/lina/bin.ts`) bypasses the interactive CLI, TUI, and mode machinery and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Tool calls emit `ask` unconditionally (never bypassing policy) except read and noop calls handled locally; the shell tool inherits `tool_limit`; `file_path` arguments resolve relative to the working folder or `TMPDIR` without expanding home shortcuts. `lina-core data lines` backfills historical messages to `memory.session_lines`, and `lina-core data read-back --engine <lina-engine>` validates round-trip decoding.
+`lina-engine` (`engine/lina/bin.ts`) bypasses the interactive CLI, TUI, and mode machinery and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Tool calls emit `ask` unconditionally (never bypassing policy) except read and noop calls handled locally; the shell tool inherits `tool_limit`; `file_path` arguments resolve relative to the working folder or `TMPDIR` without expanding home shortcuts. `lina-core data lines` backfills historical messages to `talk.session_lines`, and `lina-core data read-back --engine <lina-engine>` validates round-trip decoding.
 
 ## Cut over a database
 
@@ -97,7 +97,7 @@ Run these steps once on a database that holds conversations with message rows an
 
 1. Stop `lina-core` and everything else that writes to the database. Any row written during the cut-over makes the comparison in step 6 fail.
 2. Back up the database with `pg_dump --format=custom --file <backup> <database>`. `lina-core storage backup <folder> --forge <git url with {repo}>` writes the same custom-format dump at `<folder>/<UTC date>/db.dump`, along with bundles of the Desk repositories ([storage.md](storage.md)). Keep the binaries and `skills/` of the previous release.
-3. Migrate the store with the new release by running `lina-core migrate`. `lina-core serve` does not run migrations, and `lina-core data lines` needs the `memory.session_lines` table.
+3. Migrate the store with the new release by running `lina-core migrate`. `lina-core serve` does not run migrations, and `lina-core data lines` needs the `talk.session_lines` table.
 4. Record the data before backfilling: `lina-core data report before.json`.
 5. Backfill session lines: `lina-core data lines`.
 6. Compare before and after: `lina-core data report after.json --before before.json`. The command exits `0` only when the verdict is `only additions`.
@@ -123,7 +123,7 @@ Every database row written after the backup is lost, including messages, turns, 
 
 ## Turns, goals, and subagents
 
-- **App & routine turns**: re-open `memory.session_lines`, prepend calendar/setup/skill/goal notes to the opening `say`, support mid-turn `now` steers and queued `after` turns, persist outputs, and retry transient gateway errors (`429`/5xx/network, dropping images cleanly when refused). Long finished tool results are truncated cleanly using `ended_lines`.
+- **App & routine turns**: re-open `talk.session_lines`, prepend calendar/setup/skill/goal notes to the opening `say`, support mid-turn `now` steers and queued `after` turns, persist outputs, and retry transient gateway errors (`429`/5xx/network, dropping images cleanly when refused). Long finished tool results are truncated cleanly using `ended_lines`.
 - **Goal turns (`A goal's turn`)**: open empty sessions with library skills only in `notes`; host tools ask via `verdict` (`allow`/`block`) and write decisions/cards/results atomically (`questions.md`).
 - **What the core answers**: enforces read/write/exec policy ([redact.md](redact.md)), rejects non-JSON args and file reads above size caps, enforces round/turn output limits, opens approval cards (`ask -> block` ends the waiting tool path cleanly while persisting card state), and records `usage`, `read`, `piece`, `assistant`, and `tool_result` rows.
 - **Subagent runs**: start on a claimed task folder, restrict tools to `artifact` + engine tools, reject network/policy violations, stream outputs into the run record, and renew the runner lease until ended.

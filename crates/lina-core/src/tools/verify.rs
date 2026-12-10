@@ -10,11 +10,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const BUDGET: usize = 1_000;
-const UNVERIFIED: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'unverified'";
-const ATTEMPTS: &str = "SELECT count(*) FROM work.runs WHERE task_id = $1 AND cause <> 'lost'";
-const TASK: &str = "SELECT brief, tool FROM work.tasks WHERE task_id = $1";
+const UNVERIFIED: &str =
+    "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'unverified'";
+const ATTEMPTS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1 AND cause <> 'lost'";
+const TASK: &str = "SELECT brief, tool FROM goals.tasks WHERE task_id = $1";
 const LAST: &str =
-    "SELECT state, cause, result FROM work.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+    "SELECT state, cause, result FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {

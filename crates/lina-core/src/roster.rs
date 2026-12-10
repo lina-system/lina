@@ -10,15 +10,15 @@ use crate::keep::mask;
 
 const ONCE_KEY: &str = "linking";
 const WHAT: &str = "Which of these accounts are the same person?";
-const CLEAR: &str = "DELETE FROM roster.proposals";
+const CLEAR: &str = "DELETE FROM memory.link_proposals";
 /// Window ends at newest stored message (not now()) so late exports propose what they would have on the day.
-const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts FROM channel.messages),
+const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts FROM memory.channel_messages),
      talked AS (
          SELECT m.sender AS account_id, count(*) AS n, max(m.ts) AS last
-         FROM channel.messages AS m
-         JOIN channel.rooms AS r ON r.room_id = m.room_id
+         FROM memory.channel_messages AS m
+         JOIN memory.channel_rooms AS r ON r.room_id = m.room_id
          WHERE m.ts >= (SELECT ts FROM since)
-             AND EXISTS (SELECT FROM channel.messages AS own WHERE own.room_id = m.room_id
+             AND EXISTS (SELECT FROM memory.channel_messages AS own WHERE own.room_id = m.room_id
                          AND own.sender = r.account_id AND own.ts >= (SELECT ts FROM since))
          GROUP BY m.sender
      ),
@@ -26,13 +26,13 @@ const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts 
          SELECT DISTINCT least(a.account_id, b.account_id) AS account_a,
              greatest(a.account_id, b.account_id) AS account_b
          FROM talked AS t
-         JOIN channel.accounts AS a ON a.account_id = t.account_id
-         JOIN channel.accounts AS b ON b.account_id <> a.account_id
+         JOIN memory.channel_accounts AS a ON a.account_id = t.account_id
+         JOIN memory.channel_accounts AS b ON b.account_id <> a.account_id
              AND (nullif(a.phone, '') = nullif(b.phone, '') OR nullif(a.mail, '') = nullif(b.mail, '')
                   OR nullif(a.name, '') = nullif(b.name, ''))
          WHERE a.read_since IS NULL AND b.read_since IS NULL
      )
-     INSERT INTO roster.proposals (n, account_a, account_b, evidence)
+     INSERT INTO memory.link_proposals (n, account_a, account_b, evidence)
      SELECT row_number() OVER (ORDER BY answer.at NULLS FIRST, coalesce(ta.n, 0) + coalesce(tb.n, 0) DESC,
                                    greatest(ta.last, tb.last) DESC, p.account_a, p.account_b),
          p.account_a, p.account_b,
@@ -41,14 +41,14 @@ const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts 
              'mail', CASE WHEN nullif(a.mail, '') = b.mail THEN a.mail END,
              'name', CASE WHEN nullif(a.name, '') = b.name THEN a.name END))
      FROM pairs AS p
-     JOIN channel.accounts AS a ON a.account_id = p.account_a
-     JOIN channel.accounts AS b ON b.account_id = p.account_b
+     JOIN memory.channel_accounts AS a ON a.account_id = p.account_a
+     JOIN memory.channel_accounts AS b ON b.account_id = p.account_b
      LEFT JOIN talked AS ta ON ta.account_id = p.account_a
      LEFT JOIN talked AS tb ON tb.account_id = p.account_b
-     LEFT JOIN roster.answers AS answer ON answer.account_a = p.account_a AND answer.account_b = p.account_b
+     LEFT JOIN memory.link_answers AS answer ON answer.account_a = p.account_a AND answer.account_b = p.account_b
      WHERE answer.answer IS DISTINCT FROM 'different'
-         AND NOT (EXISTS (SELECT FROM roster.links AS l WHERE l.account_id = p.account_a)
-                  AND EXISTS (SELECT FROM roster.links AS l WHERE l.account_id = p.account_b))
+         AND NOT (EXISTS (SELECT FROM memory.person_links AS l WHERE l.account_id = p.account_a)
+                  AND EXISTS (SELECT FROM memory.person_links AS l WHERE l.account_id = p.account_b))
      ORDER BY 1
      LIMIT 20";
 const MATERIAL: &str =
@@ -57,51 +57,53 @@ const MATERIAL: &str =
          || concat_ws(', ', 'phone ' || (p.evidence->>'phone'), 'mail ' || (p.evidence->>'mail'),
                       'name ' || (p.evidence->>'name')),
          E'\\n' ORDER BY p.n)
-     FROM roster.proposals AS p
-     JOIN channel.accounts AS a ON a.account_id = p.account_a
-     JOIN channel.accounts AS b ON b.account_id = p.account_b";
-const TAKE: &str = "DELETE FROM roster.proposals WHERE n = $1 RETURNING account_a, account_b";
-const ANSWER: &str = "INSERT INTO roster.answers (account_a, account_b, answer) VALUES ($1, $2, $3)
+     FROM memory.link_proposals AS p
+     JOIN memory.channel_accounts AS a ON a.account_id = p.account_a
+     JOIN memory.channel_accounts AS b ON b.account_id = p.account_b";
+const TAKE: &str = "DELETE FROM memory.link_proposals WHERE n = $1 RETURNING account_a, account_b";
+const ANSWER: &str =
+    "INSERT INTO memory.link_answers (account_a, account_b, answer) VALUES ($1, $2, $3)
      ON CONFLICT (account_a, account_b) DO UPDATE SET answer = EXCLUDED.answer, at = EXCLUDED.at";
-const FORGET_ANSWER: &str = "DELETE FROM roster.answers WHERE account_a = $1 AND account_b = $2";
+const FORGET_ANSWER: &str =
+    "DELETE FROM memory.link_answers WHERE account_a = $1 AND account_b = $2";
 const APART_ALREADY: &str = "WITH side_a AS (
          SELECT $1::bigint AS account_id
-         UNION SELECT l.account_id FROM roster.links AS l JOIN roster.links AS mine USING (person_id)
+         UNION SELECT l.account_id FROM memory.person_links AS l JOIN memory.person_links AS mine USING (person_id)
                WHERE mine.account_id = $1),
      side_b AS (
          SELECT $2::bigint AS account_id
-         UNION SELECT l.account_id FROM roster.links AS l JOIN roster.links AS mine USING (person_id)
+         UNION SELECT l.account_id FROM memory.person_links AS l JOIN memory.person_links AS mine USING (person_id)
                WHERE mine.account_id = $2)
      SELECT EXISTS (
-         SELECT FROM roster.answers AS r, side_a AS x, side_b AS y
+         SELECT FROM memory.link_answers AS r, side_a AS x, side_b AS y
          WHERE r.answer = 'different' AND r.account_a = least(x.account_id, y.account_id)
              AND r.account_b = greatest(x.account_id, y.account_id))";
-const SETTLED: &str = "DELETE FROM roster.proposals AS p USING roster.links AS la, roster.links AS lb
+const SETTLED: &str = "DELETE FROM memory.link_proposals AS p USING memory.person_links AS la, memory.person_links AS lb
      WHERE la.account_id = p.account_a AND lb.account_id = p.account_b AND la.person_id = lb.person_id";
-const PERSON: &str = "SELECT person_id FROM roster.links WHERE account_id = $1";
-const NEW_PERSON: &str = "INSERT INTO roster.people (name)
-     SELECT coalesce(nullif(name, ''), key) FROM channel.accounts WHERE account_id = $1
+const PERSON: &str = "SELECT person_id FROM memory.person_links WHERE account_id = $1";
+const NEW_PERSON: &str = "INSERT INTO memory.people (name)
+     SELECT coalesce(nullif(name, ''), key) FROM memory.channel_accounts WHERE account_id = $1
      RETURNING person_id";
-const LINK: &str = "INSERT INTO roster.links (account_id, person_id) VALUES ($1, $2)";
-const MOVE: &str = "UPDATE roster.links SET person_id = $1 WHERE person_id = $2";
-const JOIN: &str = "INSERT INTO roster.joined (person_id, kept) VALUES ($2, $1)";
-const JOINED_BEFORE: &str = "UPDATE roster.joined SET kept = $1 WHERE kept = $2";
-const PAGES: &str = "UPDATE brain.pages SET roster_person = $1 WHERE roster_person = $2";
-const DROP_PERSON: &str = "DELETE FROM roster.people WHERE person_id = $1";
-const LINKED: &str = "SELECT l.account_id, l.person_id FROM roster.links AS l
-     JOIN channel.accounts AS a ON a.account_id = l.account_id
+const LINK: &str = "INSERT INTO memory.person_links (account_id, person_id) VALUES ($1, $2)";
+const MOVE: &str = "UPDATE memory.person_links SET person_id = $1 WHERE person_id = $2";
+const JOIN: &str = "INSERT INTO memory.people_joined (person_id, kept) VALUES ($2, $1)";
+const JOINED_BEFORE: &str = "UPDATE memory.people_joined SET kept = $1 WHERE kept = $2";
+const PAGES: &str = "UPDATE memory.pages SET roster_person = $1 WHERE roster_person = $2";
+const DROP_PERSON: &str = "DELETE FROM memory.people WHERE person_id = $1";
+const LINKED: &str = "SELECT l.account_id, l.person_id FROM memory.person_links AS l
+     JOIN memory.channel_accounts AS a ON a.account_id = l.account_id
      WHERE a.channel = $1 AND a.key = $2";
-const APART: &str = "INSERT INTO roster.answers (account_a, account_b, answer)
-     SELECT least($1, l.account_id), greatest($1, l.account_id), 'different' FROM roster.links AS l
+const APART: &str = "INSERT INTO memory.link_answers (account_a, account_b, answer)
+     SELECT least($1, l.account_id), greatest($1, l.account_id), 'different' FROM memory.person_links AS l
      WHERE l.person_id = $2 AND l.account_id <> $1
      ON CONFLICT (account_a, account_b) DO UPDATE SET answer = EXCLUDED.answer, at = EXCLUDED.at";
-const UNLINK: &str = "DELETE FROM roster.links WHERE account_id = $1";
+const UNLINK: &str = "DELETE FROM memory.person_links WHERE account_id = $1";
 /// A person with <2 links is no longer a merged person; cascade drops its remaining link.
-const DROP_LONE: &str = "DELETE FROM roster.people
-     WHERE person_id = $1 AND (SELECT count(*) FROM roster.links WHERE person_id = $1) < 2";
-const RENAME: &str = "UPDATE roster.people SET name = (
-         SELECT coalesce(nullif(a.name, ''), a.key) FROM roster.links AS l
-         JOIN channel.accounts AS a ON a.account_id = l.account_id
+const DROP_LONE: &str = "DELETE FROM memory.people
+     WHERE person_id = $1 AND (SELECT count(*) FROM memory.person_links WHERE person_id = $1) < 2";
+const RENAME: &str = "UPDATE memory.people SET name = (
+         SELECT coalesce(nullif(a.name, ''), a.key) FROM memory.person_links AS l
+         JOIN memory.channel_accounts AS a ON a.account_id = l.account_id
          WHERE l.person_id = $1 ORDER BY l.confirmed_at, l.account_id LIMIT 1)
      WHERE person_id = $1";
 

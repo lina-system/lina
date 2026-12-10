@@ -9,14 +9,14 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
-const AGENT: &str = "SELECT agent_id FROM memory.conversations WHERE conversation_id = $1";
+const AGENT: &str = "SELECT agent_id FROM talk.conversations WHERE conversation_id = $1";
 // Source is `core` because a pointing message has no state.db turn; ON CONFLICT handles messages_one_card.
-const MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
+const MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
     VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5) ON CONFLICT DO NOTHING";
-const REPORT: &str = "INSERT INTO reports.report (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
-const VERSION: &str = "INSERT INTO reports.report_version (report_id, version, agent_id, title, summary, body, session_id) VALUES ($1, 1, $2, $3, $4, $5, $6)";
+const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
+const VERSION: &str = "INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body, session_id) VALUES ($1, 1, $2, $3, $4, $5, $6)";
 const CREATED: &str =
-    "INSERT INTO memory.events (source, kind, id) VALUES ('reports', 'created', $1)";
+    "INSERT INTO public.events (source, kind, id) VALUES ('reports', 'created', $1)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

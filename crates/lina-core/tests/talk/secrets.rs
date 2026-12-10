@@ -11,7 +11,7 @@ fn sec(id: &str, args: Value) -> Reply {
 async fn uses(db: &Database) -> Vec<Value> {
     db_col(
         db,
-        "SELECT row_to_json(s) FROM work.secret_uses s ORDER BY use_id",
+        "SELECT row_to_json(s) FROM permissions.secret_uses s ORDER BY use_id",
     )
     .await
 }
@@ -271,7 +271,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         );
         let row = db_row(
             &db,
-            "SELECT question, answer FROM memory.tool_calls WHERE call_id = 'call_delete'",
+            "SELECT question, answer FROM talk.tool_calls WHERE call_id = 'call_delete'",
         )
         .await;
         let (q, a): (Value, Option<String>) = (row.get(0), row.get(1));

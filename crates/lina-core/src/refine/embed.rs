@@ -11,16 +11,16 @@ const TOO_LONG: &str = "too long for the model";
 
 const DUE: &str = "WITH raw AS (
         SELECT 'msg' AS kind, m.message_id AS item_id, m.content AS body, coalesce(m.ts, m.observed_at) AS at
-        FROM memory.messages AS m
+        FROM talk.messages AS m
         WHERE m.role IN ('user', 'assistant') AND m.content <> '' AND m.forgotten_at IS NULL
-        UNION ALL SELECT 'sum', s.summary_id, s.text, s.made_at FROM memory.summaries AS s
-        UNION ALL SELECT 'line', l.line_id, l.text, l.made_at FROM brain.lines AS l
-        UNION ALL SELECT 'page', p.page_id, p.title || ' ' || p.compiled_truth, p.compiled_at FROM brain.pages AS p
+        UNION ALL SELECT 'sum', s.summary_id, s.text, s.made_at FROM talk.summaries AS s
+        UNION ALL SELECT 'line', l.line_id, l.text, l.made_at FROM memory.lines AS l
+        UNION ALL SELECT 'page', p.page_id, p.title || ' ' || p.compiled_truth, p.compiled_at FROM memory.pages AS p
     ), newest AS (
         SELECT raw.kind, raw.item_id, left(raw.body, $2) AS body, md5(raw.body) AS digest,
             row_number() OVER (ORDER BY raw.at DESC, raw.kind, raw.item_id DESC) AS n
         FROM raw
-        WHERE NOT EXISTS (SELECT FROM vec.embeddings AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id AND e.model = $1)
+        WHERE NOT EXISTS (SELECT FROM memory.embeddings AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id AND e.model = $1)
             AND NOT EXISTS (SELECT FROM memory.refine_passed AS skipped
                             WHERE skipped.refiner = 'embed'
                                 AND skipped.subject = raw.kind || ':' || raw.item_id::text || ':' || $1 || ':' || md5(raw.body))
@@ -28,7 +28,7 @@ const DUE: &str = "WITH raw AS (
     ), sized AS (SELECT newest.*, sum(length(newest.body)) OVER (ORDER BY newest.n) AS total FROM newest)
     SELECT kind, item_id, body, digest FROM sized WHERE total <= $4 ORDER BY n";
 
-const PUT: &str = "SELECT vec.put($1, $2, $3, $4::text::vector, $5)";
+const PUT: &str = "SELECT memory.put_vector($1, $2, $3, $4::text::vector, $5)";
 
 pub struct Vectors<'a>(pub &'a Embedding);
 pub struct Stored {

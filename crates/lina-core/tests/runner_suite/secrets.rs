@@ -231,7 +231,7 @@ async fn a_value_in_what_a_run_sends_ends_it_unverified_and_nothing_of_it_leaves
     let count: i64 = shared(&c.store, async |tx| {
         Ok(tx
             .query_one(
-                "SELECT count(*) FROM work.artifacts WHERE run_id = $1",
+                "SELECT count(*) FROM goals.artifacts WHERE run_id = $1",
                 &[&in_artifact.0],
             )
             .await?

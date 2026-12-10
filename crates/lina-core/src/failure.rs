@@ -1,4 +1,4 @@
-//! Turn failure cause (client-visible) and detail text (kept on memory.turns.error and core log, lina#1720).
+//! Turn failure cause (client-visible) and detail text (kept on talk.turns.error and core log, lina#1720).
 
 use std::time::SystemTime;
 

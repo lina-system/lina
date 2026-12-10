@@ -28,9 +28,9 @@ pub(super) async fn report(
         i32::try_from(versions.len()).unwrap(),
     );
     store.scoped(&owner, async |tx| {
-        tx.execute("INSERT INTO reports.report (report_id, agent_id, title, summary, goal, private, version) VALUES ($1, $2, $3, $4, $5, $6, $7)", &[&id, &agent, title, summary, &item, &private, &newest]).await?;
+        tx.execute("INSERT INTO goals.reports (report_id, agent_id, title, summary, goal, private, version) VALUES ($1, $2, $3, $4, $5, $6, $7)", &[&id, &agent, title, summary, &item, &private, &newest]).await?;
         for (n, (t, s, b)) in (1_i32..).zip(versions) {
-            tx.execute("INSERT INTO reports.report_version (report_id, version, agent_id, title, summary, body) VALUES ($1, $2, $3, $4, $5, $6)", &[&id, &n, &agent, t, s, b]).await?;
+            tx.execute("INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body) VALUES ($1, $2, $3, $4, $5, $6)", &[&id, &n, &agent, t, s, b]).await?;
         }
         Ok(())
     }).await.unwrap();
@@ -45,7 +45,7 @@ pub(super) async fn revisions(database: &Database, settings: &[Value]) {
     for (rev, s) in (1_i32..).zip(settings) {
         owner
             .execute(
-                "INSERT INTO work.settings (rev, by, base, settings) VALUES ($1, $2, $3, $4)",
+                "INSERT INTO public.settings (rev, by, base, settings) VALUES ($1, $2, $3, $4)",
                 &[&rev, &by, &(rev - 1), s],
             )
             .await
