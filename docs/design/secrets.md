@@ -4,13 +4,13 @@ Core reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at startup (never via co
 
 ## Four invariants
 1. **Callers say names, core resolves values**: models, briefs, tasks, cards, DB rows, and events hold only item titles/field labels (`Secret` type cannot be formatted/logged/serialized).
-2. **Exact-value containment**: secret values enter only two places: `op` stdin or scoped command/run environments. When `lina-core` spawns `lina-engine`, `crates/lina-core/src/wire/pump.rs` clears the child environment (`env_clear`) and passes only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `LINA_ENGINE_HOME`, and `PI_NATIVES_DIR` (plus `LINA_LANDLOCK_FD` and `LINA_WRITE_ROOT` when a held turn runs under Landlock), so `LINA_SECRETS_TOKEN` and `OP_*` never enter engine shells. Resolved values are masked as `[secret <ENV>]` or redacted before logs, tool results, pushes, or uploads (`crates/lina-core/src/redact.rs`).
+2. **Exact-value containment**: secret values enter only two places: `op` stdin or scoped command/run environments. When `lina-core` spawns `lina-engine`, `crates/lina-core/src/wire/pump.rs` clears the child environment (`env_clear`) and passes only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `LINA_ENGINE_HOME`, and `PI_NATIVES_DIR` (plus `LINA_LANDLOCK_FD` and `LINA_WRITE_ROOT` when a held turn runs under Landlock), so `LINA_SECRETS_TOKEN` and `OP_*` never enter engine shells. Resolved values are masked as `[secret <ENV>]` or redacted before logs, tool results, pushes, or uploads (`crates/lina-core/src/permissions/redact.rs`).
 3. **One named item per operation**: titles must match uniquely in the install's single vault (`list`, `use`, `add`, `change`, `archive`, `delete`, `share`); duplicate titles refuse.
 4. **Hard boundary is the vault token**: masking catches accidental leaks; service-account vault permissions bound access (`read_items`, `write_items`, optional `share_items`).
 
 ## The interface & `op` backend
 
-`Secrets` (`crates/lina-core/src/work/secrets.rs`) invokes `op` (>= `2.23.0`) as a child process with isolated env (`PATH`, `HOME`, `OP_SERVICE_ACCOUNT_TOKEN`) passing JSON payloads over stdin. No values are cached on disk or memory across calls.
+`Secrets` (`crates/lina-core/src/permissions/secrets.rs`) invokes `op` (>= `2.23.0`) as a child process with isolated env (`PATH`, `HOME`, `OP_SERVICE_ACCOUNT_TOKEN`) passing JSON payloads over stdin. No values are cached on disk or memory across calls.
 
 - **Tool actions (`secrets`)**: `list`, `add`, `change`, `archive` (no card; records tier-2 goal decision + notice in goal sessions), `delete` (`secret_delete` approval card), `share` (`secret_share` approval card, requires >= 1 recipient address; supports `--view-once`).
 - **Field sources**: `generate` (32 alnum), `file` (from conversation `$TMPDIR`, deleted after backend success), `text` (`concealed: true` for user-supplied secrets).

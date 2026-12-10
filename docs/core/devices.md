@@ -1,6 +1,6 @@
 # Devices
 
-Owner devices can request a runner service restart or sign-in on a work machine (`goals.machine_asks`, `0049_app_writes.sql`, `crates/lina-core/src/work/machine.rs`). One open ask (`started`) per machine/action/target via `machine_asks_one_open`.
+Owner devices can request a runner service restart or sign-in on a work machine (`goals.machine_asks`, `0049_app_writes.sql`, `crates/lina-core/src/goals/machine.rs`). One open ask (`started`) per machine/action/target via `machine_asks_one_open`.
 
 - `machine_ask(tx, name, Ask::Restart { service } | Ask::SignIn { runner })` -> `NoMachine` | `RunActive` | `NoRunner` | `Open` | `Started`, appending a `work` `machine` event.
 - `machine_ask_end(tx, name, ask, state)` -> closes open ask with `^[a-z_]{1,32}$` (never `started`).

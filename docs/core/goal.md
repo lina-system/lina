@@ -41,7 +41,7 @@ All run inside one agent transaction and return JSON (`{"error": ...}` on refusa
 - **`run_note`**: delivers a message into a `notes`-capable running tool via stdin (`runner.md`).
 - **`report`**: writes a finish report linked to the goal ([tools.md#report](tools.md#report)).
 - **`goal_set`**: rename (`title`), move `area`, `stopped`, `open`, or `done` (`line`, `worked`, `failed`; emits `decision:<id>` judgement to-dos for agent tier-3 decisions).
-- **`todo_open` / `todo_close` / `work_list` / `search` / `open` / `secrets` / `notice`**: [work.md](work.md) and [tools.md](tools.md).
+- **`todo_open` / `todo_close` / `work_list` / `search` / `open` / `secrets` / `notice`**: [goals.md](goals.md) and [tools.md](tools.md).
 
 ## Telling the end & what the person sees
 

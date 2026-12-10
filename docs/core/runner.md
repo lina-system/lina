@@ -14,7 +14,7 @@ Every `POST /poll` reports:
 
 ## Claims, needs, skills & secrets
 
-- `machine_can_take` (`crates/lina-core/src/work/run.rs`) matches task joined needs (`goals.machine_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` batch runs, starting on >= 1 free slot and deducting `gpu_slots`). Missing skills / changed `LINA_HOME/skills` version re-join queued tasks on poll; role eligibility (`roles`, `disable-model-invocation: true`) refuses disallowed skills as `unverified` (`skills: ...`).
+- `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task joined needs (`goals.machine_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` batch runs, starting on >= 1 free slot and deducting `gpu_slots`). Missing skills / changed `LINA_HOME/skills` version re-join queued tasks on poll; role eligibility (`roles`, `disable-model-invocation: true`) refuses disallowed skills as `unverified` (`skills: ...`).
 - Approved skills render cleanly under `.lina-runner`-marked `lina-<name>` folders in the tool's skills dir; conflicts with tracked dirs abort setup.
 - `after` task files mount read-only under `work/after/<task>/<name>`.
 - `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, pass via base64 `Given.secrets`, inject as env vars / `0600` files in `tasks/<id>/secrets/` (cleaned on startup/exit), mask `log.txt` as `[secret <ENV>]`, and scan every `git rev-list` push commit/tree/blob (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged upload — any match aborts as `unverified` (`cause: secrets: ...`) and emits `leak` with zero data sent.

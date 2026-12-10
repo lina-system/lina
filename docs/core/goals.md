@@ -1,6 +1,6 @@
-# The work record
+# The goals record
 
-Shared across all agents (`work.*` tables carry no agent RLS; `crates/lina-core/src/work.rs`). Every state transition takes the events advisory lock and appends `{source: "work", kind, id}` to `public.events`.
+Shared across all agents (`goals.*` tables carry no agent RLS; `crates/lina-core/src/goals.rs`). Every state transition takes the events advisory lock and appends `{source: "work", kind, id}` to `public.events`.
 
 ## Tables & views
 
