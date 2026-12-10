@@ -15,7 +15,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| **Lint** | `ci.yml` | `ruff check .`, `check_migration_numbers.py`, `check_migration_data.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_action_pins.sh`, and `check_core_loop_stays_deleted.sh` pass. |
+| **Lint** | `ci.yml` | `ruff check .`, `check_migration_numbers.py`, `check_migration_data.py`, `check_agent_text.sh`, `check_ported_notices.py`, `check_skill_homes.py`, `check_action_pins.sh`, and `check_core_loop_stays_deleted.sh` pass. |
 | **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py` (fails on any `#[ignore]`). |
 | **Rust tests (Linux arm64)** | `ci.yml` | Clippy and `cargo test --locked --workspace` on the arm64 runner. |
 | **Rust tests (macOS)** | `ci.yml` | `cargo test` of `lina-core` on macOS (Homebrew Postgres with pgvector) when `helper/` or macOS paths change, or on `dev` push. |
