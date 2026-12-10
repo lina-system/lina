@@ -53,14 +53,13 @@ const LINE_SET: &str = "WITH g AS (UPDATE work.goals SET line = $2 WHERE goal_id
          t AS (UPDATE work.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
          w AS (UPDATE work.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
-const DECISION_ADD: &str =
-    "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
+const DECISION_ADD: &str = "INSERT INTO work.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
     SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM work.goals WHERE goal_id = $1";
 const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM work.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 
 pub async fn goal_open(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     title: &str,
@@ -68,10 +67,10 @@ pub async fn goal_open(
     area: Option<&str>,
     purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let goal = GoalId(Uuid::new_v4());
     exec(
-        transaction,
+        tx,
         OPEN,
         &[
             &goal.0,
@@ -85,56 +84,52 @@ pub async fn goal_open(
     )
     .await?;
     if let Some(area) = area {
-        remember(transaction, area).await?;
+        remember(tx, area).await?;
     }
-    event(transaction, Kind::Goal, goal.0).await?;
+    event(tx, Kind::Goal, goal.0).await?;
     Ok(goal)
 }
 
 pub async fn goal_rename(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     title: &str,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if !exists(transaction, RENAME, &[&goal.0, &title]).await? {
+    lock(tx).await?;
+    if !exists(tx, RENAME, &[&goal.0, &title]).await? {
         return Ok(false);
     }
-    event(transaction, Kind::Goal, goal.0).await?;
+    event(tx, Kind::Goal, goal.0).await?;
     Ok(true)
 }
 
 pub(crate) async fn goal_link(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     task: TaskId,
 ) -> Result<(), StoreError> {
-    exec(transaction, LINK, &[&goal.0, &task.0]).await
+    exec(tx, LINK, &[&goal.0, &task.0]).await
 }
 
 /// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.
-pub async fn goal_stop(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-    why: &str,
-) -> Result<bool, StoreError> {
-    if !lock_exec_event(transaction, STOP, &[&goal.0, &why], Kind::Goal, goal.0).await? {
+pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<bool, StoreError> {
+    if !lock_exec_event(tx, STOP, &[&goal.0, &why], Kind::Goal, goal.0).await? {
         return Ok(false);
     }
-    for row in transaction.query(LIVE_RUNS, &[&goal.0]).await? {
-        run::cancel(transaction, RunId(row.get(0))).await?;
+    for row in tx.query(LIVE_RUNS, &[&goal.0]).await? {
+        run::cancel(tx, RunId(row.get(0))).await?;
     }
-    for row in transaction.query(PARTS, &[&goal.0]).await? {
-        Box::pin(goal_stop(transaction, GoalId(row.get(0)), why)).await?;
+    for row in tx.query(PARTS, &[&goal.0]).await? {
+        Box::pin(goal_stop(tx, GoalId(row.get(0)), why)).await?;
     }
-    for row in transaction.query(FIRST, &[&goal.0]).await? {
-        touch(transaction, GoalId(row.get(0))).await?;
+    for row in tx.query(FIRST, &[&goal.0]).await? {
+        touch(tx, GoalId(row.get(0))).await?;
     }
     Ok(true)
 }
 
-pub async fn goal_resume(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
-    lock_exec_event(transaction, RESUME, &[&goal.0], Kind::Goal, goal.0).await
+pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
 }
 
 pub fn valid_area(name: &str) -> bool {
@@ -149,20 +144,16 @@ pub fn valid_area(name: &str) -> bool {
         })
 }
 
-pub async fn goal_area(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-    area: &str,
-) -> Result<bool, StoreError> {
+pub async fn goal_area(tx: &Transaction<'_>, goal: GoalId, area: &str) -> Result<bool, StoreError> {
     if area != crate::forge::INBOX && !valid_area(area) {
         return Ok(false);
     }
-    lock(transaction).await?;
-    if !exec_hit(transaction, AREA, &[&goal.0, &area]).await? {
+    lock(tx).await?;
+    if !exec_hit(tx, AREA, &[&goal.0, &area]).await? {
         return Ok(false);
     }
-    remember(transaction, area).await?;
-    event(transaction, Kind::Goal, goal.0).await?;
+    remember(tx, area).await?;
+    event(tx, Kind::Goal, goal.0).await?;
     Ok(true)
 }
 
@@ -179,31 +170,31 @@ async fn remember(tx: &Transaction<'_>, area: &str) -> Result<(), StoreError> {
 }
 
 pub async fn goal_done(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     line: Option<&str>,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
-    end(transaction, goal, line, "", worked, failed).await
+    end(tx, goal, line, "", worked, failed).await
 }
 
 async fn end(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     line: Option<&str>,
     why: &str,
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if !exec_hit(transaction, DONE, &[&goal.0, &line, &why]).await? {
+    lock(tx).await?;
+    if !exec_hit(tx, DONE, &[&goal.0, &line, &why]).await? {
         return Ok(false);
     }
-    exec(transaction, RETRO, &[&goal.0, &worked, &failed]).await?;
-    event(transaction, Kind::Goal, goal.0).await?;
-    for row in transaction.query(HAND_BACK, &[&goal.0]).await? {
-        emit(transaction, Kind::Task, row.get(0), Some(row.get(1))).await?;
+    exec(tx, RETRO, &[&goal.0, &worked, &failed]).await?;
+    event(tx, Kind::Goal, goal.0).await?;
+    for row in tx.query(HAND_BACK, &[&goal.0]).await? {
+        emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;
     }
     Ok(true)
 }
@@ -218,19 +209,17 @@ pub enum AreaSet {
 }
 
 pub async fn goal_area_by_person(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     area: &str,
 ) -> Result<AreaSet, StoreError> {
     if !valid_area(area) {
         return Ok(AreaSet::Invalid);
     }
-    if goal_area(transaction, goal, area).await? {
+    if goal_area(tx, goal, area).await? {
         return Ok(AreaSet::Changed);
     }
-    let Some(current) =
-        query_opt_col::<Option<String>>(transaction, CURRENT_AREA, &[&goal.0]).await?
-    else {
+    let Some(current) = query_opt_col::<Option<String>>(tx, CURRENT_AREA, &[&goal.0]).await? else {
         return Ok(AreaSet::Unknown);
     };
     if current.as_deref() == Some(area) {
@@ -248,14 +237,14 @@ pub enum Renamed {
 }
 
 pub async fn goal_rename_by_person(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     title: &str,
 ) -> Result<Renamed, StoreError> {
-    if goal_rename(transaction, goal, title).await? {
+    if goal_rename(tx, goal, title).await? {
         return Ok(Renamed::Changed);
     }
-    Ok(if exists(transaction, KNOWN, &[&goal.0]).await? {
+    Ok(if exists(tx, KNOWN, &[&goal.0]).await? {
         Renamed::Unchanged
     } else {
         Renamed::Unknown
@@ -270,15 +259,12 @@ pub enum Marked {
 }
 
 /// Person-marked completion also accepts every artifact on the goal's runs; an agent's `goal_done` accepts none.
-pub async fn goal_done_by_person(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-) -> Result<Marked, StoreError> {
-    if end(transaction, goal, None, "person", &[], &[]).await? {
-        artifact::artifacts_accept(transaction, goal).await?;
+pub async fn goal_done_by_person(tx: &Transaction<'_>, goal: GoalId) -> Result<Marked, StoreError> {
+    if end(tx, goal, None, "person", &[], &[]).await? {
+        artifact::artifacts_accept(tx, goal).await?;
         return Ok(Marked::Done);
     }
-    Ok(if exists(transaction, KNOWN, &[&goal.0]).await? {
+    Ok(if exists(tx, KNOWN, &[&goal.0]).await? {
         Marked::Refused
     } else {
         Marked::Unknown
@@ -293,30 +279,26 @@ pub struct GoalFolder {
     pub done: bool,
 }
 
-pub async fn goal_folders(transaction: &Transaction<'_>) -> Result<Vec<GoalFolder>, StoreError> {
-    query_map(transaction, FOLDERS, &[], |row| GoalFolder {
-        goal: row.get(0),
-        title: row.get(1),
-        area: row.get(2),
-        started_at: row.get(3),
-        done: row.get(4),
+pub async fn goal_folders(tx: &Transaction<'_>) -> Result<Vec<GoalFolder>, StoreError> {
+    query_map(tx, FOLDERS, &[], |r| GoalFolder {
+        goal: r.get(0),
+        title: r.get(1),
+        area: r.get(2),
+        started_at: r.get(3),
+        done: r.get(4),
     })
     .await
 }
 
 /// Counts one wake without changing `changed_at`, so three no-op wakes read as stuck.
-pub async fn goal_wake(transaction: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
-    lock_exec_event(transaction, WAKE, &[&goal.0], Kind::Goal, goal.0).await
+pub async fn goal_wake(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, WAKE, &[&goal.0], Kind::Goal, goal.0).await
 }
 
 /// Writes the state line on a goal, task, or to-do; on a task, also mirrors onto its running run.
-pub async fn line_set(
-    transaction: &Transaction<'_>,
-    item: Uuid,
-    line: &str,
-) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    let Some(row) = transaction.query_opt(LINE_SET, &[&item, &line]).await? else {
+pub async fn line_set(tx: &Transaction<'_>, item: Uuid, line: &str) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(LINE_SET, &[&item, &line]).await? else {
         return Ok(false);
     };
     let kind = match row.get::<_, &str>(0) {
@@ -325,10 +307,10 @@ pub async fn line_set(
         "todo" => Kind::Todo,
         other => unreachable!("the statement returns no kind {other}"),
     };
-    emit(transaction, kind, item, row.get(1)).await?;
+    emit(tx, kind, item, row.get(1)).await?;
     if matches!(kind, Kind::Task) {
         exec(
-            transaction,
+            tx,
             "UPDATE work.runs SET line = NULLIF($2, '') WHERE task_id = $1 AND state = 'running'",
             &[&item, &line],
         )
@@ -337,10 +319,7 @@ pub async fn line_set(
     Ok(true)
 }
 
-str_enum!(pub enum Origin [Clone, Copy, Debug, PartialEq, Eq] {
-    Person => "person",
-    Agent => "agent",
-});
+str_enum!(pub enum Origin [Clone, Copy, Debug, PartialEq, Eq] { Person => "person", Agent => "agent" });
 
 #[derive(Clone, Copy, Debug)]
 pub enum Content<'a> {
@@ -360,7 +339,7 @@ pub struct Decision<'a> {
 
 /// Records one decision and marks the goal changed, deduplicating a person sentence from the same message.
 pub async fn decision_add(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     decision: Decision<'_>,
 ) -> Result<(), StoreError> {
@@ -368,15 +347,15 @@ pub async fn decision_add(
         Content::Sentence(s) => (Some(s), None),
         Content::Data(d) => (None, Some(d)),
     };
-    lock(transaction).await?;
+    lock(tx).await?;
     if let (Origin::Person, None, Some(message), Some(sentence)) =
         (decision.origin, decision.todo, decision.message, sentence)
-        && query_col::<bool>(transaction, DECISION_HELD, &[&goal.0, &message, &sentence]).await?
+        && query_col::<bool>(tx, DECISION_HELD, &[&goal.0, &message, &sentence]).await?
     {
         return Ok(());
     }
     exec(
-        transaction,
+        tx,
         DECISION_ADD,
         &[
             &goal.0,
@@ -390,7 +369,7 @@ pub async fn decision_add(
         ],
     )
     .await?;
-    emit(transaction, Kind::Goal, goal.0, Some(goal.0)).await
+    emit(tx, Kind::Goal, goal.0, Some(goal.0)).await
 }
 
 #[cfg(test)]

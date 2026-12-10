@@ -256,14 +256,12 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres
     for row in client.query(sql, &[]).await? {
         let (agent, model, effort): (&str, Option<&str>, &str) =
             (row.get(0), row.get(1), row.get(2));
-        let mark = if model.is_some_and(|m| levels.unlisted(m)) {
-            "\tnot listed by the gateway".to_owned()
-        } else {
-            model
-                .and_then(|m| levels.refusing(m, effort))
-                .map_or(String::new(), |t| {
-                    format!("\tnot taken by its model, which takes {}", t.join(", "))
-                })
+        let mark = match model {
+            Some(m) if levels.unlisted(m) => "\tnot listed by the gateway".to_owned(),
+            Some(m) => levels.refusing(m, effort).map_or(String::new(), |t| {
+                format!("\tnot taken by its model, which takes {}", t.join(", "))
+            }),
+            None => String::new(),
         };
         println!("{agent}\t{}\t{effort}{mark}", model.unwrap_or("-"));
     }

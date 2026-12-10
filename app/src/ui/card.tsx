@@ -7,9 +7,7 @@ import { AgentMark, ErrorLine, useApp } from "./parts";
 import { useOpen } from "./side-nav";
 
 export function useCards(): (item: Item) => Card {
-  const { model, store } = useApp();
-  const actions = useActions();
-  const rows = [...(store.get("items")?.items ?? []), ...(store.final()?.items ?? [])];
+  const { model, store } = useApp(), actions = useActions(), rows = store.listed();
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
@@ -34,14 +32,8 @@ export function CardMark({ card }: { card: Card }) {
 }
 
 export function ItemCard({ id }: { id: string }) {
-  const { model, store } = useApp();
-  const actions = useActions();
-  const openItem = useOpen();
-  const open = store.get("items");
-  const final = store.final();
-  const rows = [...(open?.items ?? []), ...(final?.items ?? [])];
-  const listed = rows.find((row) => row.id === id);
-  const read = Boolean(open && final);
+  const { model, store } = useApp(), actions = useActions(), openItem = useOpen();
+  const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
   useEffect(() => {
     if (read && !listed) store.ensure([["item", id]]);
   }, [id, read, Boolean(listed)]);

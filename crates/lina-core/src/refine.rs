@@ -157,8 +157,8 @@ async fn batch(services: &Services) {
     for agent in &agents {
         drain(services, agent, &consolidate).await;
     }
-    for agent in &agents {
-        if services.embed.asking() {
+    if services.embed.asking() {
+        for agent in &agents {
             drain(services, agent, &embed::Vectors(&services.embed)).await;
         }
     }
@@ -200,21 +200,19 @@ pub async fn step<R: Refiner>(
     agent: &AgentId,
     refiner: &R,
 ) -> Result<Advance, StoreError> {
+    let stop = Advance {
+        more: false,
+        passed: 0,
+    };
     let Some(batch) = services
         .store
         .scoped(agent, async |tx| refiner.next(tx).await)
         .await?
     else {
-        return Ok(Advance {
-            more: false,
-            passed: 0,
-        });
+        return Ok(stop);
     };
     let Some(output) = refiner.refine(&services.model, agent, &batch).await else {
-        return Ok(Advance {
-            more: false,
-            passed: 0,
-        });
+        return Ok(stop);
     };
     let passed = refiner.passed(&output);
     services
@@ -302,7 +300,7 @@ pub(super) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
 }
 
 pub(super) fn quoted_block(rows: &[(String, String, String, String)]) -> String {
-    let quoted: Vec<Quoted<'_>> = rows
+    let q: Vec<_> = rows
         .iter()
         .map(|(source, date, origin, text)| Quoted {
             source,
@@ -311,7 +309,7 @@ pub(super) fn quoted_block(rows: &[(String, String, String, String)]) -> String 
             text,
         })
         .collect();
-    quoted::block(&quoted)
+    quoted::block(&q)
 }
 
 #[derive(Default)]
@@ -373,11 +371,10 @@ impl Night {
 impl fmt::Display for Night {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let spent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        write!(f, "{} calls, {} characters", spent.calls, spent.chars)?;
-        match spent.stopped {
-            Some(budget) => write!(f, ", stopped by its budget of {budget}"),
-            None => Ok(()),
-        }
+        let stop = spent
+            .stopped
+            .map_or(String::new(), |b| format!(", stopped by its budget of {b}"));
+        write!(f, "{} calls, {} characters{stop}", spent.calls, spent.chars)
     }
 }
 

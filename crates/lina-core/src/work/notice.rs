@@ -125,18 +125,11 @@ pub async fn notices_owed(
 }
 
 pub async fn notice_say(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     notice: NoticeId,
     sentence: &str,
 ) -> Result<bool, StoreError> {
-    lock_exec_event(
-        transaction,
-        SAY,
-        &[&notice.0, &sentence],
-        Kind::Notice,
-        notice.0,
-    )
-    .await
+    lock_exec_event(tx, SAY, &[&notice.0, &sentence], Kind::Notice, notice.0).await
 }
 
 async fn mark_read(
@@ -154,16 +147,13 @@ async fn mark_read(
     })
 }
 
-pub async fn notice_read(
-    transaction: &Transaction<'_>,
-    notice: NoticeId,
-) -> Result<NoticeRead, StoreError> {
-    mark_read(transaction, READ, notice).await
+pub async fn notice_read(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
+    mark_read(tx, READ, notice).await
 }
 
 pub async fn notices_read_through(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     notice: NoticeId,
 ) -> Result<NoticeRead, StoreError> {
-    mark_read(transaction, READ_THROUGH, notice).await
+    mark_read(tx, READ_THROUGH, notice).await
 }

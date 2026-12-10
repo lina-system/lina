@@ -74,30 +74,27 @@ pub struct Owed {
 }
 
 pub async fn push_subscribe(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     endpoint: &str,
     p256dh: &[u8],
     auth: &[u8],
     expires: Option<SystemTime>,
 ) -> Result<(String, bool), StoreError> {
     let values: [&(dyn ToSql + Sync); 4] = [&endpoint, &p256dh, &auth, &expires];
-    if let Some(id) = query_opt_col::<String>(transaction, SUBSCRIBE, &values).await? {
-        exec(transaction, SEED, &[&id]).await?;
+    if let Some(id) = query_opt_col::<String>(tx, SUBSCRIBE, &values).await? {
+        exec(tx, SEED, &[&id]).await?;
         return Ok((id, true));
     }
-    Ok((query_col(transaction, REFRESH, &values).await?, false))
+    Ok((query_col(tx, REFRESH, &values).await?, false))
 }
 
-pub async fn push_unsubscribe(
-    transaction: &Transaction<'_>,
-    endpoint: &str,
-) -> Result<bool, StoreError> {
-    exec_hit(transaction, UNSUBSCRIBE, &[&endpoint]).await
+pub async fn push_unsubscribe(tx: &Transaction<'_>, endpoint: &str) -> Result<bool, StoreError> {
+    exec_hit(tx, UNSUBSCRIBE, &[&endpoint]).await
 }
 
-pub async fn push_owed(transaction: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
-    exec(transaction, EXPIRE, &[]).await?;
-    query_map(transaction, OWED, &[], |row| Owed {
+pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
+    exec(tx, EXPIRE, &[]).await?;
+    query_map(tx, OWED, &[], |row| Owed {
         subscription: Subscription {
             id: row.get(0),
             endpoint: row.get(1),
@@ -112,20 +109,17 @@ pub async fn push_owed(transaction: &Transaction<'_>) -> Result<Vec<Owed>, Store
 }
 
 pub async fn push_shown(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     subscription: &str,
     tag: &str,
     message: Option<&str>,
 ) -> Result<(), StoreError> {
     match message {
-        Some(msg) => exec(transaction, SHOWN, &[&subscription, &tag, &msg]).await,
-        None => exec(transaction, CLOSED, &[&subscription, &tag]).await,
+        Some(msg) => exec(tx, SHOWN, &[&subscription, &tag, &msg]).await,
+        None => exec(tx, CLOSED, &[&subscription, &tag]).await,
     }
 }
 
-pub async fn push_gone(
-    transaction: &Transaction<'_>,
-    subscription: &str,
-) -> Result<(), StoreError> {
-    exec(transaction, GONE, &[&subscription]).await
+pub async fn push_gone(tx: &Transaction<'_>, subscription: &str) -> Result<(), StoreError> {
+    exec(tx, GONE, &[&subscription]).await
 }

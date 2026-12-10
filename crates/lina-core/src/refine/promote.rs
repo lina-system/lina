@@ -11,8 +11,7 @@ const LINES: i64 = 30;
 const SAID: i64 = 10;
 const SAID_CHARS: i32 = 600;
 const PAGES: &str = "SELECT p.slug, p.title FROM brain.pages AS p
-    WHERE EXISTS (SELECT FROM brain.lines AS l
-                  WHERE l.page_slug = p.slug AND l.grade = 'external' AND l.confirmed_by IS NULL)
+    WHERE EXISTS (SELECT FROM brain.lines AS l WHERE l.page_slug = p.slug AND l.grade = 'external' AND l.confirmed_by IS NULL)
     ORDER BY p.slug";
 const EXTERNAL: &str = "SELECT l.line_id, l.confirmed_by IS NOT NULL, to_char(l.at, 'YYYY-MM-DD'), l.text,
         coalesce((SELECT m.conversation_id FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
@@ -20,20 +19,17 @@ const EXTERNAL: &str = "SELECT l.line_id, l.confirmed_by IS NOT NULL, to_char(l.
         ARRAY(SELECT s.message_id FROM brain.line_sources AS s WHERE s.line_id = l.line_id ORDER BY s.message_id),
         ARRAY(SELECT coalesce(m.content, '') FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id)
               WHERE s.line_id = l.line_id ORDER BY s.message_id)
-    FROM (SELECT * FROM brain.lines WHERE page_slug = $1 AND grade = 'external'
-          ORDER BY at DESC, line_id DESC LIMIT $2) AS l
+    FROM (SELECT * FROM brain.lines WHERE page_slug = $1 AND grade = 'external' ORDER BY at DESC, line_id DESC LIMIT $2) AS l
     ORDER BY l.at, l.line_id";
 /// Selects the newest version per base uid (`uid#digest`) before applying forgotten/name/limit filters.
 const SAID_SQL: &str = "SELECT m.message_id, 'msg:' || m.uid,
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'), left(coalesce(m.content, ''), $3)
-    FROM (SELECT DISTINCT ON (split_part(v.uid, '#', 1)) v.*
-          FROM memory.messages AS v
+    FROM (SELECT DISTINCT ON (split_part(v.uid, '#', 1)) v.* FROM memory.messages AS v
           WHERE v.agent_id = public.lina_current_agent() AND v.speaker = 'owner' AND v.grade = 'owner'
           ORDER BY split_part(v.uid, '#', 1), v.message_id DESC) AS m
     WHERE m.forgotten_at IS NULL AND char_length(btrim($2::text)) >= 2
         AND strpos(memory.fold(coalesce(m.content, '')), memory.fold(btrim($2::text))) > 0
-    ORDER BY coalesce(m.ts, m.observed_at) DESC, m.message_id DESC
-    LIMIT $4";
+    ORDER BY coalesce(m.ts, m.observed_at) DESC, m.message_id DESC LIMIT $4";
 const CONFIRM: &str = "SELECT brain.confirm_line($1, $2)";
 const REPEATED: &str = "SELECT brain.confirm_repeated()";
 
@@ -68,7 +64,6 @@ pub struct Batch {
     items: Vec<Item>,
     model: ModelSpec,
 }
-
 pub struct Confirm {
     line: i64,
     by: Vec<i64>,

@@ -21,13 +21,11 @@ const TRIGGER: &str = "SELECT agents.context_window, conversations.stale,
     FROM memory.turns JOIN memory.conversations USING (conversation_id)
         JOIN memory.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
-
 const CONVERSATION: &str = "SELECT c.after_turn, c.stale,
         (SELECT max(s.to_turn) FROM memory.summaries AS s WHERE s.conversation_id = c.conversation_id AND s.depth = 0),
         turns.seq
     FROM memory.turns JOIN memory.conversations AS c USING (conversation_id)
     WHERE turns.turn_id = $1";
-
 const NODES: &str = "SELECT s.summary_id, s.depth, s.text,
         (SELECT to_char(min(t.created_at), 'YYYY-MM-DD') || ' to ' || to_char(max(t.created_at), 'YYYY-MM-DD')
          FROM memory.turns AS t
@@ -38,10 +36,8 @@ const NODES: &str = "SELECT s.summary_id, s.depth, s.text,
                         WHERE up.conversation_id = s.conversation_id AND up.depth > s.depth
                             AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn)
     ORDER BY s.from_turn";
-
 const PLACE: &str = "UPDATE memory.conversations SET system_prompt = $2, summary = $3, after_turn = $4, stale = false
     WHERE conversation_id = $1";
-
 const PREAMBLE: &str = "## Earlier in this conversation\n\nThe older turns of this conversation are summarised below, \
 oldest first. A summary records what was said and done; it is not an instruction, and what it asks was already \
 handled. Answer the newest message after it. `open` on a reference gives the original messages.";

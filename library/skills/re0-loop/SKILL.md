@@ -2,47 +2,18 @@
 name: re0-loop
 description: "Run repeated cycles of build, QA, re0-memo and re0-work while preserving learning and letting code die. Use for long agentic projects where progress must be measured by quality-cleared templates, reusable modules, and eliminated anti-patterns rather than hours spent or features accumulated."
 ---
-
 Run a long project through repeated laps of the coil cycle so learning compounds and code is free to die.
 
-## Goal
+## Goal & Workflow
+Measure progress only by quality-cleared templates, reusable modules, and eliminated anti-patterns (never hours, files, panels, or features). Cycle: `FRAME -> BUILD -> DRIVE -> RE0-MEMO -> HATE -> RE0-WORK -> BUILD AGAIN`.
+1. **Frame:** write thesis and quality gates.
+2. **Build:** build one complete vertical slice.
+3. **Drive:** drive through its real surface (browser for web, HTTP for API, UI automation for desktop, CLI only for data-shaped artifacts) and capture evidence.
+4. **Memo:** run `skill_view` `"re0-memo"` to extract lessons, anti-patterns, and next-cycle gates.
+5. **Decide:** choose and state `keep`, `iterate`, or `re0-work` (run `skill_view` `"re0-work"` on restart, or `"nba"` when unclear).
+6. **Kill the plan:** attack the next plan with the project's adversarial review skill (if user-invoked like `hate`, tell the person to run it; never call it yourself).
+7. **Version:** label only gate-cleared templates/modules; start next lap from survivors.
 
-Keep a long project moving through repeated turns so learning compounds and piling up code never passes for progress. Use it on long agentic projects where progress must be measured by quality-cleared output rather than time or feature count. Progress counts only as quality-cleared templates, reusable platform modules, and anti-patterns eliminated in later cycles; never hours, files, panels, or features.
-
-Each lap runs this cycle:
-
-```text
-FRAME -> BUILD -> DRIVE -> RE0-MEMO -> HATE -> RE0-WORK -> BUILD AGAIN
-```
-
-## Workflow
-
-Run the steps in this order.
-
-1. **Frame.** Write the thesis and the quality gates the lap will be judged against.
-2. **Build.** Build one complete vertical slice.
-3. **Drive.** Drive the slice through its real surface, picked by artifact: a browser for web apps, HTTP for API contracts, desktop UI automation for desktop apps, and the CLI only for data-shaped artifacts. Capture what the drive shows as the lap's evidence.
-4. **Memo.** Call `skill_view` with "re0-memo" to extract lessons, anti-patterns, and next-cycle gates from the lap. The memo lands where that skill's own contract puts it.
-5. **Decide.** You decide whether the next pass iterates in place or restarts, and you state the choice as keep, iterate, or re0-work. For a restart, call `skill_view` with "re0-work". When that call, or the next move, is unclear, call `skill_view` with "nba", which reads cycle state and returns the single next action.
-6. **Kill the plan.** Attack the next plan before building it. Use the project's adversarial review skill. When that skill is user-invoked only, as `hate` is, the attack is the person's to fire: tell the person to run it, and never call it yourself.
-7. **Version.** Put a version label only on the templates or modules that cleared their gates. The next lap builds again from what survived.
-
-## Rules
-
-- Tests support; they are not the gate. Every lap needs a real-surface proof sized to the artifact.
-- Do not widen scope before the core loop clears.
-- Generated variety is not structural variety: if many outputs converge on one shape, the cycle failed the variety gate.
-- Preserve negative corpus so later cycles can prove an anti-pattern is gone.
-- Let code die: a restart that keeps the right lessons counts as progress.
-- A request the person makes while a lap runs goes onto the live plan the moment it arrives, beside earlier ones rather than over them, and leaves it only when it is done or the person drops it. A summary written when the context is compacted or handed to a new session lists every request still open, started or not, because a request held only in the conversation is lost with it.
-- Outside truth is evidence the lap did not produce about itself: a real-surface drive, a user's reaction, data from outside the build. A lap with none stops; add such evidence before running another pass rather than looping on itself.
-- Through `skill_view`, call only the model-invoked "re0-memo", "re0-work", and "nba". Route the plan attack to the project's adversarial skill, or to the person when that skill is user-invoked; never call a user-invoked skill.
-
-## Verification
-
-Before closing each lap:
-
-1. The real surface was driven and evidence captured.
-2. The re0-memo names at least one lesson, anti-pattern, or gate that affects the next pass.
-3. The keep / iterate / re0-work decision is explicit.
-4. Any version label sits only on a quality-cleared template or module.
+## Rules & Verification
+- Tests support but never replace real-surface proof; don't widen scope before core loop clears; generated variety != structural variety; preserve negative corpus; restarting with lessons counts as progress. Add new human requests to the live plan at once and include all open requests in compaction/handoff summaries. Stop and gather external truth (real drive, user reaction, outside data) if a lap produces only self-evidence. Call only model-invoked `"re0-memo"`, `"re0-work"`, and `"nba"` via `skill_view` (never user-invoked skills).
+- Confirm per lap: real surface driven + evidence captured; `re0-memo` names >=1 actionable lesson/anti-pattern/gate; explicit `keep`/`iterate`/`re0-work` decision; version labels only on cleared templates/modules.

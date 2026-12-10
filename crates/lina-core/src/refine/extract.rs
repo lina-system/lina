@@ -28,21 +28,15 @@ const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''
         AND NOT EXISTS (SELECT FROM brain.extracted AS done
                         WHERE done.source_ref = 'msg:' || split_part(m.uid, '#', 1) AND done.outcome = 'written'
                             AND done.last_at >= m.observed_at)
-    ORDER BY m.message_id
-    LIMIT 1";
+    ORDER BY m.message_id LIMIT 1";
 
-const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin
-    FROM channel.extract_next($1) AS n";
+const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin FROM channel.extract_next($1) AS n";
 
 macro_rules! line {
     ($add:literal, $source:literal) => {
         concat!(
-            "WITH page AS (SELECT brain.page_for('person', $1, '{}', false, false) AS slug)
-             SELECT ",
-            $add,
-            "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ",
-            $source,
-            ") FROM page"
+            "WITH page AS (SELECT brain.page_for('person', $1, '{}', false, false) AS slug) SELECT ",
+            $add, "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ", $source, ") FROM page"
         )
     };
 }
@@ -66,22 +60,14 @@ enum Source {
 
 impl Source {
     const ALL: [Self; 2] = [Self::Kept, Self::Channel];
-    fn next(self) -> &'static str {
+    const fn spec(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Kept => NEXT,
-            Self::Channel => CHANNEL_NEXT,
-        }
-    }
-    fn line(self) -> &'static str {
-        match self {
-            Self::Kept => line!("brain.add_line", "ARRAY[$4::bigint]"),
-            Self::Channel => line!("brain.add_channel_line", "$4::bigint"),
-        }
-    }
-    fn subject(self) -> &'static str {
-        match self {
-            Self::Kept => "*",
-            Self::Channel => "channel",
+            Self::Kept => (NEXT, line!("brain.add_line", "ARRAY[$4::bigint]"), "*"),
+            Self::Channel => (
+                CHANNEL_NEXT,
+                line!("brain.add_channel_line", "$4::bigint"),
+                "channel",
+            ),
         }
     }
 }
@@ -95,19 +81,16 @@ pub struct Batch {
     origin: String,
     model: ModelSpec,
 }
-
 pub struct Item {
     who: String,
     when: NaiveDate,
     what: String,
 }
-
 pub enum Outcome {
     Line(Item),
     Cut(Item),
     Passed(&'static str),
 }
-
 enum Attempt {
     Done(Option<Outcome>),
     Again,
@@ -123,7 +106,7 @@ impl Refiner for Extract {
             return Ok(None);
         };
         for source in Source::ALL {
-            if let Some(row) = tx.query_opt(source.next(), &[&model.timezone]).await? {
+            if let Some(row) = tx.query_opt(source.spec().0, &[&model.timezone]).await? {
                 return Ok(Some(Batch {
                     source,
                     id: row.get(0),
@@ -169,9 +152,10 @@ impl Refiner for Extract {
             ),
             Outcome::Passed(reason) => (None, Some(reason.to_owned())),
         };
+        let (_, line_sql, subject) = batch.source.spec();
         if let Some(item) = item {
             tx.execute(
-                batch.source.line(),
+                line_sql,
                 &[&item.who, &item.when.to_string(), &item.what, &batch.id],
             )
             .await?;
@@ -179,13 +163,7 @@ impl Refiner for Extract {
         if let Some(reason) = &reason {
             refine::note(tx, Self::NAME, &batch.reference, reason).await?;
         }
-        refine::set_mark(
-            tx,
-            Self::NAME,
-            batch.source.subject(),
-            &batch.id.to_string(),
-        )
-        .await
+        refine::set_mark(tx, Self::NAME, subject, &batch.id.to_string()).await
     }
 }
 

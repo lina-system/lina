@@ -34,18 +34,18 @@ enum Failed {
 impl Failed {
     fn read(self) -> SecretsError {
         match self {
-            Failed::Late => {
+            Self::Late => {
                 SecretsError::Away(format!("op did not end within {} seconds", LIMIT.as_secs()))
             }
-            Failed::Line(line) | Failed::Sent(line) => SecretsError::Away(line),
+            Self::Line(line) | Self::Sent(line) => SecretsError::Away(line),
         }
     }
 
     fn write(self, title: &str) -> SecretsError {
         match self {
-            Failed::Late => SecretsError::Unanswered(title.to_owned()),
-            Failed::Line(line) => SecretsError::Away(line),
-            Failed::Sent(why) => SecretsError::NotWritten {
+            Self::Late => SecretsError::Unanswered(title.to_owned()),
+            Self::Line(line) => SecretsError::Away(line),
+            Self::Sent(why) => SecretsError::NotWritten {
                 title: title.to_owned(),
                 why,
             },
@@ -58,17 +58,14 @@ struct Listed {
     id: String,
     title: String,
 }
-
 #[derive(Deserialize)]
 struct Made {
     id: String,
 }
-
 #[derive(Deserialize)]
 struct Item {
     fields: Vec<Got>,
 }
-
 #[derive(Deserialize)]
 struct Got {
     #[serde(default)]
@@ -79,7 +76,6 @@ struct Got {
 fn not_json() -> SecretsError {
     SecretsError::Away("op answered what is not JSON".to_owned())
 }
-
 fn parse<T: DeserializeOwned>(stdout: &[u8]) -> Result<T, SecretsError> {
     serde_json::from_slice(stdout).map_err(|_| not_json())
 }
@@ -115,14 +111,14 @@ impl Op {
             writing: tokio::sync::Mutex::new(()),
         }
     }
-
     pub fn vault(&self) -> &str {
         &self.vault
     }
-
     pub async fn vaults(&self) -> Result<usize, SecretsError> {
-        let stdout = self.read(&["vault", "list", "--format", "json"]).await?;
-        Ok(parse::<Vec<IgnoredAny>>(&stdout)?.len())
+        Ok(
+            parse::<Vec<IgnoredAny>>(&self.read(&["vault", "list", "--format", "json"]).await?)?
+                .len(),
+        )
     }
 
     /// Runs `op`; when sending an item on stdin, stderr is discarded so unmasked secret spellings cannot leak.
@@ -132,23 +128,20 @@ impl Op {
             Some(_) => Failed::Sent(text),
             None => Failed::Line(redact::exact(std::slice::from_ref(token), &text)),
         };
+        let (stdin_cfg, stderr_cfg) = if item.is_some() {
+            (Stdio::piped(), Stdio::null())
+        } else {
+            (Stdio::null(), Stdio::piped())
+        };
         let mut child = Command::new("op")
             .args(args)
             .env_clear()
             .env("PATH", &self.path)
             .env("HOME", &self.home)
-            .env("OP_SERVICE_ACCOUNT_TOKEN", &self.token.0)
-            .stdin(if item.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .env("OP_SERVICE_ACCOUNT_TOKEN", token)
+            .stdin(stdin_cfg)
             .stdout(Stdio::piped())
-            .stderr(if item.is_some() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
+            .stderr(stderr_cfg)
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| line(format!("op did not start: {e}")))?;
@@ -179,7 +172,6 @@ impl Op {
     async fn read(&self, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
         self.call(args, None).await.map_err(Failed::read)
     }
-
     async fn write(
         &self,
         title: &str,
@@ -190,7 +182,7 @@ impl Op {
     }
 
     async fn items(&self, archived: bool) -> Result<Vec<Listed>, SecretsError> {
-        let mut args = vec!["item", "list", "--vault", self.vault.as_str()];
+        let mut args = vec!["item", "list", "--vault", &self.vault];
         if archived {
             args.push("--include-archive");
         }
@@ -322,7 +314,6 @@ impl Secrets for Op {
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
         self.remove(title, true).await
     }
-
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
         self.remove(title, false).await
     }
@@ -335,8 +326,7 @@ impl Secrets for Op {
         once: bool,
     ) -> Result<(String, String), SecretsError> {
         let id = self.id(title).await?;
-        let emails = addresses.join(",");
-        let expires = format!("{}s", expires.as_secs());
+        let (emails, expires) = (addresses.join(","), format!("{}s", expires.as_secs()));
         let mut args = vec![
             "item",
             "share",
@@ -357,6 +347,7 @@ impl Secrets for Op {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
@@ -372,98 +363,46 @@ mod tests {
 
     impl Fake {
         fn new(items: &[Value]) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("lina-core-op-{}", uuid::Uuid::new_v4().simple()));
+            let dir = std::env::temp_dir().join(format!("lina-core-op-{}", uuid::Uuid::new_v4().simple()));
             fs::create_dir_all(dir.join("items")).unwrap();
             fs::create_dir_all(dir.join("archive")).unwrap();
             // Symlink instead of copy so parallel tests never hit ETXTBSY on a freshly written binary.
             std::os::unix::fs::symlink(SCRIPT, dir.join("op")).unwrap();
             fs::write(dir.join("token"), TOKEN).unwrap();
             let fake = Self(dir);
-            for item in items {
-                fake.seed(item);
-            }
+            for item in items { fake.seed(item); }
             fake
         }
-
         fn seed(&self, item: &Value) {
-            fs::write(
-                self.0.join("items").join(item["id"].as_str().unwrap()),
-                item.to_string(),
-            )
-            .unwrap();
+            fs::write(self.0.join("items").join(item["id"].as_str().unwrap()), item.to_string()).unwrap();
         }
-
-        fn mark(&self, name: &str) {
-            fs::write(self.0.join(name), "").unwrap();
-        }
-
+        fn mark(&self, name: &str) { fs::write(self.0.join(name), "").unwrap(); }
         fn op(&self, token: &str) -> Op {
             let real = std::env::var_os("PATH").unwrap_or_default();
-            let path = std::env::join_paths(
-                std::iter::once(self.0.clone()).chain(std::env::split_paths(&real)),
-            )
-            .unwrap();
-            Op::new(
-                Account {
-                    vault: VAULT.into(),
-                    token: Secret(token.into()),
-                },
-                path,
-                self.0.clone().into(),
-            )
+            let path = std::env::join_paths(std::iter::once(self.0.clone()).chain(std::env::split_paths(&real))).unwrap();
+            Op::new(Account { vault: VAULT.into(), token: Secret(token.into()) }, path, self.0.clone().into())
         }
-
         fn lines(&self, file: &str) -> Vec<String> {
-            fs::read_to_string(self.0.join(file))
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect()
+            fs::read_to_string(self.0.join(file)).unwrap_or_default().lines().map(str::to_owned).collect()
         }
-
-        fn calls(&self) -> Vec<String> {
-            self.lines("calls")
-        }
+        fn calls(&self) -> Vec<String> { self.lines("calls") }
     }
-
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    impl Drop for Fake { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
     fn login_with(id: &str, title: &str, pw: &str) -> Value {
-        let f = |purpose, kind, label, value: String| {
-            json!({"id": label, "type": kind, "purpose": purpose, "label": label, "value": value,
-                   "reference": format!("op://{VAULT}/{id}/{label}")})
-        };
+        let f = |purpose, kind, label, value: String| json!({
+            "id": label, "type": kind, "purpose": purpose, "label": label, "value": value,
+            "reference": format!("op://{VAULT}/{id}/{label}")
+        });
         json!({
             "id": id, "title": title, "version": 1, "vault": {"id": "vaultid1", "name": VAULT}, "category": "LOGIN",
-            "fields": [f("USERNAME", "STRING", "username", format!("{id}@example.com")),
-                       f("PASSWORD", "CONCEALED", "password", pw.to_owned())]
+            "fields": [f("USERNAME", "STRING", "username", format!("{id}@example.com")), f("PASSWORD", "CONCEALED", "password", pw.to_owned())]
         })
     }
-
-    fn login(id: &str, title: &str) -> Value {
-        login_with(id, title, &format!("{id}-password"))
-    }
-
-    fn field(label: &str, value: &str, concealed: bool) -> Field {
-        Field {
-            label: label.into(),
-            value: Secret(value.into()),
-            concealed,
-        }
-    }
-
-    fn vals(used: Vec<Used>) -> Vec<String> {
-        used.into_iter().map(|u| u.value.0).collect()
-    }
-
-    fn err<T>(result: Result<T, SecretsError>) -> String {
-        result.err().expect("the operation succeeded").to_string()
-    }
+    fn login(id: &str, title: &str) -> Value { login_with(id, title, &format!("{id}-password")) }
+    fn field(label: &str, value: &str, concealed: bool) -> Field { Field { label: label.into(), value: Secret(value.into()), concealed } }
+    fn vals(used: Vec<Used>) -> Vec<String> { used.into_iter().map(|u| u.value.0).collect() }
+    fn err<T>(result: Result<T, SecretsError>) -> String { result.err().expect("the operation succeeded").to_string() }
 
     #[tokio::test]
     async fn op_env_vault_flag_and_token_redaction() {
@@ -473,173 +412,64 @@ mod tests {
         op.list(Some("mail")).await.unwrap();
         op.r#use(&[("mail", "password")]).await.unwrap();
 
-        let allowed = [
-            "PATH",
-            "HOME",
-            "OP_SERVICE_ACCOUNT_TOKEN",
-            "PWD",
-            "OLDPWD",
-            "SHLVL",
-            "_",
-        ];
+        let allowed = ["PATH", "HOME", "OP_SERVICE_ACCOUNT_TOKEN", "PWD", "OLDPWD", "SHLVL", "_"];
         let names = fake.lines("env");
         assert!(names.iter().any(|n| n == "OP_SERVICE_ACCOUNT_TOKEN"));
-        let others: Vec<_> = names
-            .iter()
-            .filter(|n| !allowed.contains(&n.as_str()))
-            .collect();
+        let others: Vec<_> = names.iter().filter(|n| !allowed.contains(&n.as_str())).collect();
         assert!(others.is_empty(), "{others:?}");
         let calls = fake.calls();
         assert_eq!(calls.len(), 5);
-        assert!(
-            calls
-                .iter()
-                .all(|c| c.starts_with("item ") && c.contains(" --vault Shared"))
-        );
+        assert!(calls.iter().all(|c| c.starts_with("item ") && c.contains(" --vault Shared")));
 
         let wrong = "ops_wrong-service-token";
         let refused = err(fake.op(wrong).list(None).await);
-        assert!(
-            refused.starts_with("The secrets backend did not answer: [ERROR] "),
-            "{refused}"
-        );
-        assert!(
-            refused.contains(redact::SECRET) && !refused.contains(wrong),
-            "{refused}"
-        );
+        assert!(refused.starts_with("The secrets backend did not answer: [ERROR] ") && refused.contains(redact::SECRET) && !refused.contains(wrong), "{refused}");
     }
 
     #[tokio::test]
     async fn title_resolution_and_vault_short_value_check() {
-        let fake = Fake::new(&[
-            login("mailid1", "mail"),
-            login("bankid1", "bank"),
-            login_with("pinid1", "pin", "1234567"),
-        ]);
+        let fake = Fake::new(&[login("mailid1", "mail"), login("bankid1", "bank"), login_with("pinid1", "pin", "1234567")]);
         let op = fake.op(TOKEN);
-
-        let used = op
-            .r#use(&[
-                ("bank", "password"),
-                ("mail", "username"),
-                ("bank", "username"),
-            ])
-            .await
-            .unwrap();
-        assert_eq!(
-            used.iter().map(|u| u.item.as_str()).collect::<Vec<_>>(),
-            ["bankid1", "mailid1", "bankid1"]
-        );
-        assert_eq!(
-            vals(used),
-            [
-                "bankid1-password",
-                "mailid1@example.com",
-                "bankid1@example.com"
-            ]
-        );
-        assert_eq!(
-            fake.calls(),
-            [
-                "item list --vault Shared --format json",
-                "item get bankid1 --vault Shared --format json",
-                "item get mailid1 --vault Shared --format json",
-            ]
-        );
-        assert_eq!(
-            err(op.r#use(&[("mail", "token")]).await),
-            r#""mail" has no field "token""#
-        );
-        assert_eq!(
-            err(op
-                .r#use(&[("mail", "password"), ("shop", "password")])
-                .await),
-            r#"No item is titled "shop" in this install's vault."#
-        );
+        let used = op.r#use(&[("bank", "password"), ("mail", "username"), ("bank", "username")]).await.unwrap();
+        assert_eq!(used.iter().map(|u| u.item.as_str()).collect::<Vec<_>>(), ["bankid1", "mailid1", "bankid1"]);
+        assert_eq!(vals(used), ["bankid1-password", "mailid1@example.com", "bankid1@example.com"]);
+        assert_eq!(fake.calls(), [
+            "item list --vault Shared --format json",
+            "item get bankid1 --vault Shared --format json",
+            "item get mailid1 --vault Shared --format json",
+        ]);
+        assert_eq!(err(op.r#use(&[("mail", "token")]).await), r#""mail" has no field "token""#);
+        assert_eq!(err(op.r#use(&[("mail", "password"), ("shop", "password")]).await), r#"No item is titled "shop" in this install's vault."#);
 
         let vault = Vault::Op(fake.op(TOKEN));
         assert_eq!(vault.name(), VAULT);
         let used = vault.r#use(&[("mail", "password")]).await.unwrap();
-        assert_eq!(used[0].item, "mailid1");
-        assert_eq!(vals(used), ["mailid1-password"]);
-        assert_eq!(
-            err(vault
-                .r#use(&[("mail", "password"), ("pin", "password")])
-                .await),
-            r#"The value of "pin" is too short to be used"#
-        );
+        assert_eq!((used[0].item.clone(), vals(used)), ("mailid1".to_owned(), vec!["mailid1-password".to_owned()]));
+        assert_eq!(err(vault.r#use(&[("mail", "password"), ("pin", "password")]).await), r#"The value of "pin" is too short to be used"#);
 
         fake.seed(&login("mailid2", "mail"));
         let before = fake.calls().len();
-        assert_eq!(
-            err(op
-                .r#use(&[("bank", "password"), ("mail", "password")])
-                .await),
-            r#"2 items are titled "mail""#
-        );
-        assert_eq!(
-            fake.calls()[before..],
-            ["item list --vault Shared --format json"]
-        );
+        assert_eq!(err(op.r#use(&[("bank", "password"), ("mail", "password")]).await), r#"2 items are titled "mail""#);
+        assert_eq!(fake.calls()[before..], ["item list --vault Shared --format json"]);
     }
 
     #[tokio::test]
     async fn writes_use_stdin_only_and_concurrent_changes_keep_all_fields() {
         let fake = Fake::new(&[]);
         let op = fake.op(TOKEN);
-        assert_eq!(
-            op.add(
-                "site",
-                vec![
-                    field("username", "person@example.com", false),
-                    field("password", "first-password-value", true)
-                ]
-            )
-            .await
-            .unwrap(),
-            "created2"
-        );
-        assert_eq!(
-            op.change("site", field("password", "second-password-value", true))
-                .await
-                .unwrap(),
-            "created2"
-        );
-        assert_eq!(
-            op.change("site", field("api key", "an-api-key-value", true))
-                .await
-                .unwrap(),
-            "created2"
-        );
+        let added = op.add("site", vec![field("username", "person@example.com", false), field("password", "first-password-value", true)]).await.unwrap();
+        assert_eq!(added, "created2");
+        assert_eq!(op.change("site", field("password", "second-password-value", true)).await.unwrap(), "created2");
+        assert_eq!(op.change("site", field("api key", "an-api-key-value", true)).await.unwrap(), "created2");
 
         let calls = fake.calls().join("\n");
-        for v in [
-            "person@example.com",
-            "first-password-value",
-            "second-password-value",
-            "an-api-key-value",
-        ] {
+        for v in ["person@example.com", "first-password-value", "second-password-value", "an-api-key-value"] {
             assert!(!calls.contains(v), "{calls}");
         }
+        assert_eq!(op.list(Some("site")).await.unwrap(), ["username", "password", "api key"]);
         assert_eq!(
-            op.list(Some("site")).await.unwrap(),
-            ["username", "password", "api key"]
-        );
-        assert_eq!(
-            vals(
-                op.r#use(&[
-                    ("site", "password"),
-                    ("site", "api key"),
-                    ("site", "username")
-                ])
-                .await
-                .unwrap()
-            ),
-            [
-                "second-password-value",
-                "an-api-key-value",
-                "person@example.com"
-            ]
+            vals(op.r#use(&[("site", "password"), ("site", "api key"), ("site", "username")]).await.unwrap()),
+            ["second-password-value", "an-api-key-value", "person@example.com"]
         );
 
         let fake = Fake::new(&[login("mailid1", "mail")]);
@@ -648,16 +478,8 @@ mod tests {
             op.change("mail", field("username", "new@example.com", false)),
             op.change("mail", field("password", "new-mail-password", true)),
         );
-        u.unwrap();
-        p.unwrap();
-        assert_eq!(
-            vals(
-                op.r#use(&[("mail", "username"), ("mail", "password")])
-                    .await
-                    .unwrap()
-            ),
-            ["new@example.com", "new-mail-password"]
-        );
+        u.unwrap(); p.unwrap();
+        assert_eq!(vals(op.r#use(&[("mail", "username"), ("mail", "password")]).await.unwrap()), ["new@example.com", "new-mail-password"]);
     }
 
     #[tokio::test]
@@ -666,73 +488,35 @@ mod tests {
         fake.mark("refuse");
         let op = fake.op(TOKEN);
         let value = "new-<mail>&\"value\"\nline";
-        assert_eq!(
-            err(op.change("mail", field("password", value, true)).await),
-            r#"The write to "mail" failed: op ended with exit status: 1."#
-        );
-        assert_eq!(
-            err(op.add("site", vec![field("password", value, true)]).await),
-            r#"The write to "site" failed: op ended with exit status: 1."#
-        );
+        assert_eq!(err(op.change("mail", field("password", value, true)).await), r#"The write to "mail" failed: op ended with exit status: 1."#);
+        assert_eq!(err(op.add("site", vec![field("password", value, true)]).await), r#"The write to "site" failed: op ended with exit status: 1."#);
 
         let fake = Fake::new(&[login("mailid1", "mail"), login("bankid1", "bank")]);
         let op = fake.op(TOKEN);
         assert_eq!(op.archive("bank").await.unwrap(), "bankid1");
         assert_eq!(op.list(None).await.unwrap(), ["mail"]);
+        assert_eq!(err(op.add("bank", vec![field("password", "other-bank-password", true)]).await), r#"An item is already titled "bank" in this install's vault."#);
         assert_eq!(
-            err(op
-                .add("bank", vec![field("password", "other-bank-password", true)])
-                .await),
-            r#"An item is already titled "bank" in this install's vault."#
+            op.share("mail", &["a@example.com".into(), "b@example.com".into()], Duration::from_secs(3600), true).await.unwrap(),
+            ("mailid1".into(), "https://share.example.invalid/s#mailid1".into())
         );
-        assert_eq!(
-            op.share(
-                "mail",
-                &["a@example.com".into(), "b@example.com".into()],
-                Duration::from_secs(3600),
-                true
-            )
-            .await
-            .unwrap(),
-            (
-                "mailid1".into(),
-                "https://share.example.invalid/s#mailid1".into()
-            )
-        );
-        assert_eq!(
-            fake.calls().last().unwrap(),
-            "item share mailid1 --vault Shared --emails a@example.com,b@example.com --expires-in 3600s --view-once"
-        );
+        assert_eq!(fake.calls().last().unwrap(), "item share mailid1 --vault Shared --emails a@example.com,b@example.com --expires-in 3600s --view-once");
         assert_eq!(op.delete("mail").await.unwrap(), "mailid1");
         assert!(op.list(None).await.unwrap().is_empty());
-        assert_eq!(
-            err(op.r#use(&[("mail", "password")]).await),
-            r#"No item is titled "mail" in this install's vault."#
-        );
+        assert_eq!(err(op.r#use(&[("mail", "password")]).await), r#"No item is titled "mail" in this install's vault."#);
 
         let fake = Fake::new(&[login("mailid1", "mail")]);
         fake.mark("hang");
         let op = fake.op(TOKEN);
-        let change = tokio::spawn(async move {
-            op.change("mail", field("password", "new-mail-password", true))
-                .await
-        });
-        let edits = || {
-            fake.calls()
-                .iter()
-                .filter(|c| c.starts_with("item edit "))
-                .count()
-        };
+        let change = tokio::spawn(async move { op.change("mail", field("password", "new-mail-password", true)).await });
+        let edits = || fake.calls().iter().filter(|c| c.starts_with("item edit ")).count();
         while edits() == 0 {
             assert!(!change.is_finished(), "the change ended before its edit");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         tokio::time::pause();
         tokio::time::advance(LIMIT).await;
-        assert_eq!(
-            err(change.await.unwrap()),
-            r#"The secrets backend did not answer. "mail" may or may not have been changed. List the vault to see."#
-        );
+        assert_eq!(err(change.await.unwrap()), r#"The secrets backend did not answer. "mail" may or may not have been changed. List the vault to see."#);
         assert_eq!(edits(), 1);
     }
 }

@@ -12,7 +12,6 @@ import sys
 
 CLOSES = re.compile(r"^0\.0\.1-alpha\.([1-9][0-9]*)$")
 
-
 def problem(version: str, milestones: list[dict]) -> str | None:
     """Why `version` may not be released now, or None."""
     found = CLOSES.match(version)
@@ -26,14 +25,12 @@ def problem(version: str, milestones: list[dict]) -> str | None:
         return f"{version} closes milestone {named[0]['title']!r}, which still has {named[0]['open_issues']} open issues"
     return None
 
-
 def main() -> int:
     reason = problem(sys.argv[1], json.load(sys.stdin))
     if reason:
         print(f"::error::{reason}")
         return 1
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

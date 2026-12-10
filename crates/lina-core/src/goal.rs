@@ -217,8 +217,11 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
 }
 
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {
-    let row = tx.query_opt(OF_CONVERSATION, &[&conv]).await?;
-    Ok(row.as_ref().map(from_row))
+    Ok(tx
+        .query_opt(OF_CONVERSATION, &[&conv])
+        .await?
+        .as_ref()
+        .map(from_row))
 }
 
 pub(crate) async fn task(
@@ -226,8 +229,10 @@ pub(crate) async fn task(
     goal: GoalId,
     n: i32,
 ) -> Result<Option<TaskId>, StoreError> {
-    let row = tx.query_opt(TASK, &[&goal.0, &n]).await?;
-    Ok(row.map(|r| TaskId(r.get(0))))
+    Ok(tx
+        .query_opt(TASK, &[&goal.0, &n])
+        .await?
+        .map(|r| TaskId(r.get(0))))
 }
 
 pub(crate) async fn chat(
@@ -265,24 +270,20 @@ pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Str
     ];
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));
-    section(&mut lines, "Decided:", bullets(&col(3)));
+    section_bullets(&mut lines, "Decided:", &col(3));
     section(&mut lines, "Tasks:", plan(&tasks));
-    section(&mut lines, "Proven tools:", bullets(&proven_lines(&proven)));
-    section(
+    section_bullets(&mut lines, "Proven tools:", &proven_lines(&proven));
+    section_bullets(
         &mut lines,
         "Failing tools this plan needs:",
-        bullets(&texts(&needed)),
+        &texts(&needed),
     );
-    section(&mut lines, "Open to-dos:", bullets(&col(4)));
-    section(
-        &mut lines,
-        "Your other open to-dos:",
-        bullets(&texts(&others)),
-    );
-    section(
+    section_bullets(&mut lines, "Open to-dos:", &col(4));
+    section_bullets(&mut lines, "Your other open to-dos:", &texts(&others));
+    section_bullets(
         &mut lines,
         "Answered by the person since your last turn:",
-        bullets(&texts(&answered)),
+        &texts(&answered),
     );
     let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
     lines.push(format!(
@@ -300,11 +301,7 @@ pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Str
         })
         .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
-    section(
-        &mut lines,
-        "The person said about this goal:",
-        bullets(&said),
-    );
+    section_bullets(&mut lines, "The person said about this goal:", &said);
     Ok(lines.join("\n"))
 }
 
@@ -356,11 +353,12 @@ pub async fn admit_words(
 ) -> Result<Turn, StoreError> {
     // Digest precedes the owner's words so the request sees the state first.
     let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), WORDS).await?;
+    let tz = row.get("timezone");
     turn.content = talk::insert_message(
         tx,
         &turn,
         &turn.message,
-        row.get("timezone"),
+        tz,
         Opener::Owner,
         words,
         images,

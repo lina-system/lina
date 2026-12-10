@@ -16,46 +16,19 @@ use super::frame::{
 pub enum Timer { Start, Stop }
 
 #[derive(Clone, Debug, PartialEq)]
+#[rustfmt::skip]
 pub enum Event {
-    Line(String),
-    Rewrite {
-        from: u64,
-        lines: Vec<String>,
-        size: u64,
-    },
-    ToolCall(Call),
-    Ask(Ask),
-    Piece {
-        answer: String,
-        text: String,
-    },
-    Usage(Usage),
-    Read(Read),
-    Settled {
-        says: u32,
-        outcome: Outcome,
-    },
-    Held,
+    Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask),
+    Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[rustfmt::skip]
 pub enum End {
-    Closed,
-    Malformed,
-    UnknownFrame,
-    Version,
-    OutOfOrder,
-    NoHello,
-    Exited,
-    Unsettled,
-    Size,
-    Store,
+    Closed, Malformed, UnknownFrame, Version, OutOfOrder, NoHello, Exited, Unsettled, Size, Store,
     /// Reopening on modified lines kills the engine without recording an exit so the next session sees the unfinished turn.
     Reopened,
-    Engine {
-        name: String,
-        message: String,
-    },
+    Engine { name: String, message: String },
 }
 
 impl End {
@@ -71,13 +44,8 @@ impl End {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Act {
-    Send(ToEngine),
-    Emit(Event),
-    Arm(Timer),
-    Disarm,
-    End(End),
-}
+#[rustfmt::skip]
+pub enum Act { Send(ToEngine), Emit(Event), Arm(Timer), Disarm, End(End) }
 
 enum Phase {
     Starting {
@@ -100,7 +68,6 @@ impl Unsettled {
     fn idle(&self) -> bool {
         self.stops.is_empty() && self.says == 0
     }
-
     fn stop(&mut self) -> bool {
         if self.says == 0 {
             return false;
@@ -108,7 +75,6 @@ impl Unsettled {
         self.stops.push_back(mem::take(&mut self.says));
         true
     }
-
     fn settle(&mut self, mut says: u32) -> bool {
         let mut stopped = false;
         while let Some(before) = self.stops.front_mut() {
@@ -138,11 +104,10 @@ fn cut_given(given: &[String], mut text: String) -> String {
     for value in given {
         let ends: Vec<usize> = value.char_indices().skip(1).map(|(end, _)| end).collect();
         for start in ends.iter().rev().map(|&end| &value[..end]) {
-            let (pat, rep) = (
-                format!("{start}{COLUMN_CUT}"),
-                format!("{}{COLUMN_CUT}", redact::SECRET),
+            text = text.replace(
+                &format!("{start}{COLUMN_CUT}"),
+                &format!("{}{COLUMN_CUT}", redact::SECRET),
             );
-            text = text.replace(&pat, &rep);
         }
     }
     text
@@ -318,18 +283,9 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open {
-        Open {
-            system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(),
-            effort: Effort::None, session: "conversation".into(), mcp_servers: vec![],
-            tool_limit: 0, env: CommandEnv::default(), ended_lines: 0,
-        }
-    }
-
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, env: CommandEnv::default(), ended_lines: 0 } }
     fn started(env: CommandEnv) -> Session {
-        let mut o = open();
-        o.env = env;
-        let (mut s, _) = Session::start(o, vec![]);
+        let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });
         s
     }
@@ -390,27 +346,27 @@ mod tests {
     #[test]
     fn masking_and_column_cut_redaction() {
         let mut s = started(CommandEnv::default());
+        let mask_frame = |s: &mut Session, texts: Vec<String>| s.frame(FromEngine::Mask { id: "m1".into(), texts });
         let url = "db postgres://reader:synthetic-pass@db.example/app";
-        assert_eq!(
-            s.frame(FromEngine::Mask { id: "m1".into(), texts: vec!["plain".into(), url.into()] }),
-            vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec!["plain".into(), "db postgres://reader:***@db.example/app".into()] })]
-        );
+        assert_eq!(mask_frame(&mut s, vec!["plain".into(), url.into()]), vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec!["plain".into(), "db postgres://reader:***@db.example/app".into()] })]);
         let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));
-        assert_eq!(
-            s.frame(FromEngine::Mask { id: "m1".into(), texts: vec!["token invented-token-77 set".into()] }),
-            vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec![format!("token {} set", redact::SECRET)] })]
-        );
+        assert_eq!(mask_frame(&mut s, vec!["token invented-token-77 set".into()]), vec![Act::Send(ToEngine::Masked { id: "m1".into(), texts: vec![format!("token {} set", redact::SECRET)] })]);
         let given = ["invented-token-77".to_owned()];
         let mask = format!("{}\u{2026}", redact::SECRET);
-        assert_eq!(masked(&given, "x=invented-to\u{2026}\nplan\u{2026}"), format!("x={mask}\nplan\u{2026}"));
+        for (input, exp) in [
+            ("x=invented-to\u{2026}\nplan\u{2026}", format!("x={mask}\nplan\u{2026}")),
+            ("ai\u{2026} an\u{2026}", format!("a{mask} an\u{2026}")),
+            ("invented-token-7\u{2026}", mask.clone()),
+        ] {
+            assert_eq!(masked(&given, input), exp);
+        }
         for before in ["", "x ", "abc", "123", "x=", "\u{e9}"] {
             assert_eq!(masked(&given, &format!("{before}invented-to\u{2026}")), format!("{before}{mask}"));
         }
-        assert_eq!(masked(&given, "ai\u{2026} an\u{2026}"), format!("a{mask} an\u{2026}"));
-        assert_eq!(masked(&given, "invented-token-7\u{2026}"), mask);
         let utf8 = ["\u{c9}t\u{e9}-secret-\u{4e16}\u{754c}".to_owned()];
-        assert_eq!(masked(&utf8, "ab\u{c9}t\u{e9}-secret-\u{4e16}\u{2026}"), format!("ab{mask}"));
-        assert_eq!(masked(&utf8, "xx\u{c9}\u{2026}"), format!("xx{mask}"));
+        for (input, exp) in [("ab\u{c9}t\u{e9}-secret-\u{4e16}\u{2026}", format!("ab{mask}")), ("xx\u{c9}\u{2026}", format!("xx{mask}"))] {
+            assert_eq!(masked(&utf8, input), exp);
+        }
     }
 
     #[test]

@@ -52,7 +52,6 @@ impl Exact {
     pub fn held(&self) -> &[u8] {
         &self.held
     }
-
     pub fn end(&self) -> Vec<u8> {
         masked(&self.values, &self.held, true).0
     }
@@ -182,7 +181,6 @@ fn mask_key_blocks(text: &str, cut: bool) -> String {
 pub fn key_blocks(text: &str) -> String {
     mask_key_blocks(text, false)
 }
-
 pub(crate) fn cut_key_blocks(text: &str) -> String {
     mask_key_blocks(text, true)
 }
@@ -193,38 +191,22 @@ const W10: &str = "[A-Za-z0-9_-]{10,}";
 const U10: &str = "[A-Za-z0-9_]{10,}";
 const D10: &str = "[A-Za-z0-9_.-]{10,}";
 
+#[rustfmt::skip]
 const PREFIX_GROUPS: &[(&str, &str)] = &[
     // Ends on a non-dot character and never spans "..", so sentence punctuation stays.
     ("sk-", r"[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}"),
-    ("ctx7sk-", W10),
-    ("ghp_", A10),
-    ("github_pat_", U10),
-    ("gho_ ghu_ ghs_ ghr_", A10),
+    ("ctx7sk- fal_ bb_live_ SG. pypi- glpat- gloas- gldt- glcbt- glptt- glft- glimt- glagent- glsoat- glffct- glwt- GR1348941", W10),
+    ("ghp_ gho_ ghu_ ghs_ ghr_ pplx- fc- sk_live_ sk_test_ rk_live_ hf_ r8_ npm_ dop_v1_ doo_v1_ tvly- exa_ gsk_ syt_ retaindb_ hsk- mem0_ brv_ ntn_", A10),
+    ("github_pat_ sk_", U10),
     ("xapp-", r"\d+-[A-Za-z0-9-]{10,}"),
     ("xox", "[baprs]-[A-Za-z0-9-]{10,}"),
     ("AIza", "[A-Za-z0-9_-]{30,}"),
-    ("pplx-", A10),
-    ("fal_", W10),
-    ("fc-", A10),
-    ("bb_live_", W10),
     ("gAAAA", "[A-Za-z0-9_=-]{20,}"),
     ("AKIA", "[A-Z0-9]{16}"),
-    ("sk_live_ sk_test_ rk_live_", A10),
-    ("SG.", W10),
-    ("hf_ r8_ npm_", A10),
-    ("pypi-", W10),
-    ("dop_v1_ doo_v1_", A10),
     // Opaque body without "_" or "-" separates a key from `am_example_identifier`.
     ("am_", "(?:org_)?[A-Za-z0-9]{20,}"),
-    ("sk_", U10),
-    ("tvly- exa_ gsk_ syt_ retaindb_ hsk- mem0_ brv_", A10),
-    ("xai-", A30),
-    ("ntn_", A10),
-    ("fw- fw_ fpk_", A30),
-    ("glpat- gloas- gldt-", W10),
+    ("xai- fw- fw_ fpk_", A30),
     ("glrt- glrtr-", D10),
-    ("glcbt- glptt- glft- glimt- glagent- glsoat- glffct-", W10),
-    ("glwt- GR1348941", W10),
     ("pk-lf-", "[A-Za-z0-9-]{8,}"),
 ];
 
@@ -477,10 +459,6 @@ fn clock(value: &str) -> bool {
         && s.is_none_or(|t| digits(t, 2))
 }
 
-pub fn holds_secret(text: &str) -> bool {
-    prefixed(text) != text
-}
-
 pub fn would_mask(text: &str) -> bool {
     file_content(text, true) != text
 }
@@ -536,11 +514,11 @@ fn prefixed(text: &str) -> String {
         let after = text[found.end()..].chars().next();
         if before.is_some_and(token_char) || after.is_some_and(token_char) {
             // Advance one char so a false match inside a word (`task-a.sk-…`) cannot swallow a real key.
-            let step = text[found.start()..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-            from = found.start() + step;
+            from = found.start()
+                + text[found.start()..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
             continue;
         }
         let label = labels
@@ -591,39 +569,32 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
     #[test]
     fn exact_masks_every_occurrence_of_each_value() {
         let secrets = vec!["Bearer abc".to_owned(), "abc".to_owned()];
-        let exp = format!("sent {SECRET} and {SECRET}");
-        assert_eq!(exact(&secrets, "sent Bearer abc and abc"), exp);
+        assert_eq!(exact(&secrets, "sent Bearer abc and abc"), format!("sent {SECRET} and {SECRET}"));
         assert_eq!(exact(&[], "abc"), "abc");
         assert_eq!(exact(&[String::new()], "abc"), "abc");
     }
 
     #[test]
     fn streaming_exact_masks_at_every_split() {
-        let out1 = "id: pässwörd-7 ok".as_bytes();
-        let exp1 = format!("id: {SECRET} ok");
+        let (out1, exp1) = ("id: pässwörd-7 ok".as_bytes(), format!("id: {SECRET} ok"));
         for split in 0..=out1.len() {
             let mut m = Exact::new(["pässwörd-7"]);
-            let read = [m.push(&out1[..split]), m.push(&out1[split..]), m.end()].concat();
-            assert_eq!(read, exp1.as_bytes(), "split at {split}");
+            assert_eq!([m.push(&out1[..split]), m.push(&out1[split..]), m.end()].concat(), exp1.as_bytes(), "split at {split}");
         }
-
         let out2 = b"a=mail-pass-7f3k b=mail-key-90xq";
         for split in 0..=out2.len() {
             let mut m = Exact::labelled([
                 (b"mail-pass-7f3k".into(), b"[secret MAIL_PASSWORD]".into()),
                 (b"mail-key-90xq".into(), b"[secret MAIL_KEY]".into()),
             ]);
-            let read = [m.push(&out2[..split]), m.push(&out2[split..]), m.end()].concat();
-            assert_eq!(
-                read, b"a=[secret MAIL_PASSWORD] b=[secret MAIL_KEY]",
-                "split at {split}"
-            );
+            assert_eq!([m.push(&out2[..split]), m.push(&out2[split..]), m.end()].concat(), b"a=[secret MAIL_PASSWORD] b=[secret MAIL_KEY]", "split at {split}");
         }
     }
 
@@ -633,64 +604,33 @@ mod tests {
         assert_eq!(mask.push(b"id token-qjx"), b"id ");
         assert_eq!(mask.held(), b"token-qjx");
         assert_eq!(mask.end(), format!("token-{SECRET}").as_bytes());
-        let tail = mask.push(b"-long and qjx");
-        assert_eq!(tail, format!("{SECRET} and {SECRET}").as_bytes());
-        let whole = exact(
-            &["token-qjx-long".into(), "qjx".into()],
-            "id token-qjx-long and qjx",
-        );
-        assert_eq!(whole, format!("id {SECRET} and {SECRET}"));
+        assert_eq!(mask.push(b"-long and qjx"), format!("{SECRET} and {SECRET}").as_bytes());
+        assert_eq!(exact(&["token-qjx-long".into(), "qjx".into()], "id token-qjx-long and qjx"), format!("id {SECRET} and {SECRET}"));
     }
 
     #[test]
     fn a_secret_named_field_is_masked_and_ordinary_text_stays() {
         let mask = |t: &str| t.replace("hunter2", SECRET).replace("abc123xyz", SECRET);
         let masked = [
-            r#"{"user":"casey","password":"hunter2"}"#,
-            r#"{"accessToken":"abc123xyz"}"#,
-            "{'api_key': 'abc123xyz'}",
-            r#"login password="hunter2" now"#,
-            "set token='abc123xyz' please",
-            "a=1&password=hunter2&b=2",
-            "password=hunter2&a=1",
-            "a=&password=hunter2",
-            "password=hunter2&a=",
-            "a=1&accessToken=abc123xyz",
-            "1|password=hunter2&a=1",
-            "note\npassword=hunter2&a=1",
-            "user casey password: hunter2",
-            "password: hunter2",
-            "password: hunter2 ",
-            "password: hunter2\r\n",
+            r#"{"user":"casey","password":"hunter2"}"#, r#"{"accessToken":"abc123xyz"}"#,
+            "{'api_key': 'abc123xyz'}", r#"login password="hunter2" now"#, "set token='abc123xyz' please",
+            "a=1&password=hunter2&b=2", "password=hunter2&a=1", "a=&password=hunter2",
+            "password=hunter2&a=", "a=1&accessToken=abc123xyz", "1|password=hunter2&a=1",
+            "note\npassword=hunter2&a=1", "user casey password: hunter2", "password: hunter2",
+            "password: hunter2 ", "password: hunter2\r\n",
         ];
         let kept = [
-            "I reset the password yesterday",
-            "Remember the password: never write it down",
-            r#""token_count": 12"#,
-            "token_count: 12",
-            "password_policy: strict",
-            "The meeting is at: 09:15",
-            "password: 09:15",
-            "Call 415-555-0199 or +82 10 1234 5678 tomorrow",
-            "a=1&phone=415-555-0199",
-            "a=1&token_count=12",
-            "a=1&password_policy=strict",
-            "keyboard=clicky&a=1",
-            "monkey=banana&a=1",
-            "a|password=hunter2&b=1",
-            "I set password=hunter2 in prose",
-            "a=1&token=/usr/bin",
-            "a=1&token=$HOME",
-            "a=1&password=$HOME",
-            "tokenizer: cl100k",
+            "I reset the password yesterday", "Remember the password: never write it down",
+            r#""token_count": 12"#, "token_count: 12", "password_policy: strict",
+            "The meeting is at: 09:15", "password: 09:15", "Call 415-555-0199 or +82 10 1234 5678 tomorrow",
+            "a=1&phone=415-555-0199", "a=1&token_count=12", "a=1&password_policy=strict",
+            "keyboard=clicky&a=1", "monkey=banana&a=1", "a|password=hunter2&b=1",
+            "I set password=hunter2 in prose", "a=1&token=/usr/bin", "a=1&token=$HOME",
+            "a=1&password=$HOME", "tokenizer: cl100k",
         ];
         for sf in [false, true] {
-            for text in masked {
-                assert_eq!(file_content(text, sf), mask(text), "sf={sf} {text}");
-            }
-            for text in kept {
-                assert_eq!(file_content(text, sf), text, "sf={sf} {text}");
-            }
+            for text in masked { assert_eq!(file_content(text, sf), mask(text), "sf={sf} {text}"); }
+            for text in kept { assert_eq!(file_content(text, sf), text, "sf={sf} {text}"); }
         }
         let cases = [
             ("export API_KEY=abc123xyz\n", false, ""),
@@ -699,41 +639,17 @@ mod tests {
             ("SSH_AUTH_SOCK=/run/agent.sock\n", true, ""),
             ("a=1&password=/tmp/hunter2", false, "a=1&password={S}"),
             ("password: alpha.beta.gamma", false, "password: {S}"),
-            (
-                r#"{"password":"alpha\"beta"}"#,
-                false,
-                r#"{"password":"{S}"}"#,
-            ),
-            (
-                r#"login password="alpha\"beta" now"#,
-                false,
-                r#"login password="{S}" now"#,
-            ),
+            (r#"{"password":"alpha\"beta"}"#, false, r#"{"password":"{S}"}"#),
+            (r#"login password="alpha\"beta" now"#, false, r#"login password="{S}" now"#),
             (r"{'api_key': 'alpha\'beta'}", false, "{'api_key': '{S}'}"),
             ("PASSWORD=alpha\\&beta\n", true, "PASSWORD={S}\n"),
             ("PASSWORD=alpha\\&beta\n", false, ""),
-            (
-                "PASSWORD=alpha\\\"beta\nX=1&Y=2\n",
-                true,
-                "PASSWORD={S}\nX=1&Y=2\n",
-            ),
-            (
-                r#"MY_PASSWORD_VALUE="a\"secret""#,
-                true,
-                r#"MY_PASSWORD_VALUE="{S}""#,
-            ),
-            (
-                r#"MY_PASSWORD_VALUE="a\\" # keep"#,
-                true,
-                r#"MY_PASSWORD_VALUE="{S}" # keep"#,
-            ),
+            ("PASSWORD=alpha\\\"beta\nX=1&Y=2\n", true, "PASSWORD={S}\nX=1&Y=2\n"),
+            (r#"MY_PASSWORD_VALUE="a\"secret""#, true, r#"MY_PASSWORD_VALUE="{S}""#),
+            (r#"MY_PASSWORD_VALUE="a\\" # keep"#, true, r#"MY_PASSWORD_VALUE="{S}" # keep"#),
         ];
         for (input, sf, exp) in cases {
-            let expected = if exp.is_empty() {
-                input.to_owned()
-            } else {
-                exp.replace("{S}", SECRET)
-            };
+            let expected = if exp.is_empty() { input.to_owned() } else { exp.replace("{S}", SECRET) };
             assert_eq!(file_content(input, sf), expected, "sf={sf} {input}");
         }
     }
@@ -744,11 +660,7 @@ mod tests {
         line.push('&');
         let started = std::time::Instant::now();
         let read = file_content(&line, false);
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "took {elapsed:?}"
-        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(read, line);
     }
 }

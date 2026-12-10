@@ -63,14 +63,13 @@ pub struct Setting {
 impl Setting {
     pub fn of(once_key: &str, words: &str) -> Option<Self> {
         let value = words.trim();
-        (!value.is_empty())
-            .then(|| {
-                Self::declined(once_key).map(|d| Self {
-                    value: Some(value.to_owned()),
-                    ..d
-                })
-            })
-            .flatten()
+        if value.is_empty() {
+            return None;
+        }
+        Some(Self {
+            value: Some(value.to_owned()),
+            ..Self::declined(once_key)?
+        })
     }
 
     pub fn long_enough(&self) -> bool {
@@ -207,7 +206,7 @@ impl Todo {
 
     pub async fn open(
         &self,
-        transaction: &Transaction<'_>,
+        tx: &Transaction<'_>,
         keeper: &AgentId,
         asked_in: Uuid,
     ) -> Result<(), StoreError> {
@@ -229,11 +228,11 @@ impl Todo {
             held: false,
             opened_by: OpenedBy::Agent,
         };
-        if let Some(todo) = work::todo_open(transaction, keeper, new).await? {
+        if let Some(todo) = work::todo_open(tx, keeper, new).await? {
             if let Some(approval) = &self.approval {
-                work::todo_approval(transaction, todo, approval).await?;
+                work::todo_approval(tx, todo, approval).await?;
             }
-            point::card_asked_in(transaction, *conversation, todo.0, asked_in).await?;
+            point::card_asked_in(tx, *conversation, todo.0, asked_in).await?;
         }
         Ok(())
     }
@@ -257,7 +256,7 @@ const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
     ORDER BY stopped.seq, calls.asked_at, calls.call_id";
 
 pub async fn answered(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     once_key: &str,
     made: SystemTime,
     answer: &str,
@@ -270,30 +269,26 @@ pub async fn answered(
     }) = Key::parse(once_key)
     {
         let answer = secret.is_none().then_some(answer);
-        transaction
-            .execute(ANSWERED, &[&conversation, &content_version, &answer, &made])
+        tx.execute(ANSWERED, &[&conversation, &content_version, &answer, &made])
             .await?;
     }
     Ok(())
 }
 
 /// Closes open to-dos from an interrupted turn so later answers cannot fire or grant.
-pub async fn withdraw(transaction: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
-    for asked in transaction.query(ASKED_IN, &[&turn]).await? {
+pub async fn withdraw(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    for asked in tx.query(ASKED_IN, &[&turn]).await? {
         let (kind, version): (&str, &str) = (asked.get(1), asked.get(2));
         let once_key = format!("{}{kind}:{version}", prefix(asked.get(0)));
-        for todo in work::todos_raised(transaction, &once_key).await? {
-            work::todo_close(transaction, todo, None, EndedBy::Core, None).await?;
+        for todo in work::todos_raised(tx, &once_key).await? {
+            work::todo_close(tx, todo, None, EndedBy::Core, None).await?;
         }
     }
     Ok(())
 }
 
-pub async fn withdrawn(
-    transaction: &Transaction<'_>,
-    turn: Uuid,
-) -> Result<Option<String>, StoreError> {
-    let asked = transaction.query(WITHDRAWN, &[&turn]).await?;
+pub async fn withdrawn(tx: &Transaction<'_>, turn: Uuid) -> Result<Option<String>, StoreError> {
+    let asked = tx.query(WITHDRAWN, &[&turn]).await?;
     if asked.is_empty() {
         return Ok(None);
     }

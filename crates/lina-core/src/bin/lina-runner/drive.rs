@@ -111,9 +111,7 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
     })?;
     let mut cmd = Command::new(binary);
     // SAFETY: `restrict` performs only two syscalls with no allocation between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || ruleset.restrict());
-    }
+    unsafe { cmd.pre_exec(move || ruleset.restrict()) };
     Ok(cmd)
 }
 
@@ -138,25 +136,13 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
 }
 
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|",
-        r"exceeded your current quota|quota exceeded"
-    ))
-    .unwrap()
+    Regex::new(r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|exceeded your current quota|quota exceeded").unwrap()
 });
 static AT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)reset\w*[^0-9\n]{0,40}(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})",
-        r"(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?"
-    ))
-    .unwrap()
+    Regex::new(r"(?i)reset\w*[^0-9\n]{0,40}(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?").unwrap()
 });
 static IN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)(?:reset\w*|try again|retry)\s+(?:in|after)\s+(\d+)\s*",
-        r"(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b"
-    ))
-    .unwrap()
+    Regex::new(r"(?i)(?:reset\w*|try again|retry)\s+(?:in|after)\s+(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b").unwrap()
 });
 
 fn parse_reset_at(found: &Captures) -> Option<i64> {
@@ -279,16 +265,20 @@ struct Process {
     events: bool,
 }
 
+fn remove_secrets(dir: &Path, log: &File) {
+    if let Err(e) = secrets::remove(dir) {
+        note(log, format_args!("could not remove the run's secrets: {e}"));
+    }
+}
+
 impl Process {
     async fn stop(&mut self, log: &File) {
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
         let _ = self.child.wait().await;
-        if let Some(dir) = self.secrets.take()
-            && let Err(e) = secrets::remove(&dir)
-        {
-            note(log, format_args!("could not remove the run's secrets: {e}"));
+        if let Some(dir) = self.secrets.take() {
+            remove_secrets(&dir, log);
         }
         if let Some(copy) = self.copy.take() {
             // A descendant that left the process group may keep the pipe open forever.
@@ -395,8 +385,13 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
     else {
         return;
     };
-    let upload = || core.upload(held, name, bytes.clone());
-    let _ = retry_note(&folder.log, name, upload, CallError::away).await;
+    let _ = retry_note(
+        &folder.log,
+        name,
+        || core.upload(held, name, bytes.clone()),
+        CallError::away,
+    )
+    .await;
 }
 
 async fn upload_artifacts(
@@ -407,8 +402,10 @@ async fn upload_artifacts(
     secrets: &[Handed],
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
-    let work_c = folder.work.canonicalize().ok();
-    let res_c = folder.work.join("RESULT.md").canonicalize().ok();
+    let (work_c, res_c) = (
+        folder.work.canonicalize().ok(),
+        folder.work.join("RESULT.md").canonicalize().ok(),
+    );
     for name in &parsed.artifacts {
         let Some(path) = folder
             .work
@@ -424,8 +421,10 @@ async fn upload_artifacts(
             continue;
         };
         if res_c.as_ref().is_some_and(|r| *r == path) {
-            let msg = format_args!("{name} is the run's result, not an artifact; not uploaded");
-            note(&folder.log, msg);
+            note(
+                &folder.log,
+                format_args!("{name} is the run's result, not an artifact; not uploaded"),
+            );
             continue;
         }
         if secrets.is_empty() {
@@ -467,8 +466,8 @@ fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io:
         .map(|h| h.value.len().saturating_mul(6))
         .max()
         .unwrap_or(0);
-    let overlap = u64::try_from(max_sec).unwrap_or(u64::MAX);
-    let read_start = from.max(tail_start.saturating_sub(overlap));
+    let read_start =
+        from.max(tail_start.saturating_sub(u64::try_from(max_sec).unwrap_or(u64::MAX)));
     log.seek(SeekFrom::Start(read_start))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
@@ -517,8 +516,7 @@ fn spawn_piped(
     result: Option<oneshot::Sender<()>>,
 ) -> io::Result<(Child, JoinHandle<()>)> {
     secrets::hand(secrets_dir, secrets, &mut command)?;
-    let (output, input) = io::pipe()?;
-    let log = log.try_clone()?;
+    let ((output, input), log) = (io::pipe()?, log.try_clone()?);
     command.stdout(input.try_clone()?).stderr(input);
     let child = command.spawn()?;
     // Drop write ends in parent so copy_output sees EOF when the tool's process tree closes them.
@@ -541,8 +539,7 @@ async fn start(
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
-    let log_from = folder.log.metadata()?.len();
-    let events = tool.notes.is_some();
+    let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
         _ if events => Stdio::piped(),
         Brief::Stdin => Stdio::from(File::open(folder.root.join("brief.md"))?),
@@ -585,12 +582,7 @@ async fn start(
         ) {
             Ok((child, copy)) => (child, Some(dir), Some(copy)),
             Err(e) => {
-                if let Err(rm) = secrets::remove(&dir) {
-                    note(
-                        &folder.log,
-                        format_args!("could not remove the run's secrets: {rm}"),
-                    );
-                }
+                remove_secrets(&dir, &folder.log);
                 return Err(e.into());
             }
         }
@@ -679,9 +671,7 @@ async fn watch(
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => {
-            Ending::Leak(leak)
-        }
+        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
     };
     let mut report = ended(folder, tool, ending, secrets).await?;
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
@@ -689,9 +679,7 @@ async fn watch(
         if report.leak.is_none() {
             tokio::select! {
                 leak = checkout.push(&folder.log, secrets) => report.leak = leak,
-                () = time::sleep(PUSH_LIMIT) => {
-                    note(&folder.log, "the last push did not end; it is given up");
-                }
+                () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
         }
@@ -704,8 +692,7 @@ async fn watch(
         }
     }
     if report.leak.is_some() {
-        report.result = None;
-        report.limit_until = None;
+        (report.result, report.limit_until) = (None, None);
     }
     Some(report)
 }
@@ -775,8 +762,7 @@ pub async fn drive(
             _ = &mut *stop => return None,
         };
         if leak.is_some() {
-            report.result = None;
-            report.leak = leak;
+            (report.result, report.leak) = (None, leak);
         }
     }
     if let Some(leak) = &report.leak {
@@ -792,6 +778,7 @@ pub async fn drive(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use uuid::Uuid;
 
@@ -806,37 +793,25 @@ mod tests {
         let secret = b"sk-test-secret-straddle-value";
         let secrets = [handed("API_KEY", secret)];
 
-        let mut straddle = vec![b'a'; RESULT_MAX - 5];
-        straddle.extend_from_slice(secret);
-        let mut nul_split = vec![b'a'; RESULT_MAX - 5];
-        nul_split.extend_from_slice(&secret[..5]);
-        nul_split.push(0);
-        nul_split.extend_from_slice(&secret[5..]);
-        let mut after_limit = vec![b'a'; RESULT_MAX + 64];
-        after_limit.extend_from_slice(secret);
-        for (i, payload) in [straddle, nul_split, after_limit].into_iter().enumerate() {
+        for (i, mut payload) in [
+            vec![b'a'; RESULT_MAX - 5],
+            vec![b'a'; RESULT_MAX - 5],
+            vec![b'a'; RESULT_MAX + 64],
+        ].into_iter().enumerate() {
+            if i == 1 { payload.extend_from_slice(&secret[..5]); payload.push(0); payload.extend_from_slice(&secret[5..]); }
+            else { payload.extend_from_slice(secret); }
             fs::write(folder.work.join("RESULT.md"), payload).unwrap();
             let err = run_result(&folder, &secrets).unwrap_err();
-            if i == 0 {
-                assert_eq!((err.item.as_str(), err.file.as_str()), ("api", "RESULT.md"));
-            }
+            if i == 0 { assert_eq!((err.item.as_str(), err.file.as_str()), ("api", "RESULT.md")); }
         }
         fs::write(folder.work.join("RESULT.md"), vec![b'a'; RESULT_MAX + 64]).unwrap();
-        assert_eq!(
-            run_result(&folder, &secrets)
-                .ok()
-                .flatten()
-                .map(|s| s.len()),
-            Some(RESULT_MAX)
-        );
+        assert_eq!(run_result(&folder, &secrets).ok().flatten().map(|s| s.len()), Some(RESULT_MAX));
 
         let mut base = vec![b'x'; 200];
         base.extend_from_slice(secret);
         base.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
         fs::write(folder.root.join(LOG), &base).unwrap();
-        let line = last_line(&appended(&folder, 0, false, &secrets).unwrap())
-            .map(|l| secrets::masked(&secrets, &l))
-            .unwrap();
+        let line = last_line(&appended(&folder, 0, false, &secrets).unwrap()).map(|l| secrets::masked(&secrets, &l)).unwrap();
         assert!(!line.contains("secret-straddle-value") && line.contains("[secret API_KEY]"));
         base.extend_from_slice(b"\n{\"type\":\"assistant\",\"text\":\"ok\"}\nfinal line\n");
         fs::write(folder.root.join(LOG), base).unwrap();
@@ -848,29 +823,14 @@ mod tests {
     fn reset_limit_parses_timestamps_waits_and_fallbacks() {
         let now = UNIX_EPOCH + Duration::from_secs(1_796_256_000);
         for (text, expected) in [
-            (
-                "usage limit; resets at 2026-12-03T09:30:00+09:00.",
-                Some(1_796_257_800),
-            ),
-            (
-                "429 Too Many Requests; quota will reset 2026-12-03 01:00Z",
-                Some(1_796_259_600),
-            ),
+            ("usage limit; resets at 2026-12-03T09:30:00+09:00.", Some(1_796_257_800)),
+            ("429 Too Many Requests; quota will reset 2026-12-03 01:00Z", Some(1_796_259_600)),
             ("rate limit: resets 2026-12-03T02:00", Some(1_796_263_200)),
-            (
-                "Rate limit exceeded. Please try again in 20 minutes.",
-                Some(1_796_257_200),
-            ),
-            (
-                "You have hit your usage limit; it resets in 2h",
-                Some(1_796_263_200),
-            ),
+            ("Rate limit exceeded. Please try again in 20 minutes.", Some(1_796_257_200)),
+            ("You have hit your usage limit; it resets in 2h", Some(1_796_263_200)),
             ("HTTP 429: retry after 30 seconds", Some(1_796_256_030)),
             ("You have exceeded your current quota.", Some(1_796_259_600)),
-            (
-                "usage limit; resets at 2026-13-03T05:30:00Z",
-                Some(1_796_259_600),
-            ),
+            ("usage limit; resets at 2026-13-03T05:30:00Z", Some(1_796_259_600)),
             ("error: the build failed", None),
             ("commit a429b1c", None),
             ("retry in 5 minutes", None),

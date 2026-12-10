@@ -1,8 +1,8 @@
 import type { ComponentChildren } from "preact";
-import { conversationItems, finalItems } from "../api/client";
+import { conversationItems } from "../api/client";
 import { asWritten, wholeTitle } from "../model";
 import { story } from "../model/story";
-import { href } from "../router";
+import { href, plainClick } from "../router";
 import { clockAt } from "../time";
 import { useOpen } from "../ui/side-nav";
 import { AgentMark, agentName, Box, useApp } from "../ui/parts";
@@ -10,13 +10,7 @@ import { SEP, W } from "../words";
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
   const open = useOpen();
-  return (
-    <a class="story-link" href={href({ name: "item", id })} onClick={(event) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      open({ kind: "item", id });
-    }}>{children}</a>
-  );
+  return <a class="story-link" href={href({ name: "item", id })} onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); open({ kind: "item", id }); }}>{children}</a>;
 }
 
 const BULLET = /^\s*[-*]\s+/;
@@ -36,51 +30,27 @@ function whyBlocks(why: string | null, theirs: boolean): (string | string[])[] |
 }
 
 export function StoryBoxes({ id }: { id: string }) {
-  const { model, store, now } = useApp();
-  const item = store.get("item", id);
+  const { model, store, now } = useApp(), item = store.get("item", id);
   if (!item) return null;
-
-  const conversation = item.conversation_id ? (store.get("items", conversationItems(item.conversation_id))?.items ?? []) : [];
-  const rows = [...(store.get("items")?.items ?? []), ...(store.get("items", finalItems())?.items ?? []), ...conversation];
-
-  const { follows, check, history, decided, ...told } = story(item, [...new Map(rows.map((row) => [row.id, row])).values()]);
+  const conv = item.conversation_id ? (store.get("items", conversationItems(item.conversation_id))?.items ?? []) : [];
+  const { follows, check, history, decided, ...told } = story(item, [...new Map([...store.listed(), ...conv].map((row) => [row.id, row])).values()]);
   const why = whyBlocks(told.why, item.kind !== "todo");
   return (
     <>
-      {why ? (
-        <Box title={W.why} testid="item-why">
-          {why.map((block, index) => Array.isArray(block)
-            ? <ul key={index} class="box-text box-list">{block.map((line, at) => <li key={at}>{line}</li>)}</ul>
-            : <p key={index} class="box-text">{block}</p>)}
-        </Box>
-      ) : null}
+      {why ? <Box title={W.why} testid="item-why">{why.map((b, i) => Array.isArray(b) ? <ul key={i} class="box-text box-list">{b.map((l, at) => <li key={at}>{l}</li>)}</ul> : <p key={i} class="box-text">{b}</p>)}</Box> : null}
       {decided.length ? (
         <Box title={W.decided} testid="item-decided">
           <ul class="box-text box-list">
-            {decided.map((line, index) => (
-              <li key={index} class="decision-row" data-testid="decision-row" data-origin={line.origin}>
-                {line.origin === "agent" ? <AgentMark id={item.agent} /> : null}
-                <span class="decision-text">{line.origin === "default" ? [W.byDefault, line.text].join(SEP) : line.text}</span>
-              </li>
-            ))}
+            {decided.map((line, i) => <li key={i} class="decision-row" data-testid="decision-row" data-origin={line.origin}>{line.origin === "agent" ? <AgentMark id={item.agent} /> : null}<span class="decision-text">{line.origin === "default" ? [W.byDefault, line.text].join(SEP) : line.text}</span></li>)}
           </ul>
         </Box>
       ) : null}
       {follows ? <Box title={W.follows} testid="item-follows"><p class="box-text"><DetailLink id={follows.id}>{follows.title}</DetailLink></p></Box> : null}
-      {check ? (
-        <Box title={W.todo} testid="item-check">
-          <p class="box-text"><DetailLink id={check.id}>{check.title}</DetailLink></p>
-          <span class="sub">{[agentName(model, check.agent), check.todo.material].filter(Boolean).join(SEP)}</span>
-        </Box>
-      ) : null}
+      {check ? <Box title={W.todo} testid="item-check"><p class="box-text"><DetailLink id={check.id}>{check.title}</DetailLink></p><span class="sub">{[agentName(model, check.agent), check.todo.material].filter(Boolean).join(SEP)}</span></Box> : null}
       {history.length ? (
         <Box title={W.record} testid="item-history">
           <ul class="history-rows" aria-label={W.record}>
-            {history.map((line, index) => (
-              <li key={index} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>
-                {[line.at === null ? null : clockAt(line.at, now), line.text].filter(Boolean).join(SEP).replace(/(?<!\.)\.$/, "")}
-              </li>
-            ))}
+            {history.map((line, i) => <li key={i} class="history-row one-line" data-testid="history-row" data-kind={line.kind}>{[line.at === null ? null : clockAt(line.at, now), line.text].filter(Boolean).join(SEP).replace(/(?<!\.)\.$/, "")}</li>)}
           </ul>
         </Box>
       ) : null}

@@ -1,145 +1,74 @@
 import type { AgentCard, GoalItem, Item, TaskItem, TodoItem, WorkState } from "../api/client";
+import { localDay } from "./index";
 import { goalAsk, openTodos, todoTitle } from "./todos";
 
 export interface TodoRow {
-  readonly kind: "todo" | "question";
-  readonly id: string;
-  readonly item: TodoItem;
-  readonly title: string;
-  readonly keeper: string;
-  readonly due: string | null;
-  readonly dueToday: boolean;
-  readonly goal: { readonly id: string; readonly title: string } | null;
-  readonly note: string | null;
+  readonly kind: "todo" | "question"; readonly id: string; readonly item: TodoItem; readonly title: string;
+  readonly keeper: string; readonly due: string | null; readonly dueToday: boolean;
+  readonly goal: { readonly id: string; readonly title: string } | null; readonly note: string | null;
 }
-
-export interface TodoGroup {
-  readonly id: "today" | "week" | "later";
-  readonly rows: readonly TodoRow[];
-}
-
-export interface GoalLine {
-  readonly id: string;
-  readonly title: string;
-  readonly agent: string;
-  readonly item: GoalItem;
-}
+export interface TodoGroup { readonly id: "today" | "week" | "later"; readonly rows: readonly TodoRow[]; }
+export interface GoalLine { readonly id: string; readonly title: string; readonly agent: string; readonly item: GoalItem; }
+export type AgentGoals = readonly { readonly agent: { readonly id: string; readonly name: string }; readonly goals: readonly GoalLine[] }[];
+export interface FinishedRow { readonly id: string; readonly item: Item; readonly title: string; readonly keeper: string; readonly done: boolean; readonly at: number; }
+export interface TodoList { readonly groups: readonly TodoGroup[]; readonly agents: AgentGoals; readonly finished: { readonly rows: readonly FinishedRow[]; readonly more: boolean }; }
 
 export function shownGoal(goals: readonly GoalLine[], todos: readonly TodoItem[]): GoalLine | undefined {
-  const deciding = goals.find(({ id, item }) => item.on_person || (item.goal.waits ?? []).some((wait) => wait.kind === "todo") || todos.some((todo) => todo.goal_id === id));
-  return deciding ?? goals.reduce<GoalLine | undefined>((last, goal) => (!last || goal.item.since > last.item.since ? goal : last), undefined);
+  return goals.find(({ id, item }) => item.on_person || (item.goal.waits ?? []).some((w) => w.kind === "todo") || todos.some((t) => t.goal_id === id))
+    ?? goals.reduce<GoalLine | undefined>((last, g) => (!last || g.item.since > last.item.since ? g : last), undefined);
 }
+export const runningAgents = (goals: AgentGoals): ReadonlySet<string> => new Set(goals.filter((e) => e.goals.some((g) => g.item.state === "running")).map((e) => e.agent.id));
 
-export type AgentGoals = readonly { readonly agent: { readonly id: string; readonly name: string }; readonly goals: readonly GoalLine[] }[];
-
-export function runningAgents(goals: AgentGoals): ReadonlySet<string> {
-  return new Set(goals.filter((each) => each.goals.some((goal) => goal.item.state === "running")).map((each) => each.agent.id));
-}
-
-export interface FinishedRow {
-  readonly id: string;
-  readonly item: Item;
-  readonly title: string;
-  readonly keeper: string;
-  readonly done: boolean;
-  readonly at: number;
-}
-
-export interface TodoList {
-  readonly groups: readonly TodoGroup[];
-  readonly agents: AgentGoals;
-  readonly finished: { readonly rows: readonly FinishedRow[]; readonly more: boolean };
-}
-
-export function workState(state: Item["state"]): WorkState {
-  switch (state) {
-    case "not_started":
-      return "planned";
-    case "running":
-      return "in_progress";
-    case "waiting":
-      return "waiting";
-    case "done":
-      return "done";
-    default:
-      return "stopped";
-  }
-}
+const WORK_STATES: Partial<Record<Item["state"], WorkState>> = { not_started: "planned", running: "in_progress", waiting: "waiting", done: "done" };
+export const workState = (state: Item["state"]): WorkState => WORK_STATES[state] ?? "stopped";
+const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
 
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
   if (item.kind === "task" && item.state === "running") {
-    const latest = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
+    const latest = latestRun(item);
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
   if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: "ceiling" };
   const waits = item.kind === "goal" ? (item.goal.waits ?? []) : [];
-  if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !waits.some((wait) => wait.kind === "todo")) {
-    const queued = waits.find((wait) => wait.kind === "queued");
+  if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !waits.some((w) => w.kind === "todo")) {
+    const queued = waits.find((w) => w.kind === "queued");
     if (queued) {
-      const task = tasks.find((each) => each.goal_id === item.id && each.title === queued.task);
-      const latest = task && [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
+      const task = tasks.find((e) => e.goal_id === item.id && e.title === queued.task);
+      const latest = task && latestRun(task);
       return { state: "waiting", reason: latest?.no_machine ? "no_machine" : "queued" };
     }
   }
-  if (item.state === "waiting" && (item.on_person || waits.some((wait) => wait.kind === "todo"))) return { state: "waiting", reason: "decision" };
+  if (item.state === "waiting" && (item.on_person || waits.some((w) => w.kind === "todo"))) return { state: "waiting", reason: "decision" };
   return { state: workState(item.state), reason: null };
 }
 
 export const itemOpen = (item: Item) => item.state !== "done" && item.state !== "dropped";
 export const itemAgent = (item: Item) => item.doer ?? item.agent;
-
-export function stopResult(item: Item): string | null {
-  if (item.kind !== "task" || workState(item.state) !== "stopped") return null;
-  const runLine = [...item.task.runs].sort((a, b) => b.attempt - a.attempt)[0]?.line || null;
-  return item.detail[0] ?? (item.line || null) ?? runLine;
-}
-
-export function reopenable(item: Item): item is TodoItem {
-  return item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person";
-}
-
-export function ownTodo(item: TodoItem): boolean {
-  return item.todo.opened_by === "person";
-}
-
-export function endable(item: TodoItem): boolean {
-  return item.todo.endable;
-}
-
-function finishedTodo(item: Item): item is TodoItem {
-  if (item.kind !== "todo" || item.state !== "done") return false;
-  return item.todo.answered_by === "person" || (item.todo.answered_by === "agent" && item.todo.answer_source !== "evidence");
-}
+export const stopResult = (item: Item) =>
+  item.kind !== "task" || workState(item.state) !== "stopped" ? null : item.detail[0] ?? (item.line || null) ?? (latestRun(item)?.line || null);
+export const reopenable = (item: Item): item is TodoItem => item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person";
+export const ownTodo = (item: TodoItem) => item.todo.opened_by === "person";
+export const endable = (item: TodoItem) => item.todo.endable;
+const finishedTodo = (item: Item): item is TodoItem =>
+  item.kind === "todo" && item.state === "done" && (item.todo.answered_by === "person" || (item.todo.answered_by === "agent" && item.todo.answer_source !== "evidence"));
 
 function weekEndOf(today: string): string {
   const date = new Date(`${today}T00:00:00`);
   date.setDate(date.getDate() + (7 - ((date.getDay() + 6) % 7)) - 1);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return localDay(date.getTime() / 1000);
 }
 
 export function buildRecordLists(rows: readonly Item[], agents: readonly AgentCard[]) {
-  const every = [...new Map(rows.map((item) => [item.id, item])).values()];
-  const items = every.filter((item) => item.state !== "dropped");
-  const goals = items.filter((item): item is GoalItem => item.kind === "goal");
-  const todos = openTodos(items);
-  const titles = new Map(goals.map((goal) => [goal.id, goal.title]));
-  const keepers = new Map<string, string>([
-    ...items.map((item) => [item.id, itemAgent(item)] as const),
-    ...todos.map((wait) => [wait.id, wait.agent] as const),
-  ]);
+  const every = [...new Map(rows.map((i) => [i.id, i])).values()], items = every.filter((i) => i.state !== "dropped");
+  const goals = items.filter((i): i is GoalItem => i.kind === "goal"), todos = openTodos(items);
+  const goalTitles = new Map(goals.map((g) => [g.id, g.title]));
+  const keepers = new Map<string, string>([...items.map((i) => [i.id, itemAgent(i)] as const), ...todos.map((w) => [w.id, w.agent] as const)]);
   const agentGoals: AgentGoals = agents
-    .map((agent) => ({
-      agent: { id: agent.id, name: agent.name },
-      goals: goals.filter((goal) => itemOpen(goal) && goal.agent === agent.id).map((goal): GoalLine => ({ id: goal.id, title: goal.title, agent: goal.agent, item: goal })),
-    }))
-    .filter((each) => each.goals.length > 0);
-  const finished: FinishedRow[] = every
-    .filter(finishedTodo)
-    .sort((a, b) => b.since - a.since)
-    .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? titles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since }));
-  const goalTitles = new Map(goals.map((goal) => [goal.id, goal.title]));
+    .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => itemOpen(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: g })) }))
+    .filter((e) => e.goals.length > 0);
+  const finished: FinishedRow[] = every.filter(finishedTodo).sort((a, b) => b.since - a.since)
+    .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? goalTitles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since }));
   return { every, items, goals, todos, keepers, agentGoals, finished, goalTitles };
 }
 
@@ -151,11 +80,8 @@ export function todoList(todos: readonly TodoItem[], goalTitles: ReadonlyMap<str
     const group: TodoGroup["id"] = todo.due ? (todo.due <= today ? "today" : todo.due <= weekEnd ? "week" : "later") : kind === "question" ? "today" : "later";
     const goalTitle = todo.goal_id ? (goalTitles.get(todo.goal_id) ?? "") : "";
     const goal = todo.goal_id && goalTitle ? { id: todo.goal_id, title: goalTitle } : null;
-    const row: TodoRow = { kind, id: todo.id, item: todo, title: todoTitle(todo, goalTitle || undefined), keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal, note: goalAsk(todo) ? null : todo.todo.reason || todo.line || null };
-    return { group, row };
+    return { group, row: { kind, id: todo.id, item: todo, title: todoTitle(todo, goalTitle || undefined), keeper: todo.agent, due: todo.due, dueToday: todo.due === today, goal, note: goalAsk(todo) ? null : todo.todo.reason || todo.line || null } satisfies TodoRow };
   });
-  const groups = (["today", "week", "later"] as const)
-    .map((id) => ({ id, rows: rows.filter((each) => each.group === id).map((each) => each.row) }))
-    .filter((group) => group.rows.length > 0);
+  const groups = (["today", "week", "later"] as const).map((id) => ({ id, rows: rows.filter((e) => e.group === id).map((e) => e.row) })).filter((g) => g.rows.length > 0);
   return { groups, agents: agentGoals, finished: { rows: finished, more } };
 }

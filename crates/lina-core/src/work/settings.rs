@@ -96,17 +96,17 @@ pub enum SettingsWrite {
 }
 
 pub async fn settings_revision(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     rev: Option<i32>,
 ) -> Result<Option<SettingsRevision>, StoreError> {
     match rev {
         Some(0) => Ok(Some(SettingsRevision::start())),
-        Some(rev) => Ok(transaction
+        Some(rev) => Ok(tx
             .query_opt(REVISION, &[&rev])
             .await?
             .as_ref()
             .map(SettingsRevision::from_row)),
-        None => newest(transaction).await.map(Some),
+        None => newest(tx).await.map(Some),
     }
 }
 
@@ -118,23 +118,20 @@ async fn newest(tx: &Transaction<'_>) -> Result<SettingsRevision, StoreError> {
         .map_or_else(SettingsRevision::start, SettingsRevision::from_row))
 }
 
-pub async fn settings_history(
-    transaction: &Transaction<'_>,
-    limit: i64,
-) -> Result<Vec<Value>, StoreError> {
-    query_map(transaction, HISTORY, &[&limit], |row| row.get(0)).await
+pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Value>, StoreError> {
+    query_map(tx, HISTORY, &[&limit], |row| row.get(0)).await
 }
 
 pub async fn settings_write(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     expect: &str,
     edit: SettingsEdit<'_>,
     by: &Value,
     picture: bool,
 ) -> Result<SettingsWrite, StoreError> {
-    lock(transaction).await?;
-    let newest = newest(transaction).await?;
-    let person = super::read::person(transaction).await?;
+    lock(tx).await?;
+    let newest = newest(tx).await?;
+    let person = super::read::person(tx).await?;
     let etag = newest.etag_with(&person, picture);
     if expect != etag {
         return Ok(SettingsWrite::Stale {
@@ -156,7 +153,7 @@ pub async fn settings_write(
             )]));
         }
         SettingsEdit::Rollback => {
-            let settings = query_opt_col(transaction, PREVIOUS, &[&newest.rev])
+            let settings = query_opt_col(tx, PREVIOUS, &[&newest.rev])
                 .await?
                 .unwrap_or_else(|| json!({}));
             if let Some(by) = by.as_object_mut() {
@@ -178,7 +175,7 @@ pub async fn settings_write(
         });
     }
     let rev = newest.rev + 1;
-    let row = transaction
+    let row = tx
         .query_one(
             INSERT,
             &[
@@ -191,7 +188,7 @@ pub async fn settings_write(
             ],
         )
         .await?;
-    exec(transaction, EVENT, &[&kind, &format!("r{rev}")]).await?;
+    exec(tx, EVENT, &[&kind, &format!("r{rev}")]).await?;
     let revision = SettingsRevision::from_row(&row);
     let etag = revision.etag_with(&person, picture);
     Ok(SettingsWrite::Written {

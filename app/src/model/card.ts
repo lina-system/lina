@@ -6,23 +6,15 @@ import { endable, ownTodo } from "./items";
 import { answerLabel, approvalData, approvalLabel, choices, goalAsk, todoTitle } from "./todos";
 
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
-
-export function goalCounts(goal: GoalItem): GoalCounts {
-  return { tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned };
-}
-
+export const goalCounts = (goal: GoalItem): GoalCounts => ({ tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned });
 const OWN_PICTURE = /^(data:image\/|\/(?![/\\]))/;
 
 export function optionOf(option: string): { label: string; picture: string | null } {
   const images = imagesOnly(option);
-  if (images?.length !== 1) return { label: option, picture: null };
-  return { label: images[0].alt, picture: OWN_PICTURE.test(images[0].src) ? images[0].src : null };
+  return images?.length !== 1 ? { label: option, picture: null } : { label: images[0].alt, picture: OWN_PICTURE.test(images[0].src) ? images[0].src : null };
 }
 
-export interface ResultFile {
-  readonly run: string;
-  readonly name: string;
-}
+export interface ResultFile { readonly run: string; readonly name: string; }
 
 export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
   const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
@@ -45,48 +37,15 @@ export type Mark =
   | { readonly kind: "agent" }
   | { readonly kind: "task"; readonly step: "not_started" | "going" | "passed" };
 
-export interface CardOption {
-
-  readonly value: string;
-  readonly label: string;
-  readonly picture: string | null;
-  readonly recommended: boolean;
-}
+export interface CardOption { readonly value: string; readonly label: string; readonly picture: string | null; readonly recommended: boolean }
 
 export interface Card {
-  readonly id: string;
-  readonly mark: Mark;
-  readonly title: string;
-
-  readonly struck: boolean;
-
-  readonly agent: string;
-
-  readonly status: string;
-
-  readonly folded: boolean;
-
-  readonly options: readonly CardOption[];
-
-  readonly pictures: boolean;
-
-  readonly rest: boolean;
-
-  readonly approval: { readonly line: string | null; readonly wraps: boolean } | null;
-
-  readonly file: ResultFile | null;
+  readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
+  readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
+  readonly rest: boolean; readonly approval: { readonly line: string | null; readonly wraps: boolean } | null; readonly file: ResultFile | null;
 }
 
-export interface CardContext {
-
-  readonly rows: readonly Item[];
-
-  readonly names: ReadonlyMap<string, string>;
-
-  readonly today: string;
-
-  readonly ticked: boolean;
-}
+export interface CardContext { readonly rows: readonly Item[]; readonly names: ReadonlyMap<string, string>; readonly today: string; readonly ticked: boolean }
 
 const closed = (item: Item) => item.state === "done" || item.state === "dropped";
 
@@ -121,27 +80,17 @@ export function cardOf(item: Item, context: CardContext): Card {
   if (approval) {
     const data = approvalData(approval);
     return {
-      ...card,
-      mark,
-      struck,
-      title: todoTitle(item, undefined),
-      status: [name || item.agent, ...data.beside].join(SEP),
+      ...card, mark, struck, title: todoTitle(item, undefined), status: [name || item.agent, ...data.beside].join(SEP),
       options: choices(item).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
       approval: { line: approvalLabel(approval) ? (data.title ?? approval.target) : null, wraps: data.beside.length > 0 },
     };
   }
-  const asked = goalAsk(item);
-  const recommend = item.todo.recommend;
+  const asked = goalAsk(item), recommend = item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
   return {
-    ...card,
-    mark,
-    struck,
-    title: todoTitle(item, goal?.title),
-    status: (asked && !item.line) || !goal?.title ? name : goal.title,
+    ...card, mark, struck, title: todoTitle(item, goal?.title), status: (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
-    pictures: options.every((option) => option.picture !== null),
-    rest: !!recommend && waiting >= 2,
+    pictures: options.every((option) => option.picture !== null), rest: !!recommend && waiting >= 2,
   };
 }

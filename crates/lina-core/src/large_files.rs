@@ -131,13 +131,16 @@ impl Address {
         Some(Self { endpoint, bucket })
     }
 
+    fn name(&self, bucket: Bucket) -> String {
+        match bucket {
+            Bucket::Files => self.bucket.clone(),
+            Bucket::Brain => format!("{}-brain", self.bucket),
+        }
+    }
+
     fn bucket(&self, bucket: Bucket) -> String {
         let base = self.endpoint.as_str().trim_end_matches('/');
-        let name = &self.bucket;
-        match bucket {
-            Bucket::Files => format!("{base}/{name}"),
-            Bucket::Brain => format!("{base}/{name}-brain"),
-        }
+        format!("{base}/{}", self.name(bucket))
     }
 
     fn object(&self, bucket: Bucket, key: &str) -> Url {
@@ -264,10 +267,7 @@ impl LargeFiles {
     }
 
     pub fn name(&self, bucket: Bucket) -> String {
-        match bucket {
-            Bucket::Files => self.address.bucket.clone(),
-            Bucket::Brain => format!("{}-brain", self.address.bucket),
-        }
+        self.address.name(bucket)
     }
 
     fn reached(&self, to: For) -> &Address {
@@ -287,8 +287,7 @@ impl LargeFiles {
     }
 
     pub fn upload(&self, to: For, bucket: Bucket, sha256: &Sha256, content_type: &str) -> Upload {
-        let now = now();
-        let checksum = STANDARD.encode(sha256.0);
+        let (now, checksum) = (now(), STANDARD.encode(sha256.0));
         let signed = [
             ("content-type", content_type),
             ("x-amz-checksum-sha256", &checksum),
@@ -308,16 +307,20 @@ impl LargeFiles {
         size: u64,
     ) -> Result<bool, LargeFilesError> {
         const MODE: (&str, &str) = ("x-amz-checksum-mode", "ENABLED");
-        let obj = self.address.object(bucket, &sha256.to_string());
-        let url = self.sign("HEAD", obj, &[MODE], now());
+        let url = self.sign(
+            "HEAD",
+            self.address.object(bucket, &sha256.to_string()),
+            &[MODE],
+            now(),
+        );
         let answer = self.client.head(url).header(MODE.0, MODE.1).send().await?;
         match answer.status() {
             StatusCode::NOT_FOUND => Ok(false),
             StatusCode::OK => {
                 let header = |name| answer.headers().get(name).and_then(|v| v.to_str().ok());
                 // `Response::content_length` reads body length, which HEAD responses omit.
-                let sum = STANDARD.encode(sha256.0);
-                let ok_sum = header("x-amz-checksum-sha256") == Some(sum.as_str());
+                let ok_sum =
+                    header("x-amz-checksum-sha256") == Some(STANDARD.encode(sha256.0).as_str());
                 let ok_size = header("content-length") == Some(size.to_string().as_str());
                 if ok_sum && ok_size {
                     Ok(true)
@@ -342,8 +345,11 @@ impl LargeFiles {
                 addr.push_str(&format!("&continuation-token={}", encode(t)));
             }
             let url = Url::parse(&addr).expect("an encoded query keeps the bucket an address");
-            let url = self.sign("GET", url, &[], now());
-            let answer = self.client.get(url).send().await?;
+            let answer = self
+                .client
+                .get(self.sign("GET", url, &[], now()))
+                .send()
+                .await?;
             if answer.status() != StatusCode::OK {
                 return Err(LargeFilesError::Status(answer.status()));
             }
@@ -395,7 +401,6 @@ fn object(contents: &str) -> Result<Object, LargeFilesError> {
 fn now() -> DateTime<Utc> {
     DateTime::<Utc>::from(SystemTime::now())
 }
-
 fn expires_at(now: DateTime<Utc>) -> i64 {
     now.timestamp() + ADDRESS_LIFE.as_secs().cast_signed()
 }
@@ -430,8 +435,10 @@ fn presign(
     key: &Key,
     now: DateTime<Utc>,
 ) -> Url {
-    let date = now.format("%Y%m%d").to_string();
-    let time = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let (date, time) = (
+        now.format("%Y%m%d").to_string(),
+        now.format("%Y%m%dT%H%M%SZ").to_string(),
+    );
     let scope = format!("{date}/{}/s3/aws4_request", key.region);
     // `Url::port` is None for the scheme's default port, matching the Host header.
     let raw_host = url.host_str().unwrap_or_default();
@@ -441,8 +448,10 @@ fn presign(
     let mut signed: Vec<(String, String)> = headers
         .iter()
         .map(|(k, v)| {
-            let norm = v.split_whitespace().collect::<Vec<_>>().join(" ");
-            (k.to_ascii_lowercase(), norm)
+            (
+                k.to_ascii_lowercase(),
+                v.split_whitespace().collect::<Vec<_>>().join(" "),
+            )
         })
         .chain([("host".to_owned(), host)])
         .collect();
@@ -492,6 +501,7 @@ fn presign(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
@@ -501,170 +511,82 @@ mod tests {
     const CHECKSUM: &str = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
 
     fn key(region: &str) -> Key {
-        Key {
-            id: "AKIAIOSFODNN7EXAMPLE".to_owned(),
-            secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_owned(),
-            region: region.to_owned(),
-        }
+        Key { id: "AKIAIOSFODNN7EXAMPLE".into(), secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(), region: region.into() }
     }
 
-    type Vector = (
-        &'static str,
-        &'static [(&'static str, &'static str)],
-        &'static str,
-        &'static str,
-    );
+    type Vector = (&'static str, &'static [(&'static str, &'static str)], &'static str, &'static str);
 
     /// Botocore 1.44.18 signing vectors (`vectors.py` of lina#1588).
     const VECTORS: &[Vector] = &[
-        (
-            "PUT",
-            &[
-                ("content-type", "video/mp4"),
-                ("x-amz-checksum-sha256", CHECKSUM),
-            ],
-            "us-east-1",
-            "http://127.0.0.1:9000/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256&X-Amz-Signature=62f6dbd5388010718858be5ee877a5b5e4f67e5bbebc075e42a8f54c2458cc0b",
-        ),
-        (
-            "PUT",
-            &[
-                ("content-type", "text/csv; charset=utf-8"),
-                ("x-amz-checksum-sha256", CHECKSUM),
-            ],
-            "us-east-1",
-            "http://127.0.0.1:9000/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256&X-Amz-Signature=248001cfcd9a508e95bbbbfe817788909259797c27b50e3298d8d318b0a52a80",
-        ),
-        (
-            "GET",
-            &[],
-            "us-east-1",
-            "http://127.0.0.1:9000/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=46173cfaaac53fa266f8418e822ea2ebacb8cc18df5ca0806a616e12c4b098ca",
-        ),
-        (
-            "HEAD",
-            &[("x-amz-checksum-mode", "ENABLED")],
-            "eu-west-1",
-            "https://store.example.com/files-brain/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Feu-west-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host%3Bx-amz-checksum-mode&X-Amz-Signature=0139d6c9a04a5813179ef913864607d721094cba6c0b804c1ee7c0928c3b0c61",
-        ),
-        (
-            "GET",
-            &[],
-            "us-east-1",
-            "https://store.example.com/files?list-type=2&continuation-token=a%2Fb%2Bc%3D%20d&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=a40f19ff9f4e791391c035c74101c07b13f201a1ee871866790834135ad89ff6",
-        ),
-        (
-            "DELETE",
-            &[],
-            "us-east-1",
-            "https://store.example.com/prefix/files/odd%20key%2Bname?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=725a5ecd01a7ff4447180af978d6abe4e0e7606110ee19cd863faad30dba9d9d",
-        ),
+        ("PUT", &[("content-type", "video/mp4"), ("x-amz-checksum-sha256", CHECKSUM)], "us-east-1",
+         "http://127.0.0.1:9000/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256&X-Amz-Signature=62f6dbd5388010718858be5ee877a5b5e4f67e5bbebc075e42a8f54c2458cc0b"),
+        ("PUT", &[("content-type", "text/csv; charset=utf-8"), ("x-amz-checksum-sha256", CHECKSUM)], "us-east-1",
+         "http://127.0.0.1:9000/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256&X-Amz-Signature=248001cfcd9a508e95bbbbfe817788909259797c27b50e3298d8d318b0a52a80"),
+        ("GET", &[], "us-east-1",
+         "http://127.0.0.1:9000/files/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=46173cfaaac53fa266f8418e822ea2ebacb8cc18df5ca0806a616e12c4b098ca"),
+        ("HEAD", &[("x-amz-checksum-mode", "ENABLED")], "eu-west-1",
+         "https://store.example.com/files-brain/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Feu-west-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host%3Bx-amz-checksum-mode&X-Amz-Signature=0139d6c9a04a5813179ef913864607d721094cba6c0b804c1ee7c0928c3b0c61"),
+        ("GET", &[], "us-east-1",
+         "https://store.example.com/files?list-type=2&continuation-token=a%2Fb%2Bc%3D%20d&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=a40f19ff9f4e791391c035c74101c07b13f201a1ee871866790834135ad89ff6"),
+        ("DELETE", &[], "us-east-1",
+         "https://store.example.com/prefix/files/odd%20key%2Bname?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261203%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261203T040506Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=725a5ecd01a7ff4447180af978d6abe4e0e7606110ee19cd863faad30dba9d9d"),
     ];
 
     #[test]
     fn presign_matches_botocore() {
-        let now = DateTime::parse_from_rfc3339("2026-12-03T04:05:06Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = DateTime::parse_from_rfc3339("2026-12-03T04:05:06Z").unwrap().with_timezone(&Utc);
         for &(method, headers, region, signed) in VECTORS {
             let (unsigned, _) = signed.split_once("X-Amz-Algorithm").unwrap();
             let unsigned = Url::parse(&unsigned[..unsigned.len() - 1]).unwrap();
-            assert_eq!(
-                presign(method, unsigned, headers, &key(region), now).as_str(),
-                signed,
-                "{method}"
-            );
+            assert_eq!(presign(method, unsigned, headers, &key(region), now).as_str(), signed, "{method}");
         }
     }
 
     #[test]
     fn a_pointer_is_exactly_its_three_lines() {
-        let pointer = Pointer {
-            sha256: SHA.parse().unwrap(),
-            size: 9_000_000,
-        };
+        let pointer = Pointer { sha256: SHA.parse().unwrap(), size: 9_000_000 };
         let ok = format!("lina-large-file 1\nsha256 {SHA}\nsize 9000000\n");
-        assert_eq!(pointer.bytes(), ok.as_bytes());
-        assert_eq!(Pointer::parse(&pointer.bytes()), Some(pointer));
+        assert_eq!((pointer.bytes(), Pointer::parse(&pointer.bytes())), (ok.as_bytes().to_vec(), Some(pointer)));
         for bad in [
-            ok.trim_end().to_owned(),
-            format!("{ok}\n"),
-            ok.replace(" 1\n", " 2\n"),
-            ok.replace(SHA, &SHA.to_uppercase()),
-            ok.replace(SHA, &SHA[1..]),
-            ok.replace("9000000", "+9000000"),
-            ok.replace("9000000", "09000000"),
-            ok.replace('\n', "\r\n"),
-        ] {
-            assert_eq!(Pointer::parse(bad.as_bytes()), None, "{bad:?}");
-        }
+            ok.trim_end().to_owned(), format!("{ok}\n"), ok.replace(" 1\n", " 2\n"),
+            ok.replace(SHA, &SHA.to_uppercase()), ok.replace(SHA, &SHA[1..]),
+            ok.replace("9000000", "+9000000"), ok.replace("9000000", "09000000"), ok.replace('\n', "\r\n"),
+        ] { assert_eq!(Pointer::parse(bad.as_bytes()), None, "{bad:?}"); }
     }
 
     async fn spawn_store(router: axum::Router) -> Arc<LargeFiles> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/files", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
-        Arc::new(LargeFiles::new(
-            Address::parse(&base).unwrap(),
-            None,
-            "us-east-1",
-            "id".to_owned(),
-            "secret".to_owned(),
-        ))
+        Arc::new(LargeFiles::new(Address::parse(&base).unwrap(), None, "us-east-1", "id".into(), "secret".into()))
     }
 
     #[tokio::test]
     async fn holds_returns_size_mismatch_when_existing_object_has_different_length() {
         use axum::{Router, extract::Path, http::HeaderMap, response::IntoResponse, routing::head};
-
-        let (sha, other, no_sum): (Sha256, Sha256, Sha256) = (
-            SHA.parse().unwrap(),
-            SHA_1.parse().unwrap(),
-            SHA_2.parse().unwrap(),
-        );
-        let router = Router::new().route(
-            "/files/{key}",
-            head(move |Path(key): Path<String>| async move {
-                if key != SHA && key != SHA_2 {
-                    return StatusCode::NOT_FOUND.into_response();
-                }
-                let mut headers = HeaderMap::new();
-                headers.insert("content-length", "123".parse().unwrap());
-                if key == SHA {
-                    headers.insert("x-amz-checksum-sha256", CHECKSUM.parse().unwrap());
-                }
-                (StatusCode::OK, headers).into_response()
-            }),
-        );
+        let (sha, other, no_sum): (Sha256, Sha256, Sha256) = (SHA.parse().unwrap(), SHA_1.parse().unwrap(), SHA_2.parse().unwrap());
+        let router = Router::new().route("/files/{key}", head(move |Path(key): Path<String>| async move {
+            if key != SHA && key != SHA_2 { return StatusCode::NOT_FOUND.into_response(); }
+            let mut headers = HeaderMap::new();
+            headers.insert("content-length", "123".parse().unwrap());
+            if key == SHA { headers.insert("x-amz-checksum-sha256", CHECKSUM.parse().unwrap()); }
+            (StatusCode::OK, headers).into_response()
+        }));
         let lf = spawn_store(router).await;
         assert!(lf.holds(Bucket::Files, &sha, 123).await.unwrap());
         assert!(!lf.holds(Bucket::Files, &other, 123).await.unwrap());
-        assert!(matches!(
-            lf.holds(Bucket::Files, &sha, 456).await,
-            Err(LargeFilesError::SizeMismatch)
-        ));
-        assert!(matches!(
-            lf.holds(Bucket::Files, &no_sum, 456).await,
-            Err(LargeFilesError::SizeMismatch)
-        ));
+        assert!(matches!(lf.holds(Bucket::Files, &sha, 456).await, Err(LargeFilesError::SizeMismatch)));
+        assert!(matches!(lf.holds(Bucket::Files, &no_sum, 456).await, Err(LargeFilesError::SizeMismatch)));
     }
 
     #[tokio::test]
     async fn using_pins_hash_and_blocks_delete_if_unpinned_until_next_begin_gc() {
-        use axum::extract::{Path, State};
-        use axum::{Router, routing::delete};
-
+        use axum::{Router, extract::{Path, State}, routing::delete};
         let deleted = Arc::new(Mutex::new(Vec::<String>::new()));
         let router = Router::new()
-            .route(
-                "/files/{key}",
-                delete(
-                    |State(del): State<Arc<Mutex<Vec<String>>>>, Path(key): Path<String>| async move {
-                        del.lock().unwrap().push(key);
-                        StatusCode::NO_CONTENT
-                    },
-                ),
-            )
+            .route("/files/{key}", delete(|State(del): State<Arc<Mutex<Vec<String>>>>, Path(key): Path<String>| async move {
+                del.lock().unwrap().push(key); StatusCode::NO_CONTENT
+            }))
             .with_state(Arc::clone(&deleted));
         let lf = spawn_store(router).await;
         let (sha_a, sha_b): (Sha256, Sha256) = (SHA.parse().unwrap(), SHA_1.parse().unwrap());
@@ -672,19 +594,15 @@ mod tests {
 
         lf.begin_gc().await;
         drop(lf.using(sha_a).await);
-        assert!(!lf.delete_if_unpinned(Bucket::Files, &key_a).await.unwrap());
-        assert!(deleted.lock().unwrap().is_empty());
+        assert!(!lf.delete_if_unpinned(Bucket::Files, &key_a).await.unwrap() && deleted.lock().unwrap().is_empty());
 
         let guard_b = lf.using(sha_b).await;
         let lf2 = Arc::clone(&lf);
-        let waiter =
-            tokio::spawn(async move { lf2.delete_if_unpinned(Bucket::Files, &key_b).await });
+        let waiter = tokio::spawn(async move { lf2.delete_if_unpinned(Bucket::Files, &key_b).await });
         tokio::task::yield_now().await;
-        assert!(!waiter.is_finished());
-        assert!(deleted.lock().unwrap().is_empty());
+        assert!(!waiter.is_finished() && deleted.lock().unwrap().is_empty());
         drop(guard_b);
-        assert!(!waiter.await.unwrap().unwrap());
-        assert!(deleted.lock().unwrap().is_empty());
+        assert!(!waiter.await.unwrap().unwrap() && deleted.lock().unwrap().is_empty());
 
         lf.begin_gc().await;
         assert!(lf.delete_if_unpinned(Bucket::Files, &key_a).await.unwrap());

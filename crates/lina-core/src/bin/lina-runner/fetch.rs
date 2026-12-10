@@ -47,8 +47,8 @@ pub enum FetchError {
 
 pub fn brief_note(disk: u64) -> io::Result<String> {
     let exe = env::current_exe()?;
-    let exe = exe.to_string_lossy();
-    let exe = shlex::try_quote(&exe).map_err(io::Error::other)?;
+    let exe_str = exe.to_string_lossy();
+    let exe = shlex::try_quote(&exe_str).map_err(io::Error::other)?;
     Ok(format!(
         "\n\nA large file that a pointer in work/ or this brief names: fetch it with `{exe} \
          fetch --disk {disk} <pointer path or sha256>`. It is linked read-only into work/large/ \

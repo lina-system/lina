@@ -135,9 +135,9 @@ async fn models_state(State(app): AppState, headers: HeaderMap) -> Response {
                 .collect();
             json!({"enabled": models.len(), "disabled": 0, "enabledModels": models, "errors": []})
         }
-        Err(message) => json!({
-            "enabled": null, "disabled": null, "enabledModels": null, "errors": unread(message),
-        }),
+        Err(message) => {
+            json!({"enabled": null, "disabled": null, "enabledModels": null, "errors": unread(message)})
+        }
     };
     tagged_stamped(&headers, fields)
 }
@@ -300,7 +300,7 @@ fn quota_view(data: &Value) -> Value {
     let missing: Vec<&str> = SERVICES
         .iter()
         .map(|(s, _)| *s)
-        .filter(|s| !groups.iter().any(|(name, _)| name == s))
+        .filter(|s| !groups.iter().any(|(n, _)| n == s))
         .collect();
     groups.sort_by(|(a, _), (b, _)| {
         (pos(a).unwrap_or(SERVICES.len()), a).cmp(&(pos(b).unwrap_or(SERVICES.len()), b))
@@ -308,10 +308,7 @@ fn quota_view(data: &Value) -> Value {
     let quota: Vec<Value> = groups
         .iter()
         .map(|(service, accounts)| {
-            let mains: Vec<f64> = accounts
-                .iter()
-                .filter_map(|a| main_window(service, &a.windows).map(|m| m.percent))
-                .collect();
+            let mains: Vec<f64> = accounts.iter().filter_map(|a| main_window(service, &a.windows).map(|m| m.percent)).collect();
             let percent = (!mains.is_empty()).then(|| mains.iter().sum::<f64>() / mains.len() as f64);
             let accounts: Vec<Value> = accounts
                 .iter()
@@ -422,7 +419,7 @@ fn usage_view(data: &Value, range: &str) -> Value {
         .collect();
     let by_provider: Vec<Value> = providers
         .iter()
-        .map(|(p, group)| Totals::added(group).row([("provider", json!(p))]))
+        .map(|(p, g)| Totals::added(g).row([("provider", json!(p))]))
         .collect();
     let by_account: Vec<Value> = rows(data, "accounts")
         .map(|row| {
@@ -501,8 +498,10 @@ async fn models(State(app): AppState, headers: HeaderMap) -> Res {
         .map(|r| r.settings)
         .unwrap_or_default();
     let read = async {
-        let listing = fetch(&app, "/models").await?;
-        Ok((listing, fetch(&app, "/magpie/quotas?kept=1").await?))
+        Ok((
+            fetch(&app, "/models").await?,
+            fetch(&app, "/magpie/quotas?kept=1").await?,
+        ))
     };
     let (magpie, errors) = match read.await {
         Ok((listing, cards)) => (
@@ -576,18 +575,12 @@ async fn models(State(app): AppState, headers: HeaderMap) -> Res {
         .iter()
         .map(|model| {
             let s = standing(model, &magpie.accounts);
-            json!({
-                "provider": model.provider, "id": model.id, "state": s.state,
-                "left": s.left, "resetAt": s.reset, "accounts": s.accounts,
-            })
+            json!({"provider": model.provider, "id": model.id, "state": s.state, "left": s.left, "resetAt": s.reset, "accounts": s.accounts})
         })
         .collect();
     Ok(tagged_stamped(
         &headers,
-        json!({
-            "models": models, "runners": runners, "modes": modes, "fallback": last,
-            "warnings": warnings, "errors": errors,
-        }),
+        json!({"models": models, "runners": runners, "modes": modes, "fallback": last, "warnings": warnings, "errors": errors}),
     ))
 }
 
@@ -710,10 +703,10 @@ impl Sums {
         self.month += other.month;
     }
 
-    fn view(self, agent: Option<&str>) -> Value {
+    fn view(self, extra: Option<(&str, &str)>) -> Value {
         let mut row = json!({"today": self.today, "week": self.week, "month": self.month});
-        if let (Some(agent), Some(map)) = (agent, row.as_object_mut()) {
-            map.insert("agent".to_owned(), json!(agent));
+        if let (Some((k, v)), Some(map)) = (extra, row.as_object_mut()) {
+            map.insert(k.to_owned(), json!(v));
         }
         row
     }
@@ -765,24 +758,17 @@ async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
                 by_purpose(tx, &zone).await
             })
             .await?;
-        rows.push(merge(spent).view(Some(&agent.id)));
+        rows.push(merge(spent).view(Some(("agent", &agent.id))));
     }
     let no_agent = merge(app.shared(async |tx| by_purpose(tx, &zone).await).await?);
     let purposes: Vec<_> = purposes
         .into_iter()
         .filter(|(_, s)| s.today > 0 || s.week > 0 || s.month > 0)
-        .map(|(purpose, s)| {
-            let mut row = s.view(None);
-            row["purpose"] = json!(purpose);
-            row
-        })
+        .map(|(purpose, s)| s.view(Some(("purpose", &purpose))))
         .collect();
     Ok(tagged_stamped(
         &headers,
-        json!({
-            "zone": zone, "refinersIncluded": true, "agents": rows, "purposes": purposes,
-            "noAgent": no_agent.view(None), "total": total.view(None),
-        }),
+        json!({"zone": zone, "refinersIncluded": true, "agents": rows, "purposes": purposes, "noAgent": no_agent.view(None), "total": total.view(None)}),
     ))
 }
 

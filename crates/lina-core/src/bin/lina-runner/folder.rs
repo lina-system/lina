@@ -122,8 +122,7 @@ impl Dir {
         let mut names = Vec::new();
         for entry in at::Dir::read_from(&folder.0)? {
             let entry = entry?;
-            let name = entry.file_name();
-            let bytes = name.to_bytes();
+            let bytes = entry.file_name().to_bytes();
             if bytes != b"." && bytes != b".." {
                 names.push(OsStr::from_bytes(bytes).to_owned());
             }
@@ -193,7 +192,7 @@ fn command(dir: &Path) -> Command {
 }
 
 async fn wait_git_logged(
-    child: Result<tokio::process::Child, io::Error>,
+    child: io::Result<tokio::process::Child>,
     name: &str,
 ) -> Result<(), SetUp> {
     let mut child = child?;
@@ -225,12 +224,15 @@ async fn wait_git_output(child: io::Result<tokio::process::Child>) -> io::Result
 }
 
 async fn read_git(dir: &Path, args: &[&str]) -> Option<String> {
-    let spawned = command(dir)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let out = wait_git_output(spawned).await.ok()?;
+    let out = wait_git_output(
+        command(dir)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn(),
+    )
+    .await
+    .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -297,8 +299,11 @@ async fn scan_secrets(
         .stderr(Stdio::null())
         .spawn()?;
     let mut batching = Group::of(&batch);
-    let objects = batch.stdout.take().expect("cat-file's stdout is piped");
-    let found = first_secret(BufReader::new(objects), secrets).await;
+    let found = first_secret(
+        BufReader::new(batch.stdout.take().expect("cat-file's stdout is piped")),
+        secrets,
+    )
+    .await;
     let (batched, listed) = (batch.wait().await?, list.wait().await?);
     batching.ended();
     listing.ended();
@@ -345,12 +350,10 @@ fn parse_object_header(header: &[u8]) -> Option<(u64, String)> {
     let size = str::from_utf8(size).ok()?.parse().ok()?;
     let path = String::from_utf8_lossy(path);
     let file = match kind {
-        b"commit" => {
-            format!(
-                "the message of commit {}",
-                String::from_utf8_lossy(&id[..id.len().min(12)])
-            )
-        }
+        b"commit" => format!(
+            "the message of commit {}",
+            String::from_utf8_lossy(&id[..id.len().min(12)])
+        ),
         b"tree" if path.is_empty() => "a file name".to_owned(),
         b"tree" => format!("a file name in {path}"),
         _ => path.into_owned(),
@@ -374,13 +377,13 @@ pub(crate) fn exclude(work: &Path, line: &str) -> io::Result<()> {
 
 fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> io::Result<()> {
     let (folder, relative) = (work.join(run_after::FOLDER), Path::new(run_after::FOLDER));
-    if skills::marked(&folder) && !(checkout && skills::tracked(work, relative)?) {
+    if skills::marked(&folder) && !(checkout && seal::tracks(work, relative)?) {
         fs::remove_dir_all(&folder)?;
     }
     if files.is_empty() {
         return Ok(());
     }
-    if fs::symlink_metadata(&folder).is_ok() || checkout && skills::tracked(work, relative)? {
+    if fs::symlink_metadata(&folder).is_ok() || checkout && seal::tracks(work, relative)? {
         return Err(skills::refused(format!(
             "the checkout already holds {}/",
             run_after::FOLDER
@@ -416,8 +419,7 @@ fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> 
 impl Folder {
     /// Opens the task folder under the disk gate so any concurrent sweep sees it running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
-        let gate = disk::gate(folder)?;
-        gate.lock()?;
+        disk::gate(folder)?.lock()?;
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
         let log = OpenOptions::new()
@@ -459,8 +461,7 @@ impl Folder {
                 if continued && !checkout.follows(&self.log).await? {
                     note(
                         &self.log,
-                        "origin's branch of the task moved where this folder cannot follow; \
-                         the run starts from a new clone",
+                        "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
                     );
                     fs::remove_dir_all(&self.work)?;
                     continued = false;
@@ -646,6 +647,7 @@ async fn merge_into(seal: &Path, work: &Path, log: &File, rev: &str) -> Result<(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -653,11 +655,7 @@ mod tests {
     use crate::test_support::{TempDir, git as git_at, git_init, write};
 
     fn after_file(task: i32, name: &str) -> AfterFile {
-        AfterFile {
-            task,
-            name: name.to_owned(),
-            content: b"notes\n".to_vec(),
-        }
+        AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
     }
 
     #[test]
@@ -672,8 +670,7 @@ mod tests {
         exclude(w, "/large/").unwrap();
         exclude(w, "/large/").unwrap();
         assert_eq!(git_at(w, &["status", "--porcelain"]), "");
-        let excl = fs::read_to_string(w.join(".git/info/exclude")).unwrap();
-        assert_eq!(excl.matches("/large/").count(), 1);
+        assert_eq!(fs::read_to_string(w.join(".git/info/exclude")).unwrap().matches("/large/").count(), 1);
 
         let outside = t2.path().join("outside");
         write(&outside.join("exclude"), "mine\n");
@@ -683,10 +680,7 @@ mod tests {
         fs::create_dir_all(two.join(".git/info")).unwrap();
         symlink(outside.join("exclude"), two.join(".git/info/exclude")).unwrap();
         assert!(exclude(&one, "/large/").is_err() && exclude(&two, "/large/").is_err());
-        assert_eq!(
-            fs::read_to_string(outside.join("exclude")).unwrap(),
-            "mine\n"
-        );
+        assert_eq!(fs::read_to_string(outside.join("exclude")).unwrap(), "mine\n");
     }
 
     #[test]
@@ -700,10 +694,7 @@ mod tests {
         let log1 = File::create(w1.join(".git/log.txt")).unwrap();
         write_after(w1, &[], true, &log1).unwrap();
         assert!(write_after(w1, &[after_file(1, "notes.md")], true, &log1).is_err());
-        assert_eq!(
-            fs::read_to_string(w1.join("after/plan.md")).unwrap(),
-            "the repository's own\n"
-        );
+        assert_eq!(fs::read_to_string(w1.join("after/plan.md")).unwrap(), "the repository's own\n");
         assert!(!w1.join("after/1").exists());
         write(&w1.join("after/new.md"), "new\n");
         assert!(git_at(w1, &["status", "--porcelain", "--", "after"]).contains("after/new.md"));
@@ -711,10 +702,7 @@ mod tests {
         git_init(w2);
         let log2 = File::create(w2.join(".git/log.txt")).unwrap();
         write_after(w2, &[after_file(1, "notes.md")], true, &log2).unwrap();
-        assert_eq!(
-            git_at(w2, &["status", "--porcelain", "--untracked-files=all"]),
-            ""
-        );
+        assert_eq!(git_at(w2, &["status", "--porcelain", "--untracked-files=all"]), "");
 
         let log3 = File::create(w3.join("log.txt")).unwrap();
         write_after(w3, &[after_file(1, "old.md")], false, &log3).unwrap();
@@ -742,30 +730,16 @@ mod tests {
         write(&origin.join("README.md"), "one\n");
         git_at(&origin, &["add", "README.md"]);
         git_at(&origin, &["commit", "-qm", "one"]);
-        let orig_str = abs.join("origin");
-        git_at(
-            &cwd,
-            &[
-                "clone",
-                "-q",
-                orig_str.to_str().unwrap(),
-                work.to_str().unwrap(),
-            ],
-        );
+        git_at(&cwd, &["clone", "-q", abs.join("origin").to_str().unwrap(), work.to_str().unwrap()]);
         write(&origin.join("README.md"), "two\n");
         git_at(&origin, &["commit", "-am", "two"]);
         git_at(&work, &["fetch", "-q", "origin"]);
         let log = File::create(rel.join("log.txt")).unwrap();
         let seal = sealed(&work, origin.to_str().unwrap(), &log).await.unwrap();
-        merge_into(seal.dir(), &work, &log, "refs/remotes/origin/main")
-            .await
-            .unwrap();
+        merge_into(seal.dir(), &work, &log, "refs/remotes/origin/main").await.unwrap();
         assert_eq!(fs::read_to_string(work.join("README.md")).unwrap(), "two\n");
 
-        for (tag, extra, split) in [
-            ("split", None, true),
-            ("sha256", Some("--object-format=sha256"), false),
-        ] {
+        for (tag, extra, split) in [("split", None, true), ("sha256", Some("--object-format=sha256"), false)] {
             let t = TempDir::new(tag);
             let mut init = vec!["init", "-q", "-b", "main"];
             init.extend(extra);
@@ -773,9 +747,7 @@ mod tests {
             write(&t.path().join("README.md"), "one\n");
             git_at(t.path(), &["add", "README.md"]);
             git_at(t.path(), &["commit", "-qm", "one"]);
-            if split {
-                git_at(t.path(), &["update-index", "--split-index"]);
-            }
+            if split { git_at(t.path(), &["update-index", "--split-index"]); }
             assert!(seal::tracks(t.path(), Path::new("README.md")).unwrap());
         }
     }

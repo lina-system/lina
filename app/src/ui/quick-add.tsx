@@ -6,72 +6,35 @@ import { W } from "../words";
 import { ErrorLine, useApp } from "./parts";
 
 export function QuickAddForm({ onClose, onAdded }: { onClose?: () => void; onAdded?: () => void }) {
-  const { store } = useApp();
-  const [text, setText] = useState("");
-  const [due, setDue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const form = useRef<HTMLFormElement>(null);
-  const draft = useRef({ text: "", due: "" });
+  const { store } = useApp(), [text, setText] = useState(""), [due, setDue] = useState(""), [error, setError] = useState<string | null>(null);
+  const form = useRef<HTMLFormElement>(null), draft = useRef({ text: "", due: "" });
   draft.current = { text, due };
-
   useEffect(() => {
     if (onClose) form.current?.querySelector<HTMLInputElement>("input[type=text]")?.focus();
-
     const leave = () => setError(null);
     window.addEventListener("hashchange", leave);
     return () => window.removeEventListener("hashchange", leave);
   }, []);
-
   const save = async (event: Event) => {
     event.preventDefault();
-    const submitted = text;
-    const submittedDue = due;
-    const { agent, text: words } = quickAddKeeper(submitted, store.get("agents")?.agents ?? []);
+    const submitted = text, submittedDue = due, { agent, text: words } = quickAddKeeper(submitted, store.get("agents")?.agents ?? []);
     if (!words) return;
     const dueDate = submittedDue || null;
-
-    setText("");
-    setDue("");
-    draft.current = { text: "", due: "" };
-    setError(null);
+    setText(""); setDue(""); draft.current = { text: "", due: "" }; setError(null);
     const result = await store.write((source) => source.addItem(agent ? { agent, text: words, due: dueDate } : { text: words, due: dueDate }));
-
     if (!result.ok) {
       setError(writeError("comment", result));
-
-      if (!draft.current.text && !draft.current.due) {
-        setText(submitted);
-        setDue(submittedDue);
-        draft.current = { text: submitted, due: submittedDue };
-      }
+      if (!draft.current.text && !draft.current.due) { setText(submitted); setDue(submittedDue); draft.current = { text: submitted, due: submittedDue }; }
       return;
     }
     onAdded?.();
   };
-
   return (
-    <form ref={form} class="comment-form quick-add-form" onSubmit={(event) => void save(event)}>
-      <KoreanInput
-        label={W.quickAddField}
-        value={text}
-        onValue={(value) => {
-          setText(value);
-          setError(null);
-        }}
-        inline
-      />
-      <label class="note is-inline quick-add-due">
-        <span class="visually-hidden">{W.due}</span>
-        <input type="date" value={due} onInput={(event) => setDue(event.currentTarget.value)} />
-      </label>
-      <button type="submit" class="text-button" disabled={!text.trim() || !store.get("agents")?.agents.length}>
-        {W.save}
-      </button>
-      {onClose ? (
-        <button type="button" class="text-button" onClick={onClose}>
-          {W.cancel}
-        </button>
-      ) : null}
+    <form ref={form} class="comment-form quick-add-form" onSubmit={(e) => void save(e)}>
+      <KoreanInput label={W.quickAddField} value={text} onValue={(v) => { setText(v); setError(null); }} inline />
+      <label class="note is-inline quick-add-due"><span class="visually-hidden">{W.due}</span><input type="date" value={due} onInput={(e) => setDue(e.currentTarget.value)} /></label>
+      <button type="submit" class="text-button" disabled={!text.trim() || !store.get("agents")?.agents.length}>{W.save}</button>
+      {onClose ? <button type="button" class="text-button" onClick={onClose}>{W.cancel}</button> : null}
       <ErrorLine line={error ?? undefined} />
     </form>
   );

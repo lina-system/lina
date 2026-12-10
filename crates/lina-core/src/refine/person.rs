@@ -42,8 +42,7 @@ fn said_sql() -> String {
             {CHARS},
             coalesce({HEARD} <= now() - ($3::bigint * interval '1 second'), false)
         FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
-        WHERE {PAST}
-        ORDER BY t.conversation_id, t.seq, m.message_id"
+        WHERE {PAST} ORDER BY t.conversation_id, t.seq, m.message_id"
     )
 }
 
@@ -52,20 +51,16 @@ fn wait_sql() -> String {
         "SELECT extract(epoch FROM min(heard) + ($1::bigint * interval '1 second') - now())::float8
         FROM (
             SELECT {HEARD} AS heard, t.past
-            FROM (
-                SELECT t.conversation_id, sum({CHARS})::bigint AS past
-                FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
-                WHERE {PAST}
-                GROUP BY t.conversation_id
-            ) AS t
+            FROM (SELECT t.conversation_id, sum({CHARS})::bigint AS past
+                  FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+                  WHERE {PAST} GROUP BY t.conversation_id) AS t
             WHERE t.past >= $2 AND t.past < $3
                 AND {HEARD} > coalesce($4::timestamptz, now()) - ($1::bigint * interval '1 second')
         ) AS waiting"
     )
 }
 
-const LINE: &str = "SELECT brain.add_line(brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL,
-    $2::text::date, $3, $4)";
+const LINE: &str = "SELECT brain.add_line(brain.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL, $2::text::date, $3, $4)";
 const HELD: &str = "SELECT l.text FROM brain.lines AS l
     WHERE l.state IN ('current', 'contested')
         AND EXISTS (SELECT 1 FROM brain.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
@@ -145,7 +140,6 @@ enum Call {
     TooLong,
     Stop,
 }
-
 enum Draw {
     Lines(Vec<Conclusion>),
     TooLong,
@@ -378,14 +372,13 @@ pub(super) async fn quiet_wait(store: &Store, opened: Option<SystemTime>) -> Opt
 }
 
 fn in_script(batch: &Batch, line: &Conclusion) -> bool {
-    let reference = batch
+    let reference: Vec<&str> = batch
         .said
         .iter()
         .filter(|s| line.sources.contains(&s.id))
         .map(|s| s.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    crate::voice::checks::same_script(&reference, &line.text)
+        .collect();
+    crate::voice::checks::same_script(&reference.join("\n"), &line.text)
 }
 
 async fn ask(model: &Magpie, agent: &AgentId, batch: &Batch, system: &str, input: &str) -> Call {

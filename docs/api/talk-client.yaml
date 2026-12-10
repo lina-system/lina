@@ -1,493 +1,68 @@
 openapi: 3.0.3
-info:
-  title: LINA talk API
-  version: 0.1.0
-  description: LINA talk API
-servers:
-  - url: /api/lina
+info: {title: LINA talk API, version: 0.1.0, description: LINA talk API}
+servers: [{url: /api/lina}]
 paths:
   /work/items/{item_id}/talk:
-    parameters:
-      - name: item_id
-        in: path
-        required: true
-        schema:
-          type: string
+    parameters: [{name: item_id, in: path, required: true, schema: {type: string}}]
     post:
       operationId: talkWithItemAgent
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TalkRequest'
-      responses:
-        '200':
-          content:
-            text/event-stream:
-              schema:
-                $ref: '#/components/schemas/AgentTalkEvent'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '413':
-          $ref: '#/components/responses/ErrorResponse'
-    get:
-      operationId: itemTalkHistory
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentTalkHistory'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TalkRequest'}}}}
+      responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}}
+    get: {operationId: itemTalkHistory, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentTalkHistory'}}}}, '404': {$ref: '#/components/responses/ErrorResponse'}}}
   /agents/{agent}/talk:
-    parameters:
-      - name: agent
-        in: path
-        required: true
-        schema:
-          type: string
+    parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
     post:
       operationId: talkWithAgent
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TalkRequest'
-      responses:
-        '200':
-          content:
-            text/event-stream:
-              schema:
-                $ref: '#/components/schemas/AgentTalkEvent'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '413':
-          $ref: '#/components/responses/ErrorResponse'
-    get:
-      operationId: agentTalkHistory
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentTalkHistory'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TalkRequest'}}}}
+      responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}}
+    get: {operationId: agentTalkHistory, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentTalkHistory'}}}}, '404': {$ref: '#/components/responses/ErrorResponse'}}}
   /agents/{agent}/talk/stop:
-    parameters:
-      - name: agent
-        in: path
-        required: true
-        schema:
-          type: string
-    post:
-      operationId: stopAgentTalk
-      responses:
-        '204': {}
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
+    parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
+    post: {operationId: stopAgentTalk, responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
 components:
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    TalkRequest:
-      type: object
-      required: [message]
-      properties:
-        message:
-          type: string
-          minLength: 1
-          maxLength: 4000
-        after_this:
-          type: boolean
-          default: false
-        images:
-          type: array
-          items:
-            type: string
-          default: []
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-            message:
-              type: string
-    SentMessageId:
-      type: string
+    TalkRequest: {type: object, required: [message], properties: {message: {type: string, minLength: 1, maxLength: 4000}, after_this: {type: boolean, default: false}, images: {type: array, items: {type: string}, default: []}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    SentMessageId: {type: string}
     AgentTalkEvent:
-      oneOf:
-        - $ref: '#/components/schemas/AgentTalkStartedEvent'
-        - $ref: '#/components/schemas/RunStartedEvent'
-        - $ref: '#/components/schemas/MessageStartedEvent'
-        - $ref: '#/components/schemas/AssistantDeltaEvent'
-        - $ref: '#/components/schemas/AssistantCompletedEvent'
-        - $ref: '#/components/schemas/RunEndedEvent'
-        - $ref: '#/components/schemas/ToolEvent'
-        - $ref: '#/components/schemas/ReportCardEvent'
-        - $ref: '#/components/schemas/ProgressEvent'
-        - $ref: '#/components/schemas/ErrorEvent'
-        - $ref: '#/components/schemas/DoneEvent'
+      oneOf: [{$ref: '#/components/schemas/AgentTalkStartedEvent'}, {$ref: '#/components/schemas/RunStartedEvent'}, {$ref: '#/components/schemas/MessageStartedEvent'}, {$ref: '#/components/schemas/AssistantDeltaEvent'}, {$ref: '#/components/schemas/AssistantCompletedEvent'}, {$ref: '#/components/schemas/RunEndedEvent'}, {$ref: '#/components/schemas/ToolEvent'}, {$ref: '#/components/schemas/ReportCardEvent'}, {$ref: '#/components/schemas/ProgressEvent'}, {$ref: '#/components/schemas/ErrorEvent'}, {$ref: '#/components/schemas/DoneEvent'}]
     AgentTalkStartedEvent:
       type: object
       required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [talk.started]
-        data:
-          type: object
-          required: [agent, session_id]
-          additionalProperties: false
-          properties:
-            agent:
-              type: string
-            session_id:
-              type: string
-            message_id:
-              $ref: '#/components/schemas/SentMessageId'
-            delivery:
-              type: string
-              enum: [steered, queued]
+      properties: {event: {type: string, enum: [talk.started]}, data: {type: object, required: [agent, session_id], additionalProperties: false, properties: {agent: {type: string}, session_id: {type: string}, message_id: {$ref: '#/components/schemas/SentMessageId'}, delivery: {type: string, enum: [steered, queued]}}}}
     AgentTalkHistory:
       type: object
       required: [agent, session_id, messages]
       properties:
-        agent:
-          type: string
-        session_id:
-          type: string
-          nullable: true
-        messages:
-          type: array
-          items:
-            type: object
-            required: [id, role, content, timestamp]
-            properties:
-              id:
-                type: string
-              role:
-                type: string
-                enum: [user, assistant, clarify, approval]
-              content:
-                type: string
-              target:
-                type: string
-              code:
-                type: string
-                enum:
-                  - delete_in_root
-                  - recursive_delete
-                  - world_writable
-                  - chown_root
-                  - format_filesystem
-                  - disk_copy
-                  - block_device
-                  - sql_drop
-                  - sql_delete
-                  - sql_truncate
-                  - system_config
-                  - system_service
-                  - kill_all
-                  - force_kill
-                  - kill_by_regex
-                  - fork_bomb
-                  - pipe_to_shell
-                  - process_substitution
-                  - command_substitution
-                  - cloud_metadata
-                  - obfuscated_shell
-                  - secret_upload
-                  - hidden_unicode
-                  - overwrite_system_file
-                  - overwrite_project_config
-                  - xargs_rm
-                  - find_exec_rm
-                  - find_dynamic
-                  - find_delete
-                  - dynamic_exec
-                  - kill_expansion
-                  - copy_system_config
-                  - sensitive_path
-                  - edit_sensitive
-                  - edit_system_config
-                  - shell_heredoc
-                  - git_reset_hard
-                  - git_force_push
-                  - git_clean
-                  - git_branch_force
-                  - chmod_execute
-                  - sudo_privilege
-                  - package_uninstall
-                  - mail_send
-                  - secret_delete
-                  - secret_share
-              data:
-                type: object
-                additionalProperties: true
-              timestamp:
-                type: number
-                nullable: true
-              ref:
-                $ref: '#/components/schemas/MessageRef'
-              answers:
-                type: string
-              state:
-                type: string
-                enum: [queued, running, complete, failed, interrupted]
-              cause:
-                type: string
-                enum: [refused, unreachable, limit, ended_early, store]
-              resets_at:
-                type: number
-              question:
-                type: object
-                required: [options, recommend, state, answer, answered_by, answered_at]
-                properties:
-                  options:
-                    type: array
-                    items:
-                      type: string
-                  recommend:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [open, answered, unanswered]
-                  answer:
-                    type: string
-                    nullable: true
-                  answered_by:
-                    type: string
-                    nullable: true
-                    enum: [person, null]
-                  answered_at:
-                    type: number
-                    nullable: true
-        reply:
-          type: array
-          items:
-            type: object
-            required: [id, content]
-            properties:
-              id:
-                type: string
-              content:
-                type: string
-    MessageRef:
-      type: object
-      required: [kind, id]
-      additionalProperties: false
-      properties:
-        kind:
-          type: string
-          enum: [item, report]
-        id:
-          type: string
-    GatewayFrame:
-      type: object
-      required: [session_id, run_id, seq, ts]
-      properties:
-        session_id:
-          type: string
-        run_id:
-          type: string
-        seq:
-          type: integer
-          minimum: 1
-        ts:
-          type: number
+        agent: {type: string}
+        session_id: {type: string, nullable: true}
+        messages: {type: array, items: {type: object, required: [id, role, content, timestamp], properties: {id: {type: string}, role: {type: string, enum: [user, assistant, clarify, approval]}, content: {type: string}, target: {type: string}, code: {type: string, enum: [delete_in_root, recursive_delete, world_writable, chown_root, format_filesystem, disk_copy, block_device, sql_drop, sql_delete, sql_truncate, system_config, system_service, kill_all, force_kill, kill_by_regex, fork_bomb, pipe_to_shell, process_substitution, command_substitution, cloud_metadata, obfuscated_shell, secret_upload, hidden_unicode, overwrite_system_file, overwrite_project_config, xargs_rm, find_exec_rm, find_dynamic, find_delete, dynamic_exec, kill_expansion, copy_system_config, sensitive_path, edit_sensitive, edit_system_config, shell_heredoc, git_reset_hard, git_force_push, git_clean, git_branch_force, chmod_execute, sudo_privilege, package_uninstall, mail_send, secret_delete, secret_share]}, data: {type: object, additionalProperties: true}, timestamp: {type: number, nullable: true}, ref: {$ref: '#/components/schemas/MessageRef'}, answers: {type: string}, state: {type: string, enum: [queued, running, complete, failed, interrupted]}, cause: {type: string, enum: [refused, unreachable, limit, ended_early, store]}, resets_at: {type: number}, question: {type: object, required: [options, recommend, state, answer, answered_by, answered_at], properties: {options: {type: array, items: {type: string}}, recommend: {type: string, nullable: true}, state: {type: string, enum: [open, answered, unanswered]}, answer: {type: string, nullable: true}, answered_by: {type: string, nullable: true, enum: [person, null]}, answered_at: {type: number, nullable: true}}}}}}
+        reply: {type: array, items: {type: object, required: [id, content], properties: {id: {type: string}, content: {type: string}}}}
+    MessageRef: {type: object, required: [kind, id], additionalProperties: false, properties: {kind: {type: string, enum: [item, report]}, id: {type: string}}}
+    GatewayFrame: {type: object, required: [session_id, run_id, seq, ts], properties: {session_id: {type: string}, run_id: {type: string}, seq: {type: integer, minimum: 1}, ts: {type: number}}}
     RunStartedEvent:
       type: object
       required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [run.started]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [user_message]
-              properties:
-                user_message:
-                  type: object
-                  required: [role, content]
-                  properties:
-                    role:
-                      type: string
-                      enum: [user]
-                    content: {}
+      properties: {event: {type: string, enum: [run.started]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [user_message], properties: {user_message: {type: object, required: [role, content], properties: {role: {type: string, enum: [user]}, content: {}}}}}]}}
     MessageStartedEvent:
       type: object
       required: [event, data]
       properties:
-        event:
-          type: string
-          enum: [message.started]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [message]
-              properties:
-                message:
-                  type: object
-                  required: [id, role]
-                  properties:
-                    id:
-                      type: string
-                    role:
-                      type: string
-                      enum: [assistant]
-                    ref:
-                      $ref: '#/components/schemas/MessageRef'
-                call_id:
-                  type: string
-    AssistantDeltaEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [assistant.delta]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [message_id, delta]
-              properties:
-                message_id:
-                  type: string
-                delta:
-                  type: string
-    AssistantCompletedEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [assistant.completed]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [message_id, content]
-              properties:
-                message_id:
-                  type: string
-                content:
-                  type: string
-    RunEndedEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [run.completed, run.failed, run.cancelled]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [message_id]
-              properties:
-                message_id:
-                  type: string
-                usage:
-                  type: object
-    ToolStep:
-      type: string
-      enum: [searching_the_web, reading_a_page, running_a_command, reading_a_file, writing_a_file, todo_list, goal, memory, report, asking_the_person, other]
+        event: {type: string, enum: [message.started]}
+        data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [message], properties: {message: {type: object, required: [id, role], properties: {id: {type: string}, role: {type: string, enum: [assistant]}, ref: {$ref: '#/components/schemas/MessageRef'}}}, call_id: {type: string}}}]}
+    AssistantDeltaEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [assistant.delta]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [message_id, delta], properties: {message_id: {type: string}, delta: {type: string}}}]}}}
+    AssistantCompletedEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [assistant.completed]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [message_id, content], properties: {message_id: {type: string}, content: {type: string}}}]}}}
+    RunEndedEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [run.completed, run.failed, run.cancelled]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [message_id], properties: {message_id: {type: string}, usage: {type: object}}}]}}}
+    ToolStep: {type: string, enum: [searching_the_web, reading_a_page, running_a_command, reading_a_file, writing_a_file, todo_list, goal, memory, report, asking_the_person, other]}
     ToolEvent:
       type: object
       required: [event, data]
       properties:
-        event:
-          type: string
-          enum: [tool.started, tool.completed, tool.failed]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [call_id, tool_name, preview, step]
-              properties:
-                call_id:
-                  type: string
-                tool_name:
-                  type: string
-                preview:
-                  type: string
-                step:
-                  $ref: '#/components/schemas/ToolStep'
-    ReportCardEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [report.card]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [call_id, title, line]
-              properties:
-                call_id:
-                  type: string
-                title:
-                  type: string
-                line:
-                  type: string
-    ProgressEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [tool.progress, assistant.commentary]
-        data:
-          $ref: '#/components/schemas/GatewayFrame'
-    ErrorEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [error]
-        data:
-          allOf:
-            - $ref: '#/components/schemas/GatewayFrame'
-            - type: object
-              required: [cause]
-              properties:
-                cause:
-                  type: string
-                  enum: [refused, unreachable, limit, ended_early, store]
-                resets_at:
-                  type: number
-    DoneEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [done]
-        data:
-          $ref: '#/components/schemas/GatewayFrame'
-  responses:
-    ErrorResponse:
-      description: Error
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
+        event: {type: string, enum: [tool.started, tool.completed, tool.failed]}
+        data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, tool_name, preview, step], properties: {call_id: {type: string}, tool_name: {type: string}, preview: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}}}]}
+    ReportCardEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [report.card]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, title, line], properties: {call_id: {type: string}, title: {type: string}, line: {type: string}}}]}}}
+    ProgressEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [tool.progress, assistant.commentary]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
+    ErrorEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [error]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [cause], properties: {cause: {type: string, enum: [refused, unreachable, limit, ended_early, store]}, resets_at: {type: number}}}]}}}
+    DoneEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [done]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}

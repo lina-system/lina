@@ -12,45 +12,49 @@ mod runner;
 mod settings;
 mod talk;
 
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher as _};
-use std::io;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher as _},
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use axum::{
+    Extension, Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Request, State, rejection::BytesRejection, ws::WebSocketUpgrade},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq as _;
-use tokio::net::TcpListener;
-use tokio::sync::{Mutex, Notify, broadcast};
-use tokio::time::Instant;
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, Notify, broadcast},
+    time::Instant,
+};
+use tokio_postgres::types::ToSql;
 use url::form_urlencoded;
+use uuid::Uuid;
 
-use crate::events;
-use crate::forge::Git;
-use crate::large_files::LargeFiles;
-use crate::model::Magpie;
-use crate::refine;
-use crate::removal;
-use crate::services::{AppTools, Services};
-use crate::shells::Shells;
-use crate::store::{self, AgentId, OwnerStore, Store, StoreError, Transaction};
-use crate::talk::run::Engine;
-use crate::talk::steer::Steers;
-use crate::work::secrets::Vault;
-use crate::work::{self, PairingId};
+use crate::{
+    events,
+    forge::Git,
+    large_files::LargeFiles,
+    model::Magpie,
+    refine, removal,
+    services::{AppTools, Services},
+    shells::Shells,
+    store::{self, AgentId, OwnerStore, Store, StoreError, Transaction},
+    talk::{run::Engine, steer::Steers},
+    work::{self, PairingId, secrets::Vault},
+};
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
@@ -63,35 +67,22 @@ type JsonRes<T = Value> = Result<Json<T>, Refusal>;
 
 /// What `main` starts the core with. Fields are in name order, as [`App`]'s are.
 pub struct Core {
-    /// The one origin CORS answers for. None sends no CORS header.
     pub cors: Option<Origin>,
-    /// Where proven run files commit and brain pages live; None keeps files staged and indexes no page.
     pub forge: Option<Git>,
-    /// The engine program every turn and subagent run runs on (docs/core/engine.md).
     pub engine: PathBuf,
-    /// Whether the goals' rules (crate::drive) run. Off is for tests: a core started so drives no goal.
+    /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
-    /// How long a silent machine's run waits for it before another machine may take it.
     pub hold: Duration,
-    /// The LINA home, whose credential stores the tools never read.
     pub home: PathBuf,
-    /// Where a run's file over 8 MiB goes straight from the work machine; None routes every file through the core.
     pub large_files: Option<LargeFiles>,
-    /// How long a runner's claim holds its run without a poll.
     pub lease: Duration,
     pub model: Magpie,
-    /// Who may write through the app.
     pub owner: Owner,
-    /// The owner's connection, for the writes `lina_app` cannot make.
     pub owner_store: OwnerStore,
-    /// The install's vault; None answers every secrets operation `secrets_off`.
     pub secrets: Option<Arc<Vault>>,
-    /// The collectors' spool the keep job reads; None stores nothing.
     pub spool: Option<PathBuf>,
     pub store: Store,
-    /// How long a ticket for the events socket works.
     pub ticket_life: Duration,
-    /// The longest a tool call may hold a turn.
     pub tool_limit: Duration,
     pub token: String,
 }
@@ -111,7 +102,6 @@ struct App {
     started: Instant,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     stops: broadcast::Sender<AgentId>,
-    /// One-time tickets for `/events`, held in memory so a restart forgets them.
     tickets: Tickets,
     token: String,
     /// Turns waiting per conversation in `seq` order; entries exist exactly while their task lives.
@@ -129,7 +119,6 @@ impl App {
             .await
             .map_err(Refusal::store)
     }
-
     async fn scoped<R>(
         &self,
         agent: &AgentId,
@@ -141,12 +130,33 @@ impl App {
             .await
             .map_err(Refusal::store)
     }
+    async fn shared_json(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Value>, Refusal> {
+        self.shared(async |tx| {
+            Ok(tx
+                .query(sql, params)
+                .await?
+                .iter()
+                .map(|r| r.get(0))
+                .collect())
+        })
+        .await
+    }
 }
 
 struct Refusal {
     status: StatusCode,
     code: &'static str,
     message: String,
+}
+
+macro_rules! refusal_ctors {
+    ($($name:ident => $status:ident),* $(,)?) => {
+        $(fn $name(code: &'static str, message: impl Into<String>) -> Self { Self::new(StatusCode::$status, code, message) })*
+    };
 }
 
 impl Refusal {
@@ -157,24 +167,7 @@ impl Refusal {
             message: message.into(),
         }
     }
-    fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, code, message)
-    }
-    fn not_found(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::NOT_FOUND, code, message)
-    }
-    fn conflict(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::CONFLICT, code, message)
-    }
-    fn unprocessable(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
-    }
-    fn too_large(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::PAYLOAD_TOO_LARGE, code, message)
-    }
-    fn unavailable(code: &'static str, message: impl Into<String>) -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, code, message)
-    }
+    refusal_ctors!(bad_request => BAD_REQUEST, not_found => NOT_FOUND, conflict => CONFLICT, unprocessable => UNPROCESSABLE_ENTITY, too_large => PAYLOAD_TOO_LARGE, unavailable => SERVICE_UNAVAILABLE);
     fn store(error: StoreError) -> Self {
         store::report(&error);
         Self::new(
@@ -251,7 +244,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         waiting: Mutex::default(),
     });
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
-    let api = Router::new()
+    let mut api = Router::new()
         .merge(desk::routes(large_files::file_limit(&app)))
         .merge(devices::routes())
         .route("/events/ticket", post(issue_ticket))
@@ -267,10 +260,9 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
             require_token,
         ));
     // Outside the token layer, so a preflight returns before that gate. Unset adds no layer.
-    let api = match cors {
-        Some(origin) => api.layer(middleware::from_fn_with_state(origin, gate::cors_layer)),
-        None => api,
-    };
+    if let Some(origin) = cors {
+        api = api.layer(middleware::from_fn_with_state(origin, gate::cors_layer));
+    }
     let router = Router::new()
         .nest("/api/lina", api)
         // Beside `/api/lina`: work machines use a machine token, and `/pair` trades a pairing code before having one.
@@ -365,27 +357,31 @@ async fn require_token(State(app): AppState, mut request: Request, next: Next) -
     }
 }
 
+fn parse_uuid(id: &str, err: fn() -> Refusal) -> Result<Uuid, Refusal> {
+    Uuid::parse_str(id).map_err(|_| err())
+}
 fn json_body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Option<T> {
     Json::from_bytes(&body.ok()?).ok().map(|Json(v)| v)
 }
-
 fn json_field(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
     json_body::<Map<String, Value>>(body)?
         .get(name)?
         .as_str()
         .map(str::to_owned)
 }
-
+fn json_trimmed(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
+    json_field(body, name)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-
 fn mint() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system random source");
     hex(&bytes)
 }
-
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -456,7 +452,6 @@ fn tagged_json(headers: &HeaderMap, body: &Value, strip_at: bool) -> Response {
 fn tagged(headers: &HeaderMap, body: &Value) -> Response {
     tagged_json(headers, body, false)
 }
-
 fn tagged_stamped(headers: &HeaderMap, fields: Value) -> Response {
     tagged_json(headers, &stamped(fields), true)
 }
@@ -465,12 +460,10 @@ struct Ticket {
     expires: Instant,
     pairing: Option<PairingId>,
 }
-
 struct Tickets {
     life: Duration,
     open: Mutex<HashMap<String, Ticket>>,
 }
-
 #[derive(Serialize)]
 struct IssuedTicket {
     ticket: String,

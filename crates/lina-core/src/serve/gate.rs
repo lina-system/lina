@@ -22,13 +22,9 @@ const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who may write, from the flags of `lina-core serve`. Device names are lower-cased, as whois's are made.
 pub struct Owner {
-    /// The devices of the owner's fleet that run agents: any login.
     pub agents: Vec<String>,
-    /// The owner's own devices: only with the owner's login.
     pub devices: Vec<String>,
-    /// The owner's tailnet login; empty when none was given.
     pub login: String,
-    /// The tailscale command whois is asked through.
     pub tailscale: String,
 }
 
@@ -56,11 +52,12 @@ impl Device {
 
     pub(super) fn author(&self) -> Author {
         if self.login.is_empty() {
-            return Author::core();
-        }
-        Author {
-            name: self.login.clone(),
-            email: self.login.clone(),
+            Author::core()
+        } else {
+            Author {
+                name: self.login.clone(),
+                email: self.login.clone(),
+            }
         }
     }
 }
@@ -168,10 +165,7 @@ fn cors_covers(path: &str) -> bool {
         return false;
     };
     let mut parts = rest.split('/');
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some(agent), Some("talk"), None | Some("stop"), None) if !agent.is_empty()
-    )
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(agent), Some("talk"), None | Some("stop"), None) if !agent.is_empty())
 }
 
 pub(super) async fn cors_layer(

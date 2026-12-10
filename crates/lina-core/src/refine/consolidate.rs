@@ -53,8 +53,7 @@ impl Refiner for Consolidate {
         );
         let lines_sql = format!(
             "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text
-             FROM (SELECT * FROM brain.lines AS l WHERE l.page_slug = $1 AND {SHOWN}
-                   ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
+             FROM (SELECT * FROM brain.lines AS l WHERE l.page_slug = $1 AND {SHOWN} ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
              ORDER BY l.at, l.line_id"
         );
         for page in tx.query(&pages_sql, &[]).await? {

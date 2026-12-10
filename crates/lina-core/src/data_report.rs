@@ -191,6 +191,12 @@ async fn compare(
         same: 0,
         verdict: Verdict::OnlyAdditions,
     };
+    let diff = |a: &[String], b: &[String]| {
+        a.iter()
+            .filter(|c| !b.contains(c))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     for had in &before.tables {
         let name = format!("{}.{}", had.schema, had.table);
         let Some((t, split)) = now.get(&(&*had.schema, &*had.table)) else {
@@ -200,18 +206,10 @@ async fn compare(
             });
             continue;
         };
-        let gone: Vec<_> = had
-            .columns
-            .iter()
-            .filter(|c| !t.columns.contains(c))
-            .cloned()
-            .collect();
-        let added: Vec<_> = t
-            .columns
-            .iter()
-            .filter(|c| !had.columns.contains(c))
-            .cloned()
-            .collect();
+        let (gone, added) = (
+            diff(&had.columns, &t.columns),
+            diff(&t.columns, &had.columns),
+        );
         if !added.is_empty() {
             cmp.added_columns.push(TableColumns {
                 table: name.clone(),
@@ -230,8 +228,7 @@ async fn compare(
         } else {
             scan(tx, &had.schema, &had.table, &had.columns, &before.boundary).await?
         };
-        let prev = (had.rows, had.hash);
-        let total = (old.0 + new.0, old.1 + new.1);
+        let (prev, total) = ((had.rows, had.hash), (old.0 + new.0, old.1 + new.1));
         if old == prev {
             if new.0 == 0 {
                 cmp.same += 1;

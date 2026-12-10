@@ -321,30 +321,21 @@ fn unix(time: SystemTime) -> i64 {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
     struct TempDir(PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
     #[tokio::test]
     async fn prune_staged_dirs_removes_old_orphans_and_preserves_live_or_fresh_ones() {
-        let root =
-            TempDir(std::env::temp_dir().join(format!("lina-removal-test-{}", Uuid::new_v4())));
+        let root = TempDir(std::env::temp_dir().join(format!("lina-removal-test-{}", Uuid::new_v4())));
         fs::create_dir_all(&root.0).unwrap();
-        let now_sys = SystemTime::now();
-        let now = unix(now_sys);
-        let old_t = now_sys - UNNAMED_FOR - Duration::from_secs(60);
-        let fresh_t = now_sys - Duration::from_secs(60);
-        let old_e = now - UNNAMED_FOR.as_secs().cast_signed() - 60;
-        let fresh_e = now - 60;
-
+        let (now_sys, now) = (SystemTime::now(), unix(SystemTime::now()));
+        let (old_t, fresh_t) = (now_sys - UNNAMED_FOR - Duration::from_secs(60), now_sys - Duration::from_secs(60));
+        let (old_e, fresh_e) = (now - UNNAMED_FOR.as_secs().cast_signed() - 60, now - 60);
         let cases = [
             (old_t, None, true),
             (fresh_t, None, false),
@@ -354,24 +345,17 @@ mod tests {
             (old_t, Some(("proven", old_e, false)), true),
             (old_t, Some(("proven", old_e, true)), false),
         ];
-
         let (mut known, mut runs, mut checks) = (HashMap::new(), Vec::new(), Vec::new());
         for (modified, info, expect_removed) in cases {
             let run = Uuid::new_v4();
             let dir = root.0.join(run.to_string());
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("blob"), b"staged").unwrap();
-            fs::File::open(&dir)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-            if let Some((s, at, uncomm)) = info {
-                known.insert(run, (s.to_owned(), at, uncomm));
-            }
+            fs::File::open(&dir).unwrap().set_modified(modified).unwrap();
+            if let Some((s, at, uncomm)) = info { known.insert(run, (s.to_owned(), at, uncomm)); }
             runs.push(run);
             checks.push((dir, expect_removed));
         }
-
         prune_staged_dirs(&root.0, &runs, &known, now).await;
         for (dir, expect_removed) in checks {
             assert_eq!(!dir.exists(), expect_removed, "{}", dir.display());

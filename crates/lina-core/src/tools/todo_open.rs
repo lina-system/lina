@@ -161,8 +161,10 @@ async fn open(
         (Some(g), _) => Some(g.id),
         (None, Some(raw)) => {
             let id = Uuid::parse_str(raw.trim()).map_err(|_| err("goal is not a goal id"))?;
-            let row = tx.query_opt(KEPT, &[&id, &agent.as_str()]).await?;
-            let row = row.ok_or_else(|| err("no goal of yours has that id"))?;
+            let row = tx
+                .query_opt(KEPT, &[&id, &agent.as_str()])
+                .await?
+                .ok_or_else(|| err("no goal of yours has that id"))?;
             ensure!(row.get::<_, String>(0) != "done", "that goal is done");
             Some(GoalId(id))
         }
@@ -183,16 +185,15 @@ async fn open(
         }
         _ => false,
     };
-    let bad_sa = |_| err("same_as is not a to-do id");
-    let sa = args.same_as.as_deref();
-    let same_as = sa.map(|s| Uuid::parse_str(s).map_err(bad_sa)).transpose()?;
-    new.goal = goal;
-    new.task = task;
-    new.recommend = args.recommend.as_deref().unwrap_or_default();
-    new.options = &args.options;
-    new.judgement = args.judgement;
-    new.held = held;
-    new.opened_by = OpenedBy::Agent;
+    let same_as = args
+        .same_as
+        .as_deref()
+        .map(|s| Uuid::parse_str(s).map_err(|_| err("same_as is not a to-do id")))
+        .transpose()?;
+    (new.goal, new.task, new.recommend) =
+        (goal, task, args.recommend.as_deref().unwrap_or_default());
+    (new.options, new.judgement, new.held, new.opened_by) =
+        (&args.options, args.judgement, held, OpenedBy::Agent);
     let todo = match same_as.map(TodoId) {
         Some(same) => match work::todo_same(tx, agent, same, new).await? {
             Same::Merged(todo) => return card_res(tx, chat, conversation, todo, Some(held)).await,

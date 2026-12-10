@@ -124,17 +124,15 @@ pub struct Automation {
 
 /// Creates or updates a routine, always computing `next_due` from `now` so resumed routines skip missed slots.
 pub async fn routine_set(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
-    conversation: Uuid,
+    conv: Uuid,
     name: &str,
     change: RoutineChange<'_>,
     now: DateTime<Utc>,
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
-    lock(transaction).await?;
-    let stored = transaction
-        .query_opt(STORED, &[&keeper.as_str(), &name])
-        .await?;
+    lock(tx).await?;
+    let stored = tx.query_opt(STORED, &[&keeper.as_str(), &name]).await?;
     let field = |given: Option<&str>, col: usize| {
         given
             .map(str::to_owned)
@@ -157,12 +155,12 @@ pub async fn routine_set(
     };
     let state = if on { "on" } else { "off" };
     let id: Uuid = query_col(
-        transaction,
+        tx,
         SET,
         &[
             &Uuid::new_v4(),
             &keeper.as_str(),
-            &conversation,
+            &conv,
             &name,
             &cron,
             &zone,
@@ -172,15 +170,15 @@ pub async fn routine_set(
         ],
     )
     .await?;
-    event(transaction, Kind::Routine, id).await?;
+    event(tx, Kind::Routine, id).await?;
     Ok(Ok(RoutineId(id)))
 }
 
 pub async fn routines_due(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     now: DateTime<Utc>,
 ) -> Result<Vec<Due>, StoreError> {
-    query_map(transaction, DUE, &[&SystemTime::from(now)], |row| Due {
+    query_map(tx, DUE, &[&SystemTime::from(now)], |row| Due {
         routine: RoutineId(row.get(0)),
         keeper: AgentId::new(row.get::<_, String>(1)),
         conversation: row.get(2),
@@ -192,11 +190,8 @@ pub async fn routines_due(
     .await
 }
 
-pub async fn jobs_due(
-    transaction: &Transaction<'_>,
-    now: DateTime<Utc>,
-) -> Result<Vec<JobDue>, StoreError> {
-    Ok(transaction
+pub async fn jobs_due(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<Vec<JobDue>, StoreError> {
+    Ok(tx
         .query(JOBS_DUE, &[&SystemTime::from(now)])
         .await?
         .iter()
@@ -217,27 +212,27 @@ pub async fn jobs_due(
         .collect())
 }
 
-pub async fn routine_fire(
-    transaction: &Transaction<'_>,
-    due: &Due,
-    fire: Fire,
+async fn advance(
+    tx: &Transaction<'_>,
+    routine: RoutineId,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    if !exec_hit(
-        transaction,
+    exec_hit(
+        tx,
         ADVANCE,
-        &[
-            &due.routine.0,
-            &SystemTime::from(due.next_due),
-            &SystemTime::from(fire.next_due),
-        ],
+        &[&routine.0, &SystemTime::from(from), &SystemTime::from(to)],
     )
-    .await?
-    {
+    .await
+}
+
+pub async fn routine_fire(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    if !advance(tx, due.routine, due.next_due, fire.next_due).await? {
         return Ok(false);
     }
     exec(
-        transaction,
+        tx,
         FIRE,
         &[
             &due.routine.0,
@@ -247,74 +242,59 @@ pub async fn routine_fire(
         ],
     )
     .await?;
-    event(transaction, Kind::Routine, due.routine.0).await?;
+    event(tx, Kind::Routine, due.routine.0).await?;
     Ok(true)
 }
 
 /// Core jobs emit no fire row or event.
 pub async fn job_fire(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     due: &JobDue,
     next_due: DateTime<Utc>,
 ) -> Result<bool, StoreError> {
-    exec_hit(
-        transaction,
-        ADVANCE,
-        &[
-            &due.routine.0,
-            &SystemTime::from(due.next_due),
-            &SystemTime::from(next_due),
-        ],
-    )
-    .await
+    advance(tx, due.routine, due.next_due, next_due).await
 }
 
 pub async fn routine_move(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     id: RoutineId,
     change: Move,
     now: DateTime<Utc>,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let keeper = keeper.as_str();
     let moved = match change {
-        Move::Pause => exec_hit(transaction, PAUSE, &[&id.0, &keeper]).await?,
-        Move::Remove => exec_hit(transaction, REMOVE, &[&id.0, &keeper]).await?,
+        Move::Pause | Move::Remove => {
+            let sql = if change == Move::Pause { PAUSE } else { REMOVE };
+            exec_hit(tx, sql, &[&id.0, &keeper]).await?
+        }
         Move::Resume => {
-            let Some(stored) = transaction
-                .query_opt(RESUME_SCHEDULE, &[&id.0, &keeper])
-                .await?
-            else {
+            let Some(stored) = tx.query_opt(RESUME_SCHEDULE, &[&id.0, &keeper]).await? else {
                 return Ok(false);
             };
             // Schedule was validated on write by `routine_set`.
             let next_due = next_slot(stored.get(0), stored.get(1), now)
                 .expect("a stored routine's schedule was checked when it was set");
-            exec_hit(
-                transaction,
-                RESUME,
-                &[&id.0, &keeper, &SystemTime::from(next_due)],
-            )
-            .await?
+            exec_hit(tx, RESUME, &[&id.0, &keeper, &SystemTime::from(next_due)]).await?
         }
     };
     if !moved {
         return Ok(false);
     }
-    event(transaction, Kind::Routine, id.0).await?;
+    event(tx, Kind::Routine, id.0).await?;
     Ok(true)
 }
 
 pub async fn routine_run(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     id: RoutineId,
     turn: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<(Uuid, String)>, StoreError> {
-    lock(transaction).await?;
-    let Some(row) = transaction
+    lock(tx).await?;
+    let Some(row) = tx
         .query_opt(
             RUN,
             &[&id.0, &keeper.as_str(), &SystemTime::from(now), &turn],
@@ -323,23 +303,23 @@ pub async fn routine_run(
     else {
         return Ok(None);
     };
-    event(transaction, Kind::Routine, id.0).await?;
+    event(tx, Kind::Routine, id.0).await?;
     Ok(Some((row.get(0), row.get(1))))
 }
 
 pub async fn automations(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
 ) -> Result<Vec<Automation>, StoreError> {
-    read(transaction, keeper, None).await
+    read(tx, keeper, None).await
 }
 
 pub async fn automation(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     id: RoutineId,
 ) -> Result<Option<Automation>, StoreError> {
-    Ok(read(transaction, keeper, Some(id.0)).await?.pop())
+    Ok(read(tx, keeper, Some(id.0)).await?.pop())
 }
 
 async fn read(

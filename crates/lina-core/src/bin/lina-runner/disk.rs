@@ -158,6 +158,7 @@ fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) ->
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::os::unix::fs::symlink;
     use std::process;
@@ -175,18 +176,10 @@ mod tests {
     fn aged(root: &Path, at: &str, len: usize, days: u64) -> PathBuf {
         let p = root.join(at);
         write(&p, vec![0; len]);
-        let mtime = SystemTime::now() - Duration::from_secs(days * 86400);
-        File::open(&p).unwrap().set_modified(mtime).unwrap();
+        File::open(&p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 86400)).unwrap();
         p
     }
-    fn fetched(root: &Path, d: char, days: u64) -> PathBuf {
-        aged(
-            root,
-            &format!("files/{}", d.to_string().repeat(64)),
-            100,
-            days,
-        )
-    }
+    fn fetched(root: &Path, d: char, days: u64) -> PathBuf { aged(root, &format!("files/{}", d.to_string().repeat(64)), 100, days) }
     fn task(root: &Path, name: &str, days: u64) -> PathBuf {
         aged(root, &format!("tasks/{name}/log.txt"), 0, days);
         aged(root, &format!("tasks/{name}/work/made"), 100, days);
@@ -249,38 +242,26 @@ mod tests {
         let (done, opened) = mpsc::channel();
         let folder = root.to_path_buf();
         let opener = thread::spawn(move || done.send(Folder::open(&folder, id)).unwrap());
-        let early = opened.recv_timeout(Duration::from_millis(100));
-        assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
+        assert!(matches!(opened.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)));
         fs::remove_dir_all(&dir).unwrap();
         log.unlock().unwrap();
         held.unlock().unwrap();
-        let _open = opened
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-            .unwrap();
+        let _open = opened.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         opener.join().unwrap();
         aged(root, &format!("tasks/{id}/work/made"), 100, 0);
         assert!(!sweep(root, 0, 0, true).unwrap() && dir.join("work/made").exists());
 
         let stop = Arc::new(AtomicBool::new(false));
-        let starting: Vec<_> = (0..8)
-            .map(|_| {
-                let s = Arc::clone(&stop);
-                thread::spawn(move || {
-                    while !s.load(Ordering::Relaxed) {
-                        process::Command::new("true").status().unwrap();
-                    }
-                })
-            })
-            .collect();
-        let wrong = (0..200)
-            .filter(|_| {
-                let t = TempDir::new("disk-race");
-                let (recent, stale) = (task(t.path(), "recent", 3), task(t.path(), "stale", 9));
-                assert!(sweep(t.path(), 100, 0, true).unwrap());
-                stale.exists() || !recent.exists()
-            })
-            .count();
+        let starting: Vec<_> = (0..8).map(|_| {
+            let s = Arc::clone(&stop);
+            thread::spawn(move || while !s.load(Ordering::Relaxed) { process::Command::new("true").status().unwrap(); })
+        }).collect();
+        let wrong = (0..200).filter(|_| {
+            let t = TempDir::new("disk-race");
+            let (recent, stale) = (task(t.path(), "recent", 3), task(t.path(), "stale", 9));
+            assert!(sweep(t.path(), 100, 0, true).unwrap());
+            stale.exists() || !recent.exists()
+        }).count();
         stop.store(true, Ordering::Relaxed);
         starting.into_iter().for_each(|t| t.join().unwrap());
         assert_eq!(wrong, 0, "the newer folder went in {wrong} of 200 sweeps");

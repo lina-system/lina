@@ -6,7 +6,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::model::Call;
-use crate::split::{Piece, Splitter};
+use crate::split::{self, Splitter};
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Debug)]
@@ -89,14 +89,7 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
                     let mut splitter = Splitter::new(blank);
                     let mut pieces = splitter.push(&content);
                     pieces.extend(splitter.finish(!calls.is_empty()));
-                    let mut out: Vec<String> = Vec::new();
-                    for piece in pieces {
-                        match piece {
-                            Piece::Start => out.push(String::new()),
-                            Piece::Text(t) => out.last_mut().expect("bubble started").push_str(&t),
-                        }
-                    }
-                    out
+                    split::collect(pieces)
                 }
                 None if content.is_empty() => Vec::new(),
                 None => vec![content],

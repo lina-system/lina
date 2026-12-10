@@ -8,6 +8,17 @@ pub enum Piece {
     Text(String),
 }
 
+pub(crate) fn collect(pieces: Vec<Piece>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Start => out.push(String::new()),
+            Piece::Text(t) => out.last_mut().expect("text follows a start").push_str(&t),
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Block {
     #[default]
@@ -276,10 +287,7 @@ fn list_item(text: &str) -> Option<bool> {
         if r.is_empty() {
             return None;
         }
-        let Some(r) = r.strip_prefix(['.', ')']) else {
-            return Some(false);
-        };
-        r
+        r.strip_prefix(['.', ')'])?
     };
     rest.chars().next().map(|ch| ch == ' ' || ch == '\t')
 }
@@ -305,6 +313,7 @@ fn could_be_bare(text: &str) -> bool {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
@@ -312,21 +321,13 @@ mod tests {
         let mut s = Splitter::new(blank);
         let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
         pieces.extend(s.finish(false));
-        let mut out: Vec<String> = Vec::new();
-        for piece in pieces {
-            match piece {
-                Piece::Start => out.push(String::new()),
-                Piece::Text(t) => out.last_mut().expect("text follows a start").push_str(&t),
-            }
-        }
-        out
+        collect(pieces)
     }
 
     fn split(blank: bool, reply: &str) -> Vec<String> {
         let whole = messages(blank, &[reply]);
         for (cut, _) in reply.char_indices().skip(1) {
-            let two = messages(blank, &[&reply[..cut], &reply[cut..]]);
-            assert_eq!(two, whole, "cut at {cut} of {reply:?}");
+            assert_eq!(messages(blank, &[&reply[..cut], &reply[cut..]]), whole, "cut at {cut} of {reply:?}");
         }
         whole
     }
@@ -339,47 +340,25 @@ mod tests {
         let ltable = "- first\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\n- second";
         let code = "```python\nx = 1\n\n\ny = 2\n```";
         let table = "## Totals\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n| 3 | 4 |";
-        let s_list = format!("You need:\n\n{list}\n\nThat is all.");
-        let s_code_list = format!("{code_list}\n\nThen:\n\n- c");
-        let s_heading = format!("{heading}\n\nAfter.");
-        let s_ltable = format!("{ltable}\n\nAfter.");
-        let s_code = format!("{code}\n\nDone.");
-        let s_table = format!("{table}\n\nOK.");
         let cases: &[(bool, &str, &[&str])] = &[
-            (
-                true,
-                "One.\n\nTwo is longer.\n\n\nThree.\n",
-                &["One.", "Two is longer.", "Three."],
-            ),
-            (true, &s_list, &["You need:", list, "That is all."]),
-            (true, &s_code_list, &[code_list, "Then:", "- c"]),
+            (true, "One.\n\nTwo is longer.\n\n\nThree.\n", &["One.", "Two is longer.", "Three."]),
+            (true, &format!("You need:\n\n{list}\n\nThat is all."), &["You need:", list, "That is all."]),
+            (true, &format!("{code_list}\n\nThen:\n\n- c"), &[code_list, "Then:", "- c"]),
             (true, "- apples\n\n2026", &["- apples", "2026"]),
             (true, "- apples\n\n2026\n", &["- apples", "2026"]),
-            (true, &s_heading, &[heading, "After."]),
-            (true, &s_ltable, &[ltable, "After."]),
-            (true, &s_code, &[code, "Done."]),
-            (true, &s_table, &[table, "OK."]),
+            (true, &format!("{heading}\n\nAfter."), &[heading, "After."]),
+            (true, &format!("{ltable}\n\nAfter."), &[ltable, "After."]),
+            (true, &format!("{code}\n\nDone."), &[code, "Done."]),
+            (true, &format!("{table}\n\nOK."), &[table, "OK."]),
             (false, "One.\n\nTwo.", &["One.\n\nTwo."]),
             (false, "One.\n[next]\nTwo.", &["One.", "Two."]),
-            (
-                true,
-                "\n[next]\nOne.\n  [next]  \n[next]\nTwo.\n[next]",
-                &["One.", "Two."],
-            ),
+            (true, "\n[next]\nOne.\n  [next]  \n[next]\nTwo.\n[next]", &["One.", "Two."]),
             (false, "Hi! [next]\nThere.", &["Hi!", "There."]),
             (false, "Hi!\n[next] There.", &["Hi!", "There."]),
             (false, "Hi![next]There. [nex[next]", &["Hi!", "There. [nex"]),
-            (
-                true,
-                "Write `[next]` or ``a ` [next]``.",
-                &["Write `[next]` or ``a ` [next]``."],
-            ),
+            (true, "Write `[next]` or ``a ` [next]``.", &["Write `[next]` or ``a ` [next]``."]),
             (false, "```\n[next]\n```", &["```\n[next]\n```"]),
-            (
-                false,
-                "a[next]```\nb\n\n[next]\n```",
-                &["a", "```\nb\n\n[next]\n```"],
-            ),
+            (false, "a[next]```\nb\n\n[next]\n```", &["a", "```\nb\n\n[next]\n```"]),
             (true, "```a``` b\n\nc [next] d", &["```a``` b", "c", "d"]),
         ];
         for &(blank, reply, expected) in cases {
@@ -391,11 +370,7 @@ mod tests {
     fn split_markers_and_blank_lines_across_deltas() {
         let cases: &[(bool, &[&str], &[&str])] = &[
             (true, &["One.\n", "\nTwo."], &["One.", "Two."]),
-            (
-                true,
-                &["- a\n\n", "- b\n\n", "After."],
-                &["- a\n\n- b", "After."],
-            ),
+            (true, &["- a\n\n", "- b\n\n", "After."], &["- a\n\n- b", "After."]),
             (false, &["One. [ne", "xt] Two."], &["One.", "Two."]),
         ];
         for &(blank, deltas, expected) in cases {
@@ -414,8 +389,7 @@ mod tests {
             let chars: Vec<String> = reply.chars().map(String::from).collect();
             let chars: Vec<&str> = chars.iter().map(String::as_str).collect();
             let whole = messages(true, &[reply]);
-            assert!(whole.len() > 1, "{reply:?} splits");
-            assert_eq!(messages(true, &chars), whole, "{reply:?}");
+            assert!(whole.len() > 1 && messages(true, &chars) == whole, "{reply:?}");
         }
     }
 }

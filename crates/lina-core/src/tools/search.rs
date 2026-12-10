@@ -63,8 +63,9 @@ async fn search(
         !terms.is_empty(),
         "search requires a query with at least one word."
     );
-    let lim = args["limit"].as_i64();
-    let limit = lim.map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
+    let limit = args["limit"]
+        .as_i64()
+        .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
     let (vector, missing) = match embed.embed(&[query.to_owned()]).await {
         Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
         Err(error) => (None, Some(error.into_message())),
@@ -113,12 +114,10 @@ async fn search(
         .map(|row| {
             let mut h = json!({
                 "ref": row.get::<_, String>(0), "kind": row.get::<_, String>(1),
-                "date": row.get::<_, String>(2), "grade": row.get::<_, String>(3),
-                "excerpt": row.get::<_, String>(4),
+                "date": row.get::<_, String>(2), "grade": row.get::<_, String>(3), "excerpt": row.get::<_, String>(4),
             });
             if let Some((page, whose)) = line_id(row).and_then(|id| pages.get(&id)) {
-                h["page"] = json!(page);
-                h["whose"] = json!(whose);
+                (h["page"], h["whose"]) = (json!(page), json!(whose));
             }
             h
         })
@@ -143,8 +142,7 @@ async fn search(
 }
 
 fn line_id(row: &Row) -> Option<i64> {
-    let kind: String = row.get(1);
-    (kind == "line")
+    (row.get::<_, String>(1) == "line")
         .then(|| row.get::<_, String>(0).strip_prefix("line:")?.parse().ok())
         .flatten()
 }

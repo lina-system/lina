@@ -103,7 +103,7 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
     let cursor = transaction
         .query_opt(CURSOR, &[&spool])
         .await?
-        .map(|row| (row.get::<_, i64>(0), row.get::<_, String>(1)));
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1)));
     let read = read(&file, cursor)?;
     let mut stored = 0;
     for message in &read.messages {
@@ -121,8 +121,7 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
 /// Complete lines after the cursor; rewinds to 0 if the prefix no longer matches.
 fn read(file: &File, cursor: Option<(i64, String)>) -> Result<Spool, Error> {
     let mut reader = BufReader::new(file);
-    let mut prefix = Sha256::new();
-    let mut offset = 0;
+    let (mut prefix, mut offset) = (Sha256::new(), 0);
     if let Some((at, expected)) = cursor {
         let at = at.unsigned_abs();
         let copied = io::copy(&mut (&mut reader).take(at), &mut prefix)?;
@@ -212,10 +211,12 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
     }
     let mut native = masked(Value::Object(native));
     native["platform"] = Value::from(message.source.as_str());
-    let content = mask(&message.text);
-    let author = mask(&format!("{}:{}", message.source, message.author_id));
-    let conversation_id = mask(&format!("messages:{}:{}", message.source, message.room_id));
-    let ts = isoformat(&ts);
+    let (content, author, conversation_id, ts) = (
+        mask(&message.text),
+        mask(&format!("{}:{}", message.source, message.author_id)),
+        mask(&format!("messages:{}:{}", message.source, message.room_id)),
+        isoformat(&ts),
+    );
     let digest = digest(&content, &author, &conversation_id, &ts, &native);
     native["event_id"] = Value::from(event_id);
     native["payload_sha256"] = Value::from(digest.as_str());
@@ -288,7 +289,7 @@ async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, Error> {
     let base: Option<Option<String>> = transaction
         .query_opt(BASE_DIGEST, &[&m.uid])
         .await?
-        .map(|row| row.get(0));
+        .map(|r| r.get(0));
     let uid = match base {
         Some(d) if d.as_deref() != Some(&m.digest) => format!("{}#{}", m.uid, &m.digest[..16]),
         _ => m.uid.clone(),

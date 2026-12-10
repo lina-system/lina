@@ -255,8 +255,7 @@ impl Runner {
         if avail > 0 && !self.fits().await {
             avail = 0;
         }
-        let gpus = self.free_gpus();
-        let (names, failing) = self.standing();
+        let (gpus, (names, failing)) = (self.free_gpus(), self.standing());
         let claims: Vec<Held> = self
             .held
             .iter()
@@ -529,8 +528,8 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
 
 async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
-    let (reported, reports) = mpsc::unbounded_channel();
-    let (notes, noted) = mpsc::unbounded_channel();
+    let ((reported, reports), (notes, noted)) =
+        (mpsc::unbounded_channel(), mpsc::unbounded_channel());
     let tools: Vec<Kept> = runner_tools::found()
         .into_iter()
         .map(|(t, b)| Kept::new(t, b))
@@ -582,6 +581,7 @@ async fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -594,66 +594,32 @@ pub(crate) mod test_support {
     pub struct TempDir(PathBuf);
     impl TempDir {
         pub fn new(tag: &str) -> Self {
-            let p = env::temp_dir().join(format!(
-                "lina-runner-{tag}-{}-{}",
-                std::process::id(),
-                Uuid::new_v4()
-            ));
+            let p = env::temp_dir().join(format!("lina-runner-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
             Self(p)
         }
-        pub fn path(&self) -> &Path {
-            &self.0
-        }
+        pub fn path(&self) -> &Path { &self.0 }
     }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, data).unwrap();
     }
-
-    pub fn git_init(dir: &Path) {
-        fs::create_dir_all(dir).unwrap();
-        git(dir, &["init", "-q"]);
-    }
-
+    pub fn git_init(dir: &Path) { fs::create_dir_all(dir).unwrap(); git(dir, &["init", "-q"]); }
     pub fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .envs([
-                ("GIT_AUTHOR_NAME", "Stand-in"),
-                ("GIT_AUTHOR_EMAIL", "stand-in@example.invalid"),
-                ("GIT_COMMITTER_NAME", "Stand-in"),
-                ("GIT_COMMITTER_EMAIL", "stand-in@example.invalid"),
-                ("GIT_CONFIG_GLOBAL", "/dev/null"),
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = Command::new("git").current_dir(dir).args(args).envs([
+            ("GIT_AUTHOR_NAME", "Stand-in"), ("GIT_AUTHOR_EMAIL", "stand-in@example.invalid"),
+            ("GIT_COMMITTER_NAME", "Stand-in"), ("GIT_COMMITTER_EMAIL", "stand-in@example.invalid"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1"),
+        ]).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
-
     pub fn handed(env: &str, value: &[u8]) -> Handed {
-        Handed {
-            item: "api".to_owned(),
-            env: env.to_owned(),
-            file: false,
-            value: value.to_vec(),
-        }
+        Handed { item: "api".into(), env: env.into(), file: false, value: value.to_vec() }
     }
-
     pub fn stand_in_cmd(dir: &Path, name: &str, body: &str) -> tokio::process::Command {
         let path = dir.join(name);
         fs::write(&path, body).unwrap();
@@ -664,6 +630,7 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::iter;
     use std::os::unix::process::CommandExt;
@@ -674,35 +641,18 @@ mod tests {
     #[test]
     fn slots_and_stopped_gpu_release() {
         let facts = read_facts(4, 3, true, true);
-        for (held, exp) in [
-            (vec![None, None], 2),
-            (vec![Some(0)], 1),
-            (vec![None, Some(0)], 0),
-            (vec![Some(0), Some(1)], 0),
-        ] {
+        for (held, exp) in [(vec![None, None], 2), (vec![Some(0)], 1), (vec![None, Some(0)], 0), (vec![Some(0), Some(1)], 0)] {
             assert_eq!(room(&facts, held.into_iter()), exp);
         }
     }
 
     #[tokio::test]
     async fn a_stopped_runs_gpu_is_free_only_when_its_process_group_is_gone() {
-        let offered = [0, 1].map(|index| Gpu {
-            index,
-            memory: 24564,
-        });
-        let mut tool = Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let offered = [0, 1].map(|index| Gpu { index, memory: 24564 });
+        let mut tool = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
         let group = Pid::from_raw(i32::try_from(tool.id()).unwrap()).unwrap();
         let drive = tokio::spawn(async {});
-        let batch = Batch {
-            gpu: 0,
-            drive: drive.abort_handle(),
-            group: Arc::new(OnceLock::from(group)),
-        };
-        let mut batches = vec![batch];
+        let mut batches = vec![Batch { gpu: 0, drive: drive.abort_handle(), group: Arc::new(OnceLock::from(group)) }];
         drive.await.unwrap();
         let while_alive = free_gpus(&offered, iter::empty(), &mut batches);
         tool.kill().unwrap();

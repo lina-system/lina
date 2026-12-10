@@ -16,7 +16,6 @@ impl Secret {
         &self.0
     }
 }
-
 impl From<String> for Secret {
     fn from(value: String) -> Self {
         Secret(value)
@@ -27,7 +26,6 @@ pub struct Account {
     pub vault: String,
     pub token: Secret,
 }
-
 pub struct Used {
     pub item: String,
     pub value: Secret,
@@ -78,15 +76,15 @@ pub enum SecretsError {
 impl SecretsError {
     pub(crate) fn names_item(&self) -> Option<&str> {
         match self {
-            SecretsError::Missing(t)
-            | SecretsError::TooShort(t)
-            | SecretsError::NoField { title: t, .. }
-            | SecretsError::Doubled { title: t, .. } => Some(t),
-            SecretsError::Off
-            | SecretsError::Taken(_)
-            | SecretsError::Away(_)
-            | SecretsError::NotWritten { .. }
-            | SecretsError::Unanswered(_) => None,
+            Self::Missing(t)
+            | Self::TooShort(t)
+            | Self::NoField { title: t, .. }
+            | Self::Doubled { title: t, .. } => Some(t),
+            Self::Off
+            | Self::Taken(_)
+            | Self::Away(_)
+            | Self::NotWritten { .. }
+            | Self::Unanswered(_) => None,
         }
     }
 }
@@ -157,7 +155,6 @@ impl Secrets for Vault {
     async fn list(&self, title: Option<&str>) -> Result<Vec<String>, SecretsError> {
         dispatch!(self, list(title))
     }
-
     async fn r#use(&self, pairs: &[(&str, &str)]) -> Result<Vec<Used>, SecretsError> {
         let used = dispatch!(self, r#use(pairs))?;
         match pairs
@@ -169,23 +166,18 @@ impl Secrets for Vault {
             None => Ok(used),
         }
     }
-
     async fn add(&self, title: &str, fields: Vec<Field>) -> Result<String, SecretsError> {
         dispatch!(self, add(title, fields))
     }
-
     async fn change(&self, title: &str, field: Field) -> Result<String, SecretsError> {
         dispatch!(self, change(title, field))
     }
-
     async fn archive(&self, title: &str) -> Result<String, SecretsError> {
         dispatch!(self, archive(title))
     }
-
     async fn delete(&self, title: &str) -> Result<String, SecretsError> {
         dispatch!(self, delete(title))
     }
-
     async fn share(
         &self,
         title: &str,
@@ -229,7 +221,6 @@ mod stand_in {
         pub fn away(&self, line: Option<&str>) {
             *self.away.lock().unwrap() = line.map(str::to_owned);
         }
-
         pub async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
             self.open.lock().await
         }
@@ -374,19 +365,15 @@ mod stand_in {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::time::Duration;
 
     use super::{Field, Secret, Secrets, SecretsError, StandIn, Used, Vault};
 
     fn field(label: &str, value: &str) -> Field {
-        Field {
-            label: label.to_owned(),
-            value: Secret(value.to_owned()),
-            concealed: true,
-        }
+        Field { label: label.to_owned(), value: Secret(value.to_owned()), concealed: true }
     }
-
     fn values(used: Vec<Used>) -> Vec<(String, String)> {
         used.into_iter().map(|u| (u.item, u.value.0)).collect()
     }
@@ -395,106 +382,40 @@ mod tests {
     async fn stand_in_and_vault_lifecycle() {
         let vault = StandIn::default();
         let fields = vec![
-            Field {
-                label: "username".into(),
-                value: Secret("person@example.com".into()),
-                concealed: false,
-            },
+            Field { label: "username".into(), value: Secret("person@example.com".into()), concealed: false },
             field("password", "first-password-value"),
         ];
         let id = vault.add("mail", fields).await.unwrap();
         assert!(!id.is_empty());
-        assert!(
-            matches!(vault.add("mail", Vec::new()).await, Err(SecretsError::Taken(t)) if t == "mail")
-        );
+        assert!(matches!(vault.add("mail", Vec::new()).await, Err(SecretsError::Taken(t)) if t == "mail"));
         assert_eq!(vault.list(None).await.unwrap(), ["mail"]);
-        assert_eq!(
-            vault.list(Some("mail")).await.unwrap(),
-            ["username", "password"]
-        );
+        assert_eq!(vault.list(Some("mail")).await.unwrap(), ["username", "password"]);
 
-        assert_eq!(
-            vault
-                .change("mail", field("password", "second-password-value"))
-                .await
-                .unwrap(),
-            id
-        );
-        let used = vault
-            .r#use(&[("mail", "password"), ("mail", "username")])
-            .await
-            .unwrap();
-        assert_eq!(
-            values(used),
-            [
-                ("stand-in-1".into(), "second-password-value".into()),
-                ("stand-in-1".into(), "person@example.com".into()),
-            ]
-        );
-        assert!(matches!(
-            vault.r#use(&[("mail", "token")]).await,
-            Err(SecretsError::NoField { title, label }) if title == "mail" && label == "token"
-        ));
+        assert_eq!(vault.change("mail", field("password", "second-password-value")).await.unwrap(), id);
+        let used = vault.r#use(&[("mail", "password"), ("mail", "username")]).await.unwrap();
+        assert_eq!(values(used), [("stand-in-1".into(), "second-password-value".into()), ("stand-in-1".into(), "person@example.com".into())]);
+        assert!(matches!(vault.r#use(&[("mail", "token")]).await, Err(SecretsError::NoField { title, label }) if title == "mail" && label == "token"));
 
-        let (item, link) = vault
-            .share(
-                "mail",
-                &["friend@example.com".to_owned()],
-                Duration::from_secs(3600),
-                false,
-            )
-            .await
-            .unwrap();
-        assert_eq!(item, id);
-        assert!(link.contains("mail"));
+        let (item, link) = vault.share("mail", &["friend@example.com".to_owned()], Duration::from_secs(3600), false).await.unwrap();
+        assert!(item == id && link.contains("mail"));
         assert_eq!(vault.archive("mail").await.unwrap(), id);
         assert!(vault.list(None).await.unwrap().is_empty());
-        assert!(
-            matches!(vault.r#use(&[("mail", "password")]).await, Err(SecretsError::Missing(t)) if t == "mail")
-        );
-        assert!(matches!(
-            vault.add("mail", Vec::new()).await,
-            Err(SecretsError::Taken(_))
-        ));
-        assert!(matches!(
-            vault.delete("mail").await,
-            Err(SecretsError::Missing(_))
-        ));
+        assert!(matches!(vault.r#use(&[("mail", "password")]).await, Err(SecretsError::Missing(t)) if t == "mail"));
+        assert!(matches!(vault.add("mail", Vec::new()).await, Err(SecretsError::Taken(_))));
+        assert!(matches!(vault.delete("mail").await, Err(SecretsError::Missing(_))));
 
         // Delete removes item completely so the title can be added again.
-        let key_id = vault
-            .add("key", vec![field("credential", "a-key-of-some-length")])
-            .await
-            .unwrap();
+        let key_id = vault.add("key", vec![field("credential", "a-key-of-some-length")]).await.unwrap();
         assert_eq!(vault.delete("key").await.unwrap(), key_id);
-        assert!(vault.list(None).await.unwrap().is_empty());
-        assert!(vault.add("key", Vec::new()).await.is_ok());
+        assert!(vault.list(None).await.unwrap().is_empty() && vault.add("key", Vec::new()).await.is_ok());
 
         // Vault wrapper forwards values and refuses secrets shorter than SHORTEST.
         let items = StandIn::default();
-        items
-            .add("key", vec![field("credential", "a-key-of-some-length")])
-            .await
-            .unwrap();
-        items
-            .add("pin", vec![field("code", "1234567")])
-            .await
-            .unwrap();
-        let wrapped = Vault::StandIn {
-            name: "tests".to_owned(),
-            items,
-        };
+        items.add("key", vec![field("credential", "a-key-of-some-length")]).await.unwrap();
+        items.add("pin", vec![field("code", "1234567")]).await.unwrap();
+        let wrapped = Vault::StandIn { name: "tests".to_owned(), items };
         assert_eq!(wrapped.name(), "tests");
-        assert_eq!(
-            values(wrapped.r#use(&[("key", "credential")]).await.unwrap()),
-            [("stand-in-1".into(), "a-key-of-some-length".into())]
-        );
-        let short = wrapped
-            .r#use(&[("key", "credential"), ("pin", "code")])
-            .await;
-        assert_eq!(
-            short.err().unwrap().to_string(),
-            "The value of \"pin\" is too short to be used"
-        );
+        assert_eq!(values(wrapped.r#use(&[("key", "credential")]).await.unwrap()), [("stand-in-1".into(), "a-key-of-some-length".into())]);
+        assert_eq!(wrapped.r#use(&[("key", "credential"), ("pin", "code")]).await.err().unwrap().to_string(), "The value of \"pin\" is too short to be used");
     }
 }

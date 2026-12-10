@@ -87,44 +87,38 @@ pub(crate) fn failing_sentence(data: &Value, reference: &str) -> String {
         code_words(data),
         held(data),
     );
-    match (language(reference), is_held) {
-        (Language::English, false) => {
-            format!("{ch}{} could not be read: {code}.", affix(" on ", m, ""))
-        }
-        (Language::English, true) => format!(
-            "{ch}{} refused the reader: {code}. Reading stops until you lift the hold.",
-            affix(" on ", m, "")
+    let pick = |no, yes| if is_held { yes } else { no };
+    let (subj, verb, tail) = match language(reference) {
+        Language::English => (
+            format!("{ch}{}", affix(" on ", m, "")),
+            pick(" could not be read", " refused the reader"),
+            pick(".", ". Reading stops until you lift the hold."),
         ),
-        (Language::Korean, false) => format!(
-            "{}{ch} 채널을 읽지 못했습니다: {code}.",
-            affix("", m, "에서 ")
+        Language::Korean => (
+            format!("{}{ch} 채널", affix("", m, "에서 ")),
+            pick("을 읽지 못했습니다", "이 읽기를 거부했습니다"),
+            pick(".", ". 보류를 풀 때까지 읽지 않습니다."),
         ),
-        (Language::Korean, true) => format!(
-            "{}{ch} 채널이 읽기를 거부했습니다: {code}. 보류를 풀 때까지 읽지 않습니다.",
-            affix("", m, "에서 ")
+        Language::Spanish => (
+            format!("{ch}{}", affix(" en ", m, "")),
+            pick(" no se pudo leer", " rechazó al lector"),
+            pick(
+                ".",
+                ". La lectura se detiene hasta que levantes la retención.",
+            ),
         ),
-        (Language::Spanish, false) => {
-            format!("{ch}{} no se pudo leer: {code}.", affix(" en ", m, ""))
-        }
-        (Language::Spanish, true) => format!(
-            "{ch}{} rechazó al lector: {code}. La lectura se detiene hasta que levantes la retención.",
-            affix(" en ", m, "")
+        Language::Russian => (
+            format!("{ch}{}", affix(" на ", m, "")),
+            pick(" не удалось прочитать", " отклонил чтение"),
+            pick(".", ". Чтение остановлено, пока вы не снимете блокировку."),
         ),
-        (Language::Russian, false) => {
-            format!("{ch}{} не удалось прочитать: {code}.", affix(" на ", m, ""))
-        }
-        (Language::Russian, true) => format!(
-            "{ch}{} отклонил чтение: {code}. Чтение остановлено, пока вы не снимете блокировку.",
-            affix(" на ", m, "")
+        Language::Japanese => (
+            format!("{}{ch}", affix("", m, "の")),
+            pick("を読み取れませんでした", "が読み取りを拒否しました"),
+            pick("。", "。保留を解除するまで読み取りません。"),
         ),
-        (Language::Japanese, false) => {
-            format!("{}{ch}を読み取れませんでした: {code}。", affix("", m, "の"))
-        }
-        (Language::Japanese, true) => format!(
-            "{}{ch}が読み取りを拒否しました: {code}。保留を解除するまで読み取りません。",
-            affix("", m, "の")
-        ),
-    }
+    };
+    format!("{subj}{verb}: {code}{tail}")
 }
 
 pub(crate) fn silent_sentence(data: &Value, reference: &str) -> String {
@@ -175,46 +169,41 @@ mod tests {
             "talk could not be read: no access."
         );
 
-        let fail = |r, w| assert_eq!(failing_sentence(&failing, r), w);
-        fail("", "talk on mac-a could not be read: no access.");
-        fail(
-            "기차표",
-            "mac-a에서 talk 채널을 읽지 못했습니다: no access.",
-        );
-        fail(
-            "Quiero la casa",
-            "talk en mac-a no se pudo leer: no access.",
-        );
-        fail("привет", "talk на mac-a не удалось прочитать: no access.");
-        fail("これは", "mac-aのtalkを読み取れませんでした: no access。");
-
-        let hold = |r, w| assert_eq!(failing_sentence(&held, r), w);
-        hold(
-            "",
-            "talk on mac-a refused the reader: signed out. Reading stops until you lift the hold.",
-        );
-        hold(
-            "기차표",
-            "mac-a에서 talk 채널이 읽기를 거부했습니다: signed out. 보류를 풀 때까지 읽지 않습니다.",
-        );
-        hold(
-            "Quiero la casa",
-            "talk en mac-a rechazó al lector: signed out. La lectura se detiene hasta que levantes la retención.",
-        );
-        hold(
-            "привет",
-            "talk на mac-a отклонил чтение: signed out. Чтение остановлено, пока вы не снимете блокировку.",
-        );
-        hold(
-            "これは",
-            "mac-aのtalkが読み取りを拒否しました: signed out。保留を解除するまで読み取りません。",
-        );
-
-        let sil = |r, w| assert_eq!(silent_sentence(&silent, r), w);
-        sil("", "talk has not been read since 2023-11-14.");
-        sil("기차표", "2023-11-14부터 talk 채널을 읽지 못했습니다.");
-        sil("Quiero la casa", "talk no se lee desde el 2023-11-14.");
-        sil("привет", "talk не читался с 2023-11-14.");
-        sil("これは", "talkは2023-11-14から読み取られていません。");
+        for (r, fail, hold, sil) in [
+            (
+                "",
+                "talk on mac-a could not be read: no access.",
+                "talk on mac-a refused the reader: signed out. Reading stops until you lift the hold.",
+                "talk has not been read since 2023-11-14.",
+            ),
+            (
+                "기차표",
+                "mac-a에서 talk 채널을 읽지 못했습니다: no access.",
+                "mac-a에서 talk 채널이 읽기를 거부했습니다: signed out. 보류를 풀 때까지 읽지 않습니다.",
+                "2023-11-14부터 talk 채널을 읽지 못했습니다.",
+            ),
+            (
+                "Quiero la casa",
+                "talk en mac-a no se pudo leer: no access.",
+                "talk en mac-a rechazó al lector: signed out. La lectura se detiene hasta que levantes la retención.",
+                "talk no se lee desde el 2023-11-14.",
+            ),
+            (
+                "привет",
+                "talk на mac-a не удалось прочитать: no access.",
+                "talk на mac-a отклонил чтение: signed out. Чтение остановлено, пока вы не снимете блокировку.",
+                "talk не читался с 2023-11-14.",
+            ),
+            (
+                "これは",
+                "mac-aのtalkを読み取れませんでした: no access。",
+                "mac-aのtalkが読み取りを拒否しました: signed out。保留を解除するまで読み取りません。",
+                "talkは2023-11-14から読み取られていません。",
+            ),
+        ] {
+            assert_eq!(failing_sentence(&failing, r), fail);
+            assert_eq!(failing_sentence(&held, r), hold);
+            assert_eq!(silent_sentence(&silent, r), sil);
+        }
     }
 }

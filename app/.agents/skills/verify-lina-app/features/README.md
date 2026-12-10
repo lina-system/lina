@@ -49,7 +49,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Keeping the map current
 
 - A pull request that adds or changes a screen adds or updates that screen's feature file, and its driver in `scripts/verify.mjs`, in the same pull request.
-- `/maintain-verification-skill` (`.agents/skills/maintain-verification-skill/`) is the periodic audit of this map against the app.
+- `/maintain-verification-skill` (`library/skills/maintain-verification-skill/`) is the periodic audit of this map against the app.
 
 ## Screen state words
 

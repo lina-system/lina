@@ -25,19 +25,16 @@ const TURNS: &str = "WITH marked AS (
                         AND int8range(s.from_turn, s.to_turn, '[]') @> t.seq) AS covered
         FROM memory.turns AS t
     ), placed AS (
-        SELECT *, coalesce(lag(covered) OVER (PARTITION BY conversation_id ORDER BY seq), false) AS after_cover
-        FROM marked
+        SELECT *, coalesce(lag(covered) OVER (PARTITION BY conversation_id ORDER BY seq), false) AS after_cover FROM marked
     )
     SELECT p.conversation_id, p.seq, p.state IN ('complete', 'failed', 'interrupted'), p.after_cover,
         (SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)
          FROM memory.messages AS m WHERE m.turn_id = p.turn_id)::bigint
-    FROM placed AS p WHERE NOT p.covered
-    ORDER BY p.conversation_id, p.seq";
+    FROM placed AS p WHERE NOT p.covered ORDER BY p.conversation_id, p.seq";
 
 const MESSAGES: &str = "SELECT m.role, coalesce(m.content, ''), m.tool_calls
     FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
-    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL
-    ORDER BY t.seq, m.message_id";
+    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
 
 const NODES: &str = "WITH marked AS (
         SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text,
@@ -53,14 +50,10 @@ const NODES: &str = "WITH marked AS (
     )
     SELECT conversation_id, depth, from_turn, to_turn, text,
         after_held OR EXISTS (
-            SELECT FROM memory.turns AS t
-            JOIN memory.messages AS m ON m.turn_id = t.turn_id
-            WHERE t.conversation_id = placed.conversation_id
-                AND t.seq > placed.prev_to AND t.seq < placed.from_turn
-                AND m.forgotten_at IS NULL
+            SELECT FROM memory.turns AS t JOIN memory.messages AS m ON m.turn_id = t.turn_id
+            WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL
         ) AS broken
-    FROM placed WHERE NOT held
-    ORDER BY conversation_id, depth, from_turn";
+    FROM placed WHERE NOT held ORDER BY conversation_id, depth, from_turn";
 
 const INSERT: &str =
     "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
@@ -101,7 +94,6 @@ pub struct Batch {
     due: Due,
     model: ModelSpec,
 }
-
 struct Due {
     conversation: Uuid,
     depth: i32,
@@ -109,7 +101,6 @@ struct Due {
     to_turn: i64,
     input: String,
 }
-
 struct Turn {
     seq: i64,
     size: i64,

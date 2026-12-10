@@ -161,12 +161,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 
 async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Result<Value, Value> {
     let reference = arg_str(args, "ref").trim();
-    let bad = || {
+    let target = Target::parse(reference).ok_or_else(|| {
         err(format!(
             "{reference:?} is not a reference open knows; pass the ref of a search hit ({REFS})."
         ))
-    };
-    let target = Target::parse(reference).ok_or_else(bad)?;
+    })?;
     let raw_at = args["at"].as_i64().unwrap_or(0);
     let at = i32::try_from(raw_at)
         .ok()
@@ -178,15 +177,11 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
     Ok(scoped_tx(store, agent, async |tx| {
         let (target, resolved) = match target {
             Target::Title(title) => {
-                let rows = tx.query(TITLED, &[&title]).await?;
-                let goals: Vec<Uuid> = rows.iter().map(|r| r.get(0)).collect();
+                let goals: Vec<Uuid> = tx.query(TITLED, &[&title]).await?.iter().map(|r| r.get(0)).collect();
                 match goals.as_slice() {
                     [] => return refuse(format!("{reference} is not readable.")),
                     [id] => (Target::Goal(*id), Some(format!("goal:{id}"))),
-                    _ => {
-                        let list: Vec<_> = goals.iter().map(|id| format!("goal:{id}")).collect();
-                        return Err(json!({"ref": reference, "goals": list}).into());
-                    }
+                    _ => return Err(json!({"ref": reference, "goals": goals.iter().map(|id| format!("goal:{id}")).collect::<Vec<_>>()}).into()),
                 }
             }
             other => (other, None),
@@ -248,18 +243,18 @@ async fn file(
         .scoped(agent, async |tx| {
             work::artifact_kept(tx, agent, run, name).await
         })
-        .await;
-    let art = art
+        .await
         .map_err(store_err)?
         .ok_or_else(|| err(format!("{reference} is not readable.")))?;
-    let big = format!(
-        "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
-        art.bytes
+    ensure!(
+        !art.large,
+        format!(
+            "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
+            art.bytes
+        )
     );
-    ensure!(!art.large, big);
-    let res =
-        artifacts::read_settled(store, &disk.home, disk.forge.as_deref(), run, name, &art).await;
-    let bytes = res
+    let bytes = artifacts::read_settled(store, &disk.home, disk.forge.as_deref(), run, name, &art)
+        .await
         .map_err(store_err)?
         .map_err(|u| err(format!("{reference} cannot be read: {u}")))?;
     let whole = String::from_utf8(bytes).map_err(|_| err(format!("{reference} is not text.")))?;
@@ -270,9 +265,8 @@ async fn file(
         .collect();
     let end = at as usize + text.chars().count();
     let next = (end < whole.chars().count()).then_some(end);
-    let goal = format!("goal:{}", art.goal);
     Ok(
-        json!({"ref": reference, "kind": "file", "goal": goal, "bytes": art.bytes, "text": text, "next": next}),
+        json!({"ref": reference, "kind": "file", "goal": format!("goal:{}", art.goal), "bytes": art.bytes, "text": text, "next": next}),
     )
 }
 

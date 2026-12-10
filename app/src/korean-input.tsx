@@ -1,106 +1,48 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
 
-type Props = {
-  label: string;
-  value: string;
-  onValue: (value: string) => void;
+type Props = { label: string; value: string; onValue: (value: string) => void; inline?: boolean; onEnter?: () => void; onEscape?: () => void; onBlur?: () => void; autoFocus?: boolean; disabled?: boolean; multiline?: boolean };
 
-  inline?: boolean;
-
-  onEnter?: () => void;
-
-  onEscape?: () => void;
-  onBlur?: () => void;
-
-  autoFocus?: boolean;
-  disabled?: boolean;
-
-  multiline?: boolean;
-};
-
-function isImeEvent(event: KeyboardEvent): boolean {
-  return event.isComposing || event.keyCode === 229;
-}
-
+const isImeEvent = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
-function grow(element: Field) {
-  if (!(element instanceof HTMLTextAreaElement)) return;
-  element.style.height = "auto";
-  element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`;
+function grow(el: Field) {
+  if (!(el instanceof HTMLTextAreaElement)) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
 }
 
 export function KoreanInput({ label, value, onValue, inline = false, onEnter, onEscape, onBlur, autoFocus = false, disabled = false, multiline = false }: Props) {
-  const ref = useRef<Field>(null);
-  const composing = useRef(false);
-
+  const ref = useRef<Field>(null), composing = useRef(false);
   useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || composing.current) return;
-    if (element.value !== value) element.value = value;
-    grow(element);
+    const el = ref.current;
+    if (!el || composing.current) return;
+    if (el.value !== value) el.value = value;
+    grow(el);
   }, [value]);
-
   useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || !autoFocus || disabled) return;
-    element.focus();
-    element.setSelectionRange(element.value.length, element.value.length);
+    const el = ref.current;
+    if (!el || !autoFocus || disabled) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
   }, [autoFocus, disabled]);
-
-  const commit = (element: Field) => {
-    grow(element);
-    if (element.value !== value) onValue(element.value);
-  };
-
+  const commit = (el: Field) => { grow(el); if (el.value !== value) onValue(el.value); };
   const Tag = multiline ? "textarea" : "input";
   return (
     <label class={inline ? "note is-inline" : "note"}>
       {inline ? <span class="visually-hidden">{label}</span> : label}
-      <Tag
-        placeholder={inline ? label : undefined}
-        ref={ref as never}
-        type={multiline ? undefined : "text"}
-        rows={multiline ? 1 : undefined}
-        lang="ko"
-        name="lina-note"
-        inputMode="text"
-        enterKeyHint={onEnter ? "send" : "done"}
-        autoCapitalize="none"
-        autoCorrect="on"
-        spellcheck
-        autoComplete="off"
-        disabled={disabled}
-        defaultValue={value}
-        onCompositionStart={() => {
-          composing.current = true;
-        }}
-        onCompositionEnd={(event: CompositionEvent) => {
-          composing.current = false;
-          commit(event.currentTarget as Field);
-        }}
-        onInput={(event: InputEvent) => {
-          if (composing.current || event.isComposing) return;
-          commit(event.currentTarget as Field);
-        }}
-        onKeyDown={(event: KeyboardEvent) => {
-          if (isImeEvent(event) || composing.current) return;
-          if (event.key === "Escape" && onEscape) {
-            event.preventDefault();
-            onEscape();
-            return;
-          }
-          if (event.key !== "Enter" || !onEnter || (multiline && event.shiftKey)) return;
-          event.preventDefault();
-          commit(event.currentTarget as Field);
-          onEnter();
+      <Tag placeholder={inline ? label : undefined} ref={ref as never} type={multiline ? undefined : "text"} rows={multiline ? 1 : undefined} lang="ko" name="lina-note" inputMode="text"
+        enterKeyHint={onEnter ? "send" : "done"} autoCapitalize="none" autoCorrect="on" spellcheck autoComplete="off" disabled={disabled} defaultValue={value}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={(e: CompositionEvent) => { composing.current = false; commit(e.currentTarget as Field); }}
+        onInput={(e: InputEvent) => { if (!composing.current && !e.isComposing) commit(e.currentTarget as Field); }}
+        onKeyDown={(e: KeyboardEvent) => {
+          if (isImeEvent(e) || composing.current) return;
+          if (e.key === "Escape" && onEscape) { e.preventDefault(); onEscape(); return; }
+          if (e.key !== "Enter" || !onEnter || (multiline && e.shiftKey)) return;
+          e.preventDefault(); commit(e.currentTarget as Field); onEnter();
         }}
         onBlur={onBlur}
-        onFocus={(event: FocusEvent) => {
-          const element = event.currentTarget as Field;
-          requestAnimationFrame(() => element.scrollIntoView?.({ block: "center" }));
-        }}
-      />
+        onFocus={(e: FocusEvent) => { const el = e.currentTarget as Field; requestAnimationFrame(() => el.scrollIntoView?.({ block: "center" })); }} />
     </label>
   );
 }

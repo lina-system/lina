@@ -30,22 +30,13 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
     });
 
     if (typeof window !== "undefined") {
-      Object.defineProperty(window, "__linaScene", { configurable: true, get: () => structuredClone(synthetic.scene) });
-
-      Object.defineProperty(window, "__linaPush", { configurable: true, get: () => ({ enabled: synthetic.push.enabled, subscriptions: [...synthetic.push.subscriptions.values()].map((body) => structuredClone(body)), saves: synthetic.push.saves, removes: synthetic.push.removes }) });
-
-      Object.defineProperty(window, "__linaSettingsWrites", { configurable: true, get: () => structuredClone(synthetic.settingsWrites) });
-
-      Object.defineProperty(window, "__linaSettingsElsewhere", {
-        configurable: true,
-        value: {
-          write: (patch: SettingsPatch) => synthetic.settingsPatchedElsewhere(patch),
-          model: (id: string, changes: Partial<Pick<SettingsModel, "state" | "left" | "resetAt">>) => synthetic.modelChangedElsewhere(id, changes),
-        },
-      });
-
-      Object.defineProperty(window, "__linaReportElsewhere", { configurable: true, value: { edit: (id: string) => synthetic.reportEditedElsewhere(id), images: (id: string) => synthetic.reportImagesChangedElsewhere(id) } });
-      Object.defineProperty(window, "__linaStream", { configurable: true, get: () => ({ connections: structuredClone(synthetic.stream), reads: synthetic.reads }) });
+      const expose = (name: string, desc: PropertyDescriptor) => Object.defineProperty(window, name, { configurable: true, ...desc });
+      expose("__linaScene", { get: () => structuredClone(synthetic.scene) });
+      expose("__linaPush", { get: () => ({ enabled: synthetic.push.enabled, subscriptions: [...synthetic.push.subscriptions.values()].map((b) => structuredClone(b)), saves: synthetic.push.saves, removes: synthetic.push.removes }) });
+      expose("__linaSettingsWrites", { get: () => structuredClone(synthetic.settingsWrites) });
+      expose("__linaSettingsElsewhere", { value: { write: (p: SettingsPatch) => synthetic.settingsPatchedElsewhere(p), model: (id: string, c: Partial<Pick<SettingsModel, "state" | "left" | "resetAt">>) => synthetic.modelChangedElsewhere(id, c) } });
+      expose("__linaReportElsewhere", { value: { edit: (id: string) => synthetic.reportEditedElsewhere(id), images: (id: string) => synthetic.reportImagesChangedElsewhere(id) } });
+      expose("__linaStream", { get: () => ({ connections: structuredClone(synthetic.stream), reads: synthetic.reads }) });
     }
     return synthetic;
   }

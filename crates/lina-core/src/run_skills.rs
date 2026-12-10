@@ -191,7 +191,7 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
     let mut joined = own.with_tool(tool)?;
     for skill in &skills.skills {
         let front = front(&skill.name, &skill.files)?;
-        let Value::Null = &front["needs"] else {
+        if !front["needs"].is_null() {
             let needs = serde_norway::from_value::<Needs>(front["needs"].clone())
                 .map_err(|e| format!("the needs of the skill {}: {e}", skill.name))?;
             joined = joined.with(&needs).map_err(|(held, os)| {
@@ -202,8 +202,7 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
                     held.as_str()
                 )
             })?;
-            continue;
-        };
+        }
     }
     Ok(TaskNeeds {
         own: own.clone(),

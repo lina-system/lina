@@ -38,13 +38,14 @@ async fn run_timed(
     limit: Duration,
     capture_stderr: bool,
 ) -> Result<Output, TimedErr> {
+    let stderr = if capture_stderr {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(if capture_stderr {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stderr(stderr)
         .kill_on_drop(true);
     let child = cmd.spawn().map_err(TimedErr::Io)?;
     match time::timeout(limit, child.wait_with_output()).await {
@@ -346,7 +347,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             match &passed {
                 Ok(Mode::Confined) => eprintln!("lina-runner: {name} {ver} proven"),
                 Ok(Mode::Unconfined) => {
-                    eprintln!("lina-runner: {name} {ver} proven without its sandbox");
+                    eprintln!("lina-runner: {name} {ver} proven without its sandbox")
                 }
                 Err(f) => eprintln!("lina-runner: {name} {ver} failed: {f:?}"),
             }
@@ -386,12 +387,10 @@ fn combined(out: &Output) -> String {
 
 async fn update(name: &str, binary: &Path) {
     match run_arg(binary, UPDATE, UPDATE_LIMIT).await {
-        Ok(out) if out.status.success() => {
-            eprintln!(
-                "lina-runner: {name} updated: {}",
-                tail(combined(&out).trim())
-            );
-        }
+        Ok(out) if out.status.success() => eprintln!(
+            "lina-runner: {name} updated: {}",
+            tail(combined(&out).trim())
+        ),
         Ok(out) => eprintln!(
             "lina-runner: {name} update ended with {}: {}",
             out.status,
@@ -528,81 +527,40 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use serde_json::json;
 
     use super::*;
     use crate::test_support::{TempDir, stand_in_cmd};
 
-    const FIRST: Gpu = Gpu {
-        index: 0,
-        memory: 24564,
-    };
-    const THIRD: Gpu = Gpu {
-        index: 2,
-        memory: 49140,
-    };
+    const FIRST: Gpu = Gpu { index: 0, memory: 24564 };
+    const THIRD: Gpu = Gpu { index: 2, memory: 49140 };
 
     #[tokio::test]
     async fn gpus_and_permissions_probes_handle_valid_invalid_missing_and_timeouts() {
         let temp = TempDir::new("probes");
-        let found = ask_gpus(
-            stand_in_cmd(
-                temp.path(),
-                "smi",
-                "printf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n",
-            ),
-            Duration::from_secs(2),
-        )
-        .await;
+        let found = ask_gpus(stand_in_cmd(temp.path(), "smi", "printf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n"), Duration::from_secs(2)).await;
         assert_eq!(keep_gpus(found.clone(), None), [FIRST, THIRD]);
         assert_eq!(keep_gpus(found.clone(), Some(&[1, 2, 5])), [THIRD]);
         assert_eq!(keep_gpus(found, Some(&[])), []);
-        let asleep = stand_in_cmd(temp.path(), "smi-sleep", "exec sleep 30\n");
-        assert_eq!(ask_gpus(asleep, Duration::from_millis(200)).await, []);
-        assert_eq!(
-            ask_gpus(
-                Command::new(temp.path().join("missing")),
-                Duration::from_secs(2)
-            )
-            .await,
-            []
-        );
+        assert_eq!(ask_gpus(stand_in_cmd(temp.path(), "smi-sleep", "exec sleep 30\n"), Duration::from_millis(200)).await, []);
+        assert_eq!(ask_gpus(Command::new(temp.path().join("missing")), Duration::from_secs(2)).await, []);
 
-        let one = "printf '%s' '{\"accessibility\": true, \"screen_recording\": false, \
-                   \"screen_recording_capturable\": true}'\n";
+        let one = "printf '%s' '{\"accessibility\": true, \"screen_recording\": false, \"screen_recording_capturable\": true}'\n";
         let both = "printf '%s' '{\"accessibility\": true, \"screen_recording\": true}'\nexit 1\n";
         let neither = "printf '%s' '{\"accessibility\": false}'\n";
         for (name, body, limit, expected) in [
             ("one", one, Duration::from_secs(2), json!(["accessibility"])),
-            (
-                "both",
-                both,
-                Duration::from_secs(2),
-                json!(["screen_recording", "accessibility"]),
-            ),
+            ("both", both, Duration::from_secs(2), json!(["screen_recording", "accessibility"])),
             ("neither", neither, Duration::from_secs(2), json!([])),
-            (
-                "garbage",
-                "printf '%s' 'nope'\n",
-                Duration::from_secs(2),
-                json!([]),
-            ),
-            (
-                "asleep",
-                "exec sleep 30\n",
-                Duration::from_millis(200),
-                json!([]),
-            ),
+            ("garbage", "printf '%s' 'nope'\n", Duration::from_secs(2), json!([])),
+            ("asleep", "exec sleep 30\n", Duration::from_millis(200), json!([])),
         ] {
             let got = ask_permissions(stand_in_cmd(temp.path(), name, body), limit).await;
             assert_eq!(serde_json::to_value(&got).unwrap(), expected, "{name}");
         }
-        let missing = ask_permissions(
-            Command::new(temp.path().join("missing-driver")),
-            Duration::from_secs(2),
-        )
-        .await;
+        let missing = ask_permissions(Command::new(temp.path().join("missing-driver")), Duration::from_secs(2)).await;
         assert_eq!(serde_json::to_value(&missing).unwrap(), json!([]));
         if !cfg!(target_os = "macos") {
             assert_eq!(read_permissions().await, Permissions::default());

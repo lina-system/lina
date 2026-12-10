@@ -122,10 +122,10 @@ async fn keep(
                     return lines::rewrite(tx, session, rows, *from, lines, *size).await;
                 }
                 (true, Event::Line(line)) => {
-                    lines::derived(tx, session, rows, std::slice::from_ref(line)).await?;
+                    lines::derived(tx, session, rows, std::slice::from_ref(line)).await?
                 }
                 (true, Event::Rewrite { lines, .. }) => {
-                    lines::derived(tx, session, rows, lines).await?;
+                    lines::derived(tx, session, rows, lines).await?
                 }
                 _ => {}
             }

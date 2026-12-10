@@ -173,8 +173,7 @@ const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM work.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM work.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 const KEEPER: &str = "SELECT keeper FROM work.todos WHERE todo_id = $1";
-const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos
-    WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
+const OPEN_RAISED: &str = "SELECT todo_id FROM work.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -189,19 +188,23 @@ impl Item {
     }
 
     fn read(mut row: Value) -> Self {
-        let runs = row.pointer_mut("/task/runs").and_then(Value::as_array_mut);
-        for run in runs.into_iter().flatten() {
+        for run in row
+            .pointer_mut("/task/runs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             let kept = run
                 .get("line")
                 .and_then(Value::as_str)
-                .filter(|line| !line.is_empty())
+                .filter(|l| !l.is_empty())
                 .map(str::to_owned);
             let result = run.as_object_mut().and_then(|run| run.remove("result"));
             let stands = result
                 .as_ref()
                 .and_then(Value::as_str)
                 .and_then(RunResult::parse)
-                .map(|result| result.stands);
+                .map(|r| r.stands);
             run["line"] = kept.or(stands).into();
         }
         Self(row)
@@ -285,11 +288,8 @@ pub struct Stand {
     pub since: SystemTime,
 }
 
-pub async fn stand(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-) -> Result<Option<Stand>, StoreError> {
-    let Some(row) = transaction.query_opt(STAND, &[&goal.0]).await? else {
+pub async fn stand(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<Stand>, StoreError> {
+    let Some(row) = tx.query_opt(STAND, &[&goal.0]).await? else {
         return Ok(None);
     };
     let reading = match row.get::<_, &str>(0) {
@@ -308,143 +308,120 @@ pub async fn stand(
     }))
 }
 
-pub async fn items(
-    transaction: &Transaction<'_>,
-    filter: &Filter<'_>,
-) -> Result<Vec<Item>, StoreError> {
+pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item>, StoreError> {
     let (agent, hold) = (filter.agent.map(AgentId::as_str), filter.hold.as_secs_f64());
     let rows = match filter.finished {
         Some(limit) => {
-            transaction
-                .query(
-                    FINISHED.as_str(),
-                    &[
-                        &filter.on_person,
-                        &agent,
-                        &filter.conversation,
-                        &limit,
-                        &hold,
-                    ],
-                )
-                .await?
+            tx.query(
+                FINISHED.as_str(),
+                &[
+                    &filter.on_person,
+                    &agent,
+                    &filter.conversation,
+                    &limit,
+                    &hold,
+                ],
+            )
+            .await?
         }
         None => {
-            transaction
-                .query(
-                    ITEMS.as_str(),
-                    &[&filter.on_person, &agent, &filter.conversation, &hold],
-                )
-                .await?
+            tx.query(
+                ITEMS.as_str(),
+                &[&filter.on_person, &agent, &filter.conversation, &hold],
+            )
+            .await?
         }
     };
     Ok(rows.iter().map(|row| Item::read(row.get(0))).collect())
 }
 
-pub(super) async fn todo_endable(
-    transaction: &Transaction<'_>,
-    todo: TodoId,
-) -> Result<bool, StoreError> {
-    Ok(item(transaction, todo.0, Duration::ZERO)
+pub(super) async fn todo_endable(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
+    Ok(item(tx, todo.0, Duration::ZERO)
         .await?
         .is_some_and(|i| i.endable()))
 }
 
 pub async fn item(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     id: Uuid,
     hold: Duration,
 ) -> Result<Option<Item>, StoreError> {
     Ok(
-        query_opt_col(transaction, ITEM.as_str(), &[&id, &hold.as_secs_f64()])
+        query_opt_col(tx, ITEM.as_str(), &[&id, &hold.as_secs_f64()])
             .await?
             .map(Item::read),
     )
 }
 
-pub async fn agent_served(
-    transaction: &Transaction<'_>,
-    agent: &AgentId,
-) -> Result<bool, StoreError> {
-    query_col(transaction, AGENT_SERVED, &[&agent.as_str()]).await
+pub async fn agent_served(tx: &Transaction<'_>, agent: &AgentId) -> Result<bool, StoreError> {
+    query_col(tx, AGENT_SERVED, &[&agent.as_str()]).await
 }
 
-pub async fn person(transaction: &Transaction<'_>) -> Result<Person, StoreError> {
-    Ok(transaction
+pub async fn person(tx: &Transaction<'_>) -> Result<Person, StoreError> {
+    Ok(tx
         .query_opt(PERSON, &[])
         .await?
-        .map_or_else(Person::default, |row| Person {
-            lina_agent: row.get(0),
-            watch_agent: row.get(1),
-            name: row.get(2),
+        .map_or_else(Person::default, |r| Person {
+            lina_agent: r.get(0),
+            watch_agent: r.get(1),
+            name: r.get(2),
         }))
 }
 
-pub async fn agents(transaction: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
-    query_map(transaction, AGENTS, &[], |row| Agent {
-        id: row.get(0),
-        name: row.get(1),
-        specialty: row.get(2),
-        last_message_at: row.get(3),
-        model: row.get(4),
-        reasoning_effort: row.get(5),
-        color: row.get(6),
+pub async fn agents(tx: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
+    query_map(tx, AGENTS, &[], |r| Agent {
+        id: r.get(0),
+        name: r.get(1),
+        specialty: r.get(2),
+        last_message_at: r.get(3),
+        model: r.get(4),
+        reasoning_effort: r.get(5),
+        color: r.get(6),
     })
     .await
 }
 
-pub async fn machines(transaction: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
-    query_map(transaction, MACHINES, &[], |row| Machine {
-        name: row.get(0),
-        keeper: row.get(1),
-        joined: row.get(2),
-        seen_at: row.get(3),
-        cap: row.get(4),
-        running: row.get(5),
-        runners: row.get(6),
-        os: row.get(7),
-        arch: row.get(8),
-        cpus: row.get(9),
-        memory: row.get(10),
-        steady: row.get(11),
-        fast_link: row.get(12),
-        unconfined: row.get(13),
-        user_setup: row.get(14),
-        gpus: row.get(15),
+pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
+    query_map(tx, MACHINES, &[], |r| Machine {
+        name: r.get(0),
+        keeper: r.get(1),
+        joined: r.get(2),
+        seen_at: r.get(3),
+        cap: r.get(4),
+        running: r.get(5),
+        runners: r.get(6),
+        os: r.get(7),
+        arch: r.get(8),
+        cpus: r.get(9),
+        memory: r.get(10),
+        steady: r.get(11),
+        fast_link: r.get(12),
+        unconfined: r.get(13),
+        user_setup: r.get(14),
+        gpus: r.get(15),
     })
     .await
 }
 
-pub async fn todo_told(
-    transaction: &Transaction<'_>,
-    todo: TodoId,
-) -> Result<Option<Told>, StoreError> {
-    Ok(transaction
-        .query_opt(TOLD, &[&todo.0])
-        .await?
-        .map(|row| Told {
-            keeper: AgentId::new(row.get::<_, String>(0)),
-            what: row.get(1),
-            once_key: row.get(2),
-            answer: row.get(3),
-            approval: row.get(4),
-        }))
+pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {
+    Ok(tx.query_opt(TOLD, &[&todo.0]).await?.map(|r| Told {
+        keeper: AgentId::new(r.get::<_, String>(0)),
+        what: r.get(1),
+        once_key: r.get(2),
+        answer: r.get(3),
+        approval: r.get(4),
+    }))
 }
 
 pub async fn todo_keeper(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     todo: TodoId,
 ) -> Result<Option<AgentId>, StoreError> {
-    Ok(query_opt_col::<String>(transaction, KEEPER, &[&todo.0])
+    Ok(query_opt_col::<String>(tx, KEEPER, &[&todo.0])
         .await?
         .map(AgentId::new))
 }
 
-pub async fn todos_raised(
-    transaction: &Transaction<'_>,
-    prefix: &str,
-) -> Result<Vec<TodoId>, StoreError> {
-    query_map(transaction, OPEN_RAISED, &[&prefix], |row| {
-        TodoId(row.get(0))
-    })
-    .await
+pub async fn todos_raised(tx: &Transaction<'_>, prefix: &str) -> Result<Vec<TodoId>, StoreError> {
+    query_map(tx, OPEN_RAISED, &[&prefix], |row| TodoId(row.get(0))).await
 }

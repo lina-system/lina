@@ -11,36 +11,18 @@ export interface LensBridge {
   rebuildPageContainer(container: RebuildPageContainer): Promise<boolean>;
   onEvenHubEvent(callback: (event: EvenHubEvent) => void): () => void;
 }
+export interface Page { readonly text: string; readonly options: readonly string[] | null; }
+export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; }
 
-export interface Page {
-  readonly text: string;
-  readonly options: readonly string[] | null;
-}
-
-export interface View {
-  readonly conversation: Conversation | null;
-
-  readonly status: string | null;
-
-  readonly end: number | null;
-
-  readonly options: boolean;
-}
-
-const WIDTH = 576;
-const HEIGHT = 288;
-const TEXT_HEIGHT = 144;
-const ROWS = Math.floor(HEIGHT / ROW_HEIGHT);
-const QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
+const WIDTH = 576, HEIGHT = 288, TEXT_HEIGHT = 144, ROWS = Math.floor(HEIGHT / ROW_HEIGHT), QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
 
 export function pageOf(view: View, me: string): Page {
   const { conversation, status } = view;
   if (!conversation) return { text: status ?? W.loading, options: null };
-  const head = status ? `${status}\n\n` : "";
-  const room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
+  const head = status ? `${status}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   const { lines, question } = conversation;
   if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: question.labels.map(optionLabel) };
-  if (!lines.length) return { text: status ? status : W.empty, options: null };
+  if (!lines.length) return { text: status || W.empty, options: null };
   return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };
 }
 
@@ -54,62 +36,24 @@ function containers(page: Page): Pick<CreateStartUpPageContainer, "containerTota
 function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } | null {
   const hit = event.listEvent ?? event.textEvent ?? event.sysEvent;
   if (!hit) return null;
-  const type = OsEventTypeList.fromJson(hit.eventType) ?? OsEventTypeList.CLICK_EVENT;
-  return { type, index: event.listEvent?.currentSelectItemIndex ?? 0 };
+  return { type: OsEventTypeList.fromJson(hit.eventType) ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
 }
 
-interface Kept {
-  agents: AgentList | null;
-  items: Items | null;
-  history: AgentTalkHistory | null;
-  settings: SettingsView | null;
-}
-
-export interface LensHost {
-  setTimeout(handler: () => void, ms: number): unknown;
-  readonly random: () => number;
-}
+interface Kept { agents: AgentList | null; items: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
+export interface LensHost { setTimeout(handler: () => void, ms: number): unknown; readonly random: () => number; }
 
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
-
   private kept: Kept = { agents: null, items: null, history: null, settings: null };
-  private me = W.me;
-
-  private loads = 0;
-
-  private answering = false;
-  private drawn: string | null = null;
-  private drawing: Promise<unknown> = Promise.resolve();
-  private started = false;
-  private cursor: string | null = null;
-  private attempt = 0;
-
-  constructor(
-    private readonly bridge: LensBridge,
-    private readonly source: Source,
-    private readonly host: LensHost = { setTimeout: (handler, ms) => setTimeout(handler, ms), random: Math.random },
-  ) {}
-
-  start(): void {
-    this.bridge.onEvenHubEvent((event) => this.touch(event));
-    this.draw();
-    void this.load();
-    this.connect();
-  }
-
-  block(status: string): void {
-    this.set({ conversation: null, status });
-  }
-
-  private set(change: Partial<View>): void {
-    this.view = { ...this.view, ...change };
-    this.draw();
-  }
+  private me = W.me; private loads = 0; private answering = false; private drawn: string | null = null;
+  private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
+  constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
+  start(): void { this.bridge.onEvenHubEvent((e) => this.touch(e)); this.draw(); void this.load(); this.connect(); }
+  block(status: string): void { this.set({ conversation: null, status }); }
+  private set(change: Partial<View>): void { this.view = { ...this.view, ...change }; this.draw(); }
 
   private draw(): void {
-    const page = pageOf(this.view, this.me);
-    const key = JSON.stringify(page);
+    const page = pageOf(this.view, this.me), key = JSON.stringify(page);
     if (key === this.drawn) return;
     this.drawn = key;
     const first = !this.started;
@@ -118,16 +62,12 @@ export class Lens {
   }
 
   private async load(): Promise<void> {
-    const run = ++this.loads;
-    const newest = () => run === this.loads;
-    const [agents, settings] = await Promise.all([this.read(this.source.read("agents"), "agents", newest), this.keptSettings(this.source.read("settings"))]);
+    const run = ++this.loads, newest = () => run === this.loads;
+    const [agents, settings] = await Promise.all([this.read(this.source.read("agents"), "agents", newest), this.read(this.source.read("settings"), "settings", newest, "", true)]);
     if (!agents || !newest()) return;
     this.me = settings?.person_name || W.me;
     const id = firstChat({ agents: agents.agents }, settings?.lina_agent);
-    if (!id) {
-      this.set({ conversation: null, status: W.lensNoAgent });
-      return;
-    }
+    if (!id) return this.set({ conversation: null, status: W.lensNoAgent });
     const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(id), "history", newest, W.historyFailed)]);
     if (!items || !history || !newest()) return;
     const conversation = conversationOf(history, items.items);
@@ -135,52 +75,30 @@ export class Lens {
     this.set({ conversation, status: null, ...(asked ? { options: true } : {}) });
   }
 
-  private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline): Promise<Kept[K]> {
+  private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
     const result = await pending;
-    if (result.kind === "data") {
-      this.kept[key] = result.data;
-      return result.data;
-    }
+    if (result.kind === "data") return (this.kept[key] = result.data);
+    if (keepOld) return this.kept[key];
     if (result.kind === "unchanged" && this.kept[key]) return this.kept[key];
     if (newest()) this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : failed });
     return null;
   }
 
-  private async keptSettings(pending: Promise<ReadResult<SettingsView>>): Promise<SettingsView | null> {
-    const result = await pending;
-    if (result.kind === "data") this.kept.settings = result.data;
-    return this.kept.settings;
-  }
-
   private connect(): void {
     let first = true;
     this.source.changes(this.cursor, {
-      message: (message) => {
-        this.attempt = 0;
-
-        const fresh = first || "resync" in message;
-        first = false;
-        this.cursor = message.cursor;
-        if (fresh || ("events" in message && message.events.some((event) => event.source === "talk" || event.source === "work"))) void this.load();
+      message: (m) => {
+        this.attempt = 0; const fresh = first || "resync" in m; first = false; this.cursor = m.cursor;
+        if (fresh || ("events" in m && m.events.some((e) => e.source === "talk" || e.source === "work"))) void this.load();
       },
-      closed: (refused) => {
-        if (refused) {
-          this.set({ status: W.lensTokenRefused });
-          return;
-        }
-        const wait = backoffMs(this.attempt, this.host.random);
-        this.attempt += 1;
-        this.host.setTimeout(() => this.connect(), wait);
-      },
+      closed: (refused) => { if (refused) return this.set({ status: W.lensTokenRefused }); this.host.setTimeout(() => this.connect(), backoffMs(this.attempt++, this.host.random)); },
     });
   }
 
   private touch(event: EvenHubEvent): void {
-    const touch = touchOf(event);
-    const conversation = this.view.conversation;
+    const touch = touchOf(event), conversation = this.view.conversation;
     if (!touch || !conversation) return;
-    const { question, lines } = conversation;
-    const last = lines.length - 1;
+    const { question, lines } = conversation, last = lines.length - 1;
     if (question && this.view.options) {
       if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, question.options[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
@@ -197,16 +115,10 @@ export class Lens {
     this.answering = true;
     try {
       const result = await this.source.answer(id, { option });
-
       if (this.view.conversation?.question?.id !== id) return;
-      if (!result.ok) {
-        this.set({ status: result.detail ?? W.writeFailed });
-        return;
-      }
+      if (!result.ok) return this.set({ status: result.detail ?? W.writeFailed });
       this.set({ status: null });
       await this.load();
-    } finally {
-      this.answering = false;
-    }
+    } finally { this.answering = false; }
   }
 }

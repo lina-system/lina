@@ -46,17 +46,12 @@ const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 const TREE: &str = "tree\0";
 const SHOWN_ARGUMENTS: usize = 1_200;
 
-fn card_of(
-    target: String,
-    summary: String,
-    code: Option<&'static str>,
-    data: Option<Value>,
-) -> Rule {
+fn card_of(target: String, summary: String) -> Rule {
     Rule::Card(Question::Approval {
         target,
         summary,
-        code,
-        data,
+        code: None,
+        data: None,
     })
 }
 
@@ -111,8 +106,6 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
         ),
-        None,
-        None,
     )
 }
 
@@ -127,7 +120,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
         command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit, LASTING)),
         command::Verdict::Runs => match scratch {
             Some(s) if !held && command::leaves_scratch(text, s) => {
-                card_of(text.to_owned(), SCRATCH_ONLY.to_owned(), None, None)
+                card_of(text.to_owned(), SCRATCH_ONLY.to_owned())
             }
             _ => Rule::Allow,
         },
@@ -223,8 +216,10 @@ fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
         .find(|t| private_address(t))
         .map_or(Rule::Allow, |t| {
             let target = redact::url_credentials(t);
-            let msg = format!("{tool}: {target} is on this machine or its private network");
-            card_of(target, msg, None, None)
+            card_of(
+                target.clone(),
+                format!("{tool}: {target} is on this machine or its private network"),
+            )
         })
 }
 
@@ -333,8 +328,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let root = std::env::temp_dir().join(format!("lina-core-rule-{name}-{}", uuid::Uuid::new_v4().simple()));
             let (workdir, home) = (root.join("work"), root.join("home"));
-            fs::create_dir_all(&workdir).unwrap();
-            fs::create_dir_all(&home).unwrap();
+            fs::create_dir_all(&workdir).unwrap(); fs::create_dir_all(&home).unwrap();
             Self { workdir: fs::canonicalize(workdir).unwrap(), home: fs::canonicalize(home).unwrap(), root }
         }
         fn ruled(&self, ask: &Ask) -> Rule {
@@ -343,10 +337,7 @@ mod tests {
         fn rd(&self, t: &[String]) -> Rule { self.ruled(&asked("read", json!({}), Tier::Read, Some(t))) }
         fn wr(&self, tool: &str, t: &[String]) -> Rule { self.ruled(&asked(tool, json!({}), Tier::Write, Some(t))) }
     }
-
-    impl Drop for Place {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
-    }
+    impl Drop for Place { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
 
     fn asked(tool: &str, args: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
         Ask {
@@ -354,14 +345,8 @@ mod tests {
             arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None,
         }
     }
-
-    fn blocked(r: Rule) -> String {
-        match r { Rule::Block(w) => w, Rule::Allow => panic!("allowed"), Rule::Card(_) => panic!("asked") }
-    }
-
-    fn card(r: Rule) -> String {
-        match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Block(w) => panic!("blocked: {w}") }
-    }
+    fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Block(w) => panic!("blocked: {w}") } }
 
     #[test]
     fn mcp_trust_redaction_and_truncation() {
@@ -373,7 +358,6 @@ mod tests {
         assert_eq!(target, "MCP server 'shut'");
         assert!(summary.starts_with("task on the untrusted MCP server 'shut' with {\"text\":\"x") && summary.ends_with("x... [arguments truncated]") && summary.chars().count() < 1_300);
         assert!(blocked(served(&ask, "other", &servers)).contains("MCP server 'other'"));
-
         let arguments = json!({"a": "https://someone:hunter2@example.test/x", "b": format!("{}plum-orchard-42", "x".repeat(1_135))});
         assert!((1_180..1_199).contains(&arguments.to_string().find("plum").unwrap()));
         let masked = card(served(&asked("mcp__shut_send", arguments, Tier::Write, None), "shut", &servers));
@@ -390,7 +374,6 @@ mod tests {
         assert_eq!(card(cmd("git push --force origin main")), hit.why);
         assert!(matches!(cmd("ls -la"), Rule::Allow));
         blocked(p.ruled(&asked("bash", json!({"cmd": "ls"}), Tier::Exec, None)));
-
         let outside = "echo x > /srv/elsewhere/note";
         let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
         for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
@@ -412,7 +395,6 @@ mod tests {
             assert!(blocked(p.ruled(&asked(tool, json!({}), Tier::Read, Some(&[t_src.clone(), t_store.clone()])))).contains("credential store"));
         }
         assert!(matches!(p.rd(&[t_src]), Rule::Allow));
-
         let (env, rc, notes) = (p.home.join(".env"), p.workdir.join(".bashrc"), p.workdir.join("notes.md"));
         fs::write(&env, "TOKEN=x\n").unwrap(); fs::write(&rc, "export TOKEN=x\n").unwrap(); fs::write(&notes, "hello\n").unwrap();
         let (s_env, s_rc, s_notes): (String, String, String) = (env.to_str().unwrap().into(), rc.to_str().unwrap().into(), notes.to_str().unwrap().into());
@@ -423,7 +405,6 @@ mod tests {
         for t in ["skill://notes", "notes.md", "ssh://host/etc/passwd", "www.example.com/a", "mcp://notes/today"] {
             assert!(blocked(p.rd(&[t.into()])).contains("rules here can judge"), "{t}");
         }
-
         let Err(refusal) = write::authorize(&s_env, Some(&p.workdir), &p.home) else { panic!("refuses"); };
         assert_eq!(blocked(p.wr("write", &[s_env])), error(&refusal));
         let agents = p.workdir.join("AGENTS.md").to_str().unwrap().to_owned();
@@ -431,7 +412,6 @@ mod tests {
         assert_eq!(card(p.wr("edit", &[s_notes.clone(), agents.clone()])), format!("edit: create {agents}"));
         assert!(matches!(p.wr("write", &[s_notes]), Rule::Allow));
         assert!(blocked(p.wr("write", &["AGENTS.md".into()])).contains("rules here can judge"));
-
         for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow), "{tool}"); }
         assert_eq!(blocked(p.ruled(&asked("edit", json!({"input": "PUT 1:\n+x"}), Tier::Write, None))), "The tool edit is not available here: it did not say which files this call touches.");
         blocked(p.ruled(&asked("read", json!({}), Tier::Exec, Some(&[p.workdir.to_str().unwrap().into()]))));
@@ -442,19 +422,16 @@ mod tests {
         let p = Place::new("private");
         let rd = |addr: &str| p.rd(&[addr.into()]);
         for addr in [
-            "http://localhost:8080/x", "http://LOCALHOST./x", "http://api.localhost/x",
-            "http://127.0.0.1:8080/x", "http://127.1/x", "http://2130706433/x",
-            "https://10.1.2.3/x", "http://172.16.0.1/x", "http://172.31.255.255/x",
-            "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data", "http://0.0.0.0/x",
-            "http://[::1]/x", "http://[::]/x", "http://[fe80::1]/x", "http://[fd00::1]/x",
-            "http://[::ffff:127.0.0.1]/x", "http://metadata.google.internal/x",
-            "http://100.100.100.200/x", "http://224.0.0.1/x", "http://255.255.255.255/x",
-            "http://nas.local/", "http://printer.home.arpa/", "http://router/",
+            "http://localhost:8080/x", "http://LOCALHOST./x", "http://api.localhost/x", "http://127.0.0.1:8080/x",
+            "http://127.1/x", "http://2130706433/x", "https://10.1.2.3/x", "http://172.16.0.1/x",
+            "http://172.31.255.255/x", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0/x", "http://[::1]/x", "http://[::]/x", "http://[fe80::1]/x", "http://[fd00::1]/x",
+            "http://[::ffff:127.0.0.1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
+            "http://224.0.0.1/x", "http://255.255.255.255/x", "http://nas.local/", "http://printer.home.arpa/", "http://router/",
         ] { assert!(card(rd(addr)).contains("private network"), "{addr}"); }
         for addr in [
-            "https://example.com/a", "http://172.32.0.1/x", "http://8.8.8.8/x",
-            "http://[2001:db8::1]/x", "http://localhost.example.com/x",
-            "http://100.63.0.1/x", "http://100.128.0.1/x",
+            "https://example.com/a", "http://172.32.0.1/x", "http://8.8.8.8/x", "http://[2001:db8::1]/x",
+            "http://localhost.example.com/x", "http://100.63.0.1/x", "http://100.128.0.1/x",
         ] { assert!(matches!(rd(addr), Rule::Allow), "{addr}"); }
         assert!(!card(rd("http://user:pw@127.0.0.1/x")).contains("pw"));
     }
@@ -472,29 +449,27 @@ mod tests {
             Some("lasting:delete_in_root@me@build-host lasting:recursive_delete@me@build-host")
         );
         for cmd in [
-            "rm -rf ~/work/tmp/x", "git push --force origin main",
-            "ssh build-host 'ls' && rm -rf ~/work/tmp/x", "rm -rf ~/work/tmp/x; ssh build-host true",
-            "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web", "ssh build-host cat backup > ~/.bashrc",
-            "ssh build-host \"echo $(systemctl restart web)\"", "ssh build-host \"rm -rf ~/work/tmp/x\"",
-            "ssh build-host rm -rf ~/work/tmp/x", "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'",
-            "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'", "ssh -F ./made-up-config build-host 'rm -rf ~/x'",
-            "ssh -p 2201 build-host 'rm -rf ~/x'", "ssh -o Port=2202 build-host 'rm -rf ~/x'",
-            "ssh -l other build-host 'rm -rf ~/x'", "ssh -J hop build-host 'rm -rf ~/x'",
-            "timeout -k1>~/.bashrc 30 ssh build-host 'rm -rf ~/x'", "timeout -k$(rm -rf ~/y) 30 ssh build-host 'rm -rf ~/x'",
-            "ssh\neval 'rm -rf ~/work/tmp/x'", "ssh build-host echo `rm -rf ~/work/tmp/x`",
-            "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done", "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
+            "rm -rf ~/work/tmp/x", "git push --force origin main", "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
+            "rm -rf ~/work/tmp/x; ssh build-host true", "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web",
+            "ssh build-host cat backup > ~/.bashrc", "ssh build-host \"echo $(systemctl restart web)\"",
+            "ssh build-host \"rm -rf ~/work/tmp/x\"", "ssh build-host rm -rf ~/work/tmp/x",
+            "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'", "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
+            "ssh -F ./made-up-config build-host 'rm -rf ~/x'", "ssh -p 2201 build-host 'rm -rf ~/x'",
+            "ssh -o Port=2202 build-host 'rm -rf ~/x'", "ssh -l other build-host 'rm -rf ~/x'",
+            "ssh -J hop build-host 'rm -rf ~/x'", "timeout -k1>~/.bashrc 30 ssh build-host 'rm -rf ~/x'",
+            "timeout -k$(rm -rf ~/y) 30 ssh build-host 'rm -rf ~/x'", "ssh\neval 'rm -rf ~/work/tmp/x'",
+            "ssh build-host echo `rm -rf ~/work/tmp/x`", "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
+            "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
         ] { assert_eq!(lasting(cmd, Lasting::EveryRule), None, "{cmd}"); }
         let restart = "ssh build-host 'systemctl restart web'";
         assert_eq!(lasting(restart, Lasting::EveryRule).as_deref(), Some("lasting:system_service@build-host"));
         assert_eq!(lasting(restart, Lasting::FileChanges), None);
         assert!(lasting("ssh build-host 'rm -rf ~/x'", Lasting::FileChanges).is_some());
-
         let both = "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'";
         let command::Verdict::Asks(hit) = command::verdict(both, &[]) else { panic!("asks"); };
         let what = command_card(both, hit, Lasting::EveryRule).asked().what;
         assert!(what.contains("recursive delete") && what.contains("stop/restart system service"), "{what}");
         assert_eq!(lasting(both, Lasting::EveryRule).as_deref(), Some("lasting:recursive_delete@build-host lasting:system_service@build-host"));
-
         let text = "ssh build-host 'rm -rf ~/work/tmp/x'";
         let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("asks"); };
         let asked = command_card(text, hit, LASTING).asked();

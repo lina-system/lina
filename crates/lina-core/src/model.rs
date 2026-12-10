@@ -171,29 +171,14 @@ impl Purpose<'_> {
     pub fn turn(&self) -> Option<Uuid> {
         match self {
             Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } => Some(*turn),
-            Self::Summary { .. }
-            | Self::Extraction { .. }
-            | Self::Promotion { .. }
-            | Self::Consolidation { .. }
-            | Self::Person { .. }
-            | Self::Sentence { .. }
-            | Self::Subagent { .. }
-            | Self::Comparison => None,
+            _ => None,
         }
     }
 
     pub fn run(&self) -> Option<Uuid> {
         match self {
             Self::Subagent { run, .. } => Some(*run),
-            Self::Turn { .. }
-            | Self::GoalTurn { .. }
-            | Self::Summary { .. }
-            | Self::Extraction { .. }
-            | Self::Promotion { .. }
-            | Self::Consolidation { .. }
-            | Self::Person { .. }
-            | Self::Sentence { .. }
-            | Self::Comparison => None,
+            _ => None,
         }
     }
 }

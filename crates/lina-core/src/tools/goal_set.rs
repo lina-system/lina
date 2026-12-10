@@ -106,16 +106,18 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
 
 async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value, ToolErr> {
     let goal = conv_goal(tx, conv).await?;
-    let cur =
-        || async { Ok::<Option<String>, ToolErr>(tx.query_one(NOW, &[&goal.id.0]).await?.get(0)) };
     // Validate area and state transitions before any write so a partial title update does not stick on refusal.
-    if let Some(area) = args.area.as_deref() {
-        let known = work::area_repos(tx).await?;
-        let ok = known.iter().any(|one| one == area);
-        ensure!(ok, unknown_area(area, &known));
-        if cur().await?.as_deref() != Some(area) && goal.state != "open" {
-            return state_refusal(&goal);
+    let area_changed = match args.area.as_deref() {
+        Some(area) => {
+            let known = work::area_repos(tx).await?;
+            ensure!(known.iter().any(|o| o == area), unknown_area(area, &known));
+            let cur: Option<String> = tx.query_one(NOW, &[&goal.id.0]).await?.get(0);
+            cur.as_deref() != Some(area)
         }
+        None => false,
+    };
+    if area_changed && goal.state != "open" {
+        return state_refusal(&goal);
     }
     match &args.state {
         Some(State::Stopped) if goal.state != "open" => return state_refusal(&goal),
@@ -125,7 +127,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
     }
     let mut answer = json!({});
     if let Some(area) = args.area.as_deref() {
-        if cur().await?.as_deref() != Some(area) && !work::goal_area(tx, goal.id, area).await? {
+        if area_changed && !work::goal_area(tx, goal.id, area).await? {
             return state_refusal(&goal);
         }
         answer["area"] = json!(area);

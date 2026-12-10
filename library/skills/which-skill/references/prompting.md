@@ -1,0 +1,8 @@
+# Word the prompt
+A prompt states the intent and done check; the playbook supplies the steps.
+- **Put in:** goal; binary pass/fail done check (not "make it better" or a duration); proof artifact (command output, video, stored value, before/after number); known context (symptom, repro, log, link); real constraints (`repro first`, `don't change any code yet`, `zero behavior change`, `let me review before proceeding`).
+- **Leave out:** the how; skill/step lists (drops/reorders playbook steps — name a skill only to override); your theory of cause until the agent restates the problem.
+- **Load context first:** ask the agent to restate noisy reports in plain English before acting; `/recall` earlier chats; ask `/how` (mechanics) and `/why` (reasons) on unfamiliar code; ask `/teach` to argue why a fix hits root cause.
+- **Design before plan:** ask for throwaway prototypes + screenshots/videos instead of adversarial abstract plan reviews; write README/tutorial first for shared packages/APIs; plan only after design settles, ending every step in a check.
+- **Follow up & Step away:** use `"do it"`, `"continue"`, `"keep going until done"` mid-task, or `"new task"` on topic changes. Before stepping away: say `"im going to bed"` / `"im stepping away"`, give per-iteration checks, name a fresh worktree base, pre-answer commit/etc. stops, request a decision log, and set a stuck exit (`"if you're truly stuck after a few hours, stop and write up why"`).
+- **Steer in one line:** restate the goal (`"i said the goal is to repro. i did not ask for a fix yet."`) or name a principle (`"apply prove it works. show me the real output, not the build log."`).

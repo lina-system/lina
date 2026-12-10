@@ -14,43 +14,29 @@ const TAKE: &str = "UPDATE memory.call_grants SET used_at = now()
 const LASTS: &str = "SELECT count(*) FROM memory.call_grants WHERE conversation_id = $1 AND content_version = ANY($2)";
 
 pub async fn grant(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     agent: &AgentId,
-    conversation: Uuid,
-    content_version: &str,
+    conv: Uuid,
+    version: &str,
     summary: &str,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(
-            GRANT,
-            &[&agent.as_str(), &conversation, &content_version, &summary],
-        )
+    tx.execute(GRANT, &[&agent.as_str(), &conv, &version, &summary])
         .await?;
     Ok(())
 }
 
 /// Consumes a grant only when the current summary matches what the person approved.
 pub async fn take(
-    transaction: &Transaction<'_>,
-    conversation: Uuid,
-    content_version: &str,
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    version: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
-    Ok(transaction
-        .execute(TAKE, &[&conversation, &content_version, &summary])
-        .await?
-        == 1)
+    Ok(tx.execute(TAKE, &[&conv, &version, &summary]).await? == 1)
 }
 
 /// Lasting grants are never marked used and hold for the whole conversation.
-pub async fn lasts(
-    transaction: &Transaction<'_>,
-    conversation: Uuid,
-    keys: &[String],
-) -> Result<bool, StoreError> {
-    let found: i64 = transaction
-        .query_one(LASTS, &[&conversation, &keys])
-        .await?
-        .get(0);
+pub async fn lasts(tx: &Transaction<'_>, conv: Uuid, keys: &[String]) -> Result<bool, StoreError> {
+    let found: i64 = tx.query_one(LASTS, &[&conv, &keys]).await?.get(0);
     Ok(usize::try_from(found).is_ok_and(|n| n == keys.len()))
 }

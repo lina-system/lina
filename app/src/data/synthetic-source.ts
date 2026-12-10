@@ -3,103 +3,74 @@ import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SL
 import { CARD_IDS, generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
-import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type DeskFile, type ReportImage, type ChangeHandlers, type ChangeSocket, type ReadResult, type Source, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
+
+export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
+export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
+export const STREAM_TICK_MS = 300, STREAM_HISTORY = 200, STREAM_DROP_AFTER_MS = 3_000, STREAM_RESYNC_AFTER_MS = 2_000, STREAM_RESTART_AFTER_MS = 3_000, STREAM_TALK_AFTER_MS = 3_000;
+export const OTHER_DEVICE_ITEM = "청구서 보내기", OTHER_DEVICE_MESSAGE = "배포 순서는 정해졌어요?";
+export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadvD4wW3jXqRXfGTDYvnX9VdTs8mJIRKCvV_80hq2OkUc";
+
+export type SettingsScript = SettingsVariant | "stale" | "race";
+export type TalkRefusal = "busy" | "down" | "none";
+export type StreamScript = "ok" | "down" | "drop" | "resync" | "token" | "talk";
+
+const NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
+const TALK_REFUSED: Record<TalkRefusal, { status: number; code: string | null }> = { busy: { status: 429, code: null }, down: { status: 503, code: "gateway_unreachable" }, none: { status: 409, code: "no_owning_agent" } };
+const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
+const closedItem = (row: Item) => row.state === "done" || row.state === "dropped";
 
 function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
-  const closed = (row: Item) => row.state === "done" || row.state === "dropped";
-  if (id === undefined) return { items: rows.filter((row) => !closed(row)) };
-  if (id.startsWith("conversation:")) return { items: rows.filter((row) => row.conversation_id === id.slice("conversation:".length)) };
-  const limit = Number(id.split(":")[1]);
-  return { items: rows.filter(closed).sort((a, b) => b.since - a.since).slice(0, limit) };
-}
-
-export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic";
-
-function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
-  if (name === "items") return itemsBody(scene.rows, id);
-  if (name === "item") return scene.rows.find((row) => row.id === id);
-  if (name === "agents") return scene.agents;
-  if (name === "settings") return settingsView(scene.settings, Math.floor(nowSeconds()));
-  if (name === "settingsHistory") return historyView(scene.settings, Number(id ?? SETTINGS_HISTORY.recent), Math.floor(nowSeconds()));
-  if (name === "settingsModels") return modelsView(scene.settings, Math.floor(nowSeconds()));
-  if (name === "devices") return scene.devices;
-  if (name === "status") return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
-  if (name === "report") {
-    const [report, version] = (id ?? "").split("@");
-    const found = scene.reports[report];
-    return (found && reportOf(found, version ? Number(version) : undefined)) ?? undefined;
-  }
-  if (name === "reports") return { reports: Object.values(scene.reports).filter((report) => report.summary.item_id === id).map(summaryOf) };
-  if (name === "desk") return DESK;
-  if (name === "notices") return noticePage(scene.notices, id);
+  if (id === undefined) return { items: rows.filter((r) => !closedItem(r)) };
+  if (id.startsWith("conversation:")) return { items: rows.filter((r) => r.conversation_id === id.slice("conversation:".length)) };
+  return { items: rows.filter(closedItem).sort((a, b) => b.since - a.since).slice(0, Number(id.split(":")[1])) };
 }
 
 function noticePage(notices: readonly Notice[], id?: string): { notices: Notice[]; unread: number } | undefined {
-  const ordered = [...notices].sort(compareNotices);
-  const unread = ordered.filter((notice) => !notice.read).length;
+  const ordered = [...notices].sort(compareNotices), unread = ordered.filter((n) => !n.read).length;
   if (id === undefined) return { notices: ordered.slice(0, NOTICE_PAGE), unread };
   if (!id.startsWith("before:")) return undefined;
-  const cursor = ordered.find((notice) => notice.id === id.slice("before:".length));
-  if (!cursor) return undefined;
-  return { notices: ordered.filter((notice) => olderThan(notice, cursor)).slice(0, NOTICE_PAGE), unread };
+  const cursor = ordered.find((n) => n.id === id.slice("before:".length));
+  return cursor ? { notices: ordered.filter((n) => olderThan(n, cursor)).slice(0, NOTICE_PAGE), unread } : undefined;
 }
 
-const PERSON = { kind: "person", name: "Owner" } as const;
-const AGENT = { kind: "agent", name: "LINA" } as const;
-
-function file(path: string, size: number, changed_at: number, changed_by: { kind: "person" | "agent"; name: string }) {
-  return { path, kind: "file" as const, size, changed_at, changed_by };
+function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
+  const sec = Math.floor(nowSeconds());
+  switch (name) {
+    case "items": return itemsBody(scene.rows, id);
+    case "item": return scene.rows.find((r) => r.id === id);
+    case "agents": return scene.agents;
+    case "settings": return settingsView(scene.settings, sec);
+    case "settingsHistory": return historyView(scene.settings, Number(id ?? SETTINGS_HISTORY.recent), sec);
+    case "settingsModels": return modelsView(scene.settings, sec);
+    case "devices": return scene.devices;
+    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
+    case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
+    case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
+    case "desk": return DESK;
+    case "notices": return noticePage(scene.notices, id);
+  }
 }
 
+const PERSON = { kind: "person", name: "Owner" } as const, AGENT = { kind: "agent", name: "LINA" } as const;
+const fileEntry = (path: string, size: number, changed_at: number, changed_by: { kind: "person" | "agent"; name: string }) => ({ path, kind: "file" as const, size, changed_at, changed_by });
+const folderEntry = (path: string, changed_at: number, goal?: { id: string; title: string; started_at: number; state: "open" }) => ({ path, kind: "folder" as const, changed_at, ...(goal ? { goal } : {}) });
 const DESK: DeskTree = {
   areas: [
-    { area: "home", repos: [{ repo: "home", entries: [file("list.md", 412, 1_796_400_000, PERSON)] }] },
-    {
-      area: "studio",
-      repos: [{
-        repo: "studio",
-        entries: [
-          { path: "media", kind: "folder", changed_at: 1_796_300_000 },
-          file("media/session.wav", 48_000_000, 1_796_300_000, PERSON),
-          { path: "notes", kind: "folder", changed_at: 1_796_500_000 },
-          { path: "notes/mix", kind: "folder", changed_at: 1_796_500_000 },
-          file("notes/mix/take-1.txt", 1_204, 1_796_500_000, AGENT),
-          file("notes/plan.md", 2_310, 1_796_200_000, PERSON),
-          file("readme.md", 640, 1_796_100_000, PERSON),
-        ],
-      }],
-    },
+    { area: "home", repos: [{ repo: "home", entries: [fileEntry("list.md", 412, 1_796_400_000, PERSON)] }] },
+    { area: "studio", repos: [{ repo: "studio", entries: [folderEntry("media", 1_796_300_000), fileEntry("media/session.wav", 48_000_000, 1_796_300_000, PERSON), folderEntry("notes", 1_796_500_000), folderEntry("notes/mix", 1_796_500_000), fileEntry("notes/mix/take-1.txt", 1_204, 1_796_500_000, AGENT), fileEntry("notes/plan.md", 2_310, 1_796_200_000, PERSON), fileEntry("readme.md", 640, 1_796_100_000, PERSON)] }] },
   ],
-  inbox: {
-    repo: "inbox",
-    entries: [
-      { path: "G1", kind: "folder", changed_at: 1_796_450_000, goal: { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" } },
-      file("G1/changes.md", 3_120, 1_796_450_000, AGENT),
-      file("quote.pdf", 86_000, 1_796_350_000, PERSON),
-    ],
-  },
+  inbox: { repo: "inbox", entries: [folderEntry("G1", 1_796_450_000, { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" }), fileEntry("G1/changes.md", 3_120, 1_796_450_000, AGENT), fileEntry("quote.pdf", 86_000, 1_796_350_000, PERSON)] },
 };
 
 function syntheticPdf(line: string): string {
   const stream = `BT /F1 20 Tf 72 760 Td (${line}) Tj ET`;
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-  ];
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
   let pdf = "%PDF-1.4\n";
-  const offsets = objects.map((body, index) => {
-    const at = pdf.length;
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-    return at;
-  });
-  const xref = pdf.length;
-  const entries = offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("");
-  return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${entries}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const offsets = objects.map((body, i) => { const at = pdf.length; pdf += `${i + 1} 0 obj\n${body}\nendobj\n`; return at; });
+  return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 }
 
 const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>> = {
@@ -111,156 +82,53 @@ const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>
   "inbox/quote.pdf": ["application/pdf", syntheticPdf("Studio quote: 2 days, mix included")],
 };
 
-export function reportsScene(scene: Scene): Scene {
-  return { ...scene, reports: syntheticReports(scene.now, scene.agents.agents.map((agent) => agent.id), { item: "k-101" }) };
-}
+const reportsOf = (scene: Scene) => syntheticReports(scene.now, scene.agents.agents.map((a) => a.id), { item: "k-101" });
+export const reportsScene = (scene: Scene): Scene => ({ ...scene, reports: reportsOf(scene) });
+const cardsScene = (scene: Scene): Scene => ({ ...scene, reports: { ...scene.reports, [REPORT_IDS.long]: reportsOf(scene)[REPORT_IDS.long] } });
 
-function goalMessages(at: number): AgentTalkHistory["messages"] {
+type Msg = AgentTalkHistory["messages"][number];
+const userMsg = (id: string, text: string, timestamp: number, ref?: Msg["ref"]): Msg => ({ id, role: "user", content: `${APP_FIRST_LINE}\n${text}`, timestamp, ...(ref ? { ref } : {}) });
+const botMsg = (id: string, content: string, timestamp: number, ref?: Msg["ref"]): Msg => ({ id, role: "assistant", content, timestamp, ...(ref ? { ref } : {}) });
+
+function cardMessages(agent: string, at: number): Msg[] {
+  const itemCard = (id: string, ts: number) => botMsg(`card-${id}`, "", ts, { kind: "item", id });
   return [
-    { id: "goal-G1-ask", role: "user", content: "이번 릴리스 노트는 어디까지 정리됐어요?", timestamp: at },
-    { id: "goal-G1-reply", role: "assistant", content: "변경 목록은 모았고, 항목별 설명을 쓰고 있어요.", timestamp: at + 60 },
-    { id: "goal-G1-more", role: "user", content: "깨지는 변경은 맨 위에 올려 주세요.", timestamp: at + 120 },
+    userMsg(`cards-ask-${agent}`, "이번 주에 할 일 정리해 줘요.", at), botMsg(`cards-reply-${agent}`, "네, 하나씩 올려 둘게요.", at + 60),
+    ...CARD_IDS.goals.map((id, i) => itemCard(id, at + 120 + i * 10)), itemCard(CARD_IDS.todo, at + 180),
+    botMsg(`report-${REPORT_IDS.long}`, "읽어만 보시면 돼요.", at + 240, { kind: "report", id: REPORT_IDS.long }),
+    userMsg(`cards-more-${agent}`, "사진첩은 어떻게 돼요?", at + 300), botMsg(`cards-more-reply-${agent}`, "정할 게 몇 가지 있어요.", at + 360),
+    itemCard(CARD_IDS.ended, at + 400), itemCard(CARD_IDS.answered, at + 410),
+    ...CARD_IDS.questions.map((id, i) => itemCard(id, at + 420 + i * 10)),
+    userMsg(`point-goal-${agent}`, "제목을 견적 양식으로 바꿔 주세요", at + 500, { kind: "item", id: CARD_IDS.goals[0] }),
   ];
 }
-
-function cardsScene(scene: Scene): Scene {
-  const reports = syntheticReports(scene.now, scene.agents.agents.map((agent) => agent.id), { item: "k-101" });
-  return { ...scene, reports: { ...scene.reports, [REPORT_IDS.long]: reports[REPORT_IDS.long] } };
-}
-
-function cardMessages(agent: string, at: number): AgentTalkHistory["messages"] {
-  const card = (id: string, timestamp: number) => ({ id: `card-${id}`, role: "assistant" as const, content: "", timestamp, ref: { kind: "item" as const, id } });
-  const said = (id: string, role: "user" | "assistant", text: string, timestamp: number) => ({ id: `${id}-${agent}`, role, content: role === "user" ? `${APP_FIRST_LINE}\n${text}` : text, timestamp });
-  return [
-    said("cards-ask", "user", "이번 주에 할 일 정리해 줘요.", at),
-    said("cards-reply", "assistant", "네, 하나씩 올려 둘게요.", at + 60),
-    ...CARD_IDS.goals.map((id, index) => card(id, at + 120 + index * 10)),
-    card(CARD_IDS.todo, at + 180),
-    { id: `report-${REPORT_IDS.long}`, role: "assistant" as const, content: "읽어만 보시면 돼요.", timestamp: at + 240, ref: { kind: "report" as const, id: REPORT_IDS.long } },
-    said("cards-more", "user", "사진첩은 어떻게 돼요?", at + 300),
-    said("cards-more-reply", "assistant", "정할 게 몇 가지 있어요.", at + 360),
-    card(CARD_IDS.ended, at + 400),
-    card(CARD_IDS.answered, at + 410),
-    ...CARD_IDS.questions.map((id, index) => card(id, at + 420 + index * 10)),
-    { id: `point-goal-${agent}`, role: "user" as const, content: `${APP_FIRST_LINE}\n제목을 견적 양식으로 바꿔 주세요`, timestamp: at + 500, ref: { kind: "item" as const, id: CARD_IDS.goals[0] } },
-  ];
-}
-
-export type SettingsScript = SettingsVariant | "stale" | "race";
-
-export const SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
-
-const NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
-
-export const TALK_FRAME_MS = 400;
-
-export type TalkRefusal = "busy" | "down" | "none";
-
-const TALK_REFUSED: Record<TalkRefusal, { status: number; code: string | null }> = {
-  busy: { status: 429, code: null },
-  down: { status: 503, code: "gateway_unreachable" },
-  none: { status: 409, code: "no_owning_agent" },
-};
 
 function wait(ms: number, signal?: AbortSignal, stop?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (stop?.aborted) return resolve();
     if (signal?.aborted) return reject(signal.reason);
-    const timer = setTimeout(finish, ms);
-    const onCaller = () => {
-      clearTimeout(timer);
-      stop?.removeEventListener("abort", onStop);
-      reject(signal?.reason);
-    };
-    const onStop = () => finish();
-    function finish() {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onCaller);
-      stop?.removeEventListener("abort", onStop);
-      resolve();
-    }
-    signal?.addEventListener("abort", onCaller, { once: true });
-    stop?.addEventListener("abort", onStop, { once: true });
+    const done = (ok: boolean) => { clearTimeout(timer); signal?.removeEventListener("abort", onCaller); stop?.removeEventListener("abort", onStop); ok ? resolve() : reject(signal?.reason); };
+    const onCaller = () => done(false), onStop = () => done(true), timer = setTimeout(onStop, ms);
+    signal?.addEventListener("abort", onCaller, { once: true }); stop?.addEventListener("abort", onStop, { once: true });
   });
 }
 
-interface TalkLane {
-  readonly controller: AbortController;
-  readonly done: Promise<void>;
-  settle: () => void;
-  stopped: boolean;
-  closed: boolean;
+interface TalkLane { readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
+function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<string, V> {
+  let map = store.get(scene);
+  if (!map) store.set(scene, (map = new Map()));
+  return map;
 }
+const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>(), agentTalksOf = new WeakMap<Scene, Map<string, Msg[]>>(), versions = new WeakMap<Scene, number>(), logs = new WeakMap<Scene, ChangeLog>();
+let epochs = 0;
 
-const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>();
-
-function talkLanesOf(scene: Scene): Map<string, TalkLane> {
-  let lanes = talkLanes.get(scene);
-  if (!lanes) talkLanes.set(scene, (lanes = new Map()));
-  return lanes;
-}
-
-function openTalkLane(scene: Scene, agent: string): TalkLane {
-  let settle!: () => void;
-  const done = new Promise<void>((resolve) => {
-    settle = resolve;
-  });
-  const lane: TalkLane = { controller: new AbortController(), done, settle, stopped: false, closed: false };
-  talkLanesOf(scene).set(agent, lane);
-  return lane;
-}
-
-function closeTalkLane(scene: Scene, agent: string, lane: TalkLane): void {
-  if (lane.closed) return;
-  lane.closed = true;
-  const lanes = talkLanesOf(scene);
-  if (lanes.get(agent) === lane) lanes.delete(agent);
-  lane.settle();
-}
-
-function cancelledFrames(session: string, run: string, ts: number): AgentTalkEvent[] {
-  return [
-    { event: "run.cancelled", data: { session_id: session, run_id: run, seq: 1, ts, message_id: `stop-${run}` } },
-    { event: "done", data: { session_id: session, run_id: run, seq: 2, ts } },
-  ];
-}
-
-async function* playTurn(scene: Scene, agent: string, frames: readonly AgentTalkEvent[], lane: TalkLane, signal: AbortSignal | undefined, onFrame?: (frame: AgentTalkEvent) => void): AsyncGenerator<AgentTalkEvent> {
-  const seed = frames.find((frame) => frame.event === "run.started") ?? frames[0];
-  const data = seed?.data as { session_id?: string; run_id?: string; ts?: number } | undefined;
-  const session = data?.session_id ?? `app-${agent}`;
-  const run = data?.run_id ?? `run-${agent}-stop`;
-  const ts = typeof data?.ts === "number" ? data.ts : 0;
-  const stopped = () => cancelledFrames(session, run, ts);
-  try {
-    for (const frame of frames) {
-      await wait(TALK_FRAME_MS, signal, lane.controller.signal);
-      if (lane.stopped) {
-        yield* stopped();
-        return;
-      }
-      onFrame?.(frame);
-      yield frame;
-    }
-  } catch (error) {
-    if (lane.stopped) {
-      yield* stopped();
-      return;
-    }
-    throw error;
-  } finally {
-    closeTalkLane(scene, agent, lane);
-  }
-}
-
-export const AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const;
-
-export const APP_FIRST_LINE = "[LINA app]";
+const cancelledFrames = (session: string, run: string, ts: number): AgentTalkEvent[] => [
+  { event: "run.cancelled", data: { session_id: session, run_id: run, seq: 1, ts, message_id: `stop-${run}` } },
+  { event: "done", data: { session_id: session, run_id: run, seq: 2, ts } },
+];
 
 export function syntheticAgentTalkFrames(agent: string, message: string, ts: number, suffix = ""): AgentTalkEvent[] {
-  const session = `app-${agent}`;
-  const run = `run-${agent}-${ts}${suffix}`;
-  const messageId = `msg-${agent}-${ts}${suffix}`;
+  const session = `app-${agent}`, run = `run-${agent}-${ts}${suffix}`, messageId = `msg-${agent}-${ts}${suffix}`;
   let seq = 0;
   const frame = () => ({ session_id: session, run_id: run, seq: (seq += 1), ts });
   return [
@@ -274,222 +142,99 @@ export function syntheticAgentTalkFrames(agent: string, message: string, ts: num
   ];
 }
 
-const versions = new WeakMap<Scene, number>();
-
-export const STREAM_TICK_MS = 300;
-
-export const STREAM_HISTORY = 200;
-
-export const STREAM_DROP_AFTER_MS = 3_000;
-
-export const STREAM_RESYNC_AFTER_MS = 2_000;
-
-export const STREAM_RESTART_AFTER_MS = 3_000;
-
-export const STREAM_TALK_AFTER_MS = 3_000;
-
-export const OTHER_DEVICE_ITEM = "청구서 보내기";
-
-export const OTHER_DEVICE_MESSAGE = "배포 순서는 정해졌어요?";
-
-export type StreamScript = "ok" | "down" | "drop" | "resync" | "token" | "talk";
-
-interface ChangeLog {
-  readonly epoch: number;
-  total: number;
-  readonly events: ChangeEvent[];
-}
-const logs = new WeakMap<Scene, ChangeLog>();
-let epochs = 0;
-
+interface ChangeLog { readonly epoch: number; total: number; readonly events: ChangeEvent[]; }
 function logOf(scene: Scene): ChangeLog {
   let log = logs.get(scene);
-  if (!log) {
-    log = { epoch: (epochs += 1), total: 0, events: [] };
-    logs.set(scene, log);
-  }
+  if (!log) logs.set(scene, (log = { epoch: (epochs += 1), total: 0, events: [] }));
   return log;
 }
-
-function cursorOf(log: ChangeLog, at: number): string {
-  return `s.${log.epoch}.${at}`;
-}
-
+const cursorOf = (log: ChangeLog, at: number) => `s.${log.epoch}.${at}`;
 function positionOf(log: ChangeLog, cursor: string): number | null {
   const match = /^s\.(\d+)\.(\d+)$/.exec(cursor);
   if (!match || Number(match[1]) !== log.epoch) return null;
   const at = Number(match[2]);
   return at > log.total || at < log.total - log.events.length ? null : at;
 }
+const eventsAfter = (log: ChangeLog, at: number) => log.events.slice(log.events.length - (log.total - at));
 
-const agentTalksOf = new WeakMap<Scene, Map<string, AgentTalkHistory["messages"]>>();
-
-function eventsAfter(log: ChangeLog, at: number): ChangeEvent[] {
-  return log.events.slice(log.events.length - (log.total - at));
-}
-
-export interface StreamConnection {
-  readonly since: string | null;
-  first: "tail" | "missed" | "resync" | "refused" | "denied";
-  missed: number;
-  open: boolean;
-}
-
-interface Connection {
-  readonly handlers: ChangeHandlers;
-  readonly record: StreamConnection;
-  at: number;
-  timer: ReturnType<typeof setInterval> | null;
-  resync: boolean;
-  closed: boolean;
-}
-
-export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadvD4wW3jXqRXfGTDYvnX9VdTs8mJIRKCvV_80hq2OkUc";
-
-const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
+export interface StreamConnection { readonly since: string | null; first: "tail" | "missed" | "resync" | "refused" | "denied"; missed: number; open: boolean; }
+interface Connection { readonly handlers: ChangeHandlers; readonly record: StreamConnection; at: number; timer: ReturnType<typeof setInterval> | null; resync: boolean; closed: boolean; }
 
 class SyntheticSubscription implements PushSubscriptionLike {
-  constructor(
-    readonly endpoint: string,
-    private readonly dropped: (subscription: SyntheticSubscription) => void,
-  ) {}
-
-  toJSON(): PushSubscriptionJSON {
-
-    return { endpoint: this.endpoint, expirationTime: null, keys: { p256dh: `B${"A".repeat(86)}`, auth: "A".repeat(22) } };
-  }
-
-  async unsubscribe(): Promise<boolean> {
-    this.dropped(this);
-    return true;
-  }
+  constructor(readonly endpoint: string, private readonly dropped: (subscription: SyntheticSubscription) => void) {}
+  toJSON(): PushSubscriptionJSON { return { endpoint: this.endpoint, expirationTime: null, keys: { p256dh: `B${"A".repeat(86)}`, auth: "A".repeat(22) } }; }
+  async unsubscribe() { this.dropped(this); return true; }
 }
 
 export class SyntheticPushManager implements PushManagerLike {
   private current: SyntheticSubscription | null = null;
   private next = 1;
-
-  async getSubscription(): Promise<PushSubscriptionLike | null> {
-    return this.current;
-  }
-
+  async getSubscription() { return this.current; }
   async subscribe(options: { userVisibleOnly: true; applicationServerKey: Uint8Array }): Promise<PushSubscriptionLike> {
     if (options.applicationServerKey.length !== 65) throw new DOMException("applicationServerKey is not a P-256 public key", "InvalidAccessError");
-    this.current ??= this.make();
-    return this.current;
+    return (this.current ??= this.make());
   }
-
-  rotate(): void {
-    this.current = this.make();
-  }
-
-  private make(): SyntheticSubscription {
-    return new SyntheticSubscription(`https://fcm.googleapis.com/fcm/send/synthetic-${this.next++}`, (subscription) => {
-      if (this.current === subscription) this.current = null;
-    });
-  }
+  rotate(): void { this.current = this.make(); }
+  private make() { return new SyntheticSubscription(`https://fcm.googleapis.com/fcm/send/synthetic-${this.next++}`, (s) => { if (this.current === s) this.current = null; }); }
 }
+export interface SyntheticPush { readonly enabled: boolean; readonly subscriptions: Map<string, PushSubscriptionRequest>; saves: number; removes: number; }
 
-export interface SyntheticPush {
-  readonly enabled: boolean;
-  readonly subscriptions: Map<string, PushSubscriptionRequest>;
-  saves: number;
-  removes: number;
-}
-
-function work(kind: string, id: string): Omit<ChangeEvent, "at"> {
-  return { source: "work", kind, id };
-}
+const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "work", kind, id });
+const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClone(data) });
+const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
 function checkTalkBody(body: TalkRequest): { ok: true; message: string } | { ok: false; status: number; code: string; message: string } {
   const message = body.message.trim();
   if (!message) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
-  if (message.length > 4000) return { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" };
-  return { ok: true, message };
-}
-
-function fail(status: number, detail: string, code?: string): WriteResult<never> {
-  return { ok: false, status, detail, code };
+  return message.length > 4000 ? { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" } : { ok: true, message };
 }
 
 function noonYesterdaySeconds(): number {
   const at = new Date(nowSeconds() * 1000);
-  at.setDate(at.getDate() - 1);
-  at.setHours(12, 0, 0, 0);
+  at.setDate(at.getDate() - 1); at.setHours(12, 0, 0, 0);
   return Math.floor(at.getTime() / 1000);
 }
 
 export class SyntheticSource implements Source {
   readonly scene: Scene;
   private readonly served = new Map<string, number>();
-  private readonly talkRefusal: TalkRefusal | null;
-
-  private readonly reportsDemo: boolean;
-
-  private readonly todoCards: boolean;
-
-  private readonly cardsDemo: boolean;
-
-  private readonly chatsDemo: boolean;
-
-  get agentTalks(): Map<string, AgentTalkHistory["messages"]> {
-    let talks = agentTalksOf.get(this.scene);
-    if (!talks) agentTalksOf.set(this.scene, (talks = new Map()));
-    return talks;
-  }
   private readonly connections = new Set<Connection>();
+  private readonly talkRefusal: TalkRefusal | null;
+  private readonly reportsDemo: boolean;
+  private readonly todoCards: boolean;
+  private readonly cardsDemo: boolean;
+  private readonly chatsDemo: boolean;
   private readonly script: StreamScript;
   private streamDown: boolean;
-
+  private tokenRefused = false;
+  private settingsRead: string | null = null;
+  private talkSerial = 0;
+  private staleNext: boolean;
+  private raceNext: boolean;
+  get agentTalks() { return sceneMap(agentTalksOf, this.scene); }
   readonly stream: StreamConnection[] = [];
   reads = 0;
-
-  private tokenRefused = false;
-
   readonly push: SyntheticPush;
   readonly pushManager = new SyntheticPushManager();
-
-  private settingsRead: string | null = null;
-
-  private talkSerial = 0;
-
-  private staleNext: boolean;
-
-  private raceNext: boolean;
-
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
   constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkRefusal | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean } = {}) {
-    this.reportsDemo = options.reports ?? false;
-    this.todoCards = options.todoList ?? false;
-    this.cardsDemo = options.cards ?? false;
-    this.chatsDemo = options.chats ?? false;
-    this.staleNext = options.settings === "stale";
-    this.raceNext = options.settings === "race";
-    this.talkRefusal = options.talk ?? null;
+    this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false;
+    this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; this.talkRefusal = options.talk ?? null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
-    this.script = options.live ?? "ok";
-    this.streamDown = this.script === "down";
-    const scene =
-      options.scene ??
-      generateScene(options.seed ?? SYNTHETIC_SEED, {
-        now: Math.floor(options.now ?? nowSeconds()),
-        manyTodos: options.manyTodos,
-        delegatedTodos: options.delegatedTodos,
-        manyFinished: options.manyFinished,
-        todoList: options.todoList,
-        cards: this.cardsDemo,
-        chats: this.chatsDemo,
-        settings: options.settings === "stale" || options.settings === "race" ? null : options.settings,
-      });
+    this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
+    const scene = options.scene ?? generateScene(options.seed ?? SYNTHETIC_SEED, {
+      now: Math.floor(options.now ?? nowSeconds()), manyTodos: options.manyTodos, delegatedTodos: options.delegatedTodos,
+      manyFinished: options.manyFinished, todoList: options.todoList, cards: this.cardsDemo, chats: this.chatsDemo,
+      settings: options.settings === "stale" || options.settings === "race" ? null : options.settings,
+    });
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
   }
 
   async reportImage(id: string, position: number): Promise<ReportImage> {
     const report = this.scene.reports[id];
-
-    if (report && id === REPORT_IDS.slow && position === 0) await new Promise((resolve) => setTimeout(resolve, SLOW_IMAGE_MS));
+    if (report && id === REPORT_IDS.slow && position === 0) await new Promise((r) => setTimeout(r, SLOW_IMAGE_MS));
     const url = report ? reportImageData(position, report.imageRevision ?? 0) : null;
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
@@ -504,38 +249,29 @@ export class SyntheticSource implements Source {
   }
 
   async runFile(run: string, name: string): Promise<DeskFile> {
-    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((each) => each.run === run && each.artifacts.includes(name)));
+    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
     return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
   }
 
   async picture(path: string): Promise<ReportImage> {
     const drawn = { ok: true as const, url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", release: () => {} };
     if (path === `${BOARD_BASE}/person/avatar`) return this.scene.settings.personPicture ? drawn : { ok: false, status: 404 };
-    const prefix = `${BOARD_BASE}/agents/`;
-    const suffix = "/avatar";
+    const prefix = `${BOARD_BASE}/agents/`, suffix = "/avatar";
     if (path.startsWith(prefix) && path.endsWith(suffix)) {
       const id = decodeURIComponent(path.slice(prefix.length, -suffix.length));
-      const agent = this.scene.agents.agents.find((each) => each.id === id);
-      if (agent && (agent as { avatar?: true }).avatar === true) return drawn;
+      if ((this.scene.agents.agents.find((each) => each.id === id) as { avatar?: true } | undefined)?.avatar === true) return drawn;
     }
     return { ok: false, status: 404 };
   }
 
-  reportImagesChangedElsewhere(id: string): boolean {
+  private touchReport(id: string, edit: (report: NonNullable<Scene["reports"][string]>) => void): boolean {
     const report = this.scene.reports[id];
     if (!report) return false;
-    report.imageRevision = (report.imageRevision ?? 0) + 1;
-    this.changed({ source: "reports", kind: "updated", id });
+    edit(report); this.changed({ source: "reports", kind: "updated", id });
     return true;
   }
-
-  reportEditedElsewhere(id: string): boolean {
-    const report = this.scene.reports[id];
-    if (!report) return false;
-    editedReport(report, Math.floor(nowSeconds()));
-    this.changed({ source: "reports", kind: "updated", id });
-    return true;
-  }
+  reportImagesChangedElsewhere = (id: string) => this.touchReport(id, (r) => { r.imageRevision = (r.imageRevision ?? 0) + 1; });
+  reportEditedElsewhere = (id: string) => this.touchReport(id, (r) => editedReport(r, Math.floor(nowSeconds())));
 
   async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
     const at = nowSeconds();
@@ -543,8 +279,7 @@ export class SyntheticSource implements Source {
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
     const body = bodyOf(this.scene, name, id);
     if (body === undefined) return { kind: "missing", at };
-    const key = `${name}:${id ?? ""}`;
-    const version = versions.get(this.scene) ?? 0;
+    const key = `${name}:${id ?? ""}`, version = versions.get(this.scene) ?? 0;
     if (name === "settings") this.settingsRead = revisionOf(this.scene.settings).id;
     if (this.served.get(key) === version) return { kind: "unchanged", at };
     this.served.set(key, version);
@@ -555,31 +290,23 @@ export class SyntheticSource implements Source {
     const row = this.scene.rows.find((each) => each.id === id);
     if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
     if (!row.on_person) return fail(409, `${id} is not waiting on the person`);
-    if (["option", "text", "rest"].filter((key) => key in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
-    const at = Math.floor(nowSeconds());
-    const closing: [TodoItem, string][] = [];
+    if (["option", "text", "rest"].filter((k) => k in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
+    const at = Math.floor(nowSeconds()), closing: [TodoItem, string][] = [];
     if ("option" in body) {
       if (!row.todo.options.includes(body.option)) return fail(400, `${body.option} is not one of the options`);
       closing.push([row, body.option]);
     } else if ("text" in body) {
       const text = body.text.trim();
-
       if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
-      const open = this.scene.rows.filter((each): each is TodoItem => each.kind === "todo" && each.on_person && each.goal_id !== null && each.goal_id === row.goal_id && !!each.todo.recommend);
+      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && e.on_person && e.goal_id !== null && e.goal_id === row.goal_id && !!e.todo.recommend);
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
-      closing.push(...open.map((each): [TodoItem, string] => [each, each.todo.recommend ?? ""]));
+      closing.push(...open.map((e): [TodoItem, string] => [e, e.todo.recommend ?? ""]));
     }
-    for (const [wait, answer] of closing) {
-      wait.state = "done";
-      wait.on_person = false;
-      wait.since = at;
-      wait.todo.answer = answer;
-      wait.todo.answered_by = "person";
-    }
+    for (const [wait, answer] of closing) Object.assign(wait, { state: "done", on_person: false, since: at }) && Object.assign(wait.todo, { answer, answered_by: "person" });
     this.changed(...closing.map(([wait]) => work("answered", wait.id)));
-    return { ok: true, data: structuredClone(itemsBody(this.scene.rows)) };
+    return okData(itemsBody(this.scene.rows));
   }
 
   async addItem(body: NewItem): Promise<WriteResult<Item>> {
@@ -587,220 +314,174 @@ export class SyntheticSource implements Source {
     if (!text) return fail(400, "text is required");
     if (text.length > 2000) return fail(400, "text must be 1-2000 characters after trimming");
     if (body.due != null && !/^\d{4}-\d{2}-\d{2}$/.test(body.due)) return fail(400, `due must be YYYY-MM-DD, not ${body.due}`);
-    const named = body.agent;
-    const listed = (id: string) => this.scene.agents.agents.some((agent) => agent.id === id);
-    let keeper: string;
-    if (named === undefined) {
-      const lina = this.scene.settings.linaAgent;
-      if (!lina || !listed(lina)) return fail(400, "no_agent");
-      keeper = lina;
-    } else if (!listed(named)) return fail(404, `no agent ${named}`);
-    else keeper = named;
-    const numbers = this.scene.rows.flatMap((row) => (/^T\d+$/.test(row.id) ? [Number(row.id.slice(1))] : []));
-    const id = `T${Math.max(0, ...numbers) + 1}`;
+    const keeper = body.agent ?? this.scene.settings.linaAgent;
+    if (!keeper) return fail(400, "no_agent");
+    if (!this.scene.agents.agents.some((a) => a.id === keeper)) return fail(body.agent === undefined ? 400 : 404, body.agent === undefined ? "no_agent" : `no agent ${keeper}`);
+    const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
       todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, endable: true },
     };
-    this.scene.rows.push(row);
-    this.changed(work("created", id));
-    return { ok: true, data: structuredClone(row) };
+    this.scene.rows.push(row); this.changed(work("created", id));
+    return okData(row);
   }
 
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
-    const row = this.scene.rows.find((each) => each.id === id);
-    if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
-    const checked = checkTalkBody(body);
-    if (!checked.ok) return checked;
-    if (this.talkRefusal) return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
-    const agent = row.doer ?? row.agent;
-    const ahead = talkLanesOf(this.scene).get(agent);
-    if (ahead) return { ok: true, events: this.followAgent(agent, checked.message, ahead, body.after_this, signal) };
-    return { ok: true, events: this.runTurn(agent, syntheticAgentTalkFrames(agent, checked.message, nowSeconds(), `-${id}`), signal) };
-  }
-
-  async itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>> {
-    const row = this.scene.rows.find((each) => each.id === id);
-    const messages = row?.id === "G1" ? goalMessages(row.since) : [];
-    return { kind: "data", data: { agent: row?.agent ?? "", session_id: messages.length ? `goal-${id}` : null, messages }, at: nowSeconds() };
+    const row = this.scene.rows.find((e) => e.id === id);
+    return row ? this.startTalk(row.doer ?? row.agent, body, signal, this.talkRefusal, `-${id}`) : { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
   }
 
   async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
-    if (!this.scene.agents.agents.some((each) => each.id === agent)) return { ok: false, status: 404, code: "unknown_agent", message: `no agent ${agent}` };
-    const checked = checkTalkBody(body);
-    if (!checked.ok) return checked;
-    if (this.talkRefusal === "busy" || this.talkRefusal === "down") return { ok: false, ...TALK_REFUSED[this.talkRefusal] };
-    const question = this.cardsDemo && !body.images?.length ? this.openQuestion(agent) : null;
-    if (question) await this.answer(question.id, { text: checked.message });
-    const ahead = talkLanesOf(this.scene).get(agent);
-    if (ahead) return { ok: true, events: this.followAgent(agent, checked.message, ahead, body.after_this, signal) };
-    const at = nowSeconds();
-    const userId = `user-${agent}-${at}`;
-    return { ok: true, events: this.runTurn(agent, syntheticAgentTalkFrames(agent, checked.message, at), signal, (frame) => this.keepReply(agent, userId, checked.message, at, frame)) };
+    if (!this.scene.agents.agents.some((e) => e.id === agent)) return { ok: false, status: 404, code: "unknown_agent", message: `no agent ${agent}` };
+    const refusal = this.talkRefusal === "busy" || this.talkRefusal === "down" ? this.talkRefusal : null;
+    return this.startTalk(agent, body, signal, refusal, "", async (message) => {
+      if (!this.cardsDemo || body.images?.length) return;
+      const carded = new Set(this.agentHistory(agent).flatMap((m) => (m.ref?.kind === "item" ? [m.ref.id] : [])));
+      const q = this.scene.rows.filter((r): r is TodoItem => r.kind === "todo" && r.state === "waiting" && r.todo.options.length > 0 && carded.has(r.id)).sort((a, b) => b.since - a.since)[0];
+      if (q) await this.answer(q.id, { text: message });
+    }, true);
   }
 
-  private openQuestion(agent: string): TodoItem | null {
-    const carded = new Set(this.agentHistory(agent).flatMap((message) => (message.ref?.kind === "item" ? [message.ref.id] : [])));
-    const open = this.scene.rows.filter((row): row is TodoItem => row.kind === "todo" && row.state === "waiting" && row.todo.options.length > 0 && carded.has(row.id));
-    return open.sort((a, b) => b.since - a.since)[0] ?? null;
+  private async startTalk(agent: string, body: TalkRequest, signal: AbortSignal | undefined, refusal: TalkRefusal | null, suffix: string, before?: (msg: string) => Promise<void>, persist = false): Promise<AgentTalkResult> {
+    const checked = checkTalkBody(body);
+    if (!checked.ok) return checked;
+    if (refusal) return { ok: false, ...TALK_REFUSED[refusal] };
+    await before?.(checked.message);
+    const ahead = sceneMap(talkLanes, this.scene).get(agent);
+    if (ahead) return { ok: true, events: this.followAgent(agent, checked.message, ahead, body.after_this, signal) };
+    const at = nowSeconds(), userId = `user-${agent}-${at}`;
+    const onFrame = persist ? (frame: AgentTalkEvent) => this.keepReply(agent, userId, checked.message, at, frame) : undefined;
+    return { ok: true, events: this.runTurn(agent, syntheticAgentTalkFrames(agent, checked.message, at, suffix), signal, onFrame) };
+  }
+
+  async itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>> {
+    const row = this.scene.rows.find((e) => e.id === id);
+    const messages: Msg[] = row?.id === "G1" ? [
+      { id: "goal-G1-ask", role: "user", content: "이번 릴리스 노트는 어디까지 정리됐어요?", timestamp: row.since },
+      { id: "goal-G1-reply", role: "assistant", content: "변경 목록은 모았고, 항목별 설명을 쓰고 있어요.", timestamp: row.since + 60 },
+      { id: "goal-G1-more", role: "user", content: "깨지는 변경은 맨 위에 올려 주세요.", timestamp: row.since + 120 },
+    ] : [];
+    return { kind: "data", data: { agent: row?.agent ?? "", session_id: messages.length ? `goal-${id}` : null, messages }, at: nowSeconds() };
   }
 
   async reopen(id: string): Promise<WriteResult<Item>> {
-    const row = this.scene.rows.find((each) => each.id === id);
+    const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "todo") return fail(404, "no to-do has this id");
     if (row.state !== "done" || row.todo.answered_by !== "person") return fail(409, "the to-do is open, or an answer or the core ended it");
-    row.state = "waiting";
-    row.on_person = true;
-    row.since = Math.floor(nowSeconds());
-    row.todo.answer = null;
-    row.todo.answered_by = null;
+    Object.assign(row, { state: "waiting", on_person: true, since: Math.floor(nowSeconds()) });
+    Object.assign(row.todo, { answer: null, answered_by: null });
     this.changed(work("todo", row.id));
-    return { ok: true, data: structuredClone(row) };
+    return okData(row);
   }
 
   async rename(id: string, body: NewTitle): Promise<WriteResult<Item>> {
-    const row = this.scene.rows.find((each) => each.id === id);
+    const row = this.scene.rows.find((e) => e.id === id);
     if (!row || row.kind !== "goal") return fail(404, "no goal has this id", "unknown_item");
     const title = body.title.trim();
     if (!title) return fail(400, "the title is empty", "empty_title");
-    if (title !== row.title) {
-      row.title = title;
-      this.changed(work("goal", row.id));
-    }
-    return { ok: true, data: structuredClone(row) };
+    if (title !== row.title) { row.title = title; this.changed(work("goal", row.id)); }
+    return okData(row);
   }
 
   async markNoticeRead(id: string): Promise<WriteResult<Notice>> {
-    const notice = this.scene.notices.find((each) => each.id === id);
+    const notice = this.scene.notices.find((e) => e.id === id);
     if (!notice) return fail(404, "unknown_notice");
-    if (!notice.read) {
-      notice.read = true;
-      this.changed(work("notice", id));
-    }
-    return { ok: true, data: structuredClone(notice) };
+    if (!notice.read) { notice.read = true; this.changed(work("notice", id)); }
+    return okData(notice);
   }
 
   async markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>> {
-    const cursor = this.scene.notices.find((each) => each.id === through);
+    const cursor = this.scene.notices.find((e) => e.id === through);
     if (!cursor) return fail(404, "unknown_notice");
     let marked = false;
-    for (const notice of this.scene.notices) {
-      if (!notice.read && notice.at <= cursor.at) {
-        notice.read = true;
-        marked = true;
-      }
-    }
+    for (const n of this.scene.notices) if (!n.read && n.at <= cursor.at) { n.read = true; marked = true; }
     if (marked) this.changed(work("notice", through));
-    return { ok: true, data: { unread: this.scene.notices.filter((notice) => !notice.read).length } };
+    return { ok: true, data: { unread: this.scene.notices.filter((n) => !n.read).length } };
   }
 
   noticeSentence(id: string, sentence: string): void {
-    const notice = this.scene.notices.find((each) => each.id === id);
-    if (!notice || notice.sentence === sentence) return;
-    notice.sentence = sentence;
-    this.changed(work("notice", id));
+    const notice = this.scene.notices.find((e) => e.id === id);
+    if (notice && notice.sentence !== sentence) { notice.sentence = sentence; this.changed(work("notice", id)); }
   }
-
-  noticeArrives(notice: Omit<Notice, "read">): void {
-    this.scene.notices.unshift({ ...notice, read: false });
-    this.changed(work("notice", notice.id));
-  }
+  noticeArrives(notice: Omit<Notice, "read">): void { this.scene.notices.unshift({ ...notice, read: false }); this.changed(work("notice", notice.id)); }
 
   stopAgentTalk(agent: string): Promise<WriteResult<null>> {
-    const lane = talkLanesOf(this.scene).get(agent);
-    if (lane) {
-      lane.stopped = true;
-      lane.controller.abort();
-    }
+    const lane = sceneMap(talkLanes, this.scene).get(agent);
+    if (lane) { lane.stopped = true; lane.controller.abort(); }
     return Promise.resolve({ ok: true, data: null });
   }
 
   private keepReply(agent: string, userId: string, message: string, at: number, frame: AgentTalkEvent): void {
-    if (frame.event !== "assistant.completed") return;
-    this.agentHistory(agent).push({ id: userId, role: "user", content: `${APP_FIRST_LINE}\n${message}`, timestamp: at }, { id: frame.data.message_id, role: "assistant", content: frame.data.content, timestamp: nowSeconds() });
+    if (frame.event === "assistant.completed") this.agentHistory(agent).push(userMsg(userId, message, at), botMsg(frame.data.message_id, frame.data.content, nowSeconds()));
   }
 
   private async *runTurn(agent: string, frames: readonly AgentTalkEvent[], signal: AbortSignal | undefined, onFrame?: (frame: AgentTalkEvent) => void, waitFor?: { ahead: TalkLane; started: AgentTalkEvent }): AsyncGenerator<AgentTalkEvent> {
     if (waitFor) {
-      yield waitFor.started;
-      await waitFor.ahead.done;
+      yield waitFor.started; await waitFor.ahead.done;
       if (signal?.aborted) return;
       if (waitFor.ahead.stopped) {
         const session = "session_id" in waitFor.started.data && typeof waitFor.started.data.session_id === "string" ? waitFor.started.data.session_id : `app-${agent}`;
-        yield* cancelledFrames(session, `run-${agent}-stop`, 0);
-        return;
+        yield* cancelledFrames(session, `run-${agent}-stop`, 0); return;
       }
     }
-    const lane = openTalkLane(this.scene, agent);
+    let settle!: () => void;
+    const lane: TalkLane = { controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
+    sceneMap(talkLanes, this.scene).set(agent, lane);
+    const seed = frames.find((f) => f.event === "run.started") ?? frames[0], data = seed?.data as { session_id?: string; run_id?: string; ts?: number } | undefined;
+    const stopFrames = () => cancelledFrames(data?.session_id ?? `app-${agent}`, data?.run_id ?? `run-${agent}-stop`, typeof data?.ts === "number" ? data.ts : 0);
     try {
-      yield* playTurn(this.scene, agent, frames, lane, signal, onFrame);
-    } finally {
+      for (const frame of frames) {
+        await wait(TALK_FRAME_MS, signal, lane.controller.signal);
+        if (lane.stopped) { yield* stopFrames(); return; }
+        onFrame?.(frame); yield frame;
+      }
+    } catch (error) { if (lane.stopped) { yield* stopFrames(); return; } throw error; }
+    finally {
+      if (!lane.closed) {
+        lane.closed = true;
+        const lanes = sceneMap(talkLanes, this.scene);
+        if (lanes.get(agent) === lane) lanes.delete(agent);
+        lane.settle();
+      }
       this.talked(agent);
     }
   }
 
   private followAgent(agent: string, message: string, ahead: TalkLane, afterThis: boolean, signal?: AbortSignal): AsyncGenerator<AgentTalkEvent> {
-    const at = nowSeconds();
-    const suffix = `-${(this.talkSerial += 1)}`;
-    const frames = syntheticAgentTalkFrames(agent, message, at, suffix);
-    const started = frames[0];
+    const at = nowSeconds(), suffix = `-${(this.talkSerial += 1)}`, frames = syntheticAgentTalkFrames(agent, message, at, suffix), started = frames[0];
     const userId = started.event === "talk.started" ? started.data.message_id ?? `user-${agent}-${at}${suffix}` : `user-${agent}-${at}${suffix}`;
-    if (!afterThis) {
-      const session = `app-${agent}`;
-      return (async function* () {
-        if (started.event === "talk.started") yield { ...started, data: { ...started.data, message_id: userId, delivery: "steered" } };
-        yield { event: "done", data: { session_id: session, run_id: `steer-${userId}`, seq: 1, ts: at } };
-      })();
-    }
+    if (!afterThis) return (async function* () {
+      if (started.event === "talk.started") yield { ...started, data: { ...started.data, message_id: userId, delivery: "steered" } };
+      yield { event: "done", data: { session_id: `app-${agent}`, run_id: `steer-${userId}`, seq: 1, ts: at } };
+    })();
     const queued = started.event === "talk.started" ? { ...started, data: { ...started.data, message_id: userId, delivery: "queued" as const } } : started;
     return this.runTurn(agent, frames.slice(1), signal, (frame) => this.keepReply(agent, userId, message, at, frame), { ahead, started: queued });
   }
 
   protected talked(agent: string): void {
-    const card = this.scene.agents.agents.find((each) => each.id === agent);
+    const card = this.scene.agents.agents.find((e) => e.id === agent);
     if (card) card.last_message_at = nowSeconds();
     this.changed({ source: "talk", kind: "message", id: agent });
   }
 
-  private anotherDeviceTalks(): void {
-    const agent = this.scene.agents.agents[0]?.id;
-    if (!agent) return;
-    const at = nowSeconds();
-    this.agentHistory(agent).push({ id: `user-${agent}-${at}`, role: "user", content: `${APP_FIRST_LINE}\n${OTHER_DEVICE_MESSAGE}`, timestamp: at }, { id: `msg-${agent}-${at}`, role: "assistant", content: AGENT_REPLY_DELTAS.join(""), timestamp: at });
-    this.talked(agent);
-  }
-
   async agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>> {
     const at = nowSeconds();
-    if (!this.scene.agents.agents.some((each) => each.id === agent)) return { kind: "missing", at };
+    if (!this.scene.agents.agents.some((e) => e.id === agent)) return { kind: "missing", at };
     const messages = this.agentHistory(agent);
     return { kind: "data", data: { agent, session_id: messages.length ? `app-${agent}` : null, messages: structuredClone(messages) }, at };
   }
 
-  private agentHistory(agent: string): AgentTalkHistory["messages"] {
+  private agentHistory(agent: string): Msg[] {
     let kept = this.agentTalks.get(agent);
     if (!kept) {
-      const noonYesterday = noonYesterdaySeconds();
-      const [first, , third] = this.scene.agents.agents;
+      const noon = noonYesterdaySeconds(), [first, , third] = this.scene.agents.agents;
       if (agent === first?.id) {
-        kept = [
-          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n어디까지 왔어요?`, timestamp: noonYesterday },
-          { id: `seed-${agent}-assistant`, role: "assistant", content: "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", timestamp: noonYesterday + 60 },
-          ...(this.reportsDemo ? reportMessages(noonYesterday + 120) : []),
-          ...(this.cardsDemo ? cardMessages(agent, noonYesterday + 180) : []),
-        ];
+        kept = [userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
       } else if (this.chatsDemo && agent === third?.id) {
-
-        kept = [
-          { id: `seed-${agent}-user`, role: "user", content: `${APP_FIRST_LINE}\n분기 숫자는 언제 나와요?`, timestamp: noonYesterday - 86_400 },
-          { id: `seed-${agent}-assistant`, role: "assistant", content: "금요일까지 정리해서 올릴게요.", timestamp: noonYesterday - 86_400 + 60 },
-        ];
+        kept = [userMsg(`seed-${agent}-user`, "분기 숫자는 언제 나와요?", noon - 86_400), botMsg(`seed-${agent}-assistant`, "금요일까지 정리해서 올릴게요.", noon - 86_400 + 60)];
       } else kept = [];
-
       if (this.todoCards) {
-        const cards = this.scene.rows
-          .filter((row) => row.agent === agent && row.state !== "done" && row.state !== "dropped" && (row.kind === "goal" || (row.kind === "todo" && row.on_person)))
-          .map((row) => ({ id: `card-${row.id}`, role: "assistant" as const, content: "", ref: { kind: "item" as const, id: row.id }, timestamp: row.since }));
+        const cards = this.scene.rows.filter((r) => r.agent === agent && !closedItem(r) && (r.kind === "goal" || (r.kind === "todo" && r.on_person))).map((r) => botMsg(`card-${r.id}`, "", r.since, { kind: "item", id: r.id }));
         kept = [...cards, ...kept].sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
       }
       this.agentTalks.set(agent, kept);
@@ -809,203 +490,122 @@ export class SyntheticSource implements Source {
   }
 
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket {
-    const record: StreamConnection = { since, first: "refused", missed: 0, open: false };
+    const record: StreamConnection = { since, first: "refused", missed: 0, open: false }, connection: Connection = { handlers, record, at: 0, timer: null, resync: false, closed: false };
     this.stream.push(record);
-    const connection: Connection = { handlers, record, at: 0, timer: null, resync: false, closed: false };
     const opening = this.stream.length === 1;
     queueMicrotask(() => {
       if (connection.closed) return;
-      if (this.streamDown) {
-        connection.closed = true;
-        handlers.closed(false);
-        return;
-      }
-      if (this.tokenRefused) {
-        connection.closed = true;
-        record.first = "denied";
-        handlers.closed(true);
-        return;
-      }
-      const log = logOf(this.scene);
-      const at = since === null ? log.total : positionOf(log, since);
+      if (this.streamDown) { connection.closed = true; handlers.closed(false); return; }
+      if (this.tokenRefused) { connection.closed = true; record.first = "denied"; handlers.closed(true); return; }
+      const log = logOf(this.scene), at = since === null ? log.total : positionOf(log, since);
       let message: ChangeMessage;
-      if (at === null) {
-        record.first = "resync";
-        message = { cursor: cursorOf(log, log.total), resync: true };
-      } else {
-        const missed = eventsAfter(log, at);
-        record.first = since === null ? "tail" : "missed";
-        record.missed = missed.length;
-        message = { cursor: cursorOf(log, log.total), events: missed };
-      }
-      record.open = true;
-      connection.at = log.total;
-      this.connections.add(connection);
+      if (at === null) { record.first = "resync"; message = { cursor: cursorOf(log, log.total), resync: true }; }
+      else { const missed = eventsAfter(log, at); record.first = since === null ? "tail" : "missed"; record.missed = missed.length; message = { cursor: cursorOf(log, log.total), events: missed }; }
+      record.open = true; connection.at = log.total; this.connections.add(connection);
       connection.timer = setInterval(() => this.tick(connection), STREAM_TICK_MS);
       handlers.message(message);
-      if (opening && this.script === "drop") setTimeout(() => this.dropWhileAnotherDeviceWrites(), STREAM_DROP_AFTER_MS);
-      if (opening && this.script === "resync") setTimeout(() => this.resyncStreams(), STREAM_RESYNC_AFTER_MS);
-      if (opening && this.script === "token") setTimeout(() => this.restartCore(), STREAM_RESTART_AFTER_MS);
-      if (opening && this.script === "talk") setTimeout(() => this.anotherDeviceTalks(), STREAM_TALK_AFTER_MS);
+      if (opening) {
+        const timers: Partial<Record<StreamScript, [number, () => void]>> = {
+          drop: [STREAM_DROP_AFTER_MS, () => { this.dropStreams(); void this.addItem({ agent: this.scene.agents.agents[0].id, text: OTHER_DEVICE_ITEM, due: null }); }],
+          resync: [STREAM_RESYNC_AFTER_MS, () => this.resyncStreams()], token: [STREAM_RESTART_AFTER_MS, () => this.restartCore()],
+          talk: [STREAM_TALK_AFTER_MS, () => {
+            const a = this.scene.agents.agents[0]?.id, t = nowSeconds();
+            if (a) { this.agentHistory(a).push(userMsg(`user-${a}-${t}`, OTHER_DEVICE_MESSAGE, t), botMsg(`msg-${a}-${t}`, AGENT_REPLY_DELTAS.join(""), t)); this.talked(a); }
+          }],
+        };
+        const scheduled = timers[this.script];
+        if (scheduled) setTimeout(scheduled[1], scheduled[0]);
+      }
     });
     return { close: () => this.end(connection, false) };
   }
 
-  dropStreams(): void {
-    for (const connection of [...this.connections]) this.end(connection, true);
-  }
-
-  resyncStreams(): void {
-    for (const connection of this.connections) connection.resync = true;
-  }
-
-  restartCore(): void {
-    this.dropStreams();
-    this.tokenRefused = true;
-  }
-
-  async pushKey(): Promise<ReadResult<PushKey>> {
-    const enabled = this.push.enabled;
-    return { kind: "data", data: { version: 1, enabled, publicKey: enabled ? SYNTHETIC_PUSH_KEY : null }, at: nowSeconds() };
-  }
+  dropStreams(): void { for (const c of [...this.connections]) this.end(c, true); }
+  resyncStreams(): void { for (const c of this.connections) c.resync = true; }
+  restartCore(): void { this.dropStreams(); this.tokenRefused = true; }
+  setStreamDown(down: boolean): void { this.streamDown = down; }
+  async pushKey(): Promise<ReadResult<PushKey>> { const enabled = this.push.enabled; return { kind: "data", data: { version: 1, enabled, publicKey: enabled ? SYNTHETIC_PUSH_KEY : null }, at: nowSeconds() }; }
 
   async savePushSubscription(body: PushSubscriptionRequest): Promise<WriteResult<PushSubscriptionResult>> {
     if (!this.push.enabled) return fail(503, "push is not set up");
     let host = "";
-    try {
-      const url = new URL(body.endpoint);
-      host = url.protocol === "https:" ? url.hostname : "";
-    } catch {
-      host = "";
-    }
-    if (!PUSH_HOSTS.some((rule) => rule.test(host))) return fail(400, "endpoint is not a known push service");
+    try { const url = new URL(body.endpoint); host = url.protocol === "https:" ? url.hostname : ""; } catch { host = ""; }
+    if (!PUSH_HOSTS.some((r) => r.test(host))) return fail(400, "endpoint is not a known push service");
     if (base64UrlBytes(body.keys.p256dh).length !== 65 || base64UrlBytes(body.keys.auth).length !== 16) return fail(400, "keys are not a P-256 key and a 16-byte secret");
     const created = !this.push.subscriptions.has(body.endpoint);
-    this.push.subscriptions.set(body.endpoint, structuredClone(body));
-    this.push.saves += 1;
-    const id = [...this.push.subscriptions.keys()].indexOf(body.endpoint) + 1;
-    return { ok: true, data: { ok: true, id: id.toString(16).padStart(32, "0"), created } };
+    this.push.subscriptions.set(body.endpoint, structuredClone(body)); this.push.saves += 1;
+    return okData({ ok: true, id: ([...this.push.subscriptions.keys()].indexOf(body.endpoint) + 1).toString(16).padStart(32, "0"), created });
   }
-
-  async removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> {
-    this.push.removes += 1;
-    return { ok: true, data: { ok: true, removed: this.push.subscriptions.delete(body.endpoint) } };
-  }
+  removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
 
   async signInDevice(name: string, runner: string): Promise<WriteResult<DeviceAsk>> {
-    const machine = this.scene.devices.machines.find((each) => each.name === name);
+    const machine = this.scene.devices.machines.find((e) => e.name === name), found = machine?.runners.find((e) => e.name === runner);
     if (!machine) return fail(404, "no work machine has this name");
-    const found = machine.runners.find((each) => each.name === runner);
     if (!found) return fail(404, "the machine reports no runner of this name");
-    found.signingIn = true;
-    this.changed(work("machine", name));
-    return { ok: true, data: { ok: true, device: name, action: "sign-in", state: "started" } };
+    found.signingIn = true; this.changed(work("machine", name));
+    return okData({ ok: true, device: name, action: "sign-in", state: "started" });
   }
 
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     if (this.settingsRead !== null && this.settingsRead !== revision) return NOT_THE_READ;
     return this.writeSettings("patch", () => mergePatch(currentSettings(this.scene.settings), patch), { kind: "app", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.device });
   }
-
   async rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>> {
     if (this.settingsRead !== null && this.settingsRead !== revision) return NOT_THE_READ;
     const { revisions } = this.scene.settings;
-    if (revisions.length < 2) return this.settingsRefused("rollback", null, fail(422, "there is no revision to roll back to"));
+    if (revisions.length < 2) { this.settingsWrites.push({ kind: "rollback", ifMatch: null, status: 422 }); return fail(422, "there is no revision to roll back to"); }
     return this.writeSettings("rollback", () => revisions[revisions.length - 2], { kind: "rollback", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.device }, revisionOf(this.scene.settings).id);
   }
-
   settingsWrittenElsewhere(device = "솔방울"): void {
     const cap = currentSettings(this.scene.settings).devices?.workers?.[device]?.cap ?? 1;
     this.settingsPatchedElsewhere({ devices: { workers: { [device]: { cap: cap + 1 } } } });
   }
-
   settingsPatchedElsewhere(patch: SettingsPatch): { ok: true; rev: string } | { ok: false; detail: string } {
-    const settings = mergePatch(currentSettings(this.scene.settings), patch);
-    const errors = validate(settings);
+    const settings = mergePatch(currentSettings(this.scene.settings), patch), errors = validate(settings);
     if (errors.length) return { ok: false, detail: invalidDetail(errors) };
     const line = writeRevision(this.scene.settings, settings, { kind: "app", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.other }, Math.floor(nowSeconds()));
     if (line) this.changed({ source: "settings", kind: "revised", id: line.rev });
     return { ok: true, rev: revisionOf(this.scene.settings).id };
   }
-
   modelChangedElsewhere(id: string, changes: Partial<Pick<SettingsModel, "state" | "left" | "resetAt">>): void {
-    const model = this.scene.settings.models.find((each) => each.id === id);
+    const model = this.scene.settings.models.find((e) => e.id === id);
     if (!model) return;
-    Object.assign(model, changes);
-    this.changed({ source: "settings", kind: "revised", id: revisionOf(this.scene.settings).id });
+    Object.assign(model, changes); this.changed({ source: "settings", kind: "revised", id: revisionOf(this.scene.settings).id });
   }
 
   private writeSettings(kind: "patch" | "rollback", next: () => Settings, by: SettingsAuditLine["by"], rollbackOf?: string): WriteResult<SettingsWritten> {
-    const ifMatch = this.settingsRead;
-    if (!this.scene.settings.writable) return this.settingsRefused(kind, ifMatch, fail(403, "only the owner on an owner device writes the settings"));
-    if (this.staleNext) {
-      this.staleNext = false;
-      this.settingsWrittenElsewhere();
-    }
+    const ifMatch = this.settingsRead, refuse = (status: number, detail: string) => { this.settingsWrites.push({ kind, ifMatch, status }); return fail(status, detail); };
+    if (!this.scene.settings.writable) return refuse(403, "only the owner on an owner device writes the settings");
+    if (this.staleNext) { this.staleNext = false; this.settingsWrittenElsewhere(); }
     const now = revisionOf(this.scene.settings).id;
-    if (ifMatch === null) return this.settingsRefused(kind, ifMatch, fail(428, "If-Match is required: read the settings first"));
-    if (ifMatch !== now) return this.settingsRefused(kind, ifMatch, fail(412, `the settings changed since you read them (now ${now}): read again`));
-    const settings = next();
-    const errors = validate(settings);
-    if (errors.length) return this.settingsRefused(kind, ifMatch, fail(422, invalidDetail(errors)));
+    if (ifMatch === null) return refuse(428, "If-Match is required: read the settings first");
+    if (ifMatch !== now) return refuse(412, `the settings changed since you read them (now ${now}): read again`);
+    const settings = next(), errors = validate(settings);
+    if (errors.length) return refuse(422, invalidDetail(errors));
     const line = writeRevision(this.scene.settings, settings, by, Math.floor(nowSeconds()), rollbackOf);
     this.settingsWrites.push({ kind, ifMatch, status: 200 });
     if (line) this.changed({ source: "settings", kind: rollbackOf ? "rolled_back" : "revised", id: line.rev });
     const written: WriteResult<SettingsWritten> = { ok: true, data: { ok: true, changes: line?.changes ?? [], revision: revisionOf(this.scene.settings) } };
-    if (this.raceNext) {
-      this.raceNext = false;
-      this.settingsWrittenElsewhere();
-    }
+    if (this.raceNext) { this.raceNext = false; this.settingsWrittenElsewhere(); }
     return written;
-  }
-
-  private settingsRefused(kind: "patch" | "rollback", ifMatch: string | null, result: WriteResult<never>): WriteResult<never> {
-    this.settingsWrites.push({ kind, ifMatch, status: result.ok ? 200 : result.status });
-    return result;
-  }
-
-  setStreamDown(down: boolean): void {
-    this.streamDown = down;
-  }
-
-  private dropWhileAnotherDeviceWrites(): void {
-    this.dropStreams();
-    void this.addItem({ agent: this.scene.agents.agents[0].id, text: OTHER_DEVICE_ITEM, due: null });
   }
 
   private end(connection: Connection, notify: boolean): void {
     if (connection.timer !== null) clearInterval(connection.timer);
-    connection.timer = null;
-    connection.closed = true;
-    connection.record.open = false;
-    const wasOpen = this.connections.delete(connection);
-    if (notify && wasOpen) connection.handlers.closed(false);
+    Object.assign(connection, { timer: null, closed: true }); connection.record.open = false;
+    if (this.connections.delete(connection) && notify) connection.handlers.closed(false);
   }
-
   private tick(connection: Connection): void {
     const log = logOf(this.scene);
-    if (connection.resync) {
-      connection.resync = false;
-      connection.at = log.total;
-      connection.handlers.message({ cursor: cursorOf(log, log.total), resync: true });
-      return;
-    }
+    if (connection.resync) { connection.resync = false; connection.at = log.total; connection.handlers.message({ cursor: cursorOf(log, log.total), resync: true }); return; }
     if (connection.at === log.total) return;
     const events = eventsAfter(log, connection.at);
-    connection.at = log.total;
-    connection.handlers.message({ cursor: cursorOf(log, log.total), events });
+    connection.at = log.total; connection.handlers.message({ cursor: cursorOf(log, log.total), events });
   }
-
   protected changed(...events: Omit<ChangeEvent, "at">[]): void {
     versions.set(this.scene, (versions.get(this.scene) ?? 0) + 1);
-    this.logged(...events);
-  }
-
-  private logged(...events: Omit<ChangeEvent, "at">[]): void {
-    const log = logOf(this.scene);
-    const at = Math.floor(nowSeconds());
-    log.events.push(...events.map((event) => ({ ...event, at })));
-    log.total += events.length;
+    const log = logOf(this.scene), at = Math.floor(nowSeconds());
+    log.events.push(...events.map((e) => ({ ...e, at }))); log.total += events.length;
     if (log.events.length > STREAM_HISTORY) log.events.splice(0, log.events.length - STREAM_HISTORY);
   }
 }

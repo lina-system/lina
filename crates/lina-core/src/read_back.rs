@@ -77,13 +77,13 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+fn lock_bodies(bodies: &Bodies) -> std::sync::MutexGuard<'_, Vec<Value>> {
+    bodies.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Answer 400 so the engine settles the turn immediately without retrying or leaving the machine.
 async fn heard(State(bodies): State<Bodies>, body: String) -> StatusCode {
-    let body = serde_json::from_str(&body).unwrap_or_default();
-    bodies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(body);
+    lock_bodies(&bodies).push(serde_json::from_str(&body).unwrap_or_default());
     StatusCode::BAD_REQUEST
 }
 
@@ -178,10 +178,7 @@ async fn opened(
         .map(|l| entry(l))
         .filter(|f| f["type"] == "compaction")
         .map(|f| f["summary"].as_str().unwrap_or_default().to_owned());
-    bodies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    lock_bodies(bodies).clear();
     let mut launch = Launch::new(engine.to_path_buf(), dir.to_path_buf(), dir.join("home"));
     launch.args = vec!["lina".into()];
     let model = Model {
@@ -260,10 +257,12 @@ async fn opened(
         },
     );
     match (&settled, &ended) {
-        (Some(Outcome::Failed(_) | Outcome::RateLimited { .. }), _) => check(
-            true,
-            "the turn settled as failed at the refusing listener".into(),
-        ),
+        (Some(Outcome::Failed(_) | Outcome::RateLimited { .. }), _) => {
+            check(
+                true,
+                "the turn settled as failed at the refusing listener".into(),
+            );
+        }
         (Some(o), _) => check(false, format!("the turn settled as {o:?}")),
         (None, Some(e)) => check(false, format!("the session ended: {}", e.name())),
         (None, None) => check(false, "the turn did not settle within 120 s".into()),
@@ -280,10 +279,7 @@ async fn opened(
             None => "it wrote no new line".into(),
         },
     );
-    let requests = bodies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let requests = lock_bodies(bodies).clone();
     let sent = requests.first().map(request_text).unwrap_or_default();
     check(
         requests.len() == 1,

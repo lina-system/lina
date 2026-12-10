@@ -85,11 +85,10 @@ async fn remember(
     replaces: Option<i64>,
     keeps: Option<i64>,
 ) -> Result<Value, ToolErr> {
-    let msg = "This turn holds no message of the person's to keep a line from.";
-    let row = tx
+    let source = tx
         .query_opt(SOURCE, &[&ctx.turn, &ctx.agent.as_str()])
-        .await?;
-    let source = row.ok_or_else(|| err(msg))?;
+        .await?
+        .ok_or_else(|| err("This turn holds no message of the person's to keep a line from."))?;
     let (source, date): (i64, String) = (source.get(0), source.get(1));
     let page: String = tx.query_one(PAGE, &[&own]).await?.get(0);
     let row = tx
@@ -102,8 +101,10 @@ async fn remember(
             // Only the old line's `replaced_by` tells whether the held line replaced it.
             let replaced = match replaces {
                 Some(old) => {
-                    let row = tx.query_opt(LINE, &[&old]).await?;
-                    let next = row.and_then(|r| r.get::<_, Option<i64>>(3));
+                    let next = tx
+                        .query_opt(LINE, &[&old])
+                        .await?
+                        .and_then(|r| r.get::<_, Option<i64>>(3));
                     Some((old, next == Some(line)))
                 }
                 None => None,

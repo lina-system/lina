@@ -1,866 +1,208 @@
 openapi: 3.0.3
-info:
-  title: LINA work API
-  version: 0.1.0
-  description: LINA work API
-servers:
-  - url: /api/lina
+info: {title: LINA work API, version: 0.1.0, description: LINA work API}
+servers: [{url: /api/lina}]
 paths:
   /work/items:
     get:
       operationId: listItems
-      parameters:
-        - name: on_person
-          in: query
-          required: false
-          schema:
-            type: boolean
-        - name: agent
-          in: query
-          required: false
-          schema:
-            type: string
-        - name: conversation
-          in: query
-          required: false
-          schema:
-            type: string
-            format: uuid
-        - name: final
-          in: query
-          required: false
-          schema:
-            type: boolean
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            default: 50
-        - $ref: '#/components/parameters/IfNoneMatch'
-      responses:
-        '200':
-          headers:
-            ETag:
-              $ref: '#/components/headers/ETag'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Items'
-        '304': {}
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: on_person, in: query, required: false, schema: {type: boolean}}, {name: agent, in: query, required: false, schema: {type: string}}, {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}, {name: final, in: query, required: false, schema: {type: boolean}}, {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, default: 50}}, {$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: addItem
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NewItem'
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Item'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
+      responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /work/items/{id}:
     get:
       operationId: getItem
-      parameters:
-        - $ref: '#/components/parameters/Id'
-        - $ref: '#/components/parameters/IfNoneMatch'
-      responses:
-        '200':
-          headers:
-            ETag:
-              $ref: '#/components/headers/ETag'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Item'
-        '304': {}
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /work/items/{id}/answer:
     post:
       operationId: answerItem
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Answer'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Items'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '409':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /work/items/{id}/done:
     post:
       operationId: markGoalDone
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Item'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '409':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /work/items/{id}/title:
     post:
       operationId: renameGoal
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NewTitle'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Item'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewTitle'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /work/items/{id}/area:
     post:
       operationId: setGoalArea
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NewArea'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Item'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '409':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewArea'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /work/items/{id}/reopen:
     post:
       operationId: reopenItem
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Item'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '409':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/cancel:
     post:
       operationId: cancelSilentRun
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '204': {}
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '409':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /notices:
     get:
       operationId: listNotices
-      parameters:
-        - name: before
-          in: query
-          required: false
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/NoticeList'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: before, in: query, required: false, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NoticeList'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /notices/read:
     post:
       operationId: markNoticesRead
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [through]
-              properties:
-                through:
-                  type: string
-                  format: uuid
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/NoticeUnread'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [through], properties: {through: {type: string, format: uuid}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NoticeUnread'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /notices/{id}/read:
     post:
       operationId: markNoticeRead
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Notice'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Notice'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports:
-    servers:
-      - url: /api/lina
+    servers: [{url: /api/lina}]
     get:
       operationId: listReports
-      parameters:
-        - name: item
-          in: query
-          required: false
-          schema:
-            type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CoreReportList'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: item, in: query, required: false, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreReportList'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports/{id}:
-    servers:
-      - url: /api/lina
+    servers: [{url: /api/lina}]
     get:
       operationId: getReport
-      parameters:
-        - $ref: '#/components/parameters/Id'
-        - name: version
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CoreReport'
-        '400':
-          $ref: '#/components/responses/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{$ref: '#/components/parameters/Id'}, {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreReport'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/automations:
     get:
       operationId: listAutomations
-      parameters:
-        - name: agent
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [automations]
-                properties:
-                  automations:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Automation'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {type: object, required: [automations], properties: {automations: {type: array, items: {$ref: '#/components/schemas/Automation'}}}}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/automations/{id}:
     delete:
       operationId: removeAutomation
-      parameters:
-        - name: agent
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '204': {}
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/automations/{id}/pause:
     post:
       operationId: pauseAutomation
-      parameters:
-        - name: agent
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Automation'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/automations/{id}/resume:
     post:
       operationId: resumeAutomation
-      parameters:
-        - name: agent
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Automation'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/automations/{id}/run:
     post:
       operationId: runAutomation
-      parameters:
-        - name: agent
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Automation'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '403':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/artifacts/{name}:
-    servers:
-      - url: /api/lina
+    servers: [{url: /api/lina}]
     get:
       operationId: getRunArtifact
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: name
-          in: path
-          required: true
-          schema:
-            type: string
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}]
       responses:
-        '200':
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-            application/vnd.lina.large-file+json:
-              schema:
-                $ref: '#/components/schemas/LargeFile'
-        '401':
-          $ref: '#/components/responses/ErrorResponse'
-        '404':
-          $ref: '#/components/responses/ErrorResponse'
-        '500':
-          $ref: '#/components/responses/ErrorResponse'
-        '502':
-          $ref: '#/components/responses/ErrorResponse'
-        '503':
-          $ref: '#/components/responses/ErrorResponse'
+        '200': {content: {application/octet-stream: {schema: {type: string, format: binary}}, application/vnd.lina.large-file+json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+        '502': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
 components:
   parameters:
-    Id:
-      name: id
-      in: path
-      required: true
-      schema:
-        type: string
-    Board:
-      name: board
-      in: query
-      required: false
-      schema:
-        type: string
-    IfNoneMatch:
-      name: If-None-Match
-      in: header
-      required: false
-      schema:
-        type: string
+    Id: {name: id, in: path, required: true, schema: {type: string}}
+    Board: {name: board, in: query, required: false, schema: {type: string}}
+    IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
   headers:
-    ETag:
-      schema:
-        type: string
+    ETag: {schema: {type: string}}
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    LargeFile:
-      type: object
-      additionalProperties: false
-      required: [sha256, size, url, expires_at]
-      properties:
-        sha256:
-          type: string
-        size:
-          type: integer
-        url:
-          type: string
-        expires_at:
-          type: integer
+    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
     CoreReportSummary:
       type: object
       additionalProperties: false
       required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt]
-      properties:
-        id:
-          type: string
-        title:
-          type: string
-        summary:
-          type: string
-        agent:
-          type: string
-        item_id:
-          type: string
-          nullable: true
-        private:
-          type: boolean
-        version:
-          type: integer
-        createdAt:
-          type: integer
-        updatedAt:
-          type: integer
-    CoreReportList:
-      type: object
-      additionalProperties: false
-      required: [reports]
-      properties:
-        reports:
-          type: array
-          items:
-            $ref: '#/components/schemas/CoreReportSummary'
+      properties: {id: {type: string}, title: {type: string}, summary: {type: string}, agent: {type: string}, item_id: {type: string, nullable: true}, private: {type: boolean}, version: {type: integer}, createdAt: {type: integer}, updatedAt: {type: integer}}
+    CoreReportList: {type: object, additionalProperties: false, required: [reports], properties: {reports: {type: array, items: {$ref: '#/components/schemas/CoreReportSummary'}}}}
     Notice:
       type: object
       additionalProperties: false
       required: [id, agent, kind, sentence, data, item_id, at, read]
-      properties:
-        id:
-          type: string
-          format: uuid
-        agent:
-          type: string
-        kind:
-          type: string
-          enum: [word, secret_write, tool_failing, channel_failing, channel_silent]
-        sentence:
-          type: string
-        data:
-          type: object
-          nullable: true
-        item_id:
-          type: string
-          format: uuid
-          nullable: true
-        at:
-          type: integer
-        read:
-          type: boolean
-    NoticeList:
-      type: object
-      additionalProperties: false
-      required: [notices, unread]
-      properties:
-        notices:
-          type: array
-          items:
-            $ref: '#/components/schemas/Notice'
-        unread:
-          type: integer
-    NoticeUnread:
-      type: object
-      additionalProperties: false
-      required: [unread]
-      properties:
-        unread:
-          type: integer
-    ReportVersion:
-      type: object
-      additionalProperties: false
-      required: [version, at, title, summary]
-      properties:
-        version:
-          type: integer
-        at:
-          type: integer
-        title:
-          type: string
-        summary:
-          type: string
+      properties: {id: {type: string, format: uuid}, agent: {type: string}, kind: {type: string, enum: [word, secret_write, tool_failing, channel_failing, channel_silent]}, sentence: {type: string}, data: {type: object, nullable: true}, item_id: {type: string, format: uuid, nullable: true}, at: {type: integer}, read: {type: boolean}}
+    NoticeList: {type: object, additionalProperties: false, required: [notices, unread], properties: {notices: {type: array, items: {$ref: '#/components/schemas/Notice'}}, unread: {type: integer}}}
+    NoticeUnread: {type: object, additionalProperties: false, required: [unread], properties: {unread: {type: integer}}}
+    ReportVersion: {type: object, additionalProperties: false, required: [version, at, title, summary], properties: {version: {type: integer}, at: {type: integer}, title: {type: string}, summary: {type: string}}}
     CoreReport:
       type: object
       additionalProperties: false
       required: [id, title, summary, agent, item_id, private, version, createdAt, updatedAt, body, shownVersion, versions]
       properties:
-        id:
-          type: string
-        title:
-          type: string
-        summary:
-          type: string
-        agent:
-          type: string
-        item_id:
-          type: string
-          nullable: true
-        private:
-          type: boolean
-        version:
-          type: integer
-        createdAt:
-          type: integer
-        updatedAt:
-          type: integer
-        body:
-          type: string
-        shownVersion:
-          type: integer
-        versions:
-          type: array
-          items:
-            $ref: '#/components/schemas/ReportVersion'
+        id: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        agent: {type: string}
+        item_id: {type: string, nullable: true}
+        private: {type: boolean}
+        version: {type: integer}
+        createdAt: {type: integer}
+        updatedAt: {type: integer}
+        body: {type: string}
+        shownVersion: {type: integer}
+        versions: {type: array, items: {$ref: '#/components/schemas/ReportVersion'}}
     Automation:
       type: object
       required: [id, kind, name, when, state, next_run, fires]
       properties:
-        id:
-          type: string
-          format: uuid
-        kind:
-          type: string
-          enum: [routine]
-        name:
-          type: string
-        when:
-          type: string
-        state:
-          type: string
-          enum: ['on', 'off']
-        next_run:
-          type: integer
-          nullable: true
-        fires:
-          type: array
-          items:
-            type: object
-            required: [slot, missed, turn, at]
-            properties:
-              slot:
-                type: integer
-              missed:
-                type: integer
-              turn:
-                type: string
-                format: uuid
-              at:
-                type: integer
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-            message:
-              type: string
-    Items:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/Item'
-    NewItem:
-      type: object
-      additionalProperties: false
-      required: [text]
-      properties:
-        agent:
-          type: string
-        text:
-          type: string
-        due:
-          type: string
-          format: date
-          nullable: true
-    NewTitle:
-      type: object
-      additionalProperties: false
-      required: [title]
-      properties:
-        title:
-          type: string
-    NewArea:
-      type: object
-      additionalProperties: false
-      required: [area]
-      properties:
-        area:
-          type: string
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [routine]}
+        name: {type: string}
+        when: {type: string}
+        state: {type: string, enum: ['on', 'off']}
+        next_run: {type: integer, nullable: true}
+        fires: {type: array, items: {type: object, required: [slot, missed, turn, at], properties: {slot: {type: integer}, missed: {type: integer}, turn: {type: string, format: uuid}, at: {type: integer}}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
+    NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}
+    NewTitle: {type: object, additionalProperties: false, required: [title], properties: {title: {type: string}}}
+    NewArea: {type: object, additionalProperties: false, required: [area], properties: {area: {type: string}}}
     Answer:
-      oneOf:
-        - type: object
-          additionalProperties: false
-          required: [option]
-          properties:
-            option:
-              type: string
-        - type: object
-          additionalProperties: false
-          required: [text]
-          properties:
-            text:
-              type: string
-        - type: object
-          additionalProperties: false
-          required: [rest]
-          properties:
-            rest:
-              type: string
-              enum: [as_recommended]
-    Item:
-      oneOf:
-        - $ref: '#/components/schemas/GoalItem'
-        - $ref: '#/components/schemas/TaskItem'
-        - $ref: '#/components/schemas/TodoItem'
-      discriminator:
-        propertyName: kind
-        mapping:
-          goal: '#/components/schemas/GoalItem'
-          task: '#/components/schemas/TaskItem'
-          todo: '#/components/schemas/TodoItem'
+      oneOf: [{type: object, additionalProperties: false, required: [option], properties: {option: {type: string}}}, {type: object, additionalProperties: false, required: [text], properties: {text: {type: string}}}, {type: object, additionalProperties: false, required: [rest], properties: {rest: {type: string, enum: [as_recommended]}}}]
+    Item: {oneOf: [{$ref: '#/components/schemas/GoalItem'}, {$ref: '#/components/schemas/TaskItem'}, {$ref: '#/components/schemas/TodoItem'}], discriminator: {propertyName: kind, mapping: {goal: '#/components/schemas/GoalItem', task: '#/components/schemas/TaskItem', todo: '#/components/schemas/TodoItem'}}}
     GoalItem:
       type: object
       additionalProperties: false
       required: [id, kind, title, state, detail, since, line, agent, doer, on_person, goal_id, task_id, conversation_id, due, goal]
       properties:
-        id:
-          type: string
-          format: uuid
-        kind:
-          type: string
-          enum: [goal]
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [goal] }
         title:
           type: string
-        state:
-          type: string
-          enum: [not_started, running, waiting, stopped, stuck, done, dropped]
-        detail:
-          type: array
-          items:
-            type: string
-        since:
-          type: integer
-        line:
-          type: string
-        agent:
-          type: string
-        doer:
-          type: string
-          nullable: true
-        on_person:
-          type: boolean
-        goal_id:
-          type: string
-          format: uuid
-          nullable: true
-        task_id:
-          type: string
-          format: uuid
-          nullable: true
-        conversation_id:
-          type: string
-          format: uuid
-          nullable: true
-        due:
-          type: string
-          format: date
-          nullable: true
+        state: { type: string, enum: [not_started, running, waiting, stopped, stuck, done, dropped] }
+        detail: { type: array, items: { type: string } }
+        since: { type: integer }
+        line: { type: string }
+        agent: { type: string }
+        doer: { type: string, nullable: true }
+        on_person: { type: boolean }
+        goal_id: { type: string, format: uuid, nullable: true }
+        task_id: { type: string, format: uuid, nullable: true }
+        conversation_id: { type: string, format: uuid, nullable: true }
+        due: { type: string, format: date, nullable: true }
         goal:
           type: object
           additionalProperties: false
           required: [purpose, area, direction, decided, decisions, tasks_verified, tasks_planned, waits]
           properties:
-            purpose:
-              type: string
-              nullable: true
-            area:
-              type: string
-              nullable: true
-            direction:
-              type: string
-            decided:
-              type: array
-              items:
-                type: string
+            purpose: { type: string, nullable: true }
+            area: { type: string, nullable: true }
+            direction: { type: string }
+            decided: { type: array, items: { type: string } }
             decisions:
               type: array
               items:
@@ -868,260 +210,80 @@ components:
                 additionalProperties: false
                 required: [sentence, data, origin, tier]
                 properties:
-                  sentence:
-                    type: string
-                    nullable: true
+                  sentence: { type: string, nullable: true }
                   data:
                     type: object
                     nullable: true
                     required: [action, title, vault]
                     properties:
-                      action:
-                        type: string
-                        enum: [add, change, archive]
-                      title:
-                        type: string
-                      fields:
-                        type: array
-                        items:
-                          type: string
-                      vault:
-                        type: string
-                      restorable:
-                        type: boolean
-                  origin:
-                    type: string
-                    enum: [person, agent, default]
-                  tier:
-                    type: integer
-                    nullable: true
-                    enum: [1, 2, 3, null]
-            tasks_verified:
-              type: integer
-              nullable: true
-            tasks_planned:
-              type: integer
-              nullable: true
+                      action: { type: string, enum: [add, change, archive] }
+                      title: { type: string }
+                      fields: { type: array, items: { type: string } }
+                      vault: { type: string }
+                      restorable: { type: boolean }
+                  origin: { type: string, enum: [person, agent, default] }
+                  tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
+            tasks_verified: { type: integer, nullable: true }
+            tasks_planned: { type: integer, nullable: true }
             waits:
               type: array
               items:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties:
-                  kind:
-                    type: string
-                    enum: [running, queued, checks, to_start, handed, todo]
-                  task:
-                    type: string
-                  todo:
-                    type: string
-                  machine:
-                    type: string
-                  doer:
-                    type: string
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, todo] }, task: { type: string }, todo: { type: string }, machine: { type: string }, doer: { type: string } }
     TaskItem:
       type: object
       additionalProperties: false
       required: [id, kind, title, state, detail, since, line, agent, doer, on_person, goal_id, task_id, conversation_id, due, task]
       properties:
-        id:
-          type: string
-          format: uuid
-        kind:
-          type: string
-          enum: [task]
-        title:
-          type: string
-        state:
-          type: string
-          enum: [not_started, running, waiting, stopped, stuck, done, dropped]
-        detail:
-          type: array
-          items:
-            type: string
-        since:
-          type: integer
-        line:
-          type: string
-        agent:
-          type: string
-        doer:
-          type: string
-          nullable: true
-        on_person:
-          type: boolean
-        goal_id:
-          type: string
-          format: uuid
-          nullable: true
-        task_id:
-          type: string
-          format: uuid
-          nullable: true
-        conversation_id:
-          type: string
-          format: uuid
-          nullable: true
-        due:
-          type: string
-          format: date
-          nullable: true
-        task:
-          type: object
-          additionalProperties: false
-          required: ['n', purpose, done_when, after, runs]
-          properties:
-            'n':
-              type: integer
-            purpose:
-              type: string
-              nullable: true
-            done_when:
-              type: string
-            after:
-              type: array
-              items:
-                type: integer
-            runs:
-              type: array
-              items:
-                $ref: '#/components/schemas/Run'
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [task]}
+        title: {type: string}
+        state: {type: string, enum: [not_started, running, waiting, stopped, stuck, done, dropped]}
+        detail: {type: array, items: {type: string}}
+        since: {type: integer}
+        line: {type: string}
+        agent: {type: string}
+        doer: {type: string, nullable: true}
+        on_person: {type: boolean}
+        goal_id: {type: string, format: uuid, nullable: true}
+        task_id: {type: string, format: uuid, nullable: true}
+        conversation_id: {type: string, format: uuid, nullable: true}
+        due: {type: string, format: date, nullable: true}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
       required: [id, kind, title, state, detail, since, line, agent, doer, on_person, goal_id, task_id, conversation_id, due, todo]
       properties:
-        id:
-          type: string
-          format: uuid
-        kind:
-          type: string
-          enum: [todo]
-        title:
-          type: string
-        state:
-          type: string
-          enum: [not_started, running, waiting, stopped, stuck, done, dropped]
-        detail:
-          type: array
-          items:
-            type: string
-        since:
-          type: integer
-        line:
-          type: string
-        agent:
-          type: string
-        doer:
-          type: string
-          nullable: true
-        on_person:
-          type: boolean
-        goal_id:
-          type: string
-          format: uuid
-          nullable: true
-        task_id:
-          type: string
-          format: uuid
-          nullable: true
-        conversation_id:
-          type: string
-          format: uuid
-          nullable: true
-        due:
-          type: string
-          format: date
-          nullable: true
-        todo:
-          type: object
-          additionalProperties: false
-          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, endable]
-          properties:
-            options:
-              type: array
-              items:
-                type: string
-            recommend:
-              type: string
-            reason:
-              type: string
-            material:
-              type: string
-            answer:
-              type: string
-              nullable: true
-            note:
-              type: string
-              nullable: true
-            answered_by:
-              type: string
-              nullable: true
-              enum: [person, agent, core, null]
-            answer_source:
-              type: string
-              nullable: true
-              enum: [this_turn, earlier, evidence, null]
-            opened_by:
-              type: string
-              enum: [person, agent]
-            judgement:
-              type: boolean
-            endable:
-              type: boolean
-            decision:
-              type: integer
-              format: int64
-            approval:
-              type: object
-              additionalProperties: false
-              required: [target]
-              properties:
-                target:
-                  type: string
-                code:
-                  type: string
-                data:
-                  type: object
-                  additionalProperties: true
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [todo]}
+        title: {type: string}
+        state: {type: string, enum: [not_started, running, waiting, stopped, stuck, done, dropped]}
+        detail: {type: array, items: {type: string}}
+        since: {type: integer}
+        line: {type: string}
+        agent: {type: string}
+        doer: {type: string, nullable: true}
+        on_person: {type: boolean}
+        goal_id: {type: string, format: uuid, nullable: true}
+        task_id: {type: string, format: uuid, nullable: true}
+        conversation_id: {type: string, format: uuid, nullable: true}
+        due: {type: string, format: date, nullable: true}
+        todo: {type: object, additionalProperties: false, required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, endable], properties: {options: {type: array, items: {type: string}}, recommend: {type: string}, reason: {type: string}, material: {type: string}, answer: {type: string, nullable: true}, note: {type: string, nullable: true}, answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}, answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}, opened_by: {type: string, enum: [person, agent]}, judgement: {type: boolean}, endable: {type: boolean}, decision: {type: integer, format: int64}, approval: {type: object, additionalProperties: false, required: [target], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}}}}}
     Run:
       type: object
       additionalProperties: false
       required: [run, attempt, state, no_machine, silent_since, line, machine, at, pull_request, artifacts]
       properties:
-        run:
-          type: string
-          format: uuid
-        attempt:
-          type: integer
-        state:
-          type: string
-          enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]
-        no_machine:
-          type: boolean
-        silent_since:
-          type: integer
-          nullable: true
-        line:
-          type: string
-          nullable: true
-        machine:
-          type: string
-          nullable: true
-        at:
-          type: integer
-        pull_request:
-          type: string
-          nullable: true
-        artifacts:
-          type: array
-          items:
-            type: string
-  responses:
-    ErrorResponse:
-      description: Error
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
+        run: {type: string, format: uuid}
+        attempt: {type: integer}
+        state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
+        no_machine: {type: boolean}
+        silent_since: {type: integer, nullable: true}
+        line: {type: string, nullable: true}
+        machine: {type: string, nullable: true}
+        at: {type: integer}
+        pull_request: {type: string, nullable: true}
+        artifacts: {type: array, items: {type: string}}

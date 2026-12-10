@@ -152,7 +152,6 @@ async fn pg_connect(mut cfg: Config) -> Result<(Client, JoinHandle<()>), Error> 
 async fn owner_client() -> Result<Client, Error> {
     Ok(pg_connect(owner_config()?).await?.0)
 }
-
 async fn owner_store() -> Result<ClientWrapper, Error> {
     let (c, t) = pg_connect(owner_config()?).await?;
     Ok(ClientWrapper::new(c, t))
@@ -206,7 +205,6 @@ fn switch(value: &str) -> Result<bool, Error> {
         _ => Err(Error::Usage),
     }
 }
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -297,7 +295,7 @@ fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
         }));
     }
     Ok(account(name, env::var("LINA_SECRETS_TOKEN").ok())
-        .inspect_err(|line| eprintln!("{line}"))
+        .inspect_err(|l| eprintln!("{l}"))
         .ok()
         .map(|acc| Vault::Op(op(acc))))
 }
@@ -354,7 +352,6 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
-
     let dsn = required("LINA_STORE_DSN")?;
     let large_files = large_files(lf_addr, lf_app, region)?;
     for (absent, msg) in [
@@ -372,19 +369,25 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             eprintln!("lina-core: {msg}");
         }
     }
-    let secrets = vault(secrets)?.map(Arc::new);
-    let token = required("LINA_APP_TOKEN")?;
-    let model = magpie()?;
+    let (secrets, token, model) = (
+        vault(secrets)?.map(Arc::new),
+        required("LINA_APP_TOKEN")?,
+        magpie()?,
+    );
     // Probe before printing listening so tests and the embed refiner do not race the first request.
     model.probe_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
-    let store = Store::connect(&dsn, 8).await?;
-    let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
+    let (store, owner_store) = (
+        Store::connect(&dsn, 8).await?,
+        OwnerStore::connect(owner_config()?, 2).await?,
+    );
     let listener = TcpListener::bind(listen).await?;
     // Register signal streams before printing listening so a stop right after startup still ends engines.
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
+    let (mut terminate, mut interrupt) = (
+        signal(SignalKind::terminate())?,
+        signal(SignalKind::interrupt())?,
+    );
     println!("lina-core: listening on {}", listener.local_addr()?);
     let core = Core {
         cors,
@@ -581,8 +584,10 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the system random source");
     let code = hex(&bytes);
-    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
-    let keeper = AgentId::new(keeper);
+    let (store, keeper) = (
+        Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
+        AgentId::new(keeper),
+    );
     store
         .shared(async |tx| {
             work::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
@@ -736,6 +741,7 @@ async fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::fs;
     use std::future;
@@ -750,30 +756,20 @@ mod tests {
 
     use super::{Error, account, serve_until_stop};
 
-    struct Cleanup {
-        dir: PathBuf,
-        pids: Vec<i32>,
-    }
+    struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
     impl Drop for Cleanup {
         fn drop(&mut self) {
             for &pid in &self.pids {
-                if !gone(pid)
-                    && let Some(pid) = Pid::from_raw(pid)
-                {
-                    let _ = kill_process(pid, Signal::KILL);
-                }
+                if !gone(pid) && let Some(pid) = Pid::from_raw(pid) { let _ = kill_process(pid, Signal::KILL); }
             }
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
 
     fn gone(pid: i32) -> bool {
-        let zombie = fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
-            s.rsplit(')')
-                .next()
-                .is_some_and(|r| r.trim_start().starts_with('Z'))
-        });
+        let zombie = fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')));
         zombie || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
     }
 
@@ -785,19 +781,10 @@ mod tests {
             (Some("vault"), None, "no LINA_SECRETS_TOKEN"),
             (Some("vault"), Some(""), "no LINA_SECRETS_TOKEN"),
         ] {
-            let expected =
-                format!("lina-core: {missing}: every secrets operation answers secrets_off");
-            assert_eq!(
-                account(vault, token.map(str::to_owned)).err(),
-                Some(expected.as_str())
-            );
+            let expected = format!("lina-core: {missing}: every secrets operation answers secrets_off");
+            assert_eq!(account(vault, token.map(str::to_owned)).err(), Some(expected.as_str()));
         }
-        assert_eq!(
-            account(Some("vault"), Some("a-token".into()))
-                .unwrap()
-                .vault,
-            "vault"
-        );
+        assert_eq!(account(Some("vault"), Some("a-token".into())).unwrap().vault, "vault");
     }
 
     #[tokio::test]
@@ -807,29 +794,17 @@ mod tests {
         let home = dir.join("home");
         fs::create_dir_all(&home).unwrap();
         let pid_file = dir.join("child.pid");
-        let mut cleanup = Cleanup {
-            dir: dir.clone(),
-            pids: Vec::new(),
-        };
-
+        let mut cleanup = Cleanup { dir: dir.clone(), pids: Vec::new() };
         let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir, home);
         launch.args = vec![
             "-c".into(),
             "sleep 60 </dev/null >/dev/null 2>&1 & printf '%s\\n' \"$!\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && printf '{\"type\":\"hello\",\"version\":1}\\n' && printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && while IFS= read -r _; do :; done".into(),
-            "dummy-engine".into(),
-            pid_file.clone().into_os_string(),
+            "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
         let open = Open {
-            system_prompt: String::new(),
-            tools: vec![],
-            models: vec![],
-            model: String::new(),
-            effort: Effort::None,
-            session: "lock-loss-test".into(),
-            mcp_servers: vec![],
-            tool_limit: 60,
-            env: CommandEnv::default(),
-            ended_lines: 0,
+            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
+            tool_limit: 60, env: CommandEnv::default(), ended_lines: 0,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();
@@ -844,51 +819,31 @@ mod tests {
                 }
             }
             panic!("engine emits ready line");
-        })
-        .await
-        .expect("engine did not become ready in time");
+        }).await.expect("engine did not become ready in time");
 
         let child_pid: i32 = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Ok(text) = fs::read_to_string(&pid_file)
-                    && let Ok(pid) = text.trim().parse()
-                {
-                    return pid;
-                }
+                if let Ok(text) = fs::read_to_string(&pid_file) && let Ok(pid) = text.trim().parse() { return pid; }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        })
-        .await
-        .expect("child pid file did not appear in time");
+        }).await.expect("child pid file did not appear in time");
         cleanup.pids.push(child_pid);
-
-        assert!(!gone(engine_pid), "engine must be alive before lock loss");
-        assert!(!gone(child_pid), "child must be alive before lock loss");
+        assert!(!gone(engine_pid) && !gone(child_pid));
 
         let result = serve_until_stop(
             future::pending::<std::io::Result<()>>(),
             future::ready(StoreError::LockLost),
             future::pending::<Option<()>>(),
             future::pending::<Option<()>>(),
-        )
-        .await;
-        assert!(
-            matches!(result, Err(Error::Store(StoreError::LockLost))),
-            "expected LockLost error, got {result:?}"
-        );
+        ).await;
+        assert!(matches!(result, Err(Error::Store(StoreError::LockLost))), "expected LockLost error, got {result:?}");
 
         let by = Instant::now() + Duration::from_secs(2);
         while !(gone(engine_pid) && gone(child_pid)) && Instant::now() < by {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(
-            gone(engine_pid),
-            "engine {engine_pid} survived CoreLock loss"
-        );
-        assert!(
-            gone(child_pid),
-            "engine child {child_pid} survived CoreLock loss"
-        );
+        assert!(gone(engine_pid), "engine {engine_pid} survived CoreLock loss");
+        assert!(gone(child_pid), "engine child {child_pid} survived CoreLock loss");
         drop(handle);
     }
 }

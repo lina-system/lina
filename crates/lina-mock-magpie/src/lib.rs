@@ -137,10 +137,10 @@ impl Magpie {
     }
 
     pub fn models_with_levels(&self, models: &[(&str, &[&str])]) {
-        let mut list = Vec::with_capacity(models.len());
-        for &(id, ls) in models {
-            list.push((id.to_owned(), ls.iter().map(|l| (*l).to_owned()).collect()));
-        }
+        let list = models
+            .iter()
+            .map(|&(id, ls)| (id.to_owned(), ls.iter().map(|&l| l.to_owned()).collect()))
+            .collect();
         *self.shared.catalog.lock().unwrap() = Some(list);
     }
 
@@ -204,28 +204,29 @@ fn models_reply(
         return None;
     }
     if let Some(models) = catalog.lock().unwrap().clone() {
-        let one = |(id, ls): &(String, Vec<String>)| {
-            if ls.is_empty() {
-                json!({"id": id})
-            } else {
-                json!({"id": id, "reasoning_levels": ls})
-            }
-        };
-        let data: Vec<_> = models.iter().map(one).collect();
+        let data: Vec<_> = models
+            .iter()
+            .map(|(id, ls)| {
+                if ls.is_empty() {
+                    json!({"id": id})
+                } else {
+                    json!({"id": id, "reasoning_levels": ls})
+                }
+            })
+            .collect();
         let body = json!({"object": "list", "data": data}).to_string();
         return Some(Reply::Status(200, body));
     }
-    let has_model = |r: &Value| r["id"].is_string() || r["object"] == "model";
     let is_list = |reply: &Reply| -> bool {
         let Reply::Status(200, body) = reply else {
             return false;
         };
-        let Ok(v) = serde_json::from_str::<Value>(body) else {
-            return false;
-        };
-        v["data"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(has_model))
+        serde_json::from_str::<Value>(body).is_ok_and(|v| {
+            v["data"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["id"].is_string() || r["object"] == "model")
+            })
+        })
     };
     let ok = later.is_some_and(|q| q.lock().unwrap().front().is_some_and(is_list));
     (!ok).then(|| err_reply(404, "models unread"))
@@ -237,17 +238,20 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
         return err_reply(404, "no embeddings");
     };
     let mut data = Vec::new();
-    if let Some(arr) = request.body["input"].as_array() {
-        for (index, text) in arr.iter().enumerate() {
-            match embedder(text.as_str().unwrap_or_default()) {
-                Embed::Vector(vector) => data.push(json!({"index": index, "embedding": vector})),
-                Embed::TooLong => {
-                    let b = json!({"error": {"code": "context_length_exceeded", "message": "maximum context length exceeded"}});
-                    return Reply::Status(400, b.to_string());
-                }
-                Embed::Fail => return err_reply(500, "the embedder failed"),
-                Embed::Unknown => return err_reply(404, "magpie knows no model"),
+    for (index, text) in request.body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        match embedder(text.as_str().unwrap_or_default()) {
+            Embed::Vector(vector) => data.push(json!({"index": index, "embedding": vector})),
+            Embed::TooLong => {
+                let b = json!({"error": {"code": "context_length_exceeded", "message": "maximum context length exceeded"}});
+                return Reply::Status(400, b.to_string());
             }
+            Embed::Fail => return err_reply(500, "the embedder failed"),
+            Embed::Unknown => return err_reply(404, "magpie knows no model"),
         }
     }
     Reply::Status(200, json!({"data": data}).to_string())
@@ -280,7 +284,7 @@ fn read_request(socket: TcpStream) -> io::Result<(TcpStream, Request)> {
     }
     let len = headers
         .get("content-length")
-        .and_then(|l| l.parse::<usize>().ok())
+        .and_then(|l| l.parse().ok())
         .unwrap_or(0);
     let mut body = vec![0; len];
     r.read_exact(&mut body)?;
@@ -312,7 +316,7 @@ fn send_streamed(
     chunks: &[String],
     pause: Option<Duration>,
     gate: Option<Receiver<()>>,
-) -> io::Result<()> {
+) -> io::Result<Option<TcpStream>> {
     socket.write_all(SSE_HDR)?;
     let parts = sse_events(&text(chunks, None), true);
     let (deltas, end) = parts.split_at(chunks.len());
@@ -325,7 +329,8 @@ fn send_streamed(
     if let Some(g) = gate {
         let _ = g.recv();
     }
-    send_parts(socket, end)
+    send_parts(socket, end)?;
+    Ok(None)
 }
 
 fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStream>> {
@@ -339,13 +344,9 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &sse_events(&deltas(&chunks), false))?;
             return Ok(Some(socket));
         }
-        Reply::Gated(chunks, gate) => {
-            send_streamed(&mut socket, &chunks, None, Some(gate))?;
-            return Ok(None);
-        }
+        Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
         Reply::Slow(chunks, pause) => {
-            send_streamed(&mut socket, &chunks, Some(pause), None)?;
-            return Ok(None);
+            return send_streamed(&mut socket, &chunks, Some(pause), None);
         }
         Reply::GatedCalls(calls, gate) => {
             let _ = gate.recv();
@@ -361,8 +362,7 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         }
         Reply::Busy(s) | Reply::Limited(s) => {
             extra = format!("Retry-After: {s}\r\n");
-            let busy = matches!(reply, Reply::Busy(_));
-            let (st, m) = if busy {
+            let (st, m) = if matches!(reply, Reply::Busy(_)) {
                 (503, "magpie is busy")
             } else {
                 (429, "model gpt-x is out of quota (HTTP 429)")
@@ -428,11 +428,7 @@ fn said(
     for (index, (id, name, args)) in calls.into_iter().enumerate() {
         events.push(tc_start(index, &id, &name, ""));
         // Split mid-text so the client must reassemble fragments.
-        let half = args.chars().count() / 2;
-        let at = args
-            .char_indices()
-            .nth(half)
-            .map_or(args.len(), |(at, _)| at);
+        let at = args.ceil_char_boundary(args.len() / 2);
         for frag in [&args[..at], &args[at..]] {
             let tc = json!({"index": index, "function": {"arguments": frag}});
             events.push(delta_event(json!({"tool_calls": [tc]})));

@@ -84,19 +84,16 @@ const RELEASE: &str = "UPDATE work.todos SET shown_at = now() WHERE todo_id = $1
 /// Core-raised to-dos touch `changed_at` without resetting `wake_tries`, so no-op wakes still count as stuck.
 const RAISED: &str = "UPDATE work.goals SET changed_at = now() WHERE goal_id = $1";
 const LINE: &str = "UPDATE work.todos SET line = $2 WHERE todo_id = $1";
-const CLOSE: &str =
-    "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
+const CLOSE: &str = "UPDATE work.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement, once_key, created_at";
 const ONCE_KEY: &str = "SELECT once_key FROM work.todos WHERE todo_id = $1";
-const REOPEN: &str =
-    "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+const REOPEN: &str = "UPDATE work.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM work.todos other WHERE other.once_key = work.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 const ROW: &str = "SELECT state FROM work.todos WHERE todo_id = $1";
-const REVISE: &str =
-    "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
+const REVISE: &str = "UPDATE work.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id";
 const ASKED: &str = "SELECT todo_id FROM work.todos
@@ -191,10 +188,7 @@ pub enum Same {
     NotHeld,
 }
 
-str_enum!(pub enum OpenedBy [Clone, Copy, Debug, PartialEq, Eq] {
-    Person => "person",
-    Agent => "agent",
-});
+str_enum!(pub enum OpenedBy [Clone, Copy, Debug, PartialEq, Eq] { Person => "person", Agent => "agent" });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndedBy {
@@ -247,19 +241,19 @@ impl EndedBy {
 }
 
 pub async fn todo_approval(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     todo: TodoId,
     approval: &Value,
 ) -> Result<(), StoreError> {
-    exec(transaction, APPROVAL, &[&todo.0, approval]).await
+    exec(tx, APPROVAL, &[&todo.0, approval]).await
 }
 
 pub async fn todo_open(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     new: NewTodo<'_>,
 ) -> Result<Option<TodoId>, StoreError> {
-    insert(transaction, keeper, new, None).await
+    insert(tx, keeper, new, None).await
 }
 
 async fn insert(
@@ -270,23 +264,29 @@ async fn insert(
 ) -> Result<Option<TodoId>, StoreError> {
     lock(tx).await?;
     let todo = TodoId(Uuid::new_v4());
+    let (goal, task, due, same) = (
+        new.goal.map(|g| g.0),
+        new.task.map(|t| t.0),
+        new.due.map(|d| d.to_string()),
+        same_as.map(|r| r.0),
+    );
     let Some(goal) = tx
         .query_opt(
             OPEN,
             &[
                 &todo.0,
                 &keeper.as_str(),
-                &new.goal.map(|g| g.0),
-                &new.task.map(|t| t.0),
+                &goal,
+                &task,
                 &new.what,
                 &new.why,
                 &new.recommend,
                 &new.material,
                 &new.once_key,
                 &new.options,
-                &new.due.map(|d| d.to_string()),
+                &due,
                 &new.judgement,
-                &same_as.map(|r| r.0),
+                &same,
                 &new.opened_by.as_str(),
                 &new.held,
             ],
@@ -309,41 +309,33 @@ fn kept_row(row: &Row) -> (TodoId, AgentId) {
 }
 
 pub async fn todos_due(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     at: DateTime<Utc>,
     zone: &str,
 ) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
-    query_map(
-        transaction,
-        DUE_HELD,
-        &[&SystemTime::from(at), &zone],
-        kept_row,
-    )
-    .await
+    query_map(tx, DUE_HELD, &[&SystemTime::from(at), &zone], kept_row).await
 }
 
-pub async fn todos_idle(
-    transaction: &Transaction<'_>,
-) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
-    query_map(transaction, IDLE, &[], kept_row).await
+pub async fn todos_idle(tx: &Transaction<'_>) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
+    query_map(tx, IDLE, &[], kept_row).await
 }
 
 pub async fn goal_busy(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     goal: GoalId,
     task: Option<TaskId>,
 ) -> Result<bool, StoreError> {
-    query_col(transaction, BUSY, &[&goal.0, &task.map(|t| t.0)]).await
+    query_col(tx, BUSY, &[&goal.0, &task.map(|t| t.0)]).await
 }
 
 pub async fn todo_show(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     todo: TodoId,
     at: DateTime<Utc>,
     zone: &str,
 ) -> Result<bool, StoreError> {
     lock_exec_event(
-        transaction,
+        tx,
         SHOW,
         &[&SystemTime::from(at), &zone, &todo.0],
         Kind::Todo,
@@ -352,12 +344,12 @@ pub async fn todo_show(
     .await
 }
 
-pub async fn todo_release(transaction: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
-    lock_exec_event(transaction, RELEASE, &[&todo.0], Kind::Todo, todo.0).await
+pub async fn todo_release(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, RELEASE, &[&todo.0], Kind::Todo, todo.0).await
 }
 
 pub async fn todo_held(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     options: &[String],
 ) -> Result<Vec<Held>, StoreError> {
@@ -365,28 +357,26 @@ pub async fn todo_held(
         return Ok(Vec::new());
     }
     // Lock so a following open in this transaction sees any concurrent session's open.
-    lock(transaction).await?;
-    query_map(transaction, HELD, &[&keeper.as_str(), &options], |row| {
-        Held {
-            todo: TodoId(row.get(0)),
-            what: row.get(1),
-            goal: row
-                .get::<_, Option<Uuid>>(2)
-                .map(|g| (GoalId(g), row.get(3))),
-            task: row.get(4),
-        }
+    lock(tx).await?;
+    query_map(tx, HELD, &[&keeper.as_str(), &options], |row| Held {
+        todo: TodoId(row.get(0)),
+        what: row.get(1),
+        goal: row
+            .get::<_, Option<Uuid>>(2)
+            .map(|g| (GoalId(g), row.get(3))),
+        task: row.get(4),
     })
     .await
 }
 
 pub async fn todo_same(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     same_as: TodoId,
     new: NewTodo<'_>,
 ) -> Result<Same, StoreError> {
-    lock(transaction).await?;
-    let Some(row) = transaction
+    lock(tx).await?;
+    let Some(row) = tx
         .query_opt(SAME, &[&same_as.0, &keeper.as_str(), &new.options])
         .await?
     else {
@@ -397,29 +387,21 @@ pub async fn todo_same(
         held.is_none() || named.is_none() || held == named
     };
     if !(agrees(row.get(0), goal) && agrees(row.get(1), task)) {
-        let opened = insert(transaction, keeper, new, Some(TodoId(row.get(2)))).await?;
+        let opened = insert(tx, keeper, new, Some(TodoId(row.get(2)))).await?;
         return Ok(Same::Opened(
             opened.expect("a to-do with no once key always opens"),
         ));
     }
-    if let Some(goal) = query_opt_col(
-        transaction,
-        ADOPT,
-        &[&same_as.0, &goal, &task, &new.judgement],
-    )
-    .await?
+    if let Some(goal) =
+        query_opt_col(tx, ADOPT, &[&same_as.0, &goal, &task, &new.judgement]).await?
     {
-        emit(transaction, Kind::Todo, same_as.0, goal).await?;
+        emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
     Ok(Same::Merged(same_as))
 }
 
-pub async fn todo_line(
-    transaction: &Transaction<'_>,
-    todo: TodoId,
-    line: &str,
-) -> Result<bool, StoreError> {
-    lock_exec_event(transaction, LINE, &[&todo.0, &line], Kind::Todo, todo.0).await
+pub async fn todo_line(tx: &Transaction<'_>, todo: TodoId, line: &str) -> Result<bool, StoreError> {
+    lock_exec_event(tx, LINE, &[&todo.0, &line], Kind::Todo, todo.0).await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -429,40 +411,37 @@ pub enum Reopened {
     Refused,
 }
 
-pub async fn todo_reopen(
-    transaction: &Transaction<'_>,
-    todo: TodoId,
-) -> Result<Reopened, StoreError> {
-    lock(transaction).await?;
-    let Some(goal) = query_opt_col::<Option<Uuid>>(transaction, REOPEN, &[&todo.0]).await? else {
-        return Ok(if exists(transaction, ROW, &[&todo.0]).await? {
+pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened, StoreError> {
+    lock(tx).await?;
+    let Some(goal) = query_opt_col::<Option<Uuid>>(tx, REOPEN, &[&todo.0]).await? else {
+        return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused
         } else {
             Reopened::Unknown
         });
     };
-    emit(transaction, Kind::Todo, todo.0, goal).await?;
+    emit(tx, Kind::Todo, todo.0, goal).await?;
     Ok(Reopened::Open)
 }
 
 /// Closes an open to-do. Secret question answers are never stored; goal decisions keep the agent's line beside any
 /// stored person words so a person's sentence alone never stands as an agent decision.
 pub async fn todo_close(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     todo: TodoId,
     answer: Option<&str>,
     ended_by: EndedBy,
     note: Option<&str>,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    let secret = query_opt_col::<Option<String>>(transaction, ONCE_KEY, &[&todo.0])
+    lock(tx).await?;
+    let secret = query_opt_col::<Option<String>>(tx, ONCE_KEY, &[&todo.0])
         .await?
         .flatten()
         .as_deref()
         .and_then(crate::ask::todo::secret)
         .is_some();
     let stored = answer.filter(|_| !secret);
-    let Some(row) = transaction
+    let Some(row) = tx
         .query_opt(
             CLOSE,
             &[
@@ -477,16 +456,16 @@ pub async fn todo_close(
     else {
         return Ok(false);
     };
-    event(transaction, Kind::Todo, todo.0).await?;
+    event(tx, Kind::Todo, todo.0).await?;
     if matches!(ended_by, EndedBy::Person)
         && let Some(words) = answer.filter(|w| !w.is_empty())
         && let Some(once_key) = row.get::<_, Option<&str>>(3)
     {
-        crate::ask::todo::answered(transaction, once_key, row.get(4), words).await?;
+        crate::ask::todo::answered(tx, once_key, row.get(4), words).await?;
     }
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         let goal = GoalId(goal);
-        touch(transaction, goal).await?;
+        touch(tx, goal).await?;
         if let Some((origin, message)) = ended_by.decides() {
             let said = match (note, stored) {
                 (Some(n), Some(w)) => format!("{n} (the person: {w})"),
@@ -501,20 +480,20 @@ pub async fn todo_close(
                 message,
                 why: None,
             };
-            decision_add(transaction, goal, decision).await?;
+            decision_add(tx, goal, decision).await?;
         }
     }
     Ok(true)
 }
 
 pub async fn todo_revise(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     todo: TodoId,
     revision: Revision<'_>,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let Some(goal) = query_opt_col(
-        transaction,
+        tx,
         REVISE,
         &[
             &todo.0,
@@ -529,72 +508,44 @@ pub async fn todo_revise(
     else {
         return Ok(false);
     };
-    emit(transaction, Kind::Todo, todo.0, goal).await?;
+    emit(tx, Kind::Todo, todo.0, goal).await?;
     Ok(true)
 }
 
 pub async fn todo_ask_again(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     keeper: &AgentId,
     new: NewTodo<'_>,
 ) -> Result<Option<TodoId>, StoreError> {
-    lock(transaction).await?;
-    let Some(id) = query_opt_col(
-        transaction,
-        ASKED,
-        &[
-            &keeper.as_str(),
-            &new.goal.map(|g| g.0),
-            &new.what,
-            &new.task.map(|t| t.0),
-        ],
-    )
-    .await?
+    lock(tx).await?;
+    let (goal, task) = (new.goal.map(|g| g.0), new.task.map(|t| t.0));
+    let Some(id) = query_opt_col(tx, ASKED, &[&keeper.as_str(), &goal, &new.what, &task]).await?
     else {
         return Ok(None);
     };
     let todo = TodoId(id);
     // The trailing revise emits the event and marks the adopted goal changed.
-    exec(
-        transaction,
-        ADOPT,
-        &[
-            &todo.0,
-            &new.goal.map(|g| g.0),
-            &new.task.map(|t| t.0),
-            &new.judgement,
-        ],
-    )
-    .await?;
-    exec(
-        transaction,
-        DUE,
-        &[&todo.0, &new.due.map(|d| d.to_string())],
-    )
-    .await?;
-    todo_revise(
-        transaction,
-        todo,
-        Revision {
-            what: new.what,
-            why: new.why,
-            recommend: new.recommend,
-            material: new.material,
-            options: new.options,
-        },
-    )
-    .await?;
+    exec(tx, ADOPT, &[&todo.0, &goal, &task, &new.judgement]).await?;
+    exec(tx, DUE, &[&todo.0, &new.due.map(|d| d.to_string())]).await?;
+    let rev = Revision {
+        what: new.what,
+        why: new.why,
+        recommend: new.recommend,
+        material: new.material,
+        options: new.options,
+    };
+    todo_revise(tx, todo, rev).await?;
     Ok(Some(todo))
 }
 
 pub async fn todo_answer(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     todo: TodoId,
     answer: Answer<'_>,
 ) -> Result<Answered, StoreError> {
-    lock(transaction).await?;
-    let Some(row) = transaction.query_opt(STATE, &[&todo.0]).await? else {
-        return Ok(if query_col(transaction, IS_ITEM, &[&todo.0]).await? {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(STATE, &[&todo.0]).await? else {
+        return Ok(if query_col(tx, IS_ITEM, &[&todo.0]).await? {
             Answered::NotOpen
         } else {
             Answered::Unknown
@@ -605,7 +556,7 @@ pub async fn todo_answer(
     }
     let answer = match answer {
         Answer::Text(words) if words.trim().is_empty() => {
-            if !super::read::todo_endable(transaction, todo).await? {
+            if !super::read::todo_endable(tx, todo).await? {
                 return Ok(Answered::NotEndable);
             }
             Answer::Text("")
@@ -624,17 +575,10 @@ pub async fn todo_answer(
     };
     let rest = matches!(answer, Answer::Rest);
     let mut ended = Vec::new();
-    person_close(transaction, todo, closing, rest, &mut ended).await?;
+    person_close(tx, todo, closing, rest, &mut ended).await?;
     if let (true, Some(goal)) = (rest, row.get::<_, Option<Uuid>>(3)) {
-        for other in transaction.query(RECOMMENDED, &[&goal, &todo.0]).await? {
-            person_close(
-                transaction,
-                TodoId(other.get(0)),
-                other.get(1),
-                rest,
-                &mut ended,
-            )
-            .await?;
+        for other in tx.query(RECOMMENDED, &[&goal, &todo.0]).await? {
+            person_close(tx, TodoId(other.get(0)), other.get(1), rest, &mut ended).await?;
         }
     }
     Ok(Answered::Ended(ended))

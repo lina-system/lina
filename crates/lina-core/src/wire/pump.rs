@@ -90,10 +90,8 @@ impl Launch {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Report {
-    Event(Event),
-    End(End),
-}
+#[rustfmt::skip]
+pub enum Report { Event(Event), End(End) }
 
 #[rustfmt::skip]
 enum Order {
@@ -294,16 +292,9 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 #[allow(clippy::too_many_arguments)]
 #[rustfmt::skip]
 async fn run_pump(
-    child: Child,
-    listed: Option<Listed>,
-    stdout: ChildStdout,
-    errors: JoinHandle<()>,
-    writes: mpsc::UnboundedSender<Vec<u8>>,
-    mut commands: mpsc::UnboundedReceiver<Order>,
-    reports: mpsc::UnboundedSender<Report>,
-    open: Open,
-    lines: Vec<String>,
-    (start_time, stop_time): (Duration, Duration),
+    child: Child, listed: Option<Listed>, stdout: ChildStdout, errors: JoinHandle<()>,
+    writes: mpsc::UnboundedSender<Vec<u8>>, mut commands: mpsc::UnboundedReceiver<Order>,
+    reports: mpsc::UnboundedSender<Report>, open: Open, lines: Vec<String>, (start_time, stop_time): (Duration, Duration),
 ) {
     let (mut session, mut acts) = Session::start(open, lines);
     let group = listed.as_ref().map(|l| l.0);
@@ -330,22 +321,11 @@ async fn run_pump(
             }
         }
         acts = tokio::select! {
-            read = async {
-                match drained {
-                    Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)),
-                    None => lines.next().await,
-                }
-            } => match read {
-                Ok(true) => match frame::decode(&lines.line) {
-                    Ok(frame) => session.frame(frame),
-                    Err(broken) => session.broken(&broken),
-                },
+            read = async { match drained { Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)), None => lines.next().await } } => match read {
+                Ok(true) => match frame::decode(&lines.line) { Ok(frame) => session.frame(frame), Err(broken) => session.broken(&broken) },
                 Ok(false) | Err(_) => session.output_closed(),
             },
-            _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => {
-                drained = Some(Instant::now() + DRAIN);
-                Vec::new()
-            }
+            _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => { drained = Some(Instant::now() + DRAIN); Vec::new() }
             () = reports.closed() => session.hang_up(),
             cmd = commands.recv() => match cmd {
                 Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
@@ -357,12 +337,10 @@ async fn run_pump(
                 Some(Order::End(end)) => session.fail(end),
                 None => session.hang_up(),
             },
-            timer = async {
-                match deadline {
-                    Some((t, at)) => { time::sleep_until(at).await; t }
-                    None => future::pending().await,
-                }
-            } => { deadline = None; session.expired(timer) }
+            timer = async { match deadline { Some((t, at)) => { time::sleep_until(at).await; t } None => future::pending().await } } => {
+                deadline = None;
+                session.expired(timer)
+            }
         };
     };
     reap(child, listed, writes, &end, stop_time, sigchld).await;
@@ -458,11 +436,9 @@ mod tests {
     #[tokio::test]
     async fn line_over_limit_is_cut_and_next_line_is_read() {
         let mut lines = Lines { reader: &b"0123456789abcdef\nok\nunfinished"[..], limit: 8, line: Vec::new(), complete: false };
-        assert!(lines.next().await.unwrap());
-        assert_eq!(lines.line, b"012345678", "one byte over, which a decoder refuses");
-        assert!(lines.next().await.unwrap());
-        assert_eq!(lines.line, b"ok");
-        assert!(!lines.next().await.unwrap(), "bytes with no newline are no line");
+        assert!(lines.next().await.unwrap() && lines.line == b"012345678");
+        assert!(lines.next().await.unwrap() && lines.line == b"ok");
+        assert!(!lines.next().await.unwrap());
     }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
@@ -535,8 +511,7 @@ mod tests {
         let end = time::timeout(Duration::from_secs(10), async {
             loop { if let Report::End(end) = reports.recv().await.expect("end") { return end; } }
         }).await.expect("end timeout");
-        assert_eq!(end, End::Exited);
-        assert!(!running().groups.contains(&engine_pid));
+        assert!(end == End::Exited && !running().groups.contains(&engine_pid));
         assert!(matches!(waitid_nowait(engine_pid), Err(rustix::io::Errno::CHILD)));
         assert!(until(Duration::from_secs(2), || gone(child_pid).then_some(())).await.is_some());
     }

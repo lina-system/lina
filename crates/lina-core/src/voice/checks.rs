@@ -367,64 +367,56 @@ mod tests {
     }
 
     #[test]
-    fn a_korean_sentence_with_a_latin_term_matches_a_korean_title() {
-        assert!(keeps("API 개선", "API 개선 완료"));
-        assert!(holds_language(&class(r"\p{Hangul}"), "API 개선 완료"));
-    }
-
-    #[test]
-    fn spanish_does_not_match_an_english_title() {
-        assert!(!keeps("Find chair vendors", "Buscar proveedores de sillas"));
-        assert!(!holds_language(
-            &class(r"\p{Latin}"),
-            "Buscar proveedores de sillas"
-        ));
-        assert!(keeps(
-            "Find chair vendors",
-            "The search for chair vendors made no progress."
-        ));
-        assert!(holds_language(
-            &class(r"\p{Latin}"),
-            "The search for chair vendors made no progress."
-        ));
+    fn keeps_and_holds_language_respect_script_and_function_words() {
+        for (reference, said, pattern, ok) in [
+            ("API 개선", "API 개선 완료", r"\p{Hangul}", true),
+            (
+                "Find chair vendors",
+                "Buscar proveedores de sillas",
+                r"\p{Latin}",
+                false,
+            ),
+            (
+                "Find chair vendors",
+                "The search for chair vendors made no progress.",
+                r"\p{Latin}",
+                true,
+            ),
+        ] {
+            assert_eq!(keeps(reference, said), ok, "{reference:?} -> {said:?}");
+            assert_eq!(holds_language(&class(pattern), said), ok, "{said:?}");
+        }
         assert!(holds_language(
             &class(r"\p{Latin}"),
             "Which door, Keeper, aye?\nNorth\nSouth"
         ));
-    }
-
-    #[test]
-    fn japanese_does_not_match_russian() {
         assert!(!keeps("探す", "Искать"));
     }
 
     #[test]
-    fn a_reply_is_one_line_and_one_sentence() {
-        assert!(sole_sentence(
-            "The search for chair vendors made no progress."
-        ));
-        assert!(sole_sentence("API 개선 완료"));
-        assert!(!sole_sentence(
-            "The search made no progress.\nYou should change the plan."
-        ));
-        assert!(!sole_sentence(
-            "The search made no progress. You should change the plan."
-        ));
-    }
-
-    #[test]
-    fn a_period_inside_a_token_ends_no_sentence() {
-        for question in [
-            "Update the app to v1.2.3 tonight?",
-            "Send report.pdf to the accountant?",
-            "Move the site to example.com?",
-            "Keep the 3.5 kg box or the small one?",
+    fn sole_sentence_requires_one_line_and_sentence_and_ignores_dot_tokens() {
+        for (text, ok) in [
+            ("The search for chair vendors made no progress.", true),
+            ("API 개선 완료", true),
+            ("Update the app to v1.2.3 tonight?", true),
+            ("Send report.pdf to the accountant?", true),
+            ("Move the site to example.com?", true),
+            ("Keep the 3.5 kg box or the small one?", true),
+            (
+                "The search made no progress.\nYou should change the plan.",
+                false,
+            ),
+            (
+                "The search made no progress. You should change the plan.",
+                false,
+            ),
+            (
+                "Keep the old backups after the move? If there is no answer, I will delete them in a week.",
+                false,
+            ),
+            ("Send report.pdf now? It is ready.", false),
         ] {
-            assert!(sole_sentence(question), "{question}");
+            assert_eq!(sole_sentence(text), ok, "{text:?}");
         }
-        assert!(!sole_sentence(
-            "Keep the old backups after the move? If there is no answer, I will delete them in a week."
-        ));
-        assert!(!sole_sentence("Send report.pdf now? It is ready."));
     }
 }

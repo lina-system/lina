@@ -112,9 +112,9 @@ async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<()
 }
 
 fn git() -> Command {
-    let mut cmd = Command::new("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd
+    let mut c = Command::new("git");
+    c.env("GIT_TERMINAL_PROMPT", "0");
+    c
 }
 
 async fn finish(command: &mut Command) -> Result<Vec<u8>, String> {
@@ -147,10 +147,9 @@ fn prune(folder: &Path, today: NaiveDate, keep: i64) -> io::Result<()> {
         let Some(name) = name.to_str().filter(|_| entry.path().is_dir()) else {
             continue;
         };
-        let (day, partial) = match name.strip_suffix(".partial") {
-            Some(day) => (day, true),
-            None => (name, false),
-        };
+        let (day, partial) = name
+            .strip_suffix(".partial")
+            .map_or((name, false), |d| (d, true));
         let Some(date) = day
             .parse::<NaiveDate>()
             .ok()

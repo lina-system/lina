@@ -253,7 +253,7 @@ async fn redeem_code<T>(
 }
 
 pub async fn machine_invite(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     name: &str,
     keeper: &AgentId,
     code: &str,
@@ -261,7 +261,7 @@ pub async fn machine_invite(
 ) -> Result<MachineId, StoreError> {
     let machine = MachineId(Uuid::new_v4());
     insert_code_entity(
-        transaction,
+        tx,
         INVITE,
         &[
             &machine.0,
@@ -285,7 +285,7 @@ fn valid_code(code: &str) -> bool {
 }
 
 pub async fn machine_join(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     code: &str,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
@@ -296,7 +296,7 @@ pub async fn machine_join(
         token,
         kind: Kind::Machine,
     };
-    redeem_code(transaction, valid_code(code), spec, |row| {
+    redeem_code(tx, valid_code(code), spec, |row| {
         let id = row.get(0);
         (id, MachineId(id))
     })
@@ -304,73 +304,59 @@ pub async fn machine_join(
 }
 
 pub async fn machine_seen(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
-    lock(transaction).await?;
-    exec(transaction, SEEN, &[&machine.0, &tools]).await?;
+    lock(tx).await?;
+    exec(tx, SEEN, &[&machine.0, &tools]).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
-    if exec_hit(transaction, FACTS, &[&machine.0, &facts]).await? {
-        event(transaction, Kind::Machine, machine.0).await?;
+    if exec_hit(tx, FACTS, &[&machine.0, &facts]).await? {
+        event(tx, Kind::Machine, machine.0).await?;
     }
     Ok(())
 }
 
 /// Records failing tools for a poll; tools that just stopped working emit one keeper notice. Call before `machine_seen`.
 pub async fn machine_tools(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     machine: MachineId,
     failing: &[FailingTool],
 ) -> Result<(), StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let failing = serde_json::to_value(failing).expect("failures are strings and numbers");
-    let Some(row) = transaction
-        .query_opt(FAILING, &[&machine.0, &failing])
-        .await?
-    else {
+    let Some(row) = tx.query_opt(FAILING, &[&machine.0, &failing]).await? else {
         return Ok(());
     };
-    event(transaction, Kind::Machine, machine.0).await?;
+    event(tx, Kind::Machine, machine.0).await?;
     let (name, keeper, began): (String, String, Value) = (row.get(0), row.get(1), row.get(2));
     if began.as_array().is_some_and(|tools| !tools.is_empty()) {
         let data = json!({"machine": name, "tools": began});
-        notice_add(
-            transaction,
-            &AgentId::new(keeper),
-            Notice::ToolFailing(&data),
-            None,
-        )
-        .await?;
+        notice_add(tx, &AgentId::new(keeper), Notice::ToolFailing(&data), None).await?;
     }
     Ok(())
 }
 
-pub async fn machine_remove(
-    transaction: &Transaction<'_>,
-    machine: MachineId,
-) -> Result<bool, StoreError> {
-    lock_exec_event(transaction, REMOVE, &[&machine.0], Kind::Machine, machine.0).await
+pub async fn machine_remove(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, REMOVE, &[&machine.0], Kind::Machine, machine.0).await
 }
 
 pub async fn machine_by_token(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    Ok(query_opt_col(transaction, BY_TOKEN, &[&token])
-        .await?
-        .map(MachineId))
+    Ok(query_opt_col(tx, BY_TOKEN, &[&token]).await?.map(MachineId))
 }
 
 pub async fn machine_ask(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     name: &str,
     ask: Ask<'_>,
 ) -> Result<Asked, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let (action, target) = ask.row();
-    let Some(row) = transaction.query_opt(ASKED_OF, &[&name, &target]).await? else {
+    let Some(row) = tx.query_opt(ASKED_OF, &[&name, &target]).await? else {
         return Ok(Asked::NoMachine);
     };
     let (machine, running, reported): (Uuid, bool, bool) = (row.get(0), row.get(1), row.get(2));
@@ -379,44 +365,37 @@ pub async fn machine_ask(
         Ask::SignIn { .. } if !reported => return Ok(Asked::NoRunner),
         _ => {}
     }
-    if !exec_hit(
-        transaction,
-        ASK,
-        &[&Uuid::new_v4(), &machine, &action, &target],
-    )
-    .await?
-    {
+    if !exec_hit(tx, ASK, &[&Uuid::new_v4(), &machine, &action, &target]).await? {
         return Ok(Asked::Open);
     }
-    event(transaction, Kind::Machine, machine).await?;
+    event(tx, Kind::Machine, machine).await?;
     Ok(Asked::Started)
 }
 
 pub async fn machine_ask_end(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     name: &str,
     ask: Ask<'_>,
     state: &str,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let (action, target) = ask.row();
-    let Some(machine) = query_opt_col(transaction, END, &[&name, &action, &target, &state]).await?
-    else {
+    let Some(machine) = query_opt_col(tx, END, &[&name, &action, &target, &state]).await? else {
         return Ok(false);
     };
-    event(transaction, Kind::Machine, machine).await?;
+    event(tx, Kind::Machine, machine).await?;
     Ok(true)
 }
 
 pub async fn pairing_start(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     name: &str,
     code: &str,
     valid: Duration,
 ) -> Result<PairingId, StoreError> {
     let pairing = PairingId(Uuid::new_v4());
     insert_code_entity(
-        transaction,
+        tx,
         PAIRING_START,
         &[&pairing.0, &name, &code, &valid.as_secs_f64()],
         Kind::Pairing,
@@ -431,7 +410,7 @@ fn valid_pairing_code(code: &str) -> bool {
 }
 
 pub async fn pairing_redeem(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     code: &str,
     token: &str,
 ) -> Result<Option<(PairingId, String)>, StoreError> {
@@ -442,38 +421,28 @@ pub async fn pairing_redeem(
         token,
         kind: Kind::Pairing,
     };
-    redeem_code(transaction, valid_pairing_code(code), spec, |row| {
+    redeem_code(tx, valid_pairing_code(code), spec, |row| {
         let id = row.get(0);
         (id, (PairingId(id), row.get(1)))
     })
     .await
 }
 
-pub async fn pairing_remove(
-    transaction: &Transaction<'_>,
-    pairing: PairingId,
-) -> Result<bool, StoreError> {
-    lock_exec_event(
-        transaction,
-        PAIRING_REMOVE,
-        &[&pairing.0],
-        Kind::Pairing,
-        pairing.0,
-    )
-    .await
+pub async fn pairing_remove(tx: &Transaction<'_>, pairing: PairingId) -> Result<bool, StoreError> {
+    lock_exec_event(tx, PAIRING_REMOVE, &[&pairing.0], Kind::Pairing, pairing.0).await
 }
 
 pub async fn pairing_by_token(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     token: &str,
 ) -> Result<Option<PairingId>, StoreError> {
-    Ok(query_opt_col(transaction, PAIRING_BY_TOKEN, &[&token])
+    Ok(query_opt_col(tx, PAIRING_BY_TOKEN, &[&token])
         .await?
         .map(PairingId))
 }
 
-pub async fn pairings(transaction: &Transaction<'_>) -> Result<Vec<Pairing>, StoreError> {
-    query_map(transaction, PAIRED, &[], |row| Pairing {
+pub async fn pairings(tx: &Transaction<'_>) -> Result<Vec<Pairing>, StoreError> {
+    query_map(tx, PAIRED, &[], |row| Pairing {
         id: PairingId(row.get(0)),
         name: row.get(1),
         paired_at: row.get(2),
@@ -487,26 +456,30 @@ mod tests {
 
     #[test]
     fn code_validators_reject_malformed_codes() {
-        for code in ["0123456789abcdef0123456789abcdef", "code-1"] {
-            assert!(valid_code(code), "{code:?}");
-        }
         let long = "a".repeat(65);
-        for code in ["", long.as_str(), "bad code", "bad/code", "bad\ncode"] {
-            assert!(!valid_code(code), "{code:?}");
-        }
-        for code in ["ABCDEFGHJK", "23456789AB"] {
-            assert!(valid_pairing_code(code), "{code:?}");
-        }
-        for code in [
-            "",
-            "ABCDE",
-            "ABCDEFGHJKL",
-            "abcdefghjk",
-            "ABCDE-FGHJ",
-            "ABCDEFGH01",
-            "ABCDEFGHIO",
+        for (code, ok) in [
+            ("0123456789abcdef0123456789abcdef", true),
+            ("code-1", true),
+            ("", false),
+            (long.as_str(), false),
+            ("bad code", false),
+            ("bad/code", false),
+            ("bad\ncode", false),
         ] {
-            assert!(!valid_pairing_code(code), "{code:?}");
+            assert_eq!(valid_code(code), ok, "{code:?}");
+        }
+        for (code, ok) in [
+            ("ABCDEFGHJK", true),
+            ("23456789AB", true),
+            ("", false),
+            ("ABCDE", false),
+            ("ABCDEFGHJKL", false),
+            ("abcdefghjk", false),
+            ("ABCDE-FGHJ", false),
+            ("ABCDEFGH01", false),
+            ("ABCDEFGHIO", false),
+        ] {
+            assert_eq!(valid_pairing_code(code), ok, "{code:?}");
         }
     }
 }

@@ -17,6 +17,8 @@ pub struct Image {
     pub url: String,
 }
 
+const IMAGE: &str = "[image]";
+
 /// The parts as text, for a model that takes no images: each text, and `[image]` for each image, one per line.
 pub fn summary(parts: &[Part]) -> String {
     parts
@@ -29,17 +31,13 @@ pub fn summary(parts: &[Part]) -> String {
         .join("\n")
 }
 
-const IMAGE: &str = "[image]";
-
 /// The text of a message [`with_images`] stored with `images` images: its content without their lines.
 pub fn text(content: &str, images: usize) -> &str {
     let lines = format!("\n{IMAGE}").repeat(images);
     content.strip_suffix(lines.as_str()).unwrap_or(content)
 }
 
-/// A message row's content and native column, for a tool result and an owner's message alike. One with images is
-/// stored as its parts, the text then the images in order, with their summary as content, so no image data reaches the
-/// search indexes; any other is its text alone.
+/// A message row's content and native column: image parts plus `[image]` summary, or text alone.
 pub fn with_images(text: String, images: Vec<String>) -> (String, Option<Value>) {
     if images.is_empty() {
         return (text, None);

@@ -15,14 +15,8 @@ struct Stopped {
     sign_in: bool,
 }
 
-enum Sign {
-    None,
-    All,
-    Some(String),
-}
-
 pub(crate) fn field<'a>(data: &'a Value, key: &str) -> &'a str {
-    data.get(key).and_then(Value::as_str).unwrap_or("")
+    data[key].as_str().unwrap_or("")
 }
 
 pub(crate) fn day_of(since: i64) -> Option<String> {
@@ -74,24 +68,20 @@ pub(crate) fn sentence(data: &Value, reference: &str) -> String {
         .filter_map(|t| t.day.as_deref())
         .min()
         .unwrap_or("");
-    let tail = lang_tail(lang, &sign_of(&tools));
+    let tail = lang_tail(lang, &tools);
     let plural = names.contains(", ");
     match lang {
-        Language::English => {
-            format!(
-                "{names}{} stopped working{}{tail}.",
-                affix(" on ", &machine, ""),
-                affix(" on ", day, "")
-            )
-        }
-        Language::Korean => {
-            format!(
-                "{}{}{} 작동이 멈췄{tail}.",
-                affix("", &machine, "에서 "),
-                affix("", day, "부터 "),
-                names
-            )
-        }
+        Language::English => format!(
+            "{names}{} stopped working{}{tail}.",
+            affix(" on ", &machine, ""),
+            affix(" on ", day, "")
+        ),
+        Language::Korean => format!(
+            "{}{}{} 작동이 멈췄{tail}.",
+            affix("", &machine, "에서 "),
+            affix("", day, "부터 "),
+            names
+        ),
         Language::Spanish => {
             let verb = if plural { "dejaron" } else { "dejó" };
             format!(
@@ -112,17 +102,15 @@ pub(crate) fn sentence(data: &Value, reference: &str) -> String {
                 affix(" на ", &machine, "")
             )
         }
-        Language::Japanese => {
-            format!(
-                "{}{names}は{}動いて{tail}。",
-                affix("", &machine, "の"),
-                affix("", day, "から")
-            )
-        }
+        Language::Japanese => format!(
+            "{}{names}は{}動いて{tail}。",
+            affix("", &machine, "の"),
+            affix("", day, "から")
+        ),
     }
 }
 
-fn lang_tail(lang: Language, sign: &Sign) -> String {
+fn lang_tail(lang: Language, tools: &[Stopped]) -> String {
     let (none, all, pre, post) = match lang {
         Language::English => ("", ", so sign in again", ", so sign in to ", " again"),
         Language::Korean => (
@@ -145,46 +133,37 @@ fn lang_tail(lang: Language, sign: &Sign) -> String {
             "にもう一度サインインしてください",
         ),
     };
-    match sign {
-        Sign::None => none.to_owned(),
-        Sign::All => all.to_owned(),
-        Sign::Some(list) => format!("{pre}{list}{post}"),
-    }
-}
-
-fn stopped(data: &Value) -> (String, Vec<Stopped>) {
-    let machine = field(data, "machine").to_owned();
-    let mut tools: Vec<Stopped> = data
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let tool = field(row, "tool");
-            (!tool.is_empty()).then(|| Stopped {
-                tool: tool.to_owned(),
-                day: row.get("since").and_then(Value::as_i64).and_then(day_of),
-                sign_in: row.get("kind").and_then(Value::as_str) == Some("no_token"),
-            })
-        })
-        .collect();
-    tools.sort_by(|a, b| a.tool.cmp(&b.tool));
-    (machine, tools)
-}
-
-fn sign_of(tools: &[Stopped]) -> Sign {
     let needing: Vec<&str> = tools
         .iter()
         .filter(|t| t.sign_in)
         .map(|t| t.tool.as_str())
         .collect();
     if needing.is_empty() {
-        Sign::None
+        none.to_owned()
     } else if needing.len() == tools.len() {
-        Sign::All
+        all.to_owned()
     } else {
-        Sign::Some(needing.join(", "))
+        format!("{pre}{}{post}", needing.join(", "))
     }
+}
+
+fn stopped(data: &Value) -> (String, Vec<Stopped>) {
+    let machine = field(data, "machine").to_owned();
+    let mut tools: Vec<Stopped> = data["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let tool = field(row, "tool");
+            (!tool.is_empty()).then(|| Stopped {
+                tool: tool.to_owned(),
+                day: row["since"].as_i64().and_then(day_of),
+                sign_in: row["kind"].as_str() == Some("no_token"),
+            })
+        })
+        .collect();
+    tools.sort_by(|a, b| a.tool.cmp(&b.tool));
+    (machine, tools)
 }
 
 #[cfg(test)]
@@ -218,37 +197,22 @@ mod tests {
 
         let no_day = json!({"machine": "box", "tools": [{"tool": "codex", "kind": "version"}]});
         assert_eq!(sentence(&no_day, ""), "codex on box stopped working.");
-        let chk = |k, r, w| assert_eq!(sentence(&data(k), r), w);
-        chk(
-            "no_token",
-            "",
-            "claude on box stopped working on 2023-11-14, so sign in again.",
+        assert_eq!(
+            sentence(&data("no_token"), ""),
+            "claude on box stopped working on 2023-11-14, so sign in again."
         );
-        chk(
-            "sandbox",
-            "",
-            "claude on box stopped working on 2023-11-14.",
-        );
-        chk(
-            "sandbox",
-            "기차표",
-            "box에서 2023-11-14부터 claude 작동이 멈췄습니다.",
-        );
-        chk(
-            "sandbox",
-            "Quiero la casa",
-            "claude en box dejó de funcionar el 2023-11-14.",
-        );
-        chk(
-            "sandbox",
-            "привет",
-            "С 2023-11-14 claude на box перестал работать.",
-        );
-        chk(
-            "sandbox",
-            "これは",
-            "boxのclaudeは2023-11-14から動いていません。",
-        );
+        for (r, w) in [
+            ("", "claude on box stopped working on 2023-11-14."),
+            ("기차표", "box에서 2023-11-14부터 claude 작동이 멈췄습니다."),
+            (
+                "Quiero la casa",
+                "claude en box dejó de funcionar el 2023-11-14.",
+            ),
+            ("привет", "С 2023-11-14 claude на box перестал работать."),
+            ("これは", "boxのclaudeは2023-11-14から動いていません。"),
+        ] {
+            assert_eq!(sentence(&data("sandbox"), r), w);
+        }
 
         let two = json!({"machine": "box", "tools": [
             {"tool": "codex", "kind": "sandbox", "since": SINCE},

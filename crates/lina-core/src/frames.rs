@@ -93,6 +93,12 @@ pub enum Frame {
     Done,
 }
 
+fn opt(obj: &mut Value, key: &str, val: Option<impl serde::Serialize>) {
+    if let Some(v) = val {
+        obj[key] = json!(v);
+    }
+}
+
 impl Frame {
     fn into_parts(self) -> (&'static str, Value) {
         match self {
@@ -103,15 +109,12 @@ impl Frame {
                 delivery,
             } => {
                 let mut d = json!({"agent": agent, "session_id": session_id});
-                if let Some(id) = message_id {
-                    d["message_id"] = json!(id);
-                }
-                if let Some(del) = delivery {
-                    d["delivery"] = json!(match del {
-                        Delivery::Steered => "steered",
-                        Delivery::Queued => "queued",
-                    });
-                }
+                let del = delivery.map(|d| match d {
+                    Delivery::Steered => "steered",
+                    Delivery::Queued => "queued",
+                });
+                opt(&mut d, "message_id", message_id);
+                opt(&mut d, "delivery", del);
                 ("talk.started", d)
             }
             Self::RunStarted { content } => (
@@ -124,13 +127,9 @@ impl Frame {
                 call_id,
             } => {
                 let mut msg = json!({"id": id, "role": "assistant"});
-                if let Some(p) = pointer {
-                    msg["ref"] = json!(p);
-                }
+                opt(&mut msg, "ref", pointer);
                 let mut d = json!({"message": msg});
-                if let Some(c) = call_id {
-                    d["call_id"] = json!(c);
-                }
+                opt(&mut d, "call_id", call_id);
                 ("message.started", d)
             }
             Self::AssistantDelta { message_id, delta } => (
@@ -146,33 +145,28 @@ impl Frame {
             ),
             Self::RunCompleted { message_id, usage } => {
                 let mut d = json!({"message_id": message_id});
-                if let Some(u) = usage {
-                    d["usage"] = u;
-                }
+                opt(&mut d, "usage", usage);
                 ("run.completed", d)
             }
             Self::RunCancelled { message_id } => {
                 ("run.cancelled", json!({"message_id": message_id}))
             }
             Self::ToolStarted(call) => ("tool.started", tool_json(call)),
-            Self::ToolEnded { call, failed } => (
-                if failed {
+            Self::ToolEnded { call, failed } => {
+                let ev = if failed {
                     "tool.failed"
                 } else {
                     "tool.completed"
-                },
-                tool_json(call),
-            ),
+                };
+                (ev, tool_json(call))
+            }
             Self::Error(failure) => {
                 let mut d = json!({"cause": failure.cause.name()});
-                if let Some(resets) = failure.cause.resets() {
-                    d["resets_at"] = json!(
-                        resets
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs()
-                    );
-                }
+                let resets = failure
+                    .cause
+                    .resets()
+                    .map(|r| r.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
+                opt(&mut d, "resets_at", resets);
                 ("error", d)
             }
             Self::Done => ("done", json!({})),
@@ -230,40 +224,37 @@ mod tests {
 
     #[test]
     fn a_tool_frame_carries_the_tools_step() {
-        let call = |step| ToolCall {
-            call_id: "c".into(),
-            tool_name: "terminal".into(),
-            preview: "pwd".into(),
-            step,
-        };
-        let chk = |frame: Frame, want_ev: &str, step: &str| {
+        for (step, failed, want_ev, want_step) in [
+            (
+                Step::RunningACommand,
+                None,
+                "tool.started",
+                "running_a_command",
+            ),
+            (
+                Step::ReadingAFile,
+                Some(false),
+                "tool.completed",
+                "reading_a_file",
+            ),
+            (Step::Other, Some(true), "tool.failed", "other"),
+        ] {
+            let call = ToolCall {
+                call_id: "c".into(),
+                tool_name: "terminal".into(),
+                preview: "pwd".into(),
+                step,
+            };
+            let frame = match failed {
+                None => Frame::ToolStarted(call),
+                Some(failed) => Frame::ToolEnded { call, failed },
+            };
             let (ev, data) = frame.into_parts();
             assert_eq!(ev, want_ev);
             assert_eq!(
                 data,
-                json!({"call_id": "c", "tool_name": "terminal", "preview": "pwd", "step": step})
+                json!({"call_id": "c", "tool_name": "terminal", "preview": "pwd", "step": want_step})
             );
-        };
-        chk(
-            Frame::ToolStarted(call(Step::RunningACommand)),
-            "tool.started",
-            "running_a_command",
-        );
-        chk(
-            Frame::ToolEnded {
-                call: call(Step::ReadingAFile),
-                failed: false,
-            },
-            "tool.completed",
-            "reading_a_file",
-        );
-        chk(
-            Frame::ToolEnded {
-                call: call(Step::Other),
-                failed: true,
-            },
-            "tool.failed",
-            "other",
-        );
+        }
     }
 }

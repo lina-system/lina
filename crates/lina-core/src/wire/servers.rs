@@ -64,8 +64,8 @@ pub fn read(home: &Path, names: &[String]) -> Granted {
     }
     let parsed = fs::read_to_string(home.join("mcp.json"))
         .map_err(|e| e.to_string())
-        // Serde error messages can quote secret values, so report only line number.
         .and_then(|t| {
+            // Serde error messages can quote secret values, so report only line number.
             serde_json::from_str::<File>(&t).map_err(|e| format!("not valid at line {}", e.line()))
         });
     let mut file = match parsed {
@@ -114,12 +114,8 @@ pub fn read(home: &Path, names: &[String]) -> Granted {
 }
 
 fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), String> {
-    for key in NOT_CARRIED {
-        if entry.get(key).is_some() {
-            eprintln!(
-                "lina-core: mcp server '{name}': {key} is not applied to a turn on the engine"
-            );
-        }
+    for key in NOT_CARRIED.iter().filter(|k| entry.get(**k).is_some()) {
+        eprintln!("lina-core: mcp server '{name}': {key} is not applied to a turn on the engine");
     }
     let entry: Entry =
         serde_json::from_value(entry).map_err(|_| "its entry is malformed".to_owned())?;
@@ -161,10 +157,10 @@ fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), 
             }
         },
     };
+    // Never 0, which disables timeouts and could hang session open.
     let timeout_ms = entry
         .timeout
         .filter(|s| *s > 0.0)
-        // Never 0, which disables timeouts and could hang session open.
         .map(|s| ((s * 1000.0).ceil() as u64).min(MAX_TIMEOUT_MS));
     Ok((
         McpServer {
@@ -202,8 +198,7 @@ struct SignIn {
 
 fn sign_in(home: &Path, name: &str) -> Option<SignIn> {
     let stored = |file: String| -> Option<Value> {
-        let text = fs::read_to_string(home.join("mcp-tokens").join(file)).ok()?;
-        serde_json::from_str(&text).ok()
+        serde_json::from_str(&fs::read_to_string(home.join("mcp-tokens").join(file)).ok()?).ok()
     };
     let tokens = stored(format!("{}.json", safe(name)))?;
     let token = tokens["access_token"]

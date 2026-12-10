@@ -75,7 +75,7 @@ struct Message {
 }
 
 struct Intake<'a> {
-    transaction: Transaction<'a>,
+    tx: Transaction<'a>,
     own: Statement,
     account: Statement,
     room: Statement,
@@ -88,14 +88,14 @@ struct Intake<'a> {
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
     let reader = BufReader::new(File::open(path)?);
-    let transaction = client.transaction().await?;
-    transaction.execute(LOCK, &[]).await?;
+    let tx = client.transaction().await?;
+    tx.execute(LOCK, &[]).await?;
     let mut intake = Intake {
-        own: transaction.prepare(OWN).await?,
-        account: transaction.prepare(ACCOUNT).await?,
-        room: transaction.prepare(ROOM).await?,
-        message: transaction.prepare(MESSAGE).await?,
-        transaction,
+        own: tx.prepare(OWN).await?,
+        account: tx.prepare(ACCOUNT).await?,
+        room: tx.prepare(ROOM).await?,
+        message: tx.prepare(MESSAGE).await?,
+        tx,
         owns: HashMap::new(),
         accounts: HashMap::new(),
         rooms: HashMap::new(),
@@ -109,7 +109,7 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), Error> {
         wrote += intake.put(message).await?;
         read += 1;
     }
-    intake.transaction.commit().await?;
+    intake.tx.commit().await?;
     println!("lina-core: read {read} messages, wrote {wrote} rows");
     Ok(())
 }
@@ -121,8 +121,8 @@ pub async fn leave_out(
     room: &str,
 ) -> Result<(), Error> {
     let [channel, account, room] = [channel, account, room].map(mask);
-    let transaction = client.transaction().await?;
-    let Some(left) = transaction
+    let tx = client.transaction().await?;
+    let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])
         .await?
     else {
@@ -132,10 +132,8 @@ pub async fn leave_out(
             room,
         });
     };
-    let forgot = transaction
-        .execute(FORGET, &[&left.get::<_, i64>(0)])
-        .await?;
-    transaction.commit().await?;
+    let forgot = tx.execute(FORGET, &[&left.get::<_, i64>(0)]).await?;
+    tx.commit().await?;
     println!("lina-core: left out room {room}, forgot {forgot} messages");
     Ok(())
 }
@@ -189,13 +187,9 @@ impl Intake<'_> {
             return Ok(0);
         };
         let sender = self.account(m.sender).await?;
-        Ok(self
-            .transaction
-            .execute(
-                &self.message,
-                &[&room, &m.key, &sender, &m.ts, &m.text, &m.attachments],
-            )
-            .await?)
+        let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+            &[&room, &m.key, &sender, &m.ts, &m.text, &m.attachments];
+        Ok(self.tx.execute(&self.message, args).await?)
     }
 
     async fn own(&mut self, row: (String, String)) -> Result<i64, Error> {
@@ -203,7 +197,7 @@ impl Intake<'_> {
             return Ok(*id);
         }
         let id = self
-            .transaction
+            .tx
             .query_one(&self.own, &[&row.0, &row.1])
             .await?
             .get(0);
@@ -223,7 +217,7 @@ impl Intake<'_> {
         }
         let [name, phone, mail] = &details;
         let id = self
-            .transaction
+            .tx
             .query_one(&self.account, &[&row.0, &row.1, name, phone, mail])
             .await?
             .get(0);
@@ -244,7 +238,7 @@ impl Intake<'_> {
             return Ok(Some(*id));
         }
         let Some(stored) = self
-            .transaction
+            .tx
             .query_opt(&self.room, &[&row.0, &row.1, &name[0]])
             .await?
         else {

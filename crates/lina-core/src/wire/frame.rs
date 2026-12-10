@@ -81,8 +81,7 @@ impl std::str::FromStr for Effort {
     fn from_str(word: &str) -> Result<Self, Self::Err> {
         Ok(match word {
             "none" => Self::None, "minimal" => Self::Minimal, "low" => Self::Low,
-            "medium" => Self::Medium, "high" => Self::High, "xhigh" => Self::Xhigh,
-            "max" => Self::Max,
+            "medium" => Self::Medium, "high" => Self::High, "xhigh" => Self::Xhigh, "max" => Self::Max,
             _ => return Err(UnknownEffort(word.to_owned())),
         })
     }
@@ -99,18 +98,16 @@ pub struct McpServer {
 
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(untagged)]
+#[rustfmt::skip]
 pub enum Transport {
     Stdio {
         command: String,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        env: BTreeMap<String, String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] args: Vec<String>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")] env: BTreeMap<String, String>,
     },
     Http {
         url: String,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        headers: BTreeMap<String, String>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")] headers: BTreeMap<String, String>,
     },
 }
 
@@ -170,53 +167,30 @@ impl fmt::Debug for CommandEnv {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
-pub enum Verdict {
-    Allow,
-    Block { reason: String },
-}
+#[rustfmt::skip]
+pub enum Verdict { Allow, Block { reason: String } }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[rustfmt::skip]
 pub enum ToEngine {
-    Line {
-        line: String,
-    },
-    Open {
-        version: u32,
-        #[serde(flatten)]
-        open: Open,
-    },
+    Line { line: String },
+    Open { version: u32, #[serde(flatten)] open: Open },
     Say {
         text: String,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        images: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] images: Vec<String>,
         when: When,
         /// Prepended before `text` in the user message on the turn-opening say.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        notes: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] notes: Option<String>,
     },
     Stop,
-    Retry {
-        /// `false` drops image parts from this and all later requests of the session.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        images: Option<bool>,
-    },
+    /// `false` drops image parts from this and all later requests of the session.
+    Retry { #[serde(skip_serializing_if = "Option::is_none")] images: Option<bool> },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
     Hold,
-    ToolResult {
-        id: String,
-        text: String,
-        is_error: bool,
-    },
-    Verdict {
-        id: String,
-        #[serde(flatten)]
-        verdict: Verdict,
-    },
-    Masked {
-        id: String,
-        texts: Vec<String>,
-    },
+    ToolResult { id: String, text: String, is_error: bool },
+    Verdict { id: String, #[serde(flatten)] verdict: Verdict },
+    Masked { id: String, texts: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -270,10 +244,8 @@ pub struct Read {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(untagged)]
-pub enum Body {
-    Text { text: String },
-    Digest { sha256: String, bytes: u64 },
-}
+#[rustfmt::skip]
+pub enum Body { Text { text: String }, Digest { sha256: String, bytes: u64 } }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failed {
@@ -286,15 +258,12 @@ pub struct Failed {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[rustfmt::skip]
 pub enum Outcome {
     Completed,
     Stopped,
     Failed(Failed),
-    RateLimited {
-        message: String,
-        retry_after: Option<Duration>,
-        model_call: bool,
-    },
+    RateLimited { message: String, retry_after: Option<Duration>, model_call: bool },
 }
 
 #[derive(Deserialize)]
@@ -334,8 +303,10 @@ impl TryFrom<RawSettled> for Settled {
             (Kind::Stopped, _) => Outcome::Stopped,
             (Kind::Failed, None) => return Err("a failed outcome has no error"),
             (Kind::Failed, Some(c)) => {
-                let retry_after = c.retry_after_ms.map(Duration::from_millis);
-                let model_call = c.model_call.unwrap_or(true);
+                let (retry_after, model_call) = (
+                    c.retry_after_ms.map(Duration::from_millis),
+                    c.model_call.unwrap_or(true),
+                );
                 if c.status == Some(429) {
                     Outcome::RateLimited {
                         message: c.message,
@@ -362,36 +333,20 @@ impl TryFrom<RawSettled> for Settled {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[rustfmt::skip]
 pub enum FromEngine {
-    Hello {
-        version: u32,
-    },
-    Line {
-        line: String,
-    },
-    Rewrite {
-        from: u64,
-        lines: Vec<String>,
-        size: u64,
-    },
+    Hello { version: u32 },
+    Line { line: String },
+    Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
     Ask(Ask),
-    Mask {
-        id: String,
-        texts: Vec<String>,
-    },
-    Piece {
-        answer: String,
-        text: String,
-    },
+    Mask { id: String, texts: Vec<String> },
+    Piece { answer: String, text: String },
     Usage(Usage),
     Read(Read),
     Settled(Settled),
     Held,
-    Error {
-        name: String,
-        message: String,
-    },
+    Error { name: String, message: String },
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]

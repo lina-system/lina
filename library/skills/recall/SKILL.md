@@ -6,30 +6,26 @@ disable-model-invocation: true
 
 # Recall
 
-**Before you start or resume work, you rebuild the person's recent working context and hand back a tight capsule of where things stand now and what to do next.**
+Rebuild the person's recent working context and return a tight brief of current state and the next move. Read only what in-scope threads need.
 
-Keep it tight and on-topic. Read only what the in-scope threads need, then stop.
+Context spans two records: chat history (`search` and `open` over earlier conversations for decisions and intent) and the shared record (source control, issue tracker, chat/issue channels, long-form docs, and error tracking for user reports, reverted fixes, and production errors).
 
-Your context lives in two records. Your own chat history holds what you did and decided. The shared record holds everything that happened around the same code under other names: the symptoms users keep reporting, the fixes that shipped and got reverted, the errors still firing in prod. That second record lives in source control, the issue tracker, chat and issue channels, long-form docs, and error tracking. A feature with a long bug tail keeps most of its story there, so don't reconstruct it from your transcripts alone.
-
-Your chat history is reached with `search` and `open` over earlier conversations.
-
-1. Classify, then route. One specific prior chat to resume is the `session-pickup` playbook, not this. Turning habits into a durable skill is `automate-me`. A human-readable summary of your work is a different task. Recall loads working context across recent chats before you act. If the person already gave you a full state capsule (paths, branch, the change), use it and skip the mining.
-2. Lock the scope before searching. Pin the window ("recent" is a real range, default the last 7 days), the topic if named, and the workspace (default the active one. Never read another project's transcripts without being asked). State the scope back. Never quietly turn "all" into "recent N".
-3. Fan out across your chat history. Spawn parallel subagents on a fast, cheap model, each taking a slice of the corpus. Tell every subagent to order candidates by real modification time and never by UUID name, `search` the topic first and then `open` only the matching chats and only their relevant regions, and skip the current chat plus obvious noise (subagent, eval, and test chats). Each returns the same schema, one block per chat: topic, the person's goal, decisions, open threads, struggles and corrections, and artifacts (PRs, tickets, branches), each citing the chat UUID. For one or two chats, skip the fan-out and search directly. The raw transcripts stay in the subagents. The main thread gets only their findings.
-4. Sweep the shared record whenever the topic names a feature, file, subsystem, area, or bug. This is the default, not a judgment call, and "my work on X" does not exempt it. Spawn one investigator subagent per source, and ask each "what's the current state, what's been tried and didn't hold, and what are users still reporting". Run them in parallel with the chat-history mining. Null results are findings. Skip an unavailable MCP and say so. Fold what comes back into the brief. Skip this step only for pure activity recall with no named target ("what did I do this week"), where your own history and live state are the entire answer.
-5. Verify against live state. Take the PRs, branches, and tickets that the mining and the sweep surfaced and check them with `git` and `gh`. When the answer hinges on what an agent actually did (the tools it ran, files it read, errors it hit), read the full transcript, not just a trimmed local copy.
-6. Write the brief to the contract below. Group by thread. Stay on the named topic.
+1. **Classify, then route.** Resuming one prior chat is [`session-pickup`](../follow-playbook/playbooks/session-pickup.md). Capturing habits into a skill is [`automate-me`](../automate-me/SKILL.md). If the person already gave a full state capsule (paths, branch, change), skip mining.
+2. **Lock the scope.** Pin the window (default last 7 days for "recent"), topic if named, and workspace (active workspace only unless asked). State the scope back; never silently turn "all" into "recent N".
+3. **Fan out across chat history.** Spawn parallel fast subagents across slices of the corpus (skip for 1-2 chats), picking tiers per [`follow-playbook`](../follow-playbook/SKILL.md). Order candidates by modification time, never UUID; `search` the topic first, `open` only relevant regions, and skip the current chat plus subagent/eval/test noise. Each returns per chat: topic, the person's goal, decisions, open threads, corrections, and artifacts (PRs, tickets, branches) citing the chat UUID.
+4. **Sweep the shared record.** Whenever the topic names a feature, file, subsystem, area, or bug, spawn one investigator subagent per source in parallel with step 3 asking for current state, failed/reverted attempts, and ongoing user reports. Null results count; skip unavailable MCPs and say so. Skip step 4 only for pure activity recall with no named target.
+5. **Verify against live state.** Check surfaced PRs, branches, and tickets with `git` and `gh`. Read full transcripts when exact tool calls, files read, or errors matter.
+6. **Write the brief** grouped by thread and filtered strictly to the named topic.
 
 ## Output contract
 
-Lead with the capsule, then the thread status, then the problems, then the next move. Deeper detail goes below or gets cut.
+Lead with Capsule, then Threads, then Problems, then Next move:
 
-- **Capsule.** At most 5 bullets. What this work is and where it stands overall.
-- **Threads.** One line each, prefixed with exactly one status tag: `[merged #N]`, `[open PR #N]`, `[in flight <branch>]`, `[verified, uncommitted]`, `[reverted #N]`, or `[planned, not started]`. A thread with no tag is not done yet, so tag it.
-- **Problems.** At most 5, the recurring ones. Include the symptoms users keep reporting and any fix that shipped and was reverted, so the next attempt starts where the last one failed.
-- **Next move.** The single most useful next action, concrete.
+- **Capsule.** At most 5 bullets on what the work is and where it stands.
+- **Threads.** One line each prefixed with one tag: `[merged #N]`, `[open PR #N]`, `[in flight <branch>]`, `[verified, uncommitted]`, `[reverted #N]`, or `[planned, not started]`.
+- **Problems.** At most 5 recurring issues, including ongoing user symptoms and reverted fixes.
+- **Next move.** One concrete next action.
 
-An adjacent feature or ticket stays out unless it blocks this one. When the capsule and thread lines outgrow a screen, cut detail before you cut threads. Write the brief through the **unslop** skill, cite chat findings by UUID and shared-record findings by their source (PR #, ticket ID, chat permalink, error-tracker issue), and sanitize private context before any public output.
+Keep adjacent unrelated work out. If Capsule + Threads exceed a screen, trim detail before dropping threads. Run the brief through [`unslop`](../unslop/SKILL.md), cite chat UUIDs and shared-record IDs/permalinks, and sanitize private context before any public output.
 
-**Reply:** the brief, to the contract above.
+**Reply:** the brief matching the contract above.

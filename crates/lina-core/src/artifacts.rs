@@ -137,8 +137,10 @@ pub async fn keep(
     if Pointer::parse(&bytes).is_some() {
         return Err(KeepError::Pointer);
     }
-    let holds = store.shared(async |tx| work::artifact_claim_holds(tx, run, claim).await);
-    if !holds.await? {
+    if !store
+        .shared(async |tx| work::artifact_claim_holds(tx, run, claim).await)
+        .await?
+    {
         return Ok(false);
     }
     let sha256 = sha256(&bytes);
@@ -162,10 +164,11 @@ pub async fn keep(
         return Err(KeepError::StagingFull);
     }
     stage(path.clone(), bytes).await?;
-    let add = store.shared(async |tx| {
-        work::artifact_add(tx, run, Some(claim), name, &sha256, size, false).await
-    });
-    let result = add.await;
+    let result = store
+        .shared(async |tx| {
+            work::artifact_add(tx, run, Some(claim), name, &sha256, size, false).await
+        })
+        .await;
     if !matches!(result, Ok(true)) && !existed {
         let used = store
             .shared(async |tx| work::artifact_blob_used(tx, run, &sha256).await)
@@ -235,11 +238,11 @@ pub async fn read_settled(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
     struct TempHome(PathBuf);
-
     impl TempHome {
         fn new(label: &str) -> Self {
             let p = std::env::temp_dir().join(format!("lina-artifacts-{label}-{}", Uuid::new_v4()));
@@ -247,28 +250,12 @@ mod tests {
             Self(p)
         }
     }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    impl Drop for TempHome { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
     #[test]
     fn a_name_stays_inside_its_runs_folder() {
-        assert!(valid("a.md"));
-        assert!(valid("dir/b.md"));
-        let bad = [
-            "",
-            "/etc/passwd",
-            "../x",
-            "a/../x",
-            "a/./x",
-            ".",
-            "a//b",
-            "a\0b",
-        ];
-        for name in bad {
+        for name in ["a.md", "dir/b.md"] { assert!(valid(name), "{name}"); }
+        for name in ["", "/etc/passwd", "../x", "a/../x", "a/./x", ".", "a//b", "a\0b"] {
             assert!(!valid(name), "{name:?}");
         }
     }
@@ -276,11 +263,9 @@ mod tests {
     #[tokio::test]
     async fn keep_checks_claim_before_staging_bytes() {
         let home = TempHome::new("claim-before-stage");
-        let (run, claim) = (RunId(Uuid::new_v4()), Claim(Uuid::new_v4()));
-        let bytes = b"unverified staging leak".to_vec();
+        let (run, claim, bytes) = (RunId(Uuid::new_v4()), Claim(Uuid::new_v4()), b"unverified staging leak".to_vec());
         let path = blob(&home.0, run, &sha256(&bytes));
-        let store = Store::unconnected();
-        let res = keep(&store, &home.0, run, claim, "notes.md", bytes).await;
+        let res = keep(&Store::unconnected(), &home.0, run, claim, "notes.md", bytes).await;
         assert!(matches!(res, Err(KeepError::Store(_))), "{res:?}");
         assert!(!path.exists(), "staged before claim check");
         assert!(!home.0.join("artifacts").exists());
@@ -290,11 +275,9 @@ mod tests {
     async fn remove_staged_drops_empty_run_folder_and_keeps_siblings() {
         let home = TempHome::new("unstage");
         let run = RunId(Uuid::new_v4());
-        let first = blob(&home.0, run, &sha256(b"first"));
-        let second = blob(&home.0, run, &sha256(b"second"));
+        let (first, second) = (blob(&home.0, run, &sha256(b"first")), blob(&home.0, run, &sha256(b"second")));
         stage(first.clone(), b"first".to_vec()).await.unwrap();
         stage(second.clone(), b"second".to_vec()).await.unwrap();
-
         remove_staged(&first);
         assert!(!first.exists() && second.exists() && second.parent().unwrap().exists());
         remove_staged(&second);
@@ -305,14 +288,8 @@ mod tests {
     fn blob_lock_slot_reuses_live_entry_and_prunes_when_last_holder_drops() {
         let (run, hash) = (RunId(Uuid::new_v4()), sha256(b"lock-slot"));
         let (first, second) = (lock_blob(run, hash), lock_blob(run, hash));
-        assert!(Arc::ptr_eq(
-            first.mutex.as_ref().unwrap(),
-            second.mutex.as_ref().unwrap(),
-        ));
-        let held = || {
-            let locks = BLOB_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            locks.contains_key(&(run, hash))
-        };
+        assert!(Arc::ptr_eq(first.mutex.as_ref().unwrap(), second.mutex.as_ref().unwrap()));
+        let held = || BLOB_LOCKS.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&(run, hash));
         drop(first);
         assert!(held());
         drop(second);

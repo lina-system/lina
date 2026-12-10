@@ -1,508 +1,121 @@
 openapi: 3.0.3
-info:
-  title: LINA runner API
-  version: 0.1.0
-  description: LINA runner API
-servers:
-  - url: /api/lina/runner
+info: {title: LINA runner API, version: 0.1.0, description: LINA runner API}
+servers: [{url: /api/lina/runner}]
 paths:
   /join:
     post:
       operationId: runnerJoin
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/JoinRequest'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/JoinAnswer'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/StoreError'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /poll:
     post:
       operationId: runnerPoll
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PollRequest'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PollAnswer'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/StoreError'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/end:
     post:
       operationId: runnerEnd
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EndReport'
-      responses:
-        '204': {}
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '409':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/StoreError'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: runnerArtifactPut
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: name
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: x-lina-claim
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: x-lina-sha256
-          in: header
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-      responses:
-        '204': {}
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '409':
-          $ref: '#/components/responses/Unauthorized'
-        '413':
-          $ref: '#/components/responses/Unauthorized'
-        '422':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/Unauthorized'
-        '507':
-          $ref: '#/components/responses/Unauthorized'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}, {name: x-lina-sha256, in: header, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/Unauthorized'}, '507': {$ref: '#/components/responses/Unauthorized'}}
   /runs/{run}/large-artifacts/{name}:
     post:
       operationId: runnerLargeArtifact
-      parameters:
-        - name: run
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: name
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: x-lina-claim
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LargeFile'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: name, in: path, required: true, schema: {type: string}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LargeFile'}}}}
       responses:
-        '202':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Upload'
+        '202': {content: {application/json: {schema: {$ref: '#/components/schemas/Upload'}}}}
         '204': {}
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '409':
-          $ref: '#/components/responses/Unauthorized'
-        '413':
-          $ref: '#/components/responses/Unauthorized'
-        '422':
-          $ref: '#/components/responses/Unauthorized'
-        '500':
-          $ref: '#/components/responses/StoreError'
-        '502':
-          $ref: '#/components/responses/LargeFilesError'
-        '503':
-          $ref: '#/components/responses/LargeFilesOff'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/LargeFilesError'}
+        '503': {$ref: '#/components/responses/LargeFilesOff'}
   /large-files/{sha256}:
     get:
       operationId: runnerLargeFile
-      parameters:
-        - name: sha256
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Download'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '503':
-          $ref: '#/components/responses/LargeFilesOff'
+      parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
 components:
   responses:
-    Unauthorized:
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    StoreError:
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    LargeFilesError:
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    LargeFilesOff:
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
+    Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    JoinRequest:
-      type: object
-      required: [code]
-      properties:
-        code:
-          type: string
-    JoinAnswer:
-      type: object
-      required: [machine, token]
-      properties:
-        machine:
-          type: string
-          format: uuid
-        token:
-          type: string
+    JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
+    JoinAnswer: {type: object, required: [machine, token], properties: {machine: {type: string, format: uuid}, token: {type: string}}}
     PollRequest:
       type: object
       required: [room, tools, claims, facts]
       properties:
-        facts:
-          $ref: '#/components/schemas/Facts'
-        room:
-          type: integer
-          minimum: 0
-        free_gpus:
-          type: array
-          items:
-            type: integer
-            minimum: 0
-        tools:
-          type: array
-          items:
-            type: string
-        failing:
-          type: array
-          items:
-            type: object
-            required: [tool, kind]
-            properties:
-              tool:
-                type: string
-              kind:
-                type: string
-                enum: [no_start, version, timeout, no_token, sandbox, unknown]
-                default: unknown
-              exit_code:
-                type: integer
-                nullable: true
-              tail:
-                type: string
-        claims:
-          type: array
-          items:
-            $ref: '#/components/schemas/Held'
+        facts: {$ref: '#/components/schemas/Facts'}
+        room: {type: integer, minimum: 0}
+        free_gpus: {type: array, items: {type: integer, minimum: 0}}
+        tools: {type: array, items: {type: string}}
+        failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
+        claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]
       properties:
-        os:
-          type: string
-          enum: [linux, macos]
-        arch:
-          type: string
-        cpus:
-          type: integer
-          minimum: 0
-        memory:
-          type: integer
-          minimum: 0
-        permissions:
-          type: array
-          items:
-            type: string
-            enum: [screen_recording, accessibility]
-        unconfined:
-          type: array
-          items:
-            type: string
-        user_setup:
-          type: array
-          items:
-            type: string
-        gpus:
-          type: array
-          items:
-            type: object
-            required: [index, memory]
-            properties:
-              index:
-                type: integer
-                minimum: 0
-              memory:
-                type: integer
-                minimum: 0
-        gpu_slots:
-          type: integer
-          minimum: 1
-        slots:
-          type: integer
-          minimum: 0
-        steady:
-          type: boolean
-        fast_link:
-          type: boolean
-    Held:
-      type: object
-      required: [run, claim]
-      properties:
-        run:
-          type: string
-          format: uuid
-        claim:
-          type: string
-          format: uuid
+        os: {type: string, enum: [linux, macos]}
+        arch: {type: string}
+        cpus: {type: integer, minimum: 0}
+        memory: {type: integer, minimum: 0}
+        permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
+        unconfined: {type: array, items: {type: string}}
+        user_setup: {type: array, items: {type: string}}
+        gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}}}}
+        gpu_slots: {type: integer, minimum: 1}
+        slots: {type: integer, minimum: 0}
+        steady: {type: boolean}
+        fast_link: {type: boolean}
+    Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
     PollAnswer:
       type: object
       required: [run, stop, notes, lease]
-      properties:
-        run:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/Given'
-        stop:
-          type: array
-          items:
-            type: string
-            format: uuid
-        notes:
-          type: array
-          items:
-            type: object
-            required: [run, words]
-            properties:
-              run:
-                type: string
-                format: uuid
-              words:
-                type: string
-        lease:
-          type: number
+      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
     Given:
       type: object
       required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
       properties:
-        run:
-          type: string
-          format: uuid
-        claim:
-          type: string
-          format: uuid
-        task:
-          type: string
-          format: uuid
-        tool:
-          type: string
-        brief:
-          type: string
-        repo:
-          type: string
-          nullable: true
-        base:
-          type: string
-          nullable: true
-        gpu:
-          type: integer
-          nullable: true
-          minimum: 0
-        skills:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/Skills'
-        secrets:
-          type: array
-          items:
-            type: object
-            required: [item, env, file, value]
-            properties:
-              item:
-                type: string
-              env:
-                type: string
-              file:
-                type: boolean
-              value:
-                type: string
-                format: byte
-        after:
-          type: array
-          items:
-            type: object
-            required: [task, name, content]
-            properties:
-              task:
-                type: integer
-              name:
-                type: string
-              content:
-                type: string
-                format: byte
+        run: {type: string, format: uuid}
+        claim: {type: string, format: uuid}
+        task: {type: string, format: uuid}
+        tool: {type: string}
+        brief: {type: string}
+        repo: {type: string, nullable: true}
+        base: {type: string, nullable: true}
+        gpu: {type: integer, nullable: true, minimum: 0}
+        skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
+        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
+        after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
     Skills:
       type: object
       required: [version, skills]
-      properties:
-        version:
-          type: string
-        skills:
-          type: array
-          items:
-            type: object
-            required: [name, files]
-            properties:
-              name:
-                type: string
-              files:
-                type: array
-                items:
-                  type: object
-                  required: [path, content, executable]
-                  properties:
-                    path:
-                      type: string
-                    content:
-                      type: string
-                      format: byte
-                    executable:
-                      type: boolean
+      properties: {version: {type: string}, skills: {type: array, items: {type: object, required: [name, files], properties: {name: {type: string}, files: {type: array, items: {type: object, required: [path, content, executable], properties: {path: {type: string}, content: {type: string, format: byte}, executable: {type: boolean}}}}}}}}
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
       properties:
-        claim:
-          type: string
-          format: uuid
-        cause:
-          type: string
-          enum: [exit, timeout, stopped]
-        exit_code:
-          type: integer
-          nullable: true
-        result:
-          type: string
-          nullable: true
-        head:
-          type: string
-          nullable: true
-        line:
-          type: string
-          nullable: true
-        limit_until:
-          type: integer
-          nullable: true
-        leak:
-          type: object
-          nullable: true
-          required: [item, file]
-          properties:
-            item:
-              type: string
-            file:
-              type: string
-    LargeFile:
-      type: object
-      required: [sha256, size]
-      properties:
-        sha256:
-          type: string
-        size:
-          type: integer
-          minimum: 0
-    Upload:
-      type: object
-      required: [url, headers, expires_at]
-      properties:
-        url:
-          type: string
-        headers:
-          type: object
-          additionalProperties:
-            type: string
-        expires_at:
-          type: integer
-    Download:
-      type: object
-      required: [url, expires_at]
-      properties:
-        url:
-          type: string
-        expires_at:
-          type: integer
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-            message:
-              type: string
+        claim: {type: string, format: uuid}
+        cause: {type: string, enum: [exit, timeout, stopped]}
+        exit_code: {type: integer, nullable: true}
+        result: {type: string, nullable: true}
+        head: {type: string, nullable: true}
+        line: {type: string, nullable: true}
+        limit_until: {type: integer, nullable: true}
+        leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
+    LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
+    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

@@ -64,8 +64,7 @@ pub(super) async fn read(
     label: &str,
     first: &mut Option<Instant>,
 ) -> Result<Completion, ModelError> {
-    let mut sent = String::new();
-    let mut order = Order::default();
+    let (mut sent, mut order) = (String::new(), Order::default());
     let result = events(response, key, &mut order, &mut sent).await;
     *first = order.first;
     if !order.runs.is_empty() {
@@ -97,10 +96,8 @@ async fn events(
     sent: &mut String,
 ) -> Result<Option<Value>, Failure> {
     let mut events = response.bytes_stream().eventsource();
-    let mut redactor = Redactor::default();
-    let mut scrubber = VisibleText::default();
-    let mut usage = None;
-    let mut finished = false;
+    let (mut redactor, mut scrubber, mut usage, mut finished) =
+        (Redactor::default(), VisibleText::default(), None, false);
     while let Some(event) = events.next().await {
         let event = event.map_err(|error| {
             ended_early(match error {
@@ -124,13 +121,11 @@ async fn events(
             continue;
         };
         finished |= choice.finish_reason.is_some();
-        let Some(delta) = choice.delta else {
-            continue;
-        };
+        let Some(delta) = choice.delta else { continue };
         if delta.reasoning_content || delta.reasoning {
             order.note(Kind::Reasoning);
         }
-        if let Some(content) = delta.content.filter(|content| !content.is_empty()) {
+        if let Some(content) = delta.content.filter(|c| !c.is_empty()) {
             let content = order.content(content);
             sent.push_str(&scrubber.push(&redactor.push(&content, key)));
         }
@@ -151,8 +146,7 @@ fn ended_early(text: impl Into<String>) -> Failure {
 }
 
 fn stream_error(data: &str, key: &str) -> Failure {
-    // Inspect the bounded error envelope only on the failure path. Normal token frames
-    // deserialize directly into Chunk without allocating a JSON object tree.
+    // Inspect the bounded error envelope only on failure so normal chunks avoid a Value tree.
     let body: Value = if data.len() > MAX_ERROR_BYTES {
         Value::Null
     } else {
@@ -169,10 +163,10 @@ fn stream_error(data: &str, key: &str) -> Failure {
     .into_iter()
     .filter_map(Value::as_u64)
     .find(|n| (400..600).contains(n));
-    let context = match status {
-        Some(status) => format!("magpie stream failed with HTTP {status}"),
-        None => "magpie stream failed".to_owned(),
-    };
+    let context = status.map_or_else(
+        || "magpie stream failed".to_owned(),
+        |s| format!("magpie stream failed with HTTP {s}"),
+    );
     let cause = match status {
         Some(429) => Cause::Limit { resets: None },
         // A timeout is no refusal.
@@ -228,8 +222,11 @@ impl fmt::Display for Order {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         for (at, (kind, count)) in self.runs.iter().enumerate() {
             let letter = if *kind == Kind::Reasoning { 'R' } else { 'C' };
-            let space = if at == 0 { "" } else { " " };
-            write!(formatter, "{space}{letter}{count}")?;
+            write!(
+                formatter,
+                "{}{letter}{count}",
+                if at == 0 { "" } else { " " }
+            )?;
         }
         Ok(())
     }
@@ -237,28 +234,11 @@ impl fmt::Display for Order {
 
 /// A sentence's end, or a closing quote or bracket.
 fn ends_sentence(last: char) -> bool {
-    matches!(
-        last,
-        '.' | '!'
-            | '?'
-            | ':'
-            | '。'
-            | '！'
-            | '？'
-            | '：'
-            | '"'
-            | '\''
-            | '”'
-            | '’'
-            | ')'
-            | ']'
-            | '}'
-            | '）'
-            | '」'
-            | '』'
-            | '》'
-            | '〉'
-    )
+    [
+        '.', '!', '?', ':', '。', '！', '？', '：', '"', '\'', '”', '’', ')', ']', '}', '）', '」',
+        '』', '》', '〉',
+    ]
+    .contains(&last)
 }
 
 /// Holds back only the end of the text that could still become the key.
@@ -301,17 +281,21 @@ impl VisibleText {
         self.drain(true)
     }
 
+    fn note_line(&mut self, prefix: &str) {
+        if let Some((_, last_line)) = prefix.rsplit_once('\n') {
+            self.line_has_text = !last_line.trim().is_empty();
+        } else {
+            self.line_has_text |= !prefix.trim().is_empty();
+        }
+    }
+
     fn drain(&mut self, finished: bool) -> String {
         let mut visible = String::new();
         while let Some(start) = self.pending.find('<') {
             if self.closing.is_none() {
-                let prefix = &self.pending[..start];
-                if let Some((_, last_line)) = prefix.rsplit_once('\n') {
-                    self.line_has_text = !last_line.trim().is_empty();
-                } else {
-                    self.line_has_text |= !prefix.trim().is_empty();
-                }
-                visible.push_str(prefix);
+                let prefix = self.pending[..start].to_owned();
+                self.note_line(&prefix);
+                visible.push_str(&prefix);
             }
             self.pending.drain(..start);
             let lowered = self.pending.to_ascii_lowercase();
@@ -357,12 +341,9 @@ impl VisibleText {
             }
         }
         if self.closing.is_none() {
-            if let Some((_, last_line)) = self.pending.rsplit_once('\n') {
-                self.line_has_text = !last_line.trim().is_empty();
-            } else {
-                self.line_has_text |= !self.pending.trim().is_empty();
-            }
-            visible.push_str(&self.pending);
+            let tail = std::mem::take(&mut self.pending);
+            self.note_line(&tail);
+            visible.push_str(&tail);
         }
         self.pending.clear();
         visible
@@ -373,10 +354,8 @@ impl VisibleText {
 mod tests {
     use super::{Kind, Order};
 
-    /// The text a completion's chunks give, each a kind or a piece of text, and its logged order.
     fn read(chunks: &[Result<&str, Kind>]) -> (String, String) {
-        let mut order = Order::default();
-        let mut text = String::new();
+        let (mut order, mut text) = (Order::default(), String::new());
         for chunk in chunks {
             match chunk {
                 Ok(content) => text.push_str(&order.content((*content).to_owned())),
@@ -387,39 +366,40 @@ mod tests {
     }
 
     #[test]
-    fn text_that_resumes_after_reasoning_at_a_sentence_end_is_a_new_paragraph() {
-        let chunks = [
-            Err(Kind::Reasoning),
-            Err(Kind::Reasoning),
-            Ok("자리를 "),
-            Ok("준비할게요."),
-            Err(Kind::Reasoning),
-            Ok("장소, 시간을 알려주세요."),
-        ];
-        assert_eq!(
-            read(&chunks),
+    fn order_inserts_paragraph_break_only_at_sentence_end_after_reasoning() {
+        for (chunks, expected_text, expected_order) in [
             (
-                "자리를 준비할게요.\n\n장소, 시간을 알려주세요.".to_owned(),
-                "R2 C2 R1 C1".to_owned()
-            )
-        );
-    }
-
-    #[test]
-    fn text_that_already_ends_with_a_line_break_is_left_as_it_is() {
-        let chunks = [Ok("준비할게요.\n"), Err(Kind::Reasoning), Ok("장소")];
-        assert_eq!(read(&chunks).0, "준비할게요.\n장소");
-    }
-
-    #[test]
-    fn reasoning_inside_a_sentence_adds_no_break() {
-        let chunks = [
-            Ok("자리를 "),
-            Err(Kind::Reasoning),
-            Ok("준비할게요."),
-            Err(Kind::Reasoning),
-            Ok("\n\n장소"),
-        ];
-        assert_eq!(read(&chunks).0, "자리를 준비할게요.\n\n장소");
+                vec![
+                    Err(Kind::Reasoning),
+                    Err(Kind::Reasoning),
+                    Ok("자리를 "),
+                    Ok("준비할게요."),
+                    Err(Kind::Reasoning),
+                    Ok("장소, 시간을 알려주세요."),
+                ],
+                "자리를 준비할게요.\n\n장소, 시간을 알려주세요.",
+                "R2 C2 R1 C1",
+            ),
+            (
+                vec![Ok("준비할게요.\n"), Err(Kind::Reasoning), Ok("장소")],
+                "준비할게요.\n장소",
+                "C1 R1 C1",
+            ),
+            (
+                vec![
+                    Ok("자리를 "),
+                    Err(Kind::Reasoning),
+                    Ok("준비할게요."),
+                    Err(Kind::Reasoning),
+                    Ok("\n\n장소"),
+                ],
+                "자리를 준비할게요.\n\n장소",
+                "C1 R1 C1 R1 C1",
+            ),
+        ] {
+            let (text, order) = read(&chunks);
+            assert_eq!(text, expected_text);
+            assert_eq!(order, expected_order);
+        }
     }
 }

@@ -74,17 +74,16 @@ pub fn brief_note(secrets: &[Handed]) -> String {
         env, item, file, ..
     } in secrets
     {
-        if *file {
-            note.push_str(&format!(
-                "{env} holds the path of a file that holds the item \"{item}\". \
-                 Use it. Never print the file and never copy it.\n"
-            ));
+        let line = if *file {
+            format!(
+                "{env} holds the path of a file that holds the item \"{item}\". Use it. Never print the file and never copy it.\n"
+            )
         } else {
-            note.push_str(&format!(
-                "{env} holds the item \"{item}\". Use it. \
-                 Never print it and never write it to a file.\n"
-            ));
-        }
+            format!(
+                "{env} holds the item \"{item}\". Use it. Never print it and never write it to a file.\n"
+            )
+        };
+        note.push_str(&line);
     }
     note
 }
@@ -205,32 +204,23 @@ pub async fn snapshot<'a>(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
     use crate::test_support::{TempDir, handed};
 
     #[test]
     fn a_value_split_at_any_byte_is_found_and_only_where_it_is() {
-        let secrets = [
-            handed("EMPTY", b""),
-            handed("MAIL_PASSWORD", b"mail-pass-7f3k"),
-        ];
+        let secrets = [handed("EMPTY", b""), handed("MAIL_PASSWORD", b"mail-pass-7f3k")];
         let stream = b"sent mail-pass-7f3k once";
         for split in 0..=stream.len() {
             let mut s = Search::new(&secrets);
-            let found = s
-                .feed(&stream[..split])
-                .or_else(|| s.feed(&stream[split..]));
-            assert_eq!(
-                found.map(|h| h.env.as_str()),
-                Some("MAIL_PASSWORD"),
-                "split at {split}"
-            );
+            let found = s.feed(&stream[..split]).or_else(|| s.feed(&stream[split..]));
+            assert_eq!(found.map(|h| h.env.as_str()), Some("MAIL_PASSWORD"), "split at {split}");
         }
         let mut s = Search::new(&secrets);
         assert!(stream.iter().any(|b| s.feed(&[*b]).is_some()));
-        let mut s = Search::new(&secrets);
-        assert!(s.feed(b"sent mail-pass-7f3 once").is_none());
+        assert!(Search::new(&secrets).feed(b"sent mail-pass-7f3 once").is_none());
     }
 
     #[tokio::test]

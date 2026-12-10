@@ -1,5 +1,5 @@
 import { createContext } from "preact";
-import { useContext, useMemo, useState } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import type { Settings, SettingsPatch, SettingsView, SettingsWritten } from "../api/client";
 import { SETTINGS_REVISED } from "../data/live";
 import type { WriteResult } from "../data/source";
@@ -7,19 +7,13 @@ import type { Store } from "../data/store";
 import { mergePatch } from "../model/settings";
 import { W } from "../words";
 import type { Actions } from "./actions";
+import { needContext } from "./parts";
 
 export const ROLLBACK_KEY = "rollback";
+export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false }>) =>
+  result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
-export function settingsError(result: Extract<WriteResult<unknown>, { ok: false }>): string {
-  if (result.status === 429) return W.errTooMany;
-  return result.detail ?? W.writeFailed;
-}
-
-interface Edit {
-  readonly id: number;
-  readonly key: string;
-  readonly patch: SettingsPatch;
-}
+interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; }
 
 export class SettingsEdits {
   private edits: Edit[] = [];
@@ -30,63 +24,38 @@ export class SettingsEdits {
   private rolling = false;
   private asking = false;
   private editing = false;
-
   private basis: string | null = null;
   private pending = 0;
   version = 0;
 
-  constructor(
-    private readonly store: Store,
-    private readonly actions: Pick<Actions, "note">,
-    private readonly onChange: () => void,
-  ) {}
+  constructor(private readonly store: Store, private readonly actions: Pick<Actions, "note">, private readonly onChange: () => void) {}
 
   get view(): SettingsView | undefined { return this.store.get("settings"); }
-  get writable(): boolean { return this.view?.writable === true; }
-  get rollingBack(): boolean { return this.rolling; }
-  get askingRollback(): boolean { return this.asking; }
-  get editingRules(): boolean { return this.editing && this.writable; }
+  get writable() { return this.view?.writable === true; }
+  get rollingBack() { return this.rolling; }
+  get askingRollback() { return this.asking; }
+  get editingRules() { return this.editing && this.writable; }
 
-  askRollback(asking: boolean): void {
-    this.asking = asking && this.writable && !this.rolling;
-    this.notify();
-  }
-
-  editRules(editing: boolean): void {
-    if (this.editing === editing) return;
-    this.editing = editing;
-    this.notify();
-  }
-
-  settings(): Settings {
-    return this.edits.reduce<Settings>((settings, edit) => mergePatch(settings, edit.patch), this.view?.settings ?? {});
-  }
-
-  error(key: string): string | undefined {
-    return this.errors.get(key);
-  }
+  askRollback(asking: boolean): void { this.asking = asking && this.writable && !this.rolling; this.notify(); }
+  editRules(editing: boolean): void { if (this.editing !== editing) { this.editing = editing; this.notify(); } }
+  settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
+  error(key: string) { return this.errors.get(key); }
 
   change(key: string, patch: SettingsPatch): void {
     if (!this.writable) return;
     const edit: Edit = { id: this.nextId++, key, patch };
-    this.edits.push(edit);
-    this.errors.delete(key);
-    this.notify();
-    const send = (revision: string) => this.store.write((source) => source.patchSettings(patch, revision), { refresh: false });
-    void this.inTurn(key, send, () => {
-      this.edits = this.edits.filter((each) => each.id !== edit.id);
+    this.edits.push(edit); this.errors.delete(key); this.notify();
+    void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patch, rev), { refresh: false }), () => {
+      this.edits = this.edits.filter((e) => e.id !== edit.id);
     });
   }
 
   rollback(): Promise<void> {
     this.asking = false;
     if (!this.writable || this.rolling) return Promise.resolve();
-    this.rolling = true;
-    this.errors.delete(ROLLBACK_KEY);
-    this.notify();
-    return this.inTurn(ROLLBACK_KEY, (revision) => this.store.write((source) => source.rollbackSettings(revision), { refresh: false }), () => {}).then(() => {
-      this.rolling = false;
-      this.notify();
+    this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
+    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}).then(() => {
+      this.rolling = false; this.notify();
     });
   }
 
@@ -100,53 +69,25 @@ export class SettingsEdits {
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
         else await this.settle(key, await send(revision), sent);
         this.notify();
-      } finally {
-        this.pending -= 1;
-      }
+      } finally { this.pending -= 1; }
     };
-    this.sending = this.sending.then(run, run);
-    return this.sending;
+    return (this.sending = this.sending.then(run, run));
   }
 
   private async settle(key: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
-    if (result.ok) {
-      this.basis = result.data.revision.id;
-      await this.store.invalidate(SETTINGS_REVISED);
-      sent();
-    } else if (result.status === 412) {
-      await this.stale();
-    } else {
-      this.errors.set(key, settingsError(result));
-      await this.dropQueued();
-    }
+    if (result.ok) { this.basis = result.data.revision.id; await this.store.invalidate(SETTINGS_REVISED); sent(); }
+    else if (result.status === 412) await this.stale();
+    else { this.errors.set(key, settingsError(result)); await this.dropQueued(); }
   }
 
-  private async dropQueued(): Promise<void> {
-    this.generation += 1;
-    this.edits = [];
-    await this.store.invalidate(SETTINGS_REVISED);
-  }
-
-  private async stale(): Promise<void> {
-    await this.dropQueued();
-    this.actions.note(W.settingsStale);
-  }
-
-  private notify(): void {
-    this.version += 1;
-    this.onChange();
-  }
+  private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
+  private async stale(): Promise<void> { await this.dropQueued(); this.actions.note(W.settingsStale); }
+  private notify(): void { this.version += 1; this.onChange(); }
 }
 
 export const SettingsCtx = createContext<SettingsEdits | null>(null);
-
-export function useSettingsEdits(): SettingsEdits {
-  const value = useContext(SettingsCtx);
-  if (!value) throw new Error("useSettingsEdits outside the app shell");
-  return value;
-}
-
+export const useSettingsEdits = () => needContext(SettingsCtx, "useSettingsEdits");
 export function useSettingsEditsFor(store: Store, actions: Pick<Actions, "note">): SettingsEdits {
   const [, setTick] = useState(0);
-  return useMemo(() => new SettingsEdits(store, actions, () => setTick((value) => value + 1)), [store, actions]);
+  return useMemo(() => new SettingsEdits(store, actions, () => setTick((v) => v + 1)), [store, actions]);
 }

@@ -25,8 +25,7 @@ use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
 use crate::work::{self, EndedBy};
 
-const AGENT: &str =
-    "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
+const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
      FROM memory.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
     "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
@@ -203,7 +202,6 @@ impl Opener {
             Self::Note => "[LINA note]",
         }
     }
-
     pub(crate) fn speaker(self) -> &'static str {
         match self {
             Self::Routine | Self::Goal | Self::Note => "gateway",
@@ -255,18 +253,35 @@ pub async fn queue(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(tx, agent, row, conversation, id).await?;
-    turn.content = insert_message(
-        tx,
-        &turn,
-        &turn.message,
-        row.get("timezone"),
-        opener,
-        words,
-        images,
-        native,
+    let tz = row.get("timezone");
+    turn.content =
+        insert_message(tx, &turn, &turn.message, tz, opener, words, images, native).await?;
+    Ok(turn)
+}
+
+async fn add_user_msg(
+    tx: &Transaction<'_>,
+    uid: &str,
+    turn: &Turn,
+    speaker: &str,
+    content: &str,
+    native: &Option<Value>,
+) -> Result<(), StoreError> {
+    let conv = turn.conversation.to_string();
+    tx.execute(
+        USER_MESSAGE,
+        &[
+            &uid,
+            &turn.agent.as_str(),
+            &conv,
+            &turn.id,
+            &speaker,
+            &content,
+            native,
+        ],
     )
     .await?;
-    Ok(turn)
+    Ok(())
 }
 
 #[expect(
@@ -295,19 +310,7 @@ pub async fn insert_message(
         }
         (parts, native) => parts.or(native),
     };
-    tx.execute(
-        USER_MESSAGE,
-        &[
-            &uid,
-            &turn.agent.as_str(),
-            &turn.conversation.to_string(),
-            &turn.id,
-            &opener.speaker(),
-            &content,
-            &native,
-        ],
-    )
-    .await?;
+    add_user_msg(tx, uid, turn, opener.speaker(), &content, &native).await?;
     Ok(content)
 }
 
@@ -323,20 +326,15 @@ pub(crate) async fn insert_note(
     content: &str,
     native: Value,
 ) -> Result<(), StoreError> {
-    tx.execute(
-        USER_MESSAGE,
-        &[
-            &uid(&turn.agent),
-            &turn.agent.as_str(),
-            &turn.conversation.to_string(),
-            &turn.id,
-            &"gateway",
-            &content,
-            &native,
-        ],
+    add_user_msg(
+        tx,
+        &uid(&turn.agent),
+        turn,
+        "gateway",
+        content,
+        &Some(native),
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// Admits an owner turn, closing non-secret open questions of its conversation with `words`.
@@ -407,13 +405,8 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
 
 /// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life.
 pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    let Some(stored) = tx
-        .query_opt(
-            PAUSED,
-            &[&turn.conversation, &model::CACHE_LIFE.as_secs_f64()],
-        )
-        .await?
-    else {
+    let life = model::CACHE_LIFE.as_secs_f64();
+    let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         return Ok(());
     };
     let Some(row) = agent(tx, &turn.agent).await? else {
@@ -433,11 +426,9 @@ pub(crate) async fn complete(
 ) -> Result<bool, StoreError> {
     Ok(tx.execute(COMPLETE, &[&turn.id, usage]).await? == 1)
 }
-
 pub(crate) async fn interrupted(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
     Ok(tx.execute(INTERRUPT, &[&turn.id]).await? == 1)
 }
-
 pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<String>, StoreError> {
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
@@ -446,7 +437,7 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
     let res = turn
         .scoped(store, async |tx| {
             tx.execute(UNKNOWN, &[&turn.id]).await?;
-            let ended = tx
+            if tx
                 .execute(
                     FAIL,
                     &[
@@ -456,8 +447,9 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
                         &failure.cause.resets(),
                     ],
                 )
-                .await?;
-            if ended == 1 {
+                .await?
+                == 1
+            {
                 events::append(tx, &turn.agent).await?;
             }
             Ok(())
@@ -485,10 +477,10 @@ pub async fn workspace(
 ) -> Result<Option<(Option<PathBuf>, usize)>, StoreError> {
     store
         .scoped(agent, async |tx| {
-            Ok(self::agent(tx, agent).await?.map(|row| {
+            Ok(self::agent(tx, agent).await?.map(|r| {
                 (
-                    row.get::<_, Option<String>>("workdir").map(PathBuf::from),
-                    usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0),
+                    r.get::<_, Option<String>>("workdir").map(PathBuf::from),
+                    usize::try_from(r.get::<_, i32>("context_window")).unwrap_or(0),
                 )
             }))
         })

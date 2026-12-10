@@ -201,13 +201,12 @@ pub(super) struct Ctx {
 }
 impl Ctx {
     pub(super) fn new(n: &Needs<'_>) -> Self {
-        let (store, agent, frames) = (n.services.store.clone(), n.agent.clone(), n.frames.clone());
         Self {
-            store,
-            agent,
+            store: n.services.store.clone(),
+            agent: n.agent.clone(),
             conv: n.conversation,
             turn: n.turn.id,
-            frames,
+            frames: n.frames.clone(),
         }
     }
     pub(super) async fn tx(
@@ -248,8 +247,10 @@ impl Tools {
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         reg!(t, needs; open, search, todo_open);
-        let has_sec = needs.services.app_tools == AppTools::All || needs.services.secrets.is_some();
-        if needs.kind == Kind::Goal || has_sec {
+        if needs.kind == Kind::Goal
+            || needs.services.app_tools == AppTools::All
+            || needs.services.secrets.is_some()
+        {
             secrets::register(&mut t, needs);
         }
         match (needs.kind, needs.services.app_tools) {
@@ -298,13 +299,14 @@ impl Tools {
     }
 
     pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
-        use crate::wire::frame::Tool;
-        let one = |(n, e): (&String, &Entry)| Tool {
-            name: n.clone(),
-            description: e.description.clone(),
-            parameters: e.parameters.clone(),
-        };
-        self.entries.iter().map(one).collect()
+        self.entries
+            .iter()
+            .map(|(n, e)| crate::wire::frame::Tool {
+                name: n.clone(),
+                description: e.description.clone(),
+                parameters: e.parameters.clone(),
+            })
+            .collect()
     }
 
     pub fn step(&self, name: &str) -> Step {
@@ -336,10 +338,10 @@ impl Tools {
 
     fn check(&self, name: &str, arguments: &Value) -> Result<&Entry, Value> {
         let Some(entry) = self.entries.get(name) else {
-            let names: Vec<_> = self.entries.keys().map(String::as_str).collect();
-            let avail = names.join(", ");
+            let avail: Vec<_> = self.entries.keys().map(String::as_str).collect();
             return Err(err(format!(
-                "Tool '{name}' does not exist. Available tools: {avail}"
+                "Tool '{name}' does not exist. Available tools: {}",
+                avail.join(", ")
             )));
         };
         ensure!(
@@ -350,12 +352,16 @@ impl Tools {
     }
 
     pub fn fit(&self, name: &str, text: String) -> String {
-        let b = self.entries.get(name).and_then(|e| e.budget);
-        budget::fit(&self.home, b, text)
+        budget::fit(
+            &self.home,
+            self.entries.get(name).and_then(|e| e.budget),
+            text,
+        )
     }
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::future;
@@ -365,51 +371,33 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(60);
 
-    fn tmp() -> PathBuf {
-        std::env::temp_dir().join(format!("lina-core-tools-{}", Uuid::new_v4().simple()))
-    }
+    fn tmp() -> PathBuf { std::env::temp_dir().join(format!("lina-core-tools-{}", Uuid::new_v4().simple())) }
     fn saved(note: &str) -> String {
-        let p = note
-            .lines()
-            .find_map(|s| s.strip_prefix("Full output saved to: "))
-            .unwrap();
-        std::fs::read_to_string(p).unwrap()
+        std::fs::read_to_string(note.lines().find_map(|s| s.strip_prefix("Full output saved to: ")).unwrap()).unwrap()
     }
 
     #[test]
     fn results_over_budget_or_round_cap_are_saved_and_shortened() {
         let mut tools = Tools::new(tmp(), LIMIT);
         let b: Body = Box::new(|a, _| Box::pin(future::ready(a)));
-        let e = Entry::plain(
-            "",
-            json!({"type": "object"}),
-            Step::Other,
-            Some(1_000),
-            |_| String::new(),
-            b,
-        );
-        tools.register("big", e);
+        tools.register("big", Entry::plain("", json!({"type": "object"}), Step::Other, Some(1_000), |_| String::new(), b));
         let text = "é line\n".repeat(300);
         let fitted = tools.fit("big", text.clone());
-        let head = "<persisted-output>\nThis tool result was too large (2100 characters).";
-        assert!(fitted.starts_with(head));
-        assert!(fitted.contains("Read that file to see specific sections"));
-        assert!(fitted.chars().count() < 2_000);
+        assert!(fitted.starts_with("<persisted-output>\nThis tool result was too large (2100 characters)."));
+        assert!(fitted.contains("Read that file to see specific sections") && fitted.chars().count() < 2_000);
         assert_eq!(saved(&fitted), text);
         let small = "x".repeat(60_000);
         assert_eq!(tools.fit("search", small.clone()), small);
         let huge = "x".repeat(205_000);
         let capped = tools.fit("search", huge.clone());
-        assert!(capped.starts_with("<persisted-output>"));
-        assert_eq!(saved(&capped), huge);
+        assert!(capped.starts_with("<persisted-output>") && saved(&capped) == huge);
     }
 
     fn openapi_nullable(node: &mut Value) {
         match node {
             Value::Array(items) => items.iter_mut().for_each(openapi_nullable),
             Value::Object(map) => {
-                let nb = map.remove("nullable") == Some(json!(true));
-                if nb && let Some(ty) = map.get("type").cloned() {
+                if map.remove("nullable") == Some(json!(true)) && let Some(ty) = map.get("type").cloned() {
                     map.insert("type".into(), json!([ty, "null"]));
                 }
                 map.values_mut().for_each(openapi_nullable);
@@ -424,76 +412,39 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All,
-            embed: m().embedding(),
-            forge: None,
-            home,
-            model: m(),
-            refine: tokio::sync::Notify::new(),
-            secrets: None,
-            shells: Shells::default(),
-            steers: crate::talk::steer::Steers::default(),
-            store: crate::store::Store::unconnected(),
-            tool_limit: LIMIT,
+            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, model: m(),
+            refine: tokio::sync::Notify::new(), secrets: None, shells: Shells::default(),
+            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
         };
-        let agent = AgentId::new("alpha");
-        let (conv, id) = (Uuid::new_v4(), Uuid::new_v4());
-        let (msg, content) = (String::new(), String::new());
-        let turn = Turn {
-            agent: agent.clone(),
-            conversation: conv,
-            id,
-            message: msg,
-            content,
-        };
+        let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), content: String::new() };
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut found = BTreeMap::new();
         for kind in [Kind::App, Kind::Goal] {
-            let needs = Needs {
-                agent: &agent,
-                conversation: conv,
-                frames: &frames,
-                kind,
-                role: "",
-                services: &services,
-                turn: &turn,
-            };
+            let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
             let tools = Tools::host(&needs);
-            if kind == Kind::App {
-                assert_eq!(tools.step("not_a_tool"), Step::Other);
-            }
+            if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
             for tool in tools.engine_tools() {
                 let step = tools.step(&tool.name).as_str().to_owned();
-                if let Some(prev) = found.insert(tool.name, step.clone()) {
-                    assert_eq!(prev, step);
-                }
+                if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }
-        let raw_y = include_str!("../../../docs/api/talk-client.yaml");
-        let yaml: Value = serde_norway::from_str(raw_y).unwrap();
-        let enum_v = &yaml["components"]["schemas"]["ToolStep"]["enum"];
-        let raw = enum_v.as_array().unwrap();
-        let contract: BTreeSet<_> = raw.iter().map(|i| i.as_str().unwrap().to_owned()).collect();
+        let yaml: Value = serde_norway::from_str(include_str!("../../../docs/api/talk-client.yaml")).unwrap();
+        let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
         let pairs = "clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal notice=other open=memory plan=goal remember=memory report=report routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list verify=goal work_list=other";
-        let got: Vec<_> = found.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        assert_eq!(got.join(" "), pairs);
-        let tl: Vec<_> = found.keys().filter(|k| found[*k] == "todo_list").collect();
-        assert_eq!(tl, ["todo_close", "todo_open"]);
+        assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
+        assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open"]);
         assert!(found.values().all(|s| contract.contains(s)));
         let mut schema = json!({"$ref": "#/components/schemas/AgentTalkEvent", "components": yaml["components"]});
         openapi_nullable(&mut schema);
         let validator = jsonschema::draft7::new(&schema).unwrap();
         let ok = |ev, step: Option<&str>| {
             let mut d = json!({"session_id": "s", "run_id": "r", "seq": 1, "ts": 1.0, "call_id": "c", "tool_name": "terminal", "preview": "pwd"});
-            if let Some(step) = step {
-                d["step"] = json!(step);
-            }
+            if let Some(step) = step { d["step"] = json!(step); }
             validator.validate(&json!({"event": ev, "data": d})).is_ok()
         };
-        assert!(contract.iter().all(|s| ok("tool.completed", Some(s))));
-        assert!(!ok("tool.started", None));
-        assert!(!ok("tool.started", Some("searching the web")));
+        assert!(contract.iter().all(|s| ok("tool.completed", Some(s))) && !ok("tool.started", None) && !ok("tool.started", Some("searching the web")));
     }
 }

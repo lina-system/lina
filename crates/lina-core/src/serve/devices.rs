@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{
-    App, AppState, JsonRes, Refusal, Res, etag_hash, json_field, mint, now, tagged_bytes,
-    tagged_stamped,
+    App, AppState, JsonRes, Refusal, Res, etag_hash, json_field, json_trimmed, mint, now,
+    tagged_bytes, tagged_stamped,
 };
 use crate::work::{self, Ask, Asked, PairingId};
 
@@ -58,7 +58,7 @@ async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
 
 async fn restart(
     State(app): AppState,
-    _device: Device,
+    _d: Device,
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -72,7 +72,7 @@ async fn restart(
 
 async fn sign_in(
     State(app): AppState,
-    _device: Device,
+    _d: Device,
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -136,12 +136,11 @@ fn bad_code() -> Refusal {
 
 async fn pair_start(
     State(app): AppState,
-    _device: Device,
+    _d: Device,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
-    let name = json_field(body, "name")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| (1..=NAME_LENGTH).contains(&s.chars().count()))
+    let name = json_trimmed(body, "name")
+        .filter(|s| s.chars().count() <= NAME_LENGTH)
         .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
     let mut bytes = [0u8; CODE_LENGTH];
     getrandom::fill(&mut bytes).expect("the system random source");
@@ -187,7 +186,7 @@ async fn pairings(State(app): AppState, headers: HeaderMap) -> Res {
 }
 
 /// Non-UUIDs name no row, removing nothing idempotently.
-async fn pair_remove(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes {
+async fn pair_remove(State(app): AppState, _d: Device, Path(id): Path<String>) -> JsonRes {
     let removed = match Uuid::parse_str(&id) {
         Ok(id) => {
             let id = PairingId(id);
@@ -209,17 +208,7 @@ async fn connections(State(app): AppState) -> JsonRes {
     let Some(vault) = app.services.secrets.as_deref() else {
         return Ok(Json(json!({"connections": []})));
     };
-    let vault = vault.name();
-    let connections: Vec<Value> = app
-        .shared(async |tx| {
-            Ok(tx
-                .query(CONNECTIONS_LIST, &[&vault])
-                .await?
-                .iter()
-                .map(|r| r.get(0))
-                .collect())
-        })
-        .await?;
+    let connections = app.shared_json(CONNECTIONS_LIST, &[&vault.name()]).await?;
     Ok(Json(json!({"connections": connections})))
 }
 
@@ -284,6 +273,13 @@ fn status_row(path: &FsPath, file: &str, now: f64) -> StatusRow {
     match read {
         Ok(c) => {
             let stale = now - c.at > c.stale_after;
+            let state = if stale {
+                "stale"
+            } else if c.ok {
+                "ok"
+            } else {
+                "failing"
+            };
             StatusRow {
                 name: c.name,
                 ok: c.ok,
@@ -291,13 +287,7 @@ fn status_row(path: &FsPath, file: &str, now: f64) -> StatusRow {
                 at: c.at,
                 stale_after: Some(c.stale_after),
                 stale,
-                state: if stale {
-                    "stale"
-                } else if c.ok {
-                    "ok"
-                } else {
-                    "failing"
-                },
+                state,
                 file: file.to_owned(),
             }
         }

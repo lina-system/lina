@@ -114,6 +114,23 @@ enum Ended {
     Stopped,
 }
 
+fn fail(cause: Cause, text: impl Into<String>) -> Failure {
+    Failure {
+        cause,
+        text: text.into(),
+    }
+}
+
+fn take_heard(heard: &mut Vec<String>, text: &str) -> bool {
+    match heard.iter().position(|t| t == text) {
+        Some(i) => {
+            heard.swap_remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
 fn preview(command: &str) -> String {
     let masked = redact::file_content(command, true);
     let line = masked.lines().next().unwrap_or_default();
@@ -241,13 +258,25 @@ fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
     }
 }
 
-impl Stream<'_> {
-    fn flush(&mut self, tools_follow: bool) {
+impl<'a> Stream<'a> {
+    fn new(frames: &'a UnboundedSender<Frame>, turn: &'a Turn) -> Self {
+        Self {
+            frames,
+            turn,
+            talk: false,
+            scope: None,
+            answer: None,
+            started: HashSet::new(),
+            calls: HashMap::new(),
+        }
+    }
+
+    fn finish_answer(&mut self, answer: Option<Answering>, tools_follow: bool) {
         if let Some(Answering {
             id,
             splitter,
             mut bubbles,
-        }) = self.answer.take()
+        }) = answer
         {
             self.send(&id, &mut bubbles, splitter.finish(tools_follow));
         }
@@ -257,14 +286,7 @@ impl Stream<'_> {
         let mut open = match self.answer.take() {
             Some(open) if open.id == answer => open,
             earlier => {
-                if let Some(Answering {
-                    id,
-                    splitter,
-                    mut bubbles,
-                }) = earlier
-                {
-                    self.send(&id, &mut bubbles, splitter.finish(false));
-                }
+                self.finish_answer(earlier, false);
                 Answering {
                     id: answer,
                     splitter: Splitter::new(self.talk),
@@ -304,7 +326,8 @@ impl Stream<'_> {
         if !answer {
             return;
         }
-        self.flush(!calls.is_empty());
+        let answer = self.answer.take();
+        self.finish_answer(answer, !calls.is_empty());
         for call in calls {
             let call = tool_call(tools, call);
             self.calls.insert(call.call_id.clone(), call.clone());
@@ -320,11 +343,7 @@ impl Stream<'_> {
                     let id = lines::uid(&self.turn.agent, self.turn.conversation, answer, *bubbles);
                     *bubbles += 1;
                     self.started.insert(id.clone());
-                    Frame::MessageStarted {
-                        id,
-                        pointer: None,
-                        call_id: None,
-                    }
+                    msg_started(id)
                 }
                 Piece::Text(delta) => Frame::AssistantDelta {
                     message_id: lines::uid(
@@ -357,15 +376,7 @@ pub async fn run(
             start(services, engine, &turn, &frames).await
         } => Some(started),
     };
-    let mut stream = Stream {
-        frames: &frames,
-        turn: &turn,
-        talk: false,
-        scope: None,
-        answer: None,
-        started: HashSet::new(),
-        calls: HashMap::new(),
-    };
+    let mut stream = Stream::new(&frames, &turn);
     let (mut usage, mut stderr, mut said) = (None, String::new(), None);
     let ended = match started {
         None => Ended::Stopped,
@@ -374,6 +385,10 @@ pub async fn run(
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
             stream.talk = setup.talk;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
+            let scratch = (setup.kind == Kind::App).then(|| {
+                let f = secrets::scratch(&services.home, turn.conversation);
+                fs::canonicalize(&f).unwrap_or(f)
+            });
             let host = Host {
                 store: &services.store,
                 agent: &turn.agent,
@@ -383,10 +398,7 @@ pub async fn run(
                 workdir: folder(engine, &setup),
                 home: services.home.clone(),
                 servers,
-                scratch: (setup.kind == Kind::App).then(|| {
-                    let f = secrets::scratch(&services.home, turn.conversation);
-                    fs::canonicalize(&f).unwrap_or(f)
-                }),
+                scratch,
                 role: setup.role.clone(),
             };
             let mut c = Conversing {
@@ -512,18 +524,15 @@ async fn launch(
     tools: &Tools,
     base: usize,
 ) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
-    let effort: Effort = setup.effort.parse().map_err(|e: UnknownEffort| Failure {
-        cause: Cause::Store,
-        text: format!("the turn's stored effort: {e}"),
-    })?;
+    let effort: Effort = setup
+        .effort
+        .parse()
+        .map_err(|e: UnknownEffort| fail(Cause::Store, format!("the turn's stored effort: {e}")))?;
+    let window = u64::try_from(setup.window).unwrap_or(0);
     let open = Open {
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(),
-        models: vec![services.model.engine_model(
-            &setup.model,
-            u64::try_from(setup.window).unwrap_or(0),
-            true,
-        )],
+        models: vec![services.model.engine_model(&setup.model, window, true)],
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
@@ -552,10 +561,7 @@ async fn launch(
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
     };
-    started.map_err(|e| Failure {
-        cause: Cause::Unreachable,
-        text: e.to_string(),
-    })
+    started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
 }
 
 fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
@@ -564,10 +570,7 @@ fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
         .and_then(|()| fs::canonicalize(&folder))
         .map_err(|e| {
             eprintln!("lina-core: making {}: {e}", folder.display());
-            Failure {
-                cause: Cause::Store,
-                text: STORE_FAILED.to_owned(),
-            }
+            fail(Cause::Store, STORE_FAILED)
         })
 }
 
@@ -700,12 +703,8 @@ impl<'a> Conversing<'a, '_> {
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
-                    if again.is_some() || matches!(length, Length::Refused { .. }) {
-                        return Ended::Stopped;
-                    }
-                    if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) {
-                        kept.into_iter().for_each(|a| self.answer(a));
-                    }
+                    if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
+                    if let Length::Covering { kept, .. } = mem::replace(&mut length, Length::Idle) { self.flush_kept(kept); }
                     self.handle.stop();
                     course = Course::Stopping;
                 }
@@ -725,17 +724,11 @@ impl<'a> Conversing<'a, '_> {
                     pending += 1;
                 }
                 covered = length.covered() => {
-                    let due = match covered {
-                        Ok(due) => due,
-                        Err(e) => return Ended::Failed(Failure::store(e)),
-                    };
+                    let due = match covered { Ok(due) => due, Err(e) => return Ended::Failed(Failure::store(e)) };
                     match mem::replace(&mut length, Length::Idle) {
                         Length::Covering { kept, .. } => {
-                            if due && again.is_none() {
-                                self.handle.hold();
-                                length = Length::Holding;
-                            }
-                            kept.into_iter().for_each(|a| self.answer(a));
+                            if due && again.is_none() { self.handle.hold(); length = Length::Holding; }
+                            self.flush_kept(kept);
                         }
                         Length::Refused { outcome, .. } => {
                             let end = settled(course, outcome, retries.heard);
@@ -758,30 +751,28 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    match &mut length {
-                        Length::Covering { kept, .. } => kept.push(answer),
-                        _ => self.answer(answer),
-                    }
+                    match &mut length { Length::Covering { kept, .. } => kept.push(answer), _ => self.answer(answer) }
                 }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
-                        self.covers(&mut length);
-                        let (services, turn, tz) = (self.services, self.turn, self.goal_tz());
-                        answers.push(Box::pin(async move {
+                        self.push_answer(&mut answers, &mut length, async move {
                             let (text, is_error) = host.tool_call(&call).await;
-                            (Answer::Result { id: call.id, text, is_error }, hear(services, turn, tz).await)
-                        }));
+                            Answer::Result { id: call.id, text, is_error }
+                        });
                     }
                     Some(Report::Event(Event::Ask(ask))) => {
-                        self.covers(&mut length);
-                        let (services, turn, tz, refused) = (self.services, self.turn, self.goal_tz(), self.refused(ask.tier));
-                        answers.push(Box::pin(async move {
+                        let refused = match (self.setup.kind, self.services.app_tools) {
+                            (Kind::App, AppTools::All) => None,
+                            (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
+                            (Kind::Goal, _) => (ask.tier != Tier::Read).then_some(GOAL_WORK),
+                        };
+                        self.push_answer(&mut answers, &mut length, async move {
                             let verdict = match refused {
                                 Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                 None => host.ask(&ask).await,
                             };
-                            (Answer::Verdict { id: ask.id, verdict }, hear(services, turn, tz).await)
-                        }));
+                            Answer::Verdict { id: ask.id, verdict }
+                        });
                     }
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
@@ -794,24 +785,26 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Usage(usage))) => {
                         retries.usage(&usage);
                         self.usage(&usage).await;
-                        if course == Course::Running && matches!(length, Length::Idle) && self.long(&usage) {
+                        let window = u64::try_from(self.setup.window).unwrap_or(0);
+                        if course == Course::Running
+                            && matches!(length, Length::Idle)
+                            && self.setup.kind == Kind::App
+                            && !usage.failed
+                            && prompt_tokens(&usage) * 4 >= window * 3
+                        {
                             length = Length::Long;
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
                         pending = pending.saturating_sub(says);
-                        if matches!(length, Length::Holding | Length::Long) {
-                            length = Length::Idle;
-                        }
+                        if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
                         if retries.stripped && matches!(outcome, Outcome::Completed) {
                             self.services.model.refuse(&self.setup.model);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
                             self.handle.retry_without_images();
                             pending += 1;
-                        } else if course == Course::Running && pending == 0
-                            && let Some(wait) = retries.wait(&outcome)
-                        {
+                        } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
                         } else if course == Course::Stopping || pending == 0 {
                             if course == Course::Running && self.setup.kind == Kind::App
@@ -826,9 +819,7 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Rewrite { lines, .. })) => {
                         for line in &lines { self.keep_reads(host, line).await; }
                     }
-                    Some(Report::Event(Event::Read(read))) => {
-                        self.reads.entry(read.call.clone()).or_default().push(read);
-                    }
+                    Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::Held)) => {
                         if course == Course::Stopping { return Ended::Stopped; }
                         length = Length::Idle;
@@ -837,16 +828,37 @@ impl<'a> Conversing<'a, '_> {
                             Err(ended) => return ended,
                         }
                     }
-                    Some(Report::End(end)) => {
-                        return match course {
-                            Course::Stopping => Ended::Stopped,
-                            Course::Running => Ended::Failed(ended_early(&end)),
-                        };
-                    }
-                    None => return Ended::Failed(Failure { cause: Cause::EndedEarly, text: "the engine session ended".to_owned() }),
+                    Some(Report::End(end)) => return match course {
+                        Course::Stopping => Ended::Stopped,
+                        Course::Running => Ended::Failed(ended_early(&end)),
+                    },
+                    None => return Ended::Failed(fail(Cause::EndedEarly, "the engine session ended")),
                 },
             }
         }
+    }
+
+    fn flush_kept(&self, kept: Vec<Answer>) {
+        kept.into_iter().for_each(|a| self.answer(a));
+    }
+
+    fn push_answer(
+        &self,
+        answers: &mut FuturesUnordered<BoxFuture<'a, (Answer, Heard)>>,
+        length: &mut Length<'a>,
+        fut: impl Future<Output = Answer> + Send + 'a,
+    ) {
+        if matches!(length, Length::Long) {
+            *length = Length::Covering {
+                cover: self.cover(),
+                kept: Vec::new(),
+            };
+        }
+        let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
+        let (services, turn) = (self.services, self.turn);
+        answers.push(Box::pin(async move {
+            (fut.await, hear(services, turn, tz).await)
+        }));
     }
 
     async fn reopen(
@@ -856,11 +868,7 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         on_unchanged: Option<Ended>,
     ) -> Result<u32, Ended> {
-        let shortened = tokio::select! {
-            biased;
-            () = stop => None,
-            s = self.shorten() => Some(s),
-        };
+        let shortened = tokio::select! { biased; () = stop => None, s = self.shorten() => Some(s) };
         let Some(res) = shortened else {
             self.handle.stop();
             return Err(Ended::Stopped);
@@ -876,24 +884,6 @@ impl<'a> Conversing<'a, '_> {
         match answer {
             Answer::Result { id, text, is_error } => self.handle.tool_result(id, text, is_error),
             Answer::Verdict { id, verdict } => self.handle.verdict(id, verdict),
-        }
-    }
-
-    fn goal_tz(&self) -> Option<String> {
-        (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone())
-    }
-
-    fn long(&self, usage: &Usage) -> bool {
-        let window = u64::try_from(self.setup.window).unwrap_or(0);
-        self.setup.kind == Kind::App && !usage.failed && prompt_tokens(usage) * 4 >= window * 3
-    }
-
-    fn covers(&self, length: &mut Length<'a>) {
-        if matches!(length, Length::Long) {
-            *length = Length::Covering {
-                cover: self.cover(),
-                kept: Vec::new(),
-            };
         }
     }
 
@@ -944,23 +934,12 @@ impl<'a> Conversing<'a, '_> {
         }
         let mut said = 1;
         for steer in &self.steered {
-            match heard.iter().position(|t| *t == steer.text) {
-                Some(at) => drop(heard.swap_remove(at)),
-                None => {
-                    self.handle.say(steer.clone(), When::Now, None);
-                    said += 1;
-                }
+            if !take_heard(&mut heard, &steer.text) {
+                self.handle.say(steer.clone(), When::Now, None);
+                said += 1;
             }
         }
         Ok(said)
-    }
-
-    fn refused(&self, tier: Tier) -> Option<&'static str> {
-        match (self.setup.kind, self.services.app_tools) {
-            (Kind::App, AppTools::All) => None,
-            (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
-            (Kind::Goal, _) => (tier != Tier::Read).then_some(GOAL_WORK),
-        }
     }
 
     async fn steers(&mut self) -> Result<u32, Failure> {
@@ -1087,14 +1066,11 @@ fn too_long(failed: &frame::Failed) -> bool {
 
 fn ended_early(end: &End) -> Failure {
     match end {
-        End::Store => Failure {
-            cause: Cause::Store,
-            text: STORE_FAILED.to_owned(),
-        },
-        _ => Failure {
-            cause: Cause::EndedEarly,
-            text: format!("the engine session ended: {}", end.name()),
-        },
+        End::Store => fail(Cause::Store, STORE_FAILED),
+        _ => fail(
+            Cause::EndedEarly,
+            format!("the engine session ended: {}", end.name()),
+        ),
     }
 }
 
@@ -1102,14 +1078,14 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping, _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
-        (Course::Running, Outcome::Failed(f)) => Ended::Failed(Failure {
-            cause: match f.status {
+        (Course::Running, Outcome::Failed(f)) => {
+            let cause = match f.status {
                 Some(400..=499) => Cause::Refused,
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
-            },
-            text: f.message,
-        }),
+            };
+            Ended::Failed(fail(cause, f.message))
+        }
         (
             Course::Running,
             Outcome::RateLimited {
@@ -1117,12 +1093,20 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 retry_after,
                 ..
             },
-        ) => Ended::Failed(Failure {
-            cause: Cause::Limit {
+        ) => Ended::Failed(fail(
+            Cause::Limit {
                 resets: retry_after.map(|w| SystemTime::now() + w),
             },
-            text: message,
-        }),
+            message,
+        )),
+    }
+}
+
+fn msg_started(id: String) -> Frame {
+    Frame::MessageStarted {
+        id,
+        pointer: None,
+        call_id: None,
     }
 }
 
@@ -1158,14 +1142,7 @@ async fn completed(
     };
     for (uid, content) in said {
         if !started.contains(&uid) {
-            send(
-                frames,
-                Frame::MessageStarted {
-                    id: uid.clone(),
-                    pointer: None,
-                    call_id: None,
-                },
-            );
+            send(frames, msg_started(uid.clone()));
             send(
                 frames,
                 Frame::AssistantDelta {
@@ -1196,9 +1173,7 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
     let session = turn.session();
     let kept = turn
         .scoped(&services.store, async |tx| {
-            if super::kind(tx, turn).await? == Kind::Goal {
-                return Ok(());
-            }
+            if super::kind(tx, turn).await? == Kind::Goal { return Ok(()); }
             let mut stored = lines::read(tx, &session).await?;
             let seeded = stored.is_empty();
             if seeded {
@@ -1213,23 +1188,18 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
             };
             let own = compact::parsed_entries(&stored, base);
             let mut heard = compact::user_texts(&own);
-            let at = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
             let timestamp = chrono::DateTime::from_timestamp_millis(at)
                 .expect("now is within chrono's range")
                 .format("%Y-%m-%dT%H:%M:%S%.3fZ")
                 .to_string();
             let mut messages: Vec<Value> = Vec::new();
             for say in says {
-                match heard.iter().position(|t| *t == say.text) {
-                    Some(i) => drop(heard.swap_remove(i)),
-                    None => {
-                        let content: Vec<Value> = iter::once(json!({"type": "text", "text": say.text}))
-                            .chain(say.images.iter().map(|url| before::image_block(url)))
-                            .collect();
-                        messages.push(json!({"role": "user", "content": content, "timestamp": at}));
-                    }
+                if !take_heard(&mut heard, &say.text) {
+                    let content: Vec<Value> = iter::once(json!({"type": "text", "text": say.text}))
+                        .chain(say.images.iter().map(|url| before::image_block(url)))
+                        .collect();
+                    messages.push(json!({"role": "user", "content": content, "timestamp": at}));
                 }
             }
             if stopped

@@ -11,6 +11,7 @@ use lina_core::run_skills::Skills;
 use lina_core::runner_tools::{TOOLS, Tool};
 
 use crate::folder::{self, Dir};
+use crate::seal;
 
 const PREFIX: &str = "lina-";
 pub(crate) const MARKER: &str = ".lina-runner";
@@ -35,10 +36,6 @@ fn unlinked(work: &Path, relative: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
-pub(crate) fn tracked(work: &Path, path: &Path) -> io::Result<bool> {
-    crate::seal::tracks(work, path)
-}
-
 pub(crate) fn marked(folder: &Path) -> bool {
     fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
         && fs::symlink_metadata(folder.join(MARKER)).is_ok_and(|m| m.is_file())
@@ -54,7 +51,7 @@ fn clean(work: &Path, checkout: bool) -> io::Result<()> {
             let name = entry.file_name();
             if !name.as_encoded_bytes().starts_with(PREFIX.as_bytes())
                 || !marked(&entry.path())
-                || checkout && tracked(work, &Path::new(relative).join(&name))?
+                || checkout && seal::tracks(work, &Path::new(relative).join(&name))?
             {
                 continue;
             }
@@ -79,7 +76,7 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
     // Validate all skills before writing any so a refused render leaves nothing behind.
     for (skill, name) in skills.skills.iter().zip(&names) {
         if fs::symlink_metadata(dir.join(name)).is_ok()
-            || checkout && tracked(work, &Path::new(relative).join(name))?
+            || checkout && seal::tracks(work, &Path::new(relative).join(name))?
         {
             return Err(refused(format!(
                 "the checkout already holds {relative}/{name}"
@@ -148,6 +145,7 @@ fn renamed(content: &[u8], name: &str) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::os::unix::fs::symlink;
 
@@ -157,21 +155,11 @@ mod tests {
     use crate::test_support::{TempDir, git, git_init, write};
 
     fn sfile(path: &str, content: &[u8]) -> SkillFile {
-        SkillFile {
-            path: path.to_owned(),
-            executable: false,
-            content: content.to_vec(),
-        }
+        SkillFile { path: path.to_owned(), executable: false, content: content.to_vec() }
     }
     fn named(names: &[&str]) -> Skills {
-        let one = |n: &&str| Skill {
-            name: (*n).to_owned(),
-            files: vec![sfile("SKILL.md", b"body\n")],
-        };
-        Skills {
-            version: "v1".to_owned(),
-            skills: names.iter().map(one).collect(),
-        }
+        let one = |n: &&str| Skill { name: (*n).to_owned(), files: vec![sfile("SKILL.md", b"body\n")] };
+        Skills { version: "v1".to_owned(), skills: names.iter().map(one).collect() }
     }
 
     #[test]
@@ -179,44 +167,26 @@ mod tests {
         let make = |n: &str| Skill {
             name: n.to_owned(),
             files: vec![
-                sfile(
-                    "SKILL.md",
-                    format!("---\nname: {n}\n---\nbody\n").as_bytes(),
-                ),
+                sfile("SKILL.md", format!("---\nname: {n}\n---\nbody\n").as_bytes()),
                 sfile("scripts/run.sh", b"#!/bin/sh\n\x00\xff\r\n"),
             ],
         };
-        let skills = Skills {
-            version: "v1".to_owned(),
-            skills: vec![make("a"), make("b")],
-        };
+        let skills = Skills { version: "v1".to_owned(), skills: vec![make("a"), make("b")] };
         let t0 = TempDir::new("skills");
         for tool in TOOLS {
             let work = t0.path().join(tool.name).join("work");
             let note = render(&work, tool, &skills, false).unwrap();
-            assert!(
-                note.contains("version v1,") && note.contains("lina-a, lina-b."),
-                "{note}"
-            );
+            assert!(note.contains("version v1,") && note.contains("lina-a, lina-b."), "{note}");
             let dir = work.join(tool.skills.unwrap_or("skills"));
             for s in &skills.skills {
-                let rendered = dir.join(format!("lina-{}", s.name)).join("scripts/run.sh");
-                assert_eq!(fs::read(rendered).unwrap(), s.files[1].content);
+                assert_eq!(fs::read(dir.join(format!("lina-{}", s.name)).join("scripts/run.sh")).unwrap(), s.files[1].content);
             }
         }
-        assert!(
-            t0.path()
-                .join("aside/work/skills/lina-a/SKILL.md")
-                .is_file()
-        );
+        assert!(t0.path().join("aside/work/skills/lina-a/SKILL.md").is_file());
 
-        let claude = &TOOLS[0];
+        let (claude, codex) = (&TOOLS[0], &TOOLS[1]);
         let (t1, t2, t3) = (TempDir::new("s1"), TempDir::new("s2"), TempDir::new("s3"));
-        let (w1, w2, w3) = (
-            t1.path().join("w"),
-            t2.path().join("w"),
-            t3.path().join("w"),
-        );
+        let (w1, w2, w3) = (t1.path().join("w"), t2.path().join("w"), t3.path().join("w"));
         let owned = w1.join(".claude/skills/lina-deploy/SKILL.md");
         write(&owned, "the repository's\n");
         git_init(&w1);
@@ -239,15 +209,12 @@ mod tests {
         assert!(render(&w1, claude, &named(&["a", "deploy"]), true).is_err());
         assert!(!w1.join(".claude/skills/lina-a").exists());
         let mut cut = named(&["a"]);
-        cut.skills[0]
-            .files
-            .extend(["x", "x/y"].map(|p| sfile(p, b"")));
+        cut.skills[0].files.extend(["x", "x/y"].map(|p| sfile(p, b"")));
         assert!(render(&w1, claude, &cut, true).is_err());
         assert!(w1.join(".claude/skills/lina-a/x").is_file());
         render(&w1, claude, &named(&["a"]), true).unwrap();
         assert!(!w1.join(".claude/skills/lina-a/x").exists());
 
-        let codex = &TOOLS[1];
         render(&w1, codex, &named(&["b"]), false).unwrap();
         assert!(!w1.join(".claude/skills/lina-a").exists());
         let mark_out = t1.path().join("out/skills/lina-a");
@@ -262,25 +229,15 @@ mod tests {
         git_init(&w2);
         render(&w2, claude, &named(&["a"]), true).unwrap();
         let files = ["SKILL.md", "notes.md"].map(|f| format!(".claude/skills/lina-a/{f}"));
-        for f in &files {
-            write(&w2.join(f), "the repository's\n");
-            git(&w2, &["add", "--force", f]);
-        }
+        for f in &files { write(&w2.join(f), "the repository's\n"); git(&w2, &["add", "--force", f]); }
         render(&w2, claude, &named(&["b"]), true).unwrap();
         assert!(w2.join(".claude/skills/lina-b/SKILL.md").is_file());
         assert!(render(&w2, claude, &named(&["a"]), true).is_err());
-        for f in &files {
-            assert_eq!(
-                fs::read_to_string(w2.join(f)).unwrap(),
-                "the repository's\n"
-            );
-        }
+        for f in &files { assert_eq!(fs::read_to_string(w2.join(f)).unwrap(), "the repository's\n"); }
 
         git_init(&w3);
         let written = [".claude", ".agents"].map(|t| w3.join(t).join("skills/lina-new/SKILL.md"));
-        for f in &written {
-            write(f, "the tool's\n");
-        }
+        for f in &written { write(f, "the tool's\n"); }
         for checkout in [true, false] {
             render(&w3, claude, &named(&["a"]), checkout).unwrap();
             assert!(written.iter().all(|f| f.is_file()));

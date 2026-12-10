@@ -146,10 +146,10 @@ async fn rollback(State(app): AppState, device: Device, headers: HeaderMap) -> R
 
 async fn write(app: &App, expect: &str, edit: SettingsEdit<'_>, device: &Device) -> Res {
     let (by, picture) = (device.by(), has_picture(app).await);
-    let written = app
+    match app
         .shared(async |tx| work::settings_write(tx, expect, edit, &by, picture).await)
-        .await?;
-    match written {
+        .await?
+    {
         SettingsWrite::Written {
             revision: w,
             changes,

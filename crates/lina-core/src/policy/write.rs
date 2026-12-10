@@ -33,13 +33,8 @@ const HOME_STORES: &[&str] = &[
     "state.db", "sessions", "mcp-tokens", "pairing", "vault", "browser-profile", "webapp",
 ];
 
-const INSTRUCTION_FILES: &[&str] = &[
-    "agents.md",
-    "claude.md",
-    "soul.md",
-    "soul.overlay.md",
-    ".cursorrules",
-];
+#[rustfmt::skip]
+const INSTRUCTION_FILES: &[&str] = &["agents.md", "claude.md", "soul.md", "soul.overlay.md", ".cursorrules"];
 const ASKING_FOLDERS: &[&str] = &[".git", ".ssh"];
 
 pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(), Value> {

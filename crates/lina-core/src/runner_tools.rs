@@ -120,35 +120,36 @@ const fn gpu(
 /// Checked on Linux (lina#1636, lina#1760) with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.12.02, agy 1.5.23.
 pub const TOOLS: &[Tool] = &[
     // --safe-mode skips user config while keeping OAuth (--bare skips OAuth); ultracode=false avoids 10m bg hangs.
-    Tool {
-        name: "claude",
-        binary: "claude",
-        args: &[
-            "-p",
-            "--permission-mode",
-            "acceptEdits",
-            "--allowedTools",
-            "WebSearch,WebFetch",
-            "--safe-mode",
-            "--settings",
-            r#"{"ultracode":false}"#,
-        ],
-        web: true,
-        unconfined: None,
-        reads_user: false,
-        brief: Brief::Stdin,
-        continued: &["--continue"],
-        skills: Some(".claude/skills"),
+    const {
+        let mut t = coding(
+            "claude",
+            "claude",
+            &[
+                "-p",
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "WebSearch,WebFetch",
+                "--safe-mode",
+                "--settings",
+                r#"{"ultracode":false}"#,
+            ],
+            true,
+            Brief::Stdin,
+            Some(".claude/skills"),
+            None,
+        );
+        t.reads_user = false;
+        t.continued = &["--continue"];
         // stream-json in requires stream-json out + --verbose (checked on claude 2.1.332).
-        notes: Some(&[
+        t.notes = Some(&[
             "--input-format",
             "stream-json",
             "--output-format",
             "stream-json",
             "--verbose",
-        ]),
-        needs: Needs::NONE,
-        proof: None,
+        ]);
+        t
     },
     // --ignore-user-config is omitted because config.toml holds model_provider/endpoints (lina#1800).
     coding(
@@ -293,22 +294,21 @@ pub fn needs(name: &str) -> Needs {
     lookup(name).map(|t| t.needs.clone()).unwrap_or_default()
 }
 
-fn executable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 /// Scans PATH only because the runner is a standalone binary without Python's resolver.
 pub fn found() -> Vec<(&'static Tool, PathBuf)> {
     let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect())
         .unwrap_or_default();
+    let ok = |p: &Path| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
     TOOLS
         .iter()
         .filter_map(|tool| {
             dirs.iter()
                 .map(|d| d.join(tool.binary))
-                .find(|p| executable(p))
+                .find(|p| ok(p))
                 .map(|p| (tool, p))
         })
         .collect()

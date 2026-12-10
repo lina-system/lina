@@ -1,30 +1,9 @@
 #!/usr/bin/env python3
 """Fail when a change adds a large binary, or a large new file, to the repository.
 
-Every blob a merge adds stays in every clone forever, so a screenshot, a test database or an
-archive committed by mistake costs every contributor and every CI checkout from then on, even
-after a later commit deletes it. This summer main received a 2 MB PR screenshot, a 2 MB
-``default.tar.gz``, a 4 MB background JPEG, SQLite files a test wrote into the checkout, and a
-1 MB fuzz-corpus JSON at the repo root.
-
-Judged per changed path, base -> head:
-
-* a binary file (git's own detection: ``--numstat`` prints ``-  -``) whose new content is over
-  ``MAX_BYTES``, whether added, modified or renamed with edits;
-* a newly added text file over ``MAX_BYTES``. Edits to existing text files are not judged here:
-  the code-health FILE_LINES ratchet already caps their growth, and the repo has legitimate
-  generated or vendored text files over the limit (lockfiles).
-
-Content the base tree already holds (a pure rename, a copy, a revert to a tracked version) adds no
-bytes to the pack and is never judged. Paths listed in
-``.github/blob-size-allowlist.txt`` (exact paths, one per line) are exempt; that file is
-CODEOWNERS-reviewed, so every exception gets a core review. ``engine/`` is exempt as a whole: it is LINA's agent engine fork, whose history already holds large tokenizer tables and model fixtures.
-
     python scripts/ci/check_blob_size.py                    # working tree vs merge-base with origin/main
-    python scripts/ci/check_blob_size.py --base HEAD^1      # CI: the PR merge commit vs main
-    python scripts/ci/check_blob_size.py --base A --head B  # any two revisions
-
-Exit codes: 0 = nothing over the limit, 1 = at least one offender, 2 = git or usage error.
+    python scripts/ci/check_blob_size.py --base HEAD^1      # CI: PR merge commit vs main
+    python scripts/ci/check_blob_size.py --base A --head B
 """
 
 from __future__ import annotations
@@ -33,207 +12,110 @@ import argparse
 import os
 import subprocess
 import sys
+from collections import namedtuple
 from collections.abc import Collection
-from dataclasses import dataclass
 from pathlib import Path
 
 MAX_BYTES = 500 * 1024
 ALLOWLIST = ".github/blob-size-allowlist.txt"
-UPSTREAM_TREE = "engine/"
+UPSTREAM_TREE = "engine/"  # Vendored agent engine fork; history holds large tokenizer/model fixtures.
 _GITLINK = "160000"
 _ZERO_SHA = "0" * 40
-# git's own heuristic (xdiff buffer_is_binary): a NUL byte in the first 8000 bytes.
-_SNIFF_BYTES = 8000
-
+_SNIFF_BYTES = 8000  # Matches git xdiff buffer_is_binary NUL check.
 
 class GitError(RuntimeError):
     pass
 
+Change = namedtuple("Change", "status path old_path blob")
+Offender = namedtuple("Offender", "path size kind status")
 
-@dataclass(frozen=True)
-class Change:
-    status: str  # A (added or copied), M, R (renamed), T (type change)
-    path: str
-    old_path: str | None
-    blob: str | None  # head blob sha; None for a working-tree file not yet hashed
-
-
-@dataclass(frozen=True)
-class Offender:
-    path: str
-    size: int
-    kind: str  # "binary" or "new file"
-    status: str
-
-
-def _git(repo: Path, *args: str, check: bool = True) -> str:
-    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8",
-                          errors="surrogateescape", stdin=subprocess.DEVNULL, timeout=300, check=False)
+def _git(repo: Path, *args: str, check: bool = True, input_text: str | None = None) -> str:
+    proc = subprocess.run(
+        ["git", *args], cwd=repo, input=input_text, capture_output=True, text=True,
+        encoding="utf-8", errors="surrogateescape",
+        stdin=None if input_text is not None else subprocess.DEVNULL, timeout=300, check=False,
+    )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)}: {proc.stderr.strip()}")
     return proc.stdout
 
-
 def default_base(repo: Path, head: str | None) -> str:
-    """Merge-base of the judged commit (HEAD for a tree or the working tree) with origin/main."""
-    tip = "HEAD"
-    if head and _git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}", check=False).strip():
-        tip = head
+    tip = head if head and _git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}", check=False).strip() else "HEAD"
     for ref in ("origin/main", "main"):
-        out = _git(repo, "merge-base", tip, ref, check=False).strip()
-        if out:
+        if out := _git(repo, "merge-base", tip, ref, check=False).strip():
             return out
     raise GitError("no merge-base with origin/main or main; pass --base")
 
-
 def _parse_raw(out: str) -> list[Change]:
-    """``git diff --raw -z -M -C`` records -> changes that introduce content at a path."""
-    fields = out.split("\0")
-    changes: list[Change] = []
-    i = 0
+    fields, changes, i = out.split("\0"), [], 0
     while i < len(fields) and fields[i].startswith(":"):
         meta = fields[i][1:].split()
-        new_mode, new_sha, status = meta[1], meta[3], meta[4]
-        code = status[0]
-        if code in "RC":
-            old_path, path = fields[i + 1], fields[i + 2]
-            i += 3
-        else:
-            old_path, path = None, fields[i + 1]
-            i += 2
-        if code in "DU" or new_mode == _GITLINK:
-            continue
-        blob = None if new_sha == _ZERO_SHA else new_sha
-        changes.append(Change("A" if code == "C" else code, path, old_path, blob))
+        new_mode, new_sha, code = meta[1], meta[3], meta[4][0]
+        old_path, path, i = (fields[i + 1], fields[i + 2], i + 3) if code in "RC" else (None, fields[i + 1], i + 2)
+        if code not in "DU" and new_mode != _GITLINK:
+            changes.append(Change("A" if code == "C" else code, path, old_path, None if new_sha == _ZERO_SHA else new_sha))
     return changes
 
-
 def _binary_paths(repo: Path, base: str, head: str | None) -> set[str]:
-    args = ["diff", "--numstat", "-z", "-M", "-C", base] + ([head] if head else [])
-    fields = _git(repo, *args).split("\0")
-    paths: set[str] = set()
-    i = 0
+    fields = _git(repo, "diff", "--numstat", "-z", "-M", "-C", base, *([head] if head else [])).split("\0")
+    paths, i = set(), 0
     while i < len(fields) and fields[i]:
         added, deleted, path = fields[i].split("\t", 2)
-        if path:  # plain record: "<a>\t<d>\t<path>"
-            i += 1
-        else:  # rename/copy record: "<a>\t<d>\t" then old and new path as their own fields
-            path = fields[i + 2]
-            i += 3
+        path, i = (path, i + 1) if path else (fields[i + 2], i + 3)
         if added == "-" and deleted == "-":
             paths.add(path)
     return paths
 
-
-def _tree_blobs(repo: Path, rev: str) -> set[str]:
-    out = _git(repo, "ls-tree", "-r", "-z", "--full-tree", rev)  # "<mode> <type> <sha>\t<path>"
-    return {entry.split("\t", 1)[0].split()[2] for entry in out.split("\0") if entry}
-
-
-def _untracked(repo: Path) -> list[str]:
-    out = _git(repo, "ls-files", "--others", "--exclude-standard", "-z")
-    return [p for p in out.split("\0") if p]
-
-
-def _sniff_binary(path: Path) -> bool:
-    with path.open("rb") as fh:
-        return b"\0" in fh.read(_SNIFF_BYTES)
-
-
-def _sizes(repo: Path, blobs: list[str]) -> dict[str, int]:
-    if not blobs:
-        return {}
-    proc = subprocess.run(["git", "cat-file", "--batch-check=%(objectname) %(objectsize)"], cwd=repo,
-                          input="\n".join(blobs) + "\n", capture_output=True, text=True,
-                          encoding="utf-8", timeout=300, check=False)
-    if proc.returncode != 0:
-        raise GitError(f"git cat-file --batch-check: {proc.stderr.strip()}")
-    sizes: dict[str, int] = {}
-    for line in proc.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[1].isdigit():
-            sizes[parts[0]] = int(parts[1])
-    return sizes
-
-
-def _hash_file(repo: Path, rel: str) -> str:
-    """The blob sha ``git add`` would store for a working-tree file (clean filters applied)."""
-    return _git(repo, "hash-object", "--", rel).strip()
-
-
 def parse_allowlist(text: str) -> set[str]:
-    entries = set()
-    for line in text.lstrip("\ufeff").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            entries.add(line)
-    return entries
-
+    return {s for line in text.lstrip("\ufeff").splitlines() if (s := line.strip()) and not s.startswith("#")}
 
 def read_allowlist(path: Path) -> set[str]:
-    if not path.is_file():
-        return set()
-    return parse_allowlist(path.read_text(encoding="utf-8-sig"))
-
+    return parse_allowlist(path.read_text(encoding="utf-8-sig")) if path.is_file() else set()
 
 def allowlist_at(repo: Path, rev: str) -> set[str]:
-    """The allowlist as revision ``rev`` holds it (empty when ``rev`` has none)."""
     if not _git(repo, "rev-parse", "--verify", "--quiet", f"{rev}:{ALLOWLIST}", check=False).strip():
-        _git(repo, "rev-parse", "--verify", f"{rev}^{{tree}}")  # a bad revision is a usage error
+        _git(repo, "rev-parse", "--verify", f"{rev}^{{tree}}")
         return set()
     return parse_allowlist(_git(repo, "cat-file", "blob", f"{rev}:{ALLOWLIST}"))
 
-
 def find_offenders(repo: Path, base: str, head: str | None, limit: int = MAX_BYTES,
                    allowlist: Collection[str] = frozenset()) -> list[Offender]:
-    """Changed paths base -> head (None = working tree + untracked files) over ``limit``."""
-    args = ["diff", "--raw", "-z", "-M", "-C", "--no-abbrev", base] + ([head] if head else [])
-    known = _tree_blobs(repo, base)
-    changes = [c for c in _parse_raw(_git(repo, *args)) if c.blob not in known and c.path not in allowlist and not c.path.startswith(UPSTREAM_TREE)]
+    known = {e.split("\t", 1)[0].split()[2] for e in _git(repo, "ls-tree", "-r", "-z", "--full-tree", base).split("\0") if e}
+    raw = _git(repo, "diff", "--raw", "-z", "-M", "-C", "--no-abbrev", base, *([head] if head else []))
+    changes = [c for c in _parse_raw(raw) if c.blob not in known and c.path not in allowlist and not c.path.startswith(UPSTREAM_TREE)]
     binary = _binary_paths(repo, base, head)
-    sizes = _sizes(repo, sorted({c.blob for c in changes if c.blob}))
+    blobs = sorted({c.blob for c in changes if c.blob})
+    out = _git(repo, "cat-file", "--batch-check=%(objectname) %(objectsize)", input_text="\n".join(blobs) + "\n") if blobs else ""
+    sizes = {p[0]: int(p[1]) for line in out.splitlines() if len(p := line.split()) == 2 and p[1].isdigit()}
     offenders: list[Offender] = []
-    for change in changes:
-        if change.blob is not None:
-            size = sizes.get(change.blob, 0)
-        else:  # working-tree content git has not hashed (an unstaged edit)
-            disk = repo / change.path
-            size = disk.stat().st_size if disk.is_file() and not disk.is_symlink() else 0
-        is_binary = change.path in binary
-        if size > limit and (is_binary or change.status == "A"):
-            offenders.append(Offender(change.path, size, "binary" if is_binary else "new file", change.status))
+    for c in changes:
+        disk = repo / c.path
+        size = sizes.get(c.blob, 0) if c.blob is not None else (disk.stat().st_size if disk.is_file() and not disk.is_symlink() else 0)
+        is_bin = c.path in binary
+        if size > limit and (is_bin or c.status == "A"):
+            offenders.append(Offender(c.path, size, "binary" if is_bin else "new file", c.status))
     if head is None:
-        for rel in _untracked(repo):
+        for rel in (p for p in _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if p):
             disk = repo / rel
             if rel in allowlist or rel.startswith(UPSTREAM_TREE) or not disk.is_file() or disk.is_symlink():
                 continue
-            size = disk.stat().st_size
-            if size > limit and _hash_file(repo, rel) not in known:  # an untracked copy adds nothing
-                kind = "binary" if _sniff_binary(disk) else "new file"
+            if (size := disk.stat().st_size) > limit and _git(repo, "hash-object", "--", rel).strip() not in known:
+                with disk.open("rb") as fh:
+                    kind = "binary" if b"\0" in fh.read(_SNIFF_BYTES) else "new file"
                 offenders.append(Offender(rel, size, kind, "A"))
     return sorted(offenders, key=lambda o: (-o.size, o.path))
-
 
 def _kib(size: int) -> str:
     return f"{size / 1024:,.0f} KiB"
 
-
 def render(offenders: list[Offender], limit: int) -> list[str]:
-    lines = [f"::error file={o.path}::{o.path} is {_kib(o.size)} ({o.kind}); the limit is {_kib(limit)}"
-             for o in offenders]
-    lines += [
+    return [
+        *[f"::error file={o.path}::{o.path} is {_kib(o.size)} ({o.kind}); the limit is {_kib(limit)}" for o in offenders],
         "",
-        f"{len(offenders)} file(s) over the {_kib(limit)} blob limit. Every blob a merge adds stays in",
-        "every clone forever, even after a later commit deletes it. Fix one of these ways:",
-        "  - screenshots, recordings, PR assets: put them in the PR description, not in git",
-        "  - images that must ship: compress them (oxipng -o max / pngquant / jpegoptim / webp)",
-        "  - test data or archives: generate them in the test's tmp dir instead of committing them",
-        f"  - a file that must ship at this size: add its exact path to {ALLOWLIST}",
-        "    (needs a maintainer review; keep that list short)",
+        f"{len(offenders)} file(s) over the {_kib(limit)} blob limit. Fix by moving assets out of git,",
+        f"compressing images, generating test data in tmp, or adding the exact path to {ALLOWLIST}.",
         "Reproduce locally: python scripts/ci/check_blob_size.py",
     ]
-    return lines
-
 
 def summary_table(offenders: list[Offender], limit: int) -> str:
     if not offenders:
@@ -242,7 +124,6 @@ def summary_table(offenders: list[Offender], limit: int) -> str:
     return (f"### Blob size: {len(offenders)} file(s) over {_kib(limit)}\n\n"
             f"| Path | Kind | Status | Size |\n|---|---|---|---|\n{rows}\n\n"
             f"Compress the file, move it out of git, or add its exact path to `{ALLOWLIST}`.\n")
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
@@ -254,14 +135,12 @@ def main(argv: list[str] | None = None) -> int:
     repo = args.repo.resolve()
     try:
         base = args.base or default_base(repo, args.head)
-        # The judged side's own exceptions: the revision's list, or the working tree's.
         allowlist = allowlist_at(repo, args.head) if args.head else read_allowlist(repo / ALLOWLIST)
         offenders = find_offenders(repo, base, args.head, args.limit, allowlist)
     except GitError as exc:
         print(f"check_blob_size: {exc}", file=sys.stderr)
         return 2
-    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if step_summary:
+    if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(step_summary, "a", encoding="utf-8") as fh:
             fh.write(summary_table(offenders, args.limit))
     if not offenders:
@@ -269,7 +148,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print("\n".join(render(offenders, args.limit)))
     return 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

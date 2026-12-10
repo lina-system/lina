@@ -124,14 +124,12 @@ pub async fn failed(
 
 pub async fn held(client: &Client, channel: &str, machine: &str) -> Result<(), Error> {
     let (channel, machine) = (named(channel, "<channel>")?, named(machine, "<machine>")?);
-    println!(
-        "{}",
-        if is_held(client, channel, machine).await? {
-            "held"
-        } else {
-            "not held"
-        }
-    );
+    let status = if is_held(client, channel, machine).await? {
+        "held"
+    } else {
+        "not held"
+    };
+    println!("{status}");
     Ok(())
 }
 

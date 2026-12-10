@@ -128,8 +128,7 @@ async fn pointers(dir: &Path) -> Result<Vec<(Pointer, String, String)>, ForgeErr
         .collect();
     let ids: String = small.iter().map(|((b, ..), _)| format!("{b}\n")).collect();
     let contents = git(dir, &["cat-file", "--batch=%(objectsize)"], ids.as_bytes()).await?;
-    let mut rest = contents.as_slice();
-    let mut found = Vec::new();
+    let (mut rest, mut found) = (contents.as_slice(), Vec::new());
     for ((_, path, commit), size) in small {
         let start = size.to_string().len() + 1;
         let pointer = Pointer::parse(&rest[start..start + size]);
@@ -211,21 +210,14 @@ async fn clone_forge(
     Ok(repos)
 }
 
-fn idx(bucket: Bucket) -> usize {
-    match bucket {
-        Bucket::Files => 0,
-        Bucket::Brain => 1,
-    }
-}
-
-fn keys(objects: &[Object]) -> HashSet<(&str, u64)> {
-    objects.iter().map(|o| (o.key.as_str(), o.size)).collect()
-}
-
 fn epoch(seconds: i64) -> String {
     DateTime::from_timestamp(seconds, 0)
         .unwrap_or_default()
         .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn keys(objects: &[Object]) -> HashSet<(&str, u64)> {
+    objects.iter().map(|o| (o.key.as_str(), o.size)).collect()
 }
 
 pub async fn run(flags: &[&str]) -> Result<(), Error> {
@@ -300,7 +292,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
 
     let mut lost_pointers = Vec::new();
     for repo in &repos {
-        let k = keys(&held[idx(bucket_of(&repo.name))]);
+        let k = keys(&held[usize::from(bucket_of(&repo.name) == Bucket::Brain)]);
         for (ptr, path, commit) in &repo.pointers {
             if !k.contains(&(ptr.sha256.to_string().as_str(), ptr.size)) {
                 lost_pointers.push(format!("{}\t{path}\t{commit}", repo.name));
@@ -324,7 +316,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
             .flat_map(|r| &r.pointers)
             .map(|(ptr, ..)| ptr.sha256.to_string())
             .collect();
-        for o in &held[idx(bucket)] {
+        for o in &held[usize::from(bucket == Bucket::Brain)] {
             if named.contains(&o.key) {
                 continue;
             }

@@ -113,12 +113,12 @@ pub fn blocked(path: &Path, home: &Path) -> Option<Block> {
     }
 }
 
-pub fn admit(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(PathBuf, String), Value> {
+pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant, Value> {
     let display = redact::file_content(raw, false);
     let Some(path) = resolve(raw, workdir) else {
-        return Err(json!({
-            "error": "This agent has no working directory, so a relative path cannot be resolved. Use an absolute path."
-        }));
+        return Err(
+            json!({ "error": "This agent has no working directory, so a relative path cannot be resolved. Use an absolute path." }),
+        );
     };
     if is_device(&normalize(&path)) {
         return Err(Block::Device.refusal(&display));
@@ -127,26 +127,21 @@ pub fn admit(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<(PathBuf,
     if let Some(block) = blocked(&resolved, home) {
         return Err(block.refusal(&display));
     }
-    Ok((resolved, display))
-}
-
-pub fn authorize(raw: &str, workdir: Option<&Path>, home: &Path) -> Result<Grant, Value> {
-    let (resolved, display) = admit(raw, workdir, home)?;
     let metadata = fs::symlink_metadata(&resolved).map_err(|e| missing(e, &display))?;
     let kind = metadata.file_type();
     if kind.is_dir() {
-        return Err(json!({
-            "error": format!("Cannot read '{display}': not a regular file (directory, FIFO, socket, or device).")
-        }));
+        return Err(
+            json!({ "error": format!("Cannot read '{display}': not a regular file (directory, FIFO, socket, or device).") }),
+        );
     }
     if !kind.is_file() {
         let label = SPECIAL_KINDS
             .iter()
             .find(|(is, _)| is(&kind))
             .map_or("a special (non-regular) file", |(_, l)| l);
-        return Err(json!({
-            "error": format!("'{display}' is {label}, not a regular file, so no read was attempted.")
-        }));
+        return Err(
+            json!({ "error": format!("'{display}' is {label}, not a regular file, so no read was attempted.") }),
+        );
     }
     Ok(Grant {
         resolved,

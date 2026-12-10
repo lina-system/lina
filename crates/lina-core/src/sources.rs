@@ -105,19 +105,14 @@ pub async fn keep(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
     #[test]
     fn held_text_handles_limit_and_nul_replacement() {
         let chk = |text: String, sha_src: &str, bytes: u64| {
-            assert_eq!(
-                Held::text(text),
-                Held::Reference {
-                    sha256: format!("{:x}", Sha256::digest(sha_src.as_bytes())),
-                    bytes
-                }
-            );
+            assert_eq!(Held::text(text), Held::Reference { sha256: format!("{:x}", Sha256::digest(sha_src.as_bytes())), bytes });
         };
         let over = "x".repeat(POINTER_LIMIT as usize + 1);
         chk(over.clone(), &over, POINTER_LIMIT + 1);
@@ -126,9 +121,6 @@ mod tests {
         let nul_over = format!("{}\0", "x".repeat(POINTER_LIMIT as usize - 1));
         let stored = nul_over.replace('\0', "\u{fffd}");
         chk(nul_over, &stored, POINTER_LIMIT + 2);
-        assert_eq!(
-            Held::text("a\0b".to_owned()),
-            Held::Whole("a\u{fffd}b".to_owned())
-        );
+        assert_eq!(Held::text("a\0b".to_owned()), Held::Whole("a\u{fffd}b".to_owned()));
     }
 }

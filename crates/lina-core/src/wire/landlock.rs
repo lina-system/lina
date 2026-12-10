@@ -36,15 +36,15 @@ mod linux {
 
     static ABI: LazyLock<i64> = LazyLock::new(|| {
         // SAFETY: the version query reads no memory.
-        let abi = unsafe {
+        unsafe {
             libc::syscall(
                 libc::SYS_landlock_create_ruleset,
                 std::ptr::null::<RulesetAttr>(),
                 0,
                 CREATE_RULESET_VERSION,
             )
-        };
-        abi.max(0)
+        }
+        .max(0)
     });
 
     pub fn available() -> bool {

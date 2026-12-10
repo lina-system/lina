@@ -80,7 +80,7 @@ pub struct Commit {
 
 /// Records an artifact without an event: no reader waits on a run's files before its end.
 pub async fn artifact_add(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     claim: Option<Claim>,
     name: &str,
@@ -88,9 +88,9 @@ pub async fn artifact_add(
     bytes: i64,
     large: bool,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     exec_hit(
-        transaction,
+        tx,
         ADD,
         &[&run.0, &claim.map(|c| c.0), &name, &sha256, &bytes, &large],
     )
@@ -98,74 +98,68 @@ pub async fn artifact_add(
 }
 
 pub async fn artifact_claim_holds(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
 ) -> Result<bool, StoreError> {
-    exists(transaction, HELD, &[&run.0, &claim.0]).await
+    exists(tx, HELD, &[&run.0, &claim.0]).await
 }
 
 pub async fn artifact_blob_used(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     sha256: &[u8],
 ) -> Result<bool, StoreError> {
-    exists(transaction, BLOB_USED, &[&run.0, &sha256]).await
+    exists(tx, BLOB_USED, &[&run.0, &sha256]).await
 }
 
-pub async fn areas(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
-    query_map(transaction, AREAS, &[], |r| r.get(0)).await
+pub async fn areas(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    query_map(tx, AREAS, &[], |r| r.get(0)).await
 }
 
-pub async fn area_repos(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
-    query_map(transaction, AREA_REPOS, &[], |r| r.get(0)).await
+pub async fn area_repos(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    query_map(tx, AREA_REPOS, &[], |r| r.get(0)).await
 }
 
 pub async fn artifact_lookup(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     repo: &str,
     goal: Uuid,
     name: &str,
 ) -> Result<Vec<Touch>, StoreError> {
-    query_map(
-        transaction,
-        LOOKUP,
-        &[&repo, &goal, &name, &forge::INBOX],
-        |row| Touch {
+    query_map(tx, LOOKUP, &[&repo, &goal, &name, &forge::INBOX], |row| {
+        Touch {
             run: row.get(0),
             task: row.get(1),
             goal: row.get(2),
             commit: row.get(3),
             accepted: row.get(4),
-        },
-    )
+        }
+    })
     .await
 }
 
 pub async fn artifact_accept(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     repo: &str,
     goal: Uuid,
     name: &str,
 ) -> Result<(), StoreError> {
-    lock(transaction).await?;
-    exec(transaction, ACCEPT, &[&repo, &goal, &name, &forge::INBOX]).await
+    lock(tx).await?;
+    exec(tx, ACCEPT, &[&repo, &goal, &name, &forge::INBOX]).await
 }
 
-pub(super) async fn artifacts_accept(
-    transaction: &Transaction<'_>,
-    goal: GoalId,
-) -> Result<(), StoreError> {
-    lock(transaction).await?;
-    exec(transaction, ACCEPT_GOAL, &[&goal.0]).await
+pub(super) async fn artifacts_accept(tx: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
+    lock(tx).await?;
+    exec(tx, ACCEPT_GOAL, &[&goal.0]).await
 }
 
 pub async fn artifact(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     name: &str,
 ) -> Result<Option<Artifact>, StoreError> {
-    Ok(transaction
+    Ok(tx
         .query_opt(ONE, &[&run.0, &name])
         .await?
         .map(|r| artifact_at(&r, 0)))
@@ -173,22 +167,22 @@ pub async fn artifact(
 
 /// Checks `proven`/`accepted` and goal ownership because `work.artifacts` has no agent scope column.
 pub async fn artifact_kept(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     agent: &AgentId,
     run: RunId,
     name: &str,
 ) -> Result<Option<Artifact>, StoreError> {
-    Ok(transaction
+    Ok(tx
         .query_opt(KEPT, &[&run.0, &name, &agent.as_str()])
         .await?
         .map(|r| artifact_at(&r, 0)))
 }
 
 pub async fn artifacts_after(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     task: TaskId,
 ) -> Result<Vec<AfterRow>, StoreError> {
-    query_map(transaction, AFTER, &[&task.0], |row| AfterRow {
+    query_map(tx, AFTER, &[&task.0], |row| AfterRow {
         task: row.get(0),
         title: row.get(1),
         run: RunId(row.get(2)),

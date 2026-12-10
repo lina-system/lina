@@ -32,10 +32,7 @@ static HEADING: LazyLock<Regex> =
 static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-*][ \t]+").unwrap());
 /// ASCII digits only (Python's `\d` matches other scripts, which pages do not use).
 static DATED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^[-*][ \t]+(?:\*\*)?([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})(?:\*\*)?[ \t]*[:|\x{2014}\x{2013}-]?[ \t]*(.*)$",
-    )
-    .unwrap()
+    Regex::new(r"^[-*][ \t]+(?:\*\*)?([0-9]{4})[-./]([0-9]{1,2})[-./]([0-9]{1,2})(?:\*\*)?[ \t]*[:|\x{2014}\x{2013}-]?[ \t]*(.*)$").unwrap()
 });
 static TAGGED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(owner|agent|external)[ \t]*\|[ \t]*([^|]*?)[ \t]*\|[ \t]?(.*)$").unwrap()
@@ -247,7 +244,6 @@ fn counts(items: &[String]) -> HashMap<&str, usize> {
 fn nfc(text: &str) -> String {
     text.nfc().collect()
 }
-
 fn hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

@@ -68,9 +68,7 @@ impl Seal {
     pub fn land_branch(&self, work: &Path) -> io::Result<()> {
         let (from, to) = (self.git_dir(), Dir::open(work, ".git")?);
         replace_dir(&from.join("refs/heads"), &to.sub("refs")?, "heads")?;
-        copy_file(&from.join("HEAD"), &to, "HEAD")?;
-        copy_file(&from.join("index"), &to, "index")?;
-        copy_shared_indexes(&from, &to)
+        copy_worktree_state(&from, &to)
     }
 }
 
@@ -126,10 +124,9 @@ pub fn tracks(work: &Path, path: &Path) -> io::Result<bool> {
         .arg(path)
         .output()?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
         return Err(io::Error::other(format!(
             "git ls-files failed: {}",
-            err.trim()
+            String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
     Ok(!out.stdout.is_empty())
@@ -151,8 +148,9 @@ fn packed(git_dir: &Path, name: &str) -> Option<String> {
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with(['#', '^']))
         .find_map(|l| {
-            let (sha, f) = l.split_once(' ')?;
-            (f == name && is_sha(sha)).then(|| sha.to_owned())
+            l.split_once(' ')
+                .filter(|(sha, f)| *f == name && is_sha(sha))
+                .map(|(sha, _)| sha.to_owned())
         })
 }
 
@@ -209,6 +207,10 @@ fn copy_refs(from_git: &Path, to_git: &Dir) -> io::Result<()> {
     if let Some(packed) = packed_without_replace(&from_git.join("packed-refs")) {
         to_git.write("packed-refs", packed.as_bytes())?;
     }
+    copy_worktree_state(from_git, to_git)
+}
+
+fn copy_worktree_state(from_git: &Path, to_git: &Dir) -> io::Result<()> {
     copy_file(&from_git.join("HEAD"), to_git, "HEAD")?;
     copy_file(&from_git.join("index"), to_git, "index")?;
     copy_shared_indexes(from_git, to_git)
@@ -293,6 +295,7 @@ fn copy_file(from: &Path, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use std::os::unix::fs::symlink;
     use std::sync::Arc;
@@ -306,11 +309,7 @@ mod tests {
         let mut found = Vec::new();
         for entry in fs::read_dir(dir).unwrap() {
             let p = entry.unwrap().path();
-            if p.is_dir() {
-                found.extend(files(&p));
-            } else {
-                found.push((p.clone(), fs::read(&p).unwrap()));
-            }
+            if p.is_dir() { found.extend(files(&p)); } else { found.push((p.clone(), fs::read(&p).unwrap())); }
         }
         found.sort();
         found
@@ -320,16 +319,12 @@ mod tests {
     fn landing_and_object_linking_with_lock_churn() {
         let temp = TempDir::new("seal-link");
         let outside = temp.path().join("outside");
-        for path in ["remotes/origin/keep", "heads/keep", "HEAD"] {
-            write(&outside.join(path), "mine");
-        }
+        for path in ["remotes/origin/keep", "heads/keep", "HEAD"] { write(&outside.join(path), "mine"); }
         let before = files(&outside);
         let sha = "a".repeat(40);
         let sealed = |work: &Path| {
             let seal = Seal::create(work).unwrap();
-            for n in ["refs/remotes/origin/b", "refs/heads/b"] {
-                write(&seal.git_dir().join(n), format!("{sha}\n"));
-            }
+            for n in ["refs/remotes/origin/b", "refs/heads/b"] { write(&seal.git_dir().join(n), format!("{sha}\n")); }
             write(&seal.git_dir().join("HEAD"), "ref: refs/heads/b\n");
             seal
         };
@@ -344,10 +339,7 @@ mod tests {
         fs::create_dir_all(w2.join(".git/refs")).unwrap();
         symlink(outside.join("HEAD"), w2.join(".git/HEAD")).unwrap();
         sealed(&w2).land_branch(&w2).unwrap();
-        assert_eq!(
-            fs::read_to_string(w2.join(".git/HEAD")).unwrap(),
-            "ref: refs/heads/b\n"
-        );
+        assert_eq!(fs::read_to_string(w2.join(".git/HEAD")).unwrap(), "ref: refs/heads/b\n");
         assert_eq!(files(&outside), before);
 
         let (root, from) = (temp.path(), temp.path().join("from"));
@@ -355,23 +347,15 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (lock, stop_bg) = (from.join("maintenance.lock"), Arc::clone(&stop));
         let churn = thread::spawn(move || {
-            while !stop_bg.load(Ordering::Relaxed) {
-                let _ = File::create(&lock);
-                let _ = fs::remove_file(&lock);
-            }
+            while !stop_bg.load(Ordering::Relaxed) { let _ = File::create(&lock); let _ = fs::remove_file(&lock); }
         });
         let failed = (0..2000).find_map(|round| {
             let to = Dir::open(root, format!("to-{round}")).unwrap();
-            link_objects(&from, &to)
-                .err()
-                .map(|e| format!("round {round}: {e}"))
+            link_objects(&from, &to).err().map(|e| format!("round {round}: {e}"))
         });
         stop.store(true, Ordering::Relaxed);
         churn.join().unwrap();
         assert_eq!(failed, None);
-        assert_eq!(
-            fs::read_to_string(root.join("to-0/objects/ab/cdef")).unwrap(),
-            "object"
-        );
+        assert_eq!(fs::read_to_string(root.join("to-0/objects/ab/cdef")).unwrap(), "object");
     }
 }

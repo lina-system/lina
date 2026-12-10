@@ -42,7 +42,7 @@ Personal agents that carry conversation, experience, and work through to verifie
 | `app/` | Web, desktop, and mobile app, plus the smart-glasses lens |
 | `helper/macos/` | Native macOS helper and screen/accessibility driver |
 | `services/store/` | PostgreSQL + `pgvector` schema migrations and row-level security |
-| `library/` | Base agent rules and work skills (`pstack`, `paperthin`) |
+| `library/` | Base agent rules and work skills |
 | `docs/` | [Core docs](docs/core/README.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
 
 ## Install
@@ -155,6 +155,6 @@ This repository continues the earlier `lina-system/lina` repository with the his
 
 ## License and contributions
 
-LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). Parts of it come from [Hermes Agent](https://github.com/NousResearch/hermes-agent), MIT-licensed ([LICENSES/Hermes-MIT.txt](LICENSES/Hermes-MIT.txt)). `paperthin/upstream/` is an unchanged copy of [paperthin](https://github.com/LilMGenius/paperthin) (commit `1306ea4a`), MIT License, Copyright (c) 2026 LilMGenius ([LICENSES/Paperthin-MIT.txt](LICENSES/Paperthin-MIT.txt)); its `NOTICE` credits [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Copyright (c) 2026 Matt Pocock). `pstack/upstream/` is an unchanged copy of [pstack](https://github.com/cursor/plugins/tree/main/pstack) (commit `eb55343a`), MIT License, Copyright (c) 2026 Lauren Tan ([LICENSES/pstack-MIT.txt](LICENSES/pstack-MIT.txt)). `engine/` is the [oh-my-pi](https://github.com/can1357/oh-my-pi) agent engine (commit `e8c09171`, version 19.4.6, changed by LINA), MIT License, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. ([engine/LICENSE](engine/LICENSE)); its crates and packages keep their own licence and notice files ([docs/core/engine.md](docs/core/engine.md)). The `verification-gate` skill is adapted from [oh-my-hermes](https://github.com/rlaope/oh-my-hermes) (commit `59270ab4`), MIT License; the skill carries the notice. [docs/licenses.md](docs/licenses.md) has one row for each inherited source, with its licence, its notice files and the release archives that carry them.
+LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`, `oh-my-hermes`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [library/NOTICES.md](library/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.

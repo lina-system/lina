@@ -1,29 +1,35 @@
 //! Work view, reports and notices: `/agents`, `/work/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
-use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
-use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::IntoResponse;
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, Uri},
+    response::IntoResponse,
+    routing::{get, post},
+};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::gate::Device;
-use super::{App, AppState, JsonRes, Refusal, Res, json_field, query, tagged, talk};
-use crate::ask::grant;
-use crate::ask::todo::{APPROVE, KEEP, Key, Kind, Setting};
-use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::Opener;
-use crate::work::{
-    self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, NoticeId, NoticeRead,
-    OpenedBy, Renamed, Reopened, RunId, TodoId,
+use super::{
+    App, AppState, JsonRes, Refusal, Res, gate::Device, json_trimmed, parse_uuid, query, tagged,
+    talk,
+};
+use crate::{
+    ask::{
+        grant,
+        todo::{APPROVE, KEEP, Key, Kind, Setting},
+    },
+    store::{AgentId, StoreError, Transaction},
+    talk::Opener,
+    work::{
+        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, NoticeId,
+        NoticeRead, OpenedBy, Renamed, Reopened, RunId, TodoId,
+    },
 };
 
 const FINISHED: i64 = 50;
@@ -42,8 +48,7 @@ const REPORTS_LIST: &str = concat!(
     ") FROM work.reports WHERE version = newest AND ($1::text IS NULL OR item_id = $1) ORDER BY updated_at DESC, report_id"
 );
 const REPORT_ONE: &str = concat!(
-    "SELECT jsonb_build_object(",
-    report_summary!(),
+    "SELECT jsonb_build_object(", report_summary!(),
     ", 'body', body, 'shownVersion', version, 'versions', (
         SELECT jsonb_agg(jsonb_build_object('version', w.version, 'at', extract(epoch FROM w.at)::bigint, 'title', w.title, 'summary', w.summary) ORDER BY w.version)
         FROM work.reports w WHERE w.report_id = r.report_id))
@@ -100,10 +105,10 @@ fn invalid_filter() -> Refusal {
     )
 }
 pub(super) fn unknown_item() -> Refusal {
-    Refusal::not_found("unknown_item", "no goal, task or to-do has this id")
+    unknown("goal, task or to-do")
 }
-fn unknown_goal() -> Refusal {
-    Refusal::not_found("unknown_item", "no goal has this id")
+fn unknown(what: &str) -> Refusal {
+    Refusal::not_found("unknown_item", format!("no {what} has this id"))
 }
 fn unknown_notice() -> Refusal {
     Refusal::not_found("unknown_notice", "no notice has this id")
@@ -131,6 +136,22 @@ async fn load_item(tx: &Transaction<'_>, id: Uuid, hold: Duration) -> Result<Ite
     Ok(work::item(tx, id, hold)
         .await?
         .expect("an updated goal or to-do is an item"))
+}
+
+async fn load_items(
+    tx: &Transaction<'_>,
+    todos: &[TodoId],
+    hold: Duration,
+) -> Result<Vec<Item>, StoreError> {
+    let mut items = Vec::with_capacity(todos.len());
+    for &ended in todos {
+        items.push(load_item(tx, ended.0, hold).await?);
+    }
+    Ok(items)
+}
+
+async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
+    Ok(tx.query_one(NOTICES_UNREAD, &[]).await?.get(0))
 }
 
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
@@ -164,7 +185,7 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
+    let id = parse_uuid(&id, unknown_item)?;
     let item = app
         .shared(async |tx| work::item(tx, id, app.hold).await)
         .await?
@@ -264,7 +285,7 @@ async fn add(State(app): AppState, body: Bytes) -> Res {
 }
 
 async fn answer(State(app): AppState, Path(id): Path<String>, body: Bytes) -> JsonRes {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
+    let id = parse_uuid(&id, unknown_item)?;
     let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_answer",
@@ -292,24 +313,19 @@ async fn answer(State(app): AppState, Path(id): Path<String>, body: Bytes) -> Js
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
-            let mut items = Vec::with_capacity(todos.len());
-            for ended in todos {
-                items.push(load_item(tx, ended.0, app.hold).await?);
-            }
-            Ok(Ok(items))
+            Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
     Ok(Json(json!({"items": items})))
 }
 
 async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
-    let unknown = || Refusal::not_found("unknown_item", "no to-do has this id");
-    let id = Uuid::parse_str(&id).map_err(|_| unknown())?;
+    let id = parse_uuid(&id, || unknown("to-do"))?;
     let item = app
         .shared(async |tx| {
             Ok(match work::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
-                Reopened::Unknown => Err(unknown()),
+                Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
                     "not_reopenable",
                     "the to-do is open, or an answer or the core ended it",
@@ -321,7 +337,7 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
 }
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
+    let id = parse_uuid(&id, unknown_item)?;
     let item = app
         .shared(async |tx| {
             Ok(match work::goal_done_by_person(tx, GoalId(id)).await? {
@@ -343,17 +359,15 @@ async fn title(
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes<Item> {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
-    let title = json_field(Ok(body), "title")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let title = json_trimmed(Ok(body), "title")
         .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
     let item = app
         .shared(async |tx| {
             Ok(
                 match work::goal_rename_by_person(tx, GoalId(id), &title).await? {
                     Renamed::Changed | Renamed::Unchanged => Ok(load_item(tx, id, app.hold).await?),
-                    Renamed::Unknown => Err(unknown_goal()),
+                    Renamed::Unknown => Err(unknown("goal")),
                 },
             )
         })
@@ -367,18 +381,16 @@ async fn area(
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes<Item> {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
-    let area = json_field(Ok(body), "area")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let area = json_trimmed(Ok(body), "area")
         .ok_or_else(|| Refusal::bad_request("empty_area", "the area is empty"))?;
     if area == crate::forge::INBOX || area == crate::forge::BRAIN {
-        let message = if area == crate::forge::INBOX {
+        let msg = if area == crate::forge::INBOX {
             "inbox is the repository of a goal with no area"
         } else {
             "brain is the wiki repository, not an area"
         };
-        return Err(Refusal::bad_request("reserved_area", message));
+        return Err(Refusal::bad_request("reserved_area", msg));
     }
     let invalid =
         || Refusal::bad_request("invalid_area", "the area must be a single repository name");
@@ -390,7 +402,7 @@ async fn area(
             Ok(
                 match work::goal_area_by_person(tx, GoalId(id), &area).await? {
                     AreaSet::Changed | AreaSet::Unchanged => Ok(load_item(tx, id, app.hold).await?),
-                    AreaSet::Unknown => Err(unknown_goal()),
+                    AreaSet::Unknown => Err(unknown("goal")),
                     AreaSet::NotOpen => Err(Refusal::conflict("not_open", "the goal is not open")),
                     AreaSet::Invalid => Err(invalid()),
                 },
@@ -402,7 +414,7 @@ async fn area(
 
 async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) -> Res<StatusCode> {
     let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
-    let run = RunId(Uuid::parse_str(&run).map_err(|_| not_silent())?);
+    let run = RunId(parse_uuid(&run, not_silent)?);
     if !app
         .shared(async |tx| work::run_cancel_silent(tx, run, app.hold).await)
         .await?
@@ -464,11 +476,7 @@ async fn answer_todo(
                 {
                     grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
                     // `ssh` cards also grant lasting keys for the conversation.
-                    let lasting = told
-                        .approval
-                        .as_ref()
-                        .map(|a| crate::policy::lasting_keys_of(&a["data"]))
-                        .unwrap_or_default();
+                    let lasting = told.approval.as_ref().map(|a| crate::policy::lasting_keys_of(&a["data"])).unwrap_or_default();
                     for key in lasting {
                         grant::grant(tx, keeper, *conversation, &key, &told.what).await?;
                     }
@@ -476,9 +484,7 @@ async fn answer_todo(
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
-                    Some(Key::Decision { .. }) | None => {
-                        crate::talk::app_conversation(tx, keeper, row).await?
-                    }
+                    Some(Key::Decision { .. }) | None => crate::talk::app_conversation(tx, keeper, row).await?,
                 };
                 // Secret answers go only to the conversation's shell so the follow-up turn does not quote the value.
                 let setting = match (told.once_key.as_deref(), answer) {
@@ -487,15 +493,9 @@ async fn answer_todo(
                     _ => None,
                 };
                 let said = match (setting, answer) {
-                    (Some(s), Answer::Option(option)) => {
-                        settings.push(s);
-                        option.to_owned()
-                    }
+                    (Some(s), Answer::Option(option)) => { settings.push(s); option.to_owned() }
                     (Some(s), _) => {
-                        let msg = format!(
-                            "given. {} is set for this conversation's commands; its value is not shown",
-                            s.variable
-                        );
+                        let msg = format!("given. {} is set for this conversation's commands; its value is not shown", s.variable);
                         settings.push(s);
                         msg
                     }
@@ -508,21 +508,12 @@ async fn answer_todo(
                 let native = Some(json!({"answers": ended.0}));
                 // Goal sessions start with no stored lines, so goal turns carry the goal digest.
                 let turn = match crate::goal::of_conversation(tx, conversation).await? {
-                    Some(goal) => {
-                        crate::goal::admit_words(tx, &goal, row, Uuid::new_v4(), &words, &[], native).await?
-                    }
-                    None => {
-                        crate::talk::queue(
-                            tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, &words, &[], native,
-                        ).await?
-                    }
+                    Some(goal) => crate::goal::admit_words(tx, &goal, row, Uuid::new_v4(), &words, &[], native).await?,
+                    None => crate::talk::queue(tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, &words, &[], native).await?,
                 };
                 turns.push(turn);
             }
-            let mut items = Vec::with_capacity(todos.len());
-            for ended in todos {
-                items.push(load_item(tx, ended.0, app.hold).await?);
-            }
+            let items = load_items(tx, &todos, app.hold).await?;
             Ok(Ok((items, turns, settings)))
         })
         .await??;
@@ -536,33 +527,21 @@ async fn answer_todo(
 }
 
 async fn reports(State(app): AppState, uri: Uri) -> JsonRes {
-    let item = query(&uri, "item");
-    let reports: Vec<Value> = app
-        .shared(async |tx| {
-            Ok(tx
-                .query(REPORTS_LIST, &[&item])
-                .await?
-                .iter()
-                .map(|r| r.get(0))
-                .collect())
-        })
-        .await?;
-    Ok(Json(json!({"reports": reports})))
+    Ok(Json(
+        json!({"reports": app.shared_json(REPORTS_LIST, &[&query(&uri, "item")]).await?}),
+    ))
 }
 
 async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
-    let version = match query(&uri, "version") {
-        None => None,
-        Some(text) => match text.parse::<i64>() {
-            Ok(v) if v >= 1 => Some(v),
-            _ => {
-                return Err(Refusal::bad_request(
-                    "invalid_version",
-                    "version must be a whole number from 1",
-                ));
-            }
-        },
-    };
+    let version = query(&uri, "version")
+        .map(|t| match t.parse::<i64>() {
+            Ok(v) if v >= 1 => Ok(v),
+            _ => Err(Refusal::bad_request(
+                "invalid_version",
+                "version must be a whole number from 1",
+            )),
+        })
+        .transpose()?;
     let report: Option<Value> = app
         .shared(async |tx| {
             Ok(tx
@@ -607,7 +586,7 @@ async fn with_sentence(app: &App, mut notice: Value) -> Result<Value, Refusal> {
 
 async fn notices(State(app): AppState, uri: Uri) -> JsonRes {
     let before = query(&uri, "before")
-        .map(|v| Uuid::parse_str(&v).map_err(|_| unknown_notice()))
+        .map(|v| parse_uuid(&v, unknown_notice))
         .transpose()?;
     let (notices, unread) = app
         .shared(async |tx| {
@@ -621,8 +600,7 @@ async fn notices(State(app): AppState, uri: Uri) -> JsonRes {
                 None => tx.query(NOTICES_LIST, &[&NEWEST_NOTICES]).await?,
             };
             let notices: Vec<Value> = rows.iter().map(|r| r.get(0)).collect();
-            let unread: i64 = tx.query_one(NOTICES_UNREAD, &[]).await?.get(0);
-            Ok(Some((notices, unread)))
+            Ok(Some((notices, unread_notices(tx).await?)))
         })
         .await?
         .ok_or_else(unknown_notice)?;
@@ -634,7 +612,7 @@ async fn notices(State(app): AppState, uri: Uri) -> JsonRes {
 }
 
 async fn notices_read_through(State(app): AppState, body: Bytes) -> JsonRes {
-    let through = json_field(Ok(body), "through")
+    let through = super::json_field(Ok(body), "through")
         .and_then(|s| Uuid::parse_str(&s).ok())
         .ok_or_else(unknown_notice)?;
     let unread = app
@@ -642,9 +620,7 @@ async fn notices_read_through(State(app): AppState, body: Bytes) -> JsonRes {
             if work::notices_read_through(tx, NoticeId(through)).await? == NoticeRead::Unknown {
                 return Ok(None);
             }
-            Ok(Some(
-                tx.query_one(NOTICES_UNREAD, &[]).await?.get::<_, i64>(0),
-            ))
+            Ok(Some(unread_notices(tx).await?))
         })
         .await?
         .ok_or_else(unknown_notice)?;
@@ -652,7 +628,7 @@ async fn notices_read_through(State(app): AppState, body: Bytes) -> JsonRes {
 }
 
 async fn notice_read(State(app): AppState, Path(id): Path<String>) -> JsonRes {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_notice())?;
+    let id = parse_uuid(&id, unknown_notice)?;
     let notice = app
         .shared(async |tx| {
             if work::notice_read(tx, NoticeId(id)).await? == NoticeRead::Unknown {

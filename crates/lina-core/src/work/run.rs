@@ -182,20 +182,12 @@ const NOTE_HAND: &str = "WITH handed AS (
     SELECT run_id, words FROM handed ORDER BY at";
 
 str_enum!(enum State [Clone, Copy, PartialEq] {
-    Queued => "queued",
-    Running => "running",
-    Checking => "checking",
-    Unverified => "unverified",
-    Proven => "proven",
-    Accepted => "accepted",
-    Rejected => "rejected",
-    Cancelled => "cancelled",
+    Queued => "queued", Running => "running", Checking => "checking", Unverified => "unverified",
+    Proven => "proven", Accepted => "accepted", Rejected => "rejected", Cancelled => "cancelled",
 });
 
 str_enum!(pub enum StartedBy [Clone, Copy, Debug, PartialEq, Eq] {
-    Plan => "plan",
-    Rule => "rule",
-    Agent => "agent",
+    Plan => "plan", Rule => "rule", Agent => "agent",
 });
 
 #[derive(Clone, Copy, Debug)]
@@ -286,6 +278,18 @@ impl<'a> Move<'a> {
             end: None,
         }
     }
+    fn cause(mut self, cause: Option<&'a str>) -> Self {
+        self.cause = cause;
+        self
+    }
+    fn claim(mut self, claim: Claim) -> Self {
+        self.claim = Some(claim);
+        self
+    }
+    fn verified_by(mut self, by: Option<&'a str>) -> Self {
+        self.verified_by = by;
+        self
+    }
 }
 
 async fn move_run(
@@ -323,9 +327,25 @@ async fn move_locked(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bo
     Ok(move_run(tx, run, m).await?.is_some())
 }
 
-pub(super) async fn cancel(transaction: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
+async fn finish_run(
+    tx: &Transaction<'_>,
+    run: RunId,
+    m: Move<'_>,
+    done: bool,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let Some(task) = move_run(tx, run, m).await? else {
+        return Ok(false);
+    };
+    if done && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await? {
+        emit(tx, Kind::Task, task.0, Some(goal)).await?;
+    }
+    Ok(true)
+}
+
+pub(super) async fn cancel(tx: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
     move_run(
-        transaction,
+        tx,
         run,
         Move::to(&[State::Queued, State::Running], State::Cancelled),
     )
@@ -333,22 +353,15 @@ pub(super) async fn cancel(transaction: &Transaction<'_>, run: RunId) -> Result<
     Ok(())
 }
 
-async fn task_done(tx: &Transaction<'_>, task: TaskId) -> Result<(), StoreError> {
-    if let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await? {
-        emit(tx, Kind::Task, task.0, Some(goal)).await?;
-    }
-    Ok(())
-}
-
 pub async fn run_queue(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     task: TaskId,
     new: NewRun<'_>,
 ) -> Result<Option<RunId>, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let run = RunId(Uuid::new_v4());
     let Some(goal) = query_opt_col(
-        transaction,
+        tx,
         QUEUE,
         &[
             &run.0,
@@ -362,42 +375,42 @@ pub async fn run_queue(
     else {
         return Ok(None);
     };
-    emit(transaction, Kind::Run, run.0, Some(goal)).await?;
+    emit(tx, Kind::Run, run.0, Some(goal)).await?;
     Ok(Some(run))
 }
 
 pub async fn run_claim(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
     free_gpus: &[u32],
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
-    claim_queued(transaction, machine, tools, free_gpus, lease, None, true).await
+    claim_queued(tx, machine, tools, free_gpus, lease, None, true).await
 }
 
 /// Like [`run_claim`], restricted to skill-less tasks when the core's skills folder could not be read.
 pub async fn run_claim_without_skills(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
     free_gpus: &[u32],
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
-    claim_queued(transaction, machine, tools, free_gpus, lease, None, false).await
+    claim_queued(tx, machine, tools, free_gpus, lease, None, false).await
 }
 
 pub async fn run_take(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
     free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let free = indexes(free_gpus);
-    let Some(row) = transaction
+    let Some(row) = tx
         .query_opt(
             open_sql(),
             &[&tools, &hold.as_secs_f64(), &machine.0, &free],
@@ -407,20 +420,11 @@ pub async fn run_take(
         return Ok(None);
     };
     let silent = lapsed(&row);
-    run_lost(transaction, silent.run).await?;
-    let Some(next) = queue_again(transaction, &silent).await? else {
+    run_lost(tx, silent.run).await?;
+    let Some(next) = queue_again(tx, &silent).await? else {
         return Ok(None);
     };
-    claim_queued(
-        transaction,
-        machine,
-        tools,
-        free_gpus,
-        lease,
-        Some(next),
-        true,
-    )
-    .await
+    claim_queued(tx, machine, tools, free_gpus, lease, Some(next), true).await
 }
 
 fn plain(tools: &[String]) -> Option<&str> {
@@ -463,14 +467,12 @@ fn indexes(gpus: &[u32]) -> Vec<i64> {
 }
 
 pub async fn run_start(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
-    lock(transaction).await?;
-    let row = transaction
-        .query_opt(START, &[&lease.as_secs_f64()])
-        .await?;
-    granted(transaction, row).await
+    lock(tx).await?;
+    let row = tx.query_opt(START, &[&lease.as_secs_f64()]).await?;
+    granted(tx, row).await
 }
 
 async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claimed>, StoreError> {
@@ -494,22 +496,17 @@ async fn granted(tx: &Transaction<'_>, row: Option<Row>) -> Result<Option<Claime
 }
 
 pub async fn run_renew(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     lease: Duration,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    exec_hit(
-        transaction,
-        RENEW,
-        &[&run.0, &claim.0, &lease.as_secs_f64()],
-    )
-    .await
+    lock(tx).await?;
+    exec_hit(tx, RENEW, &[&run.0, &claim.0, &lease.as_secs_f64()]).await
 }
 
-pub async fn runs_lapsed(transaction: &Transaction<'_>) -> Result<Vec<Lapsed>, StoreError> {
-    query_map(transaction, LAPSED, &[], lapsed).await
+pub async fn runs_lapsed(tx: &Transaction<'_>) -> Result<Vec<Lapsed>, StoreError> {
+    query_map(tx, LAPSED, &[], lapsed).await
 }
 
 fn lapsed(row: &Row) -> Lapsed {
@@ -535,65 +532,52 @@ async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId
 }
 
 pub async fn run_end(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     end: End<'_>,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    Ok(move_run(
-        transaction,
-        run,
-        Move {
-            cause: Some(end.cause),
-            claim: Some(claim),
-            end: Some(&end),
-            ..Move::to(&[State::Running], State::Checking)
-        },
-    )
-    .await?
-    .is_some())
+    let mut m = Move::to(&[State::Running], State::Checking)
+        .cause(Some(end.cause))
+        .claim(claim);
+    m.end = Some(&end);
+    move_locked(tx, run, m).await
 }
 
 pub async fn run_waits(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     until: SystemTime,
     cause: &str,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    let Some(goal) = query_opt_col(transaction, WAITS, &[&run.0, &claim.0, &until, &cause]).await?
-    else {
+    lock(tx).await?;
+    let Some(goal) = query_opt_col(tx, WAITS, &[&run.0, &claim.0, &until, &cause]).await? else {
         return Ok(false);
     };
-    emit(transaction, Kind::Run, run.0, Some(goal)).await?;
+    emit(tx, Kind::Run, run.0, Some(goal)).await?;
     Ok(true)
 }
 
 pub async fn run_unstarted(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     claim: Claim,
     cause: &str,
 ) -> Result<bool, StoreError> {
     move_locked(
-        transaction,
+        tx,
         run,
-        Move {
-            cause: Some(cause),
-            claim: Some(claim),
-            ..Move::to(&[State::Running], State::Unverified)
-        },
+        Move::to(&[State::Running], State::Unverified)
+            .cause(Some(cause))
+            .claim(claim),
     )
     .await
 }
 
-pub async fn runs_with_skills(
-    transaction: &Transaction<'_>,
-) -> Result<Vec<WithSkills>, StoreError> {
-    lock(transaction).await?;
-    query_map(transaction, WITH_SKILLS, &[], |row| WithSkills {
+pub async fn runs_with_skills(tx: &Transaction<'_>) -> Result<Vec<WithSkills>, StoreError> {
+    lock(tx).await?;
+    query_map(tx, WITH_SKILLS, &[], |row| WithSkills {
         run: RunId(row.get(0)),
         task: TaskId(row.get(1)),
         skills: row.get(2),
@@ -605,162 +589,116 @@ pub async fn runs_with_skills(
 
 /// Updates re-joined task needs; emits a task event only when `joined` changed (without touching the goal).
 pub async fn task_needs_set(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     task: TaskId,
     needs: &TaskNeeds,
 ) -> Result<(), StoreError> {
-    lock(transaction).await?;
+    lock(tx).await?;
     let needs = Json(needs);
-    if exec_hit(transaction, NEEDS_SET, &[&task.0, &needs]).await? {
-        event(transaction, Kind::Task, task.0).await?;
+    if exec_hit(tx, NEEDS_SET, &[&task.0, &needs]).await? {
+        event(tx, Kind::Task, task.0).await?;
     } else {
-        exec(transaction, VERSION_SET, &[&task.0, &needs]).await?;
+        exec(tx, VERSION_SET, &[&task.0, &needs]).await?;
     }
     Ok(())
 }
 
 pub async fn run_unjoined(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     cause: &str,
 ) -> Result<bool, StoreError> {
     move_locked(
-        transaction,
+        tx,
         run,
-        Move {
-            cause: Some(cause),
-            ..Move::to(&[State::Queued], State::Unverified)
-        },
+        Move::to(&[State::Queued], State::Unverified).cause(Some(cause)),
     )
     .await
 }
 
-pub async fn run_lost(transaction: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
-    move_locked(
-        transaction,
-        run,
-        Move {
-            cause: Some("lost"),
-            verified_by: Some(CORE),
-            lapsed: true,
-            ..Move::to(&[State::Running], State::Rejected)
-        },
-    )
-    .await
+pub async fn run_lost(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
+    let mut m = Move::to(&[State::Running], State::Rejected)
+        .cause(Some("lost"))
+        .verified_by(Some(CORE));
+    m.lapsed = true;
+    move_locked(tx, run, m).await
 }
 
 pub async fn run_cancel_silent(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     hold: Duration,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
-    let Some(row) = transaction
-        .query_opt(SILENT, &[&run.0, &hold.as_secs_f64()])
-        .await?
-    else {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(SILENT, &[&run.0, &hold.as_secs_f64()]).await? else {
         return Ok(false);
     };
     move_run(
-        transaction,
+        tx,
         run,
-        Move {
-            cause: Some("lost"),
-            ..Move::to(&[State::Running], State::Cancelled)
-        },
+        Move::to(&[State::Running], State::Cancelled).cause(Some("lost")),
     )
     .await?;
-    queue_again(transaction, &lapsed(&row)).await?;
+    queue_again(tx, &lapsed(&row)).await?;
     Ok(true)
 }
 
 pub async fn run_check(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     check: Check<'_>,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
     let (enters, cause, by) = match check {
         Check::Proven => (State::Proven, None, Some(CORE)),
         Check::Rejected(c) => (State::Rejected, Some(c), Some(CORE)),
         Check::Unverified(c) => (State::Unverified, Some(c), None),
     };
-    let Some(task) = move_run(
-        transaction,
+    finish_run(
+        tx,
         run,
-        Move {
-            cause,
-            verified_by: by,
-            ..Move::to(&[State::Checking], enters)
-        },
+        Move::to(&[State::Checking], enters)
+            .cause(cause)
+            .verified_by(by),
+        enters == State::Proven,
     )
-    .await?
-    else {
-        return Ok(false);
-    };
-    if enters == State::Proven {
-        task_done(transaction, task).await?;
-    }
-    Ok(true)
+    .await
 }
 
 pub async fn run_verdict(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     run: RunId,
     by: &AgentId,
     verdict: Verdict,
     note: &str,
 ) -> Result<bool, StoreError> {
-    lock(transaction).await?;
     let enters = match verdict {
         Verdict::Accepted => State::Accepted,
         Verdict::Rejected => State::Rejected,
     };
-    let Some(task) = move_run(
-        transaction,
-        run,
-        Move {
-            cause: Some(note),
-            verified_by: Some(by.as_str()),
-            ..Move::to(&[State::Unverified], enters)
-        },
-    )
-    .await?
-    else {
-        return Ok(false);
-    };
-    if verdict == Verdict::Accepted {
-        task_done(transaction, task).await?;
-    }
-    Ok(true)
+    let m = Move::to(&[State::Unverified], enters)
+        .cause(Some(note))
+        .verified_by(Some(by.as_str()));
+    finish_run(tx, run, m, verdict == Verdict::Accepted).await
 }
 
 /// Leaves `words` for a running run (no event, as lease renewals emit none).
-pub async fn run_note(
-    transaction: &Transaction<'_>,
-    run: RunId,
-    words: &str,
-) -> Result<Noted, StoreError> {
-    lock(transaction).await?;
-    let Some(tool) = query_opt_col::<Option<String>>(transaction, NOTE_RUNNING, &[&run.0]).await?
-    else {
+pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<Noted, StoreError> {
+    lock(tx).await?;
+    let Some(tool) = query_opt_col::<Option<String>>(tx, NOTE_RUNNING, &[&run.0]).await? else {
         return Ok(Noted::NotRunning);
     };
     let tool = tool.unwrap_or_default();
     if !runner_tools::takes_notes(&tool) {
         return Ok(Noted::NoNotes(tool));
     }
-    exec(transaction, NOTE_LEAVE, &[&run.0, &words]).await?;
+    exec(tx, NOTE_LEAVE, &[&run.0, &words]).await?;
     Ok(Noted::Left)
 }
 
 pub async fn run_notes_hand(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     runs: &[Uuid],
 ) -> Result<Vec<(Uuid, String)>, StoreError> {
-    lock(transaction).await?;
-    query_map(transaction, NOTE_HAND, &[&runs], |row| {
-        (row.get(0), row.get(1))
-    })
-    .await
+    lock(tx).await?;
+    query_map(tx, NOTE_HAND, &[&runs], |row| (row.get(0), row.get(1))).await
 }

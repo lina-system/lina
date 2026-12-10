@@ -462,8 +462,7 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         }
         Err(error) => Failure::store(error),
     };
-    talk::send(&steer.frames, Frame::Error(failure));
-    talk::send(&steer.frames, Frame::Done);
+    talk::end_frames(&steer.frames, Frame::Error(failure));
     None
 }
 
