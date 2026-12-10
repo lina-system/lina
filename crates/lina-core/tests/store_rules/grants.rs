@@ -1,5 +1,5 @@
-//! Grants, row-level security and the guarding functions of the owner's word list (0016), the labeled Korean set
-//! (0017), the tastes (0028, 0032, 0033) and the standing rules (0026, 0029).
+//! Grants, row-level security and the guarding functions of the tastes (0028, 0032, 0033) and the standing rules
+//! (0026, 0029).
 
 use std::collections::BTreeSet;
 
@@ -10,9 +10,6 @@ use uuid::Uuid;
 
 use crate::*;
 
-const WORD_ENTRY: &str = "INSERT INTO memory.word_list (avoid_word, use_word, reason) VALUES ('슬롯', '자리', 'calque') RETURNING entry_id";
-const WORD_PAIR: &str = "INSERT INTO memory.word_pairs (entry_id, flagged, fixed) VALUES ($1, 'Synthetic flagged sentence.', 'Synthetic fixed sentence.')";
-const EVAL_TEXT: &str = "INSERT INTO memory.korean_eval_texts (kind, text, text_sha256, marked_by, agent_id, source) VALUES ('clean', $1, md5($1), 'owner', $2, 'test')";
 const TASTE: &str = "INSERT INTO memory.tastes (agent_id, target_kind, label, valence, strength, status, origin) VALUES (public.lina_current_agent(), 'method', $1, 'like', 0.4, 'active', 'outcome') RETURNING id";
 const MESSAGE: &str = "INSERT INTO memory.messages (agent_id, uid, source, content_sha256) VALUES (public.lina_current_agent(), $1, $2, 'synthetic')";
 const EVIDENCE: &str = "INSERT INTO memory.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note) VALUES (public.lina_current_agent(), $1, $2, $3, '2026-01-01', 'outcome', 1, 0.15, 'fixture')";
@@ -44,83 +41,6 @@ async fn rec(
     c.query_one(RECORD, &[&r, &u, &sc, &t, &st, &k])
         .await
         .map(|row| row.get(0))
-}
-
-#[tokio::test]
-async fn every_agent_reads_the_word_list_and_none_writes_it_or_reads_its_pairs() {
-    let (db, o) = open_owner("grants_words_agents").await;
-    let entry: i64 = one(&o, WORD_ENTRY, &[]).await;
-    run(&o, WORD_PAIR, &[&entry]).await;
-    let beta = agent(&db, "beta").await;
-    check! { q2::<String, String>(&beta, "SELECT avoid_word, use_word FROM memory.word_list", &[]).await => [("슬롯".to_owned(), "자리".to_owned())]; }
-    refused! { &beta, SqlState::INSUFFICIENT_PRIVILEGE =>
-        "INSERT INTO memory.word_list (avoid_word, use_word, reason) VALUES ('a', 'b', 'other')";
-        "UPDATE memory.word_list SET use_word = 'b'"; "DELETE FROM memory.word_list"; "SELECT flagged FROM memory.word_pairs";
-    }
-}
-
-#[tokio::test]
-async fn the_refiner_role_writes_word_entries_and_pairs_and_deletes_none() {
-    let (_db, r) = open_owner("grants_words_refiner").await;
-    exec(&r, "SET ROLE lina_refiner").await;
-    let entry: i64 = one(&r, WORD_ENTRY, &[]).await;
-    seq! {
-        run(&r, WORD_PAIR, &[&entry]).await;
-        assert_eq!(count_of(&r, "SELECT count(*) FROM memory.word_pairs WHERE entry_id = $1", &[&entry]).await, 1);
-        assert_refused(&r, "DELETE FROM memory.word_list", SqlState::INSUFFICIENT_PRIVILEGE).await;
-    }
-}
-
-#[tokio::test]
-async fn the_same_word_entry_pair_or_labeled_korean_text_is_stored_once() {
-    let (_db, o) = open_owner("grants_stored_once").await;
-    let entry: i64 = one(&o, WORD_ENTRY, &[]).await;
-    let text = "INSERT INTO memory.korean_eval_texts (kind, text, text_sha256, marked_by, source) VALUES ('clean', '점심은 김밥으로 먹었어요.', md5('점심은 김밥으로 먹었어요.'), 'owner', 'test')";
-    seq! { run(&o, WORD_PAIR, &[&entry]).await; exec(&o, text).await; }
-    errs! { o.query_one(WORD_ENTRY, &[]).await => SqlState::UNIQUE_VIOLATION; o.execute(WORD_PAIR, &[&entry]).await => SqlState::UNIQUE_VIOLATION; }
-    assert_refused(&o, text, SqlState::UNIQUE_VIOLATION).await;
-}
-
-#[tokio::test]
-async fn migration_0016_runs_again_on_a_store_with_words_and_keeps_them_and_their_grants() {
-    let (db, o) = open_owner("grants_words_rerun").await;
-    let entry: i64 = one(&o, WORD_ENTRY, &[]).await;
-    seq! {
-        run(&o, WORD_PAIR, &[&entry]).await;
-        exec(&o, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../services/store/migrations/0016_word_list.sql"))).await;
-        assert_eq!(r2::<i64, i64>(&o, "SELECT (SELECT count(*) FROM memory.word_list), (SELECT count(*) FROM memory.word_pairs)", &[]).await, (1, 1));
-        assert_refused(&agent(&db, "beta").await, "DELETE FROM memory.word_list", SqlState::INSUFFICIENT_PRIVILEGE).await;
-    }
-}
-
-#[tokio::test]
-async fn an_agent_reads_only_its_own_texts_of_the_korean_set() {
-    let (db, o) = open_owner("grants_eval_own_texts").await;
-    table! { |(t, w)| { run(&o, EVAL_TEXT, &[&t, &w]).await; }; ("가 에이전트 문장", Some("a")); ("나 에이전트 문장", Some("b")); ("주인 문장", None); }
-    let texts = "SELECT text FROM memory.korean_eval_texts";
-    check! { query_strs(&connect(&db.app_dsn()).await, texts).await.is_empty() => true; query_strs(&agent(&db, "a").await, texts).await => ["가 에이전트 문장"]; }
-}
-
-#[tokio::test]
-async fn no_agent_writes_the_korean_set_or_reads_its_baselines() {
-    let (db, o) = open_owner("grants_eval_no_writes").await;
-    exec(
-        &o,
-        "INSERT INTO memory.korean_eval_baselines (name, counts) VALUES ('b', '{}'::jsonb)",
-    )
-    .await;
-    let a = agent(&db, "a").await;
-    seq! { errs! { a.execute(EVAL_TEXT, &[&"x", &"a"]).await => SqlState::INSUFFICIENT_PRIVILEGE; } assert_refused(&a, "SELECT name FROM memory.korean_eval_baselines", SqlState::INSUFFICIENT_PRIVILEGE).await; }
-}
-
-#[tokio::test]
-async fn migration_0017_runs_again_on_a_store_with_texts_and_keeps_them_and_their_grants() {
-    let (db, o) = open_owner("grants_eval_rerun").await;
-    seq! {
-        run(&o, EVAL_TEXT, &[&"가 에이전트 문장", &"a"]).await;
-        exec(&o, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../services/store/migrations/0017_eval_korean.sql"))).await;
-    }
-    check! { count_of(&o, "SELECT count(*) FROM memory.korean_eval_texts", &[]).await => 1; err_code(agent(&db, "a").await.execute(EVAL_TEXT, &[&"x", &"a"]).await) => SqlState::INSUFFICIENT_PRIVILEGE; }
 }
 
 #[tokio::test]

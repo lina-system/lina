@@ -1,5 +1,5 @@
-//! What `lina-core migrate` leaves of the tables no code reads and of the role honcho (migration 0204): on a store
-//! that starts empty, and on one restored from a dump of v0.0.1-alpha.1.
+//! What `lina-core migrate` leaves of the tables no code reads and of the roles honcho and lina_refiner (migrations
+//! 0204 and 0205): on a store that starts empty, and on one restored from a dump of v0.0.1-alpha.1.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,13 +29,18 @@ const ROWS: &str = "
     INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ada', '{1,2}', 'We met at the station.');
     INSERT INTO brain.pages (slug, type, title, compiled_truth, content_sha256) VALUES ('peach', 'concept', 'Peach', 'A fruit.', 'x');
     INSERT INTO brain.atoms (page_slug, claim) VALUES ('peach', 'A peach is a fruit.');
+    INSERT INTO brain.roots (path, mapping) VALUES ('wiki', '{}');
+    INSERT INTO brain.pages (slug, page_id, root_id, path, type, title, compiled_truth, content_sha256)
+        SELECT 'plum', 7, root_id, 'plum.md', 'concept', 'Plum', 'A fruit.', 'x' FROM brain.roots;
+    INSERT INTO memory.word_list (avoid_word, use_word, reason) VALUES ('slot', 'place', 'calque');
+    INSERT INTO memory.word_pairs (entry_id, flagged, fixed) SELECT entry_id, 'A flagged sentence.', 'A fixed sentence.' FROM memory.word_list;
     INSERT INTO work.actor VALUES ('o', 'human', 'O'), ('a', 'agent', 'A');
     INSERT INTO work.area (id, title, agent_id, created_by) VALUES ('A1', 'A', 'a', 'o');
     INSERT INTO work.goal (id, area_id, title, agent_id, created_by, created_at) VALUES ('G1', 'A1', 'G1', 'a', 'o', '2026-01-01');
     INSERT INTO ctx.metadata (agent_id, key, value) VALUES ('ada', 'k1', 'one'), ('ben', 'k1', 'two');
     INSERT INTO ctx.lcm_messages (agent_id, store_id, session_id, text_uid, content_sha256, timestamp) VALUES ('ada', 1000, 's', 'agent:ada:u1', 'x', 0);";
 
-/// The tables migration 0204 drops outside schema ctx, which goes whole.
+/// The tables and views migrations 0204 and 0205 drop outside schema ctx, which goes whole.
 #[rustfmt::skip]
 const DROPPED: &[&str] = &[
     "brain.atoms", "brain.dream_inputs", "brain.dream_pages_seen", "brain.edges", "brain.merges", "brain.search_docs", "brain.search_terms",
@@ -43,15 +48,20 @@ const DROPPED: &[&str] = &[
     "reports.desk_alias", "reports.desk_image", "vec.reembed_progress",
     "work.actor", "work.area", "work.artifact", "work.decision", "work.event", "work.goal", "work.link", "work.outbox", "work.project",
     "work.repo", "work.run", "work.run_todo", "work.setting", "work.status_label", "work.todo", "work.todo_repo", "work.wait",
+    "brain.cycle_lock", "brain.dream_cycles", "brain.proposals", "brain.roots", "brain.timeline", "brain.dream_metrics", "brain.proposal_acceptance",
+    "memory.identities", "memory.identity_keys", "memory.korean_eval_baselines", "memory.korean_eval_texts", "memory.rule_offers", "memory.word_list", "memory.word_pairs",
+    "memory.message_source_speakers", "work.corrections", "work.goal_retro",
 ];
 
-/// What must be gone after migration 0204 and is still there.
+/// What must be gone after migrations 0204 and 0205 and is still there.
 async fn left(c: &Client) -> Vec<String> {
     let dropped: Vec<String> = DROPPED.iter().map(|t| (*t).to_owned()).collect();
     rows! { c, "SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname IN ('ctx', 'ltm')
-        UNION ALL SELECT 'role ' || rolname FROM pg_roles WHERE rolname = 'honcho'
+        UNION ALL SELECT 'role ' || rolname FROM pg_roles WHERE rolname IN ('honcho', 'lina_refiner')
         UNION ALL SELECT 'table ' || n.nspname || '.' || c.relname FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
             WHERE n.nspname || '.' || c.relname = ANY ($1)
+        UNION ALL SELECT 'column brain.pages.' || attname FROM pg_attribute WHERE attrelid = 'brain.pages'::regclass AND attname = 'root_id' AND NOT attisdropped
+        UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE proname ~ 'rule_offer'
         ORDER BY 1", dropped }
 }
 
@@ -85,7 +95,7 @@ async fn migrate_as_alpha_1(c: &Client) {
 }
 
 #[tokio::test]
-async fn a_store_migrated_from_empty_has_no_unread_table_and_no_honcho_role() {
+async fn a_store_migrated_from_empty_has_no_unread_table_and_neither_dropped_role() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
     let honcho: i64 = q1! { c, "SELECT count(*) FROM pg_roles WHERE rolname = 'honcho'" };
@@ -95,7 +105,7 @@ async fn a_store_migrated_from_empty_has_no_unread_table_and_no_honcho_role() {
 }
 
 #[tokio::test]
-async fn a_restored_alpha_1_dump_keeps_the_rows_of_every_table_that_stays_and_loses_the_unread_tables_and_the_role()
+async fn a_restored_alpha_1_dump_keeps_the_rows_of_every_table_that_stays_and_loses_the_unread_tables_and_the_roles()
  {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
@@ -109,6 +119,7 @@ async fn a_restored_alpha_1_dump_keeps_the_rows_of_every_table_that_stays_and_lo
     let c = connect_pg(&store.owner_dsn("lina")).await;
     let before = counts(&c).await;
     eq! { (before["work.setting"], before["brain.atoms"], before["ctx.metadata"], before["work.goal"]), (2, 1, 2, 1), "the restored store holds the rows of the tables that go" };
+    eq! { (before["brain.roots"], before["memory.word_list"], before["memory.word_pairs"]), (1, 1, 1), "and of the tables that only tests read" };
     store.migrate("lina");
     let after = counts(&c).await;
     // The ledger is the one table a migration run writes.
@@ -124,6 +135,6 @@ async fn a_restored_alpha_1_dump_keeps_the_rows_of_every_table_that_stays_and_lo
         .collect();
     let after = rest(after);
     eq! { after, stays };
-    eq! { (after["memory.messages"], after["brain.pages"], after["work.settings"], after["memory.conversations"]), (2, 1, 1, 2) };
+    eq! { (after["memory.messages"], after["brain.pages"], after["work.settings"], after["memory.conversations"]), (2, 2, 1, 2) };
     eq! { left(&c).await, Vec::<String>::new() };
 }

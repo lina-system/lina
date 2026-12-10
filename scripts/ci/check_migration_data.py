@@ -25,7 +25,10 @@ DROPPED_FROM_A_DOMAIN = {"CONSTRAINT", "DEFAULT", "NOT NULL"}
 
 # Migrations whose pull request reviewed, object by object, what their DROP statements remove. The mark covers the
 # named file's DROPs only: CASCADE, DELETE and TRUNCATE are refused there as anywhere.
-REVIEWED_DROPS = frozenset({"services/store/migrations/0204_unread_tables.sql"})
+REVIEWED_DROPS = frozenset({
+    "services/store/migrations/0204_unread_tables.sql",
+    "services/store/migrations/0205_test_only_tables.sql",
+})
 
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _DO_HEAD = re.compile(r"\s*DO(?:\s+LANGUAGE\s+\w+)?\s*", re.IGNORECASE)

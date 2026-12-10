@@ -12,7 +12,7 @@ Shared across all agents (`work.*` tables carry no agent RLS; `crates/lina-core/
 | `work.runs` | Attempts (`queued\|running\|checking\|unverified\|proven\|accepted\|rejected\|cancelled`, unique live index, `line`, `gpu`) |
 | `work.artifacts` | Task outputs (`name`, `sha256`, `size`, `repo`, `commit`, `accepted_at`, `large`) |
 | `work.todos` | Person/agent to-dos (`what`, `why`, `options`, `recommend`, `opened_by`, `judgement`, `shown_at`, `once_key`, `same_as`, `answer`, `note`, `answer_source`) |
-| `work.decisions`, `work.corrections`, `work.retros` | Goal decisions (`person\|agent\|default`, tier `1..3`, `why`, `data`), corrections, and completion retros |
+| `work.decisions`, `work.retros` | Goal decisions (`person\|agent\|default`, tier `1..3`, `why`, `data`) and completion retros |
 | `work.secret_uses`, `work.connections` | Audit trail of vault item reads/writes (no values/hashes) and last vault check per item |
 | `work.routines`, `work.fires`, `work.notices`, `work.machine_asks`, `work.run_notes`, `work.pairings`, `work.area_repos` | Scheduled prompts/core jobs, notices, machine restart/sign-in asks, live run notes, paired devices, persistent areas |
 | `work.goal_stand` | Live goal state (`done\|stopped\|not_started\|stuck\|running\|waiting`, `detail`, `waits`) |
