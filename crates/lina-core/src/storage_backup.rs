@@ -77,7 +77,7 @@ async fn dump(config: &Config, file: &Path) -> Result<(), Error> {
 }
 
 async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<(), Error> {
-    if repo != forge::INBOX && repo != forge::BRAIN && !lina_core::work::valid_area(repo) {
+    if repo != forge::INBOX && repo != forge::BRAIN && !lina_core::goals::valid_area(repo) {
         return Err(Error::Storage(format!(
             "invalid area repository name: {repo}"
         )));

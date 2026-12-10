@@ -20,16 +20,16 @@ use super::{
     talk,
 };
 use crate::{
-    ask::{
+    goals::{
+        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
+        Reopened, RunId, TodoId,
+    },
+    permissions::ask::{
         grant,
         todo::{APPROVE, KEEP, Key, Kind, Setting},
     },
     store::{AgentId, StoreError, Transaction},
-    talk::Opener,
-    work::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, NoticeId,
-        NoticeRead, OpenedBy, Renamed, Reopened, RunId, TodoId,
-    },
+    talk::{self as chat, NoticeId, NoticeRead, Opener},
 };
 
 const FINISHED: i64 = 50;
@@ -133,7 +133,7 @@ fn refused(answered: Answered) -> Refusal {
 }
 
 async fn load_item(tx: &Transaction<'_>, id: Uuid, hold: Duration) -> Result<Item, StoreError> {
-    Ok(work::item(tx, id, hold)
+    Ok(goals::item(tx, id, hold)
         .await?
         .expect("an updated goal or to-do is an item"))
 }
@@ -155,7 +155,7 @@ async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
 }
 
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
-    let agents = app.shared(async |tx| work::agents(tx).await).await?;
+    let agents = app.shared(async |tx| goals::agents(tx).await).await?;
     Ok(tagged(&headers, &json!({"agents": agents})))
 }
 
@@ -179,7 +179,7 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         hold: app.hold,
     };
     let items = app
-        .shared(async |tx| work::items(tx, &filter).await)
+        .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
@@ -187,7 +187,7 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let item = app
-        .shared(async |tx| work::item(tx, id, app.hold).await)
+        .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?
         .ok_or_else(unknown_item)?;
     Ok(tagged(&headers, &json!(item)))
@@ -246,7 +246,7 @@ async fn add(State(app): AppState, body: Bytes) -> Res {
         .shared(async |tx| {
             let agent = match named {
                 Some(id) => AgentId::new(id),
-                None => match work::person(tx).await?.lina_agent {
+                None => match goals::person(tx).await?.lina_agent {
                     Some(id) => AgentId::new(id),
                     None => {
                         return Ok(Err(Refusal::bad_request(
@@ -256,7 +256,7 @@ async fn add(State(app): AppState, body: Bytes) -> Res {
                     }
                 },
             };
-            if !work::agent_served(tx, &agent).await? {
+            if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
             let new = NewTodo {
@@ -273,10 +273,10 @@ async fn add(State(app): AppState, body: Bytes) -> Res {
                 held: false,
                 opened_by: OpenedBy::Person,
             };
-            let todo = work::todo_open(tx, &agent, new)
+            let todo = goals::todo_open(tx, &agent, new)
                 .await?
                 .expect("a to-do with no once_key always opens");
-            Ok(work::item(tx, todo.0, app.hold)
+            Ok(goals::item(tx, todo.0, app.hold)
                 .await?
                 .ok_or_else(|| Refusal::unknown_agent(&agent)))
         })
@@ -302,14 +302,14 @@ async fn answer(State(app): AppState, Path(id): Path<String>, body: Bytes) -> Js
     };
     let todo = TodoId(id);
     if let Some(keeper) = app
-        .shared(async |tx| work::todo_keeper(tx, todo).await)
+        .shared(async |tx| goals::todo_keeper(tx, todo).await)
         .await?
     {
         return answer_todo(&app, todo, answer, &keeper).await;
     }
     let items = app
         .shared(async |tx| {
-            let todos = match work::todo_answer(tx, todo, answer).await? {
+            let todos = match goals::todo_answer(tx, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
@@ -323,7 +323,7 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
     let item = app
         .shared(async |tx| {
-            Ok(match work::todo_reopen(tx, TodoId(id)).await? {
+            Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
                 Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
@@ -340,7 +340,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
     let id = parse_uuid(&id, unknown_item)?;
     let item = app
         .shared(async |tx| {
-            Ok(match work::goal_done_by_person(tx, GoalId(id)).await? {
+            Ok(match goals::goal_done_by_person(tx, GoalId(id)).await? {
                 Marked::Done => Ok(load_item(tx, id, app.hold).await?),
                 Marked::Unknown => Err(unknown_item()),
                 Marked::Refused => Err(Refusal::conflict(
@@ -365,7 +365,7 @@ async fn title(
     let item = app
         .shared(async |tx| {
             Ok(
-                match work::goal_rename_by_person(tx, GoalId(id), &title).await? {
+                match goals::goal_rename_by_person(tx, GoalId(id), &title).await? {
                     Renamed::Changed | Renamed::Unchanged => Ok(load_item(tx, id, app.hold).await?),
                     Renamed::Unknown => Err(unknown("goal")),
                 },
@@ -394,13 +394,13 @@ async fn area(
     }
     let invalid =
         || Refusal::bad_request("invalid_area", "the area must be a single repository name");
-    if !work::valid_area(&area) {
+    if !goals::valid_area(&area) {
         return Err(invalid());
     }
     let item = app
         .shared(async |tx| {
             Ok(
-                match work::goal_area_by_person(tx, GoalId(id), &area).await? {
+                match goals::goal_area_by_person(tx, GoalId(id), &area).await? {
                     AreaSet::Changed | AreaSet::Unchanged => Ok(load_item(tx, id, app.hold).await?),
                     AreaSet::Unknown => Err(unknown("goal")),
                     AreaSet::NotOpen => Err(Refusal::conflict("not_open", "the goal is not open")),
@@ -416,7 +416,7 @@ async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) 
     let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
     let run = RunId(parse_uuid(&run, not_silent)?);
     if !app
-        .shared(async |tx| work::run_cancel_silent(tx, run, app.hold).await)
+        .shared(async |tx| goals::run_cancel_silent(tx, run, app.hold).await)
         .await?
     {
         return Err(not_silent());
@@ -437,7 +437,7 @@ async fn answer_todo(
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
             if let Answer::Text(words) = answer
-                && let Some(told) = work::todo_told(tx, todo).await?
+                && let Some(told) = goals::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
                 && Setting::of(once_key, words).is_some_and(|s| !s.long_enough())
             {
@@ -446,17 +446,17 @@ async fn answer_todo(
                     format!(
                         "a value for a skill's variable needs at least {} characters, so that it can be masked \
                          wherever a command shows it; the card stays open",
-                        crate::work::secrets::SHORTEST
+                        crate::permissions::secrets::SHORTEST
                     ),
                 )));
             }
-            let todos = match work::todo_answer(tx, todo, answer).await? {
+            let todos = match goals::todo_answer(tx, todo, answer).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
             let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
-                let Some(told) = work::todo_told(tx, ended).await? else { continue };
+                let Some(told) = goals::todo_told(tx, ended).await? else { continue };
                 // A once_key that names no question and no decision is the core's own raise, which no agent waits on.
                 let key = match told.once_key.as_deref().map(Key::parse) {
                     None => None,
@@ -476,7 +476,7 @@ async fn answer_todo(
                 {
                     grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
                     // `ssh` cards also grant lasting keys for the conversation.
-                    let lasting = told.approval.as_ref().map(|a| crate::policy::lasting_keys_of(&a["data"])).unwrap_or_default();
+                    let lasting = told.approval.as_ref().map(|a| crate::permissions::policy::lasting_keys_of(&a["data"])).unwrap_or_default();
                     for key in lasting {
                         grant::grant(tx, keeper, *conversation, &key, &told.what).await?;
                     }
@@ -507,8 +507,8 @@ async fn answer_todo(
                 );
                 let native = Some(json!({"answers": ended.0}));
                 // Goal sessions start with no stored lines, so goal turns carry the goal digest.
-                let turn = match crate::goal::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goal::admit_words(tx, &goal, row, Uuid::new_v4(), &words, &[], native).await?,
+                let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
+                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &words, &[], native).await?,
                     None => crate::talk::queue(tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, &words, &[], native).await?,
                 };
                 turns.push(turn);
@@ -559,7 +559,7 @@ async fn with_sentence(app: &App, mut notice: Value) -> Result<Value, Refusal> {
     let Some(speech) = notice
         .get("kind")
         .and_then(Value::as_str)
-        .and_then(crate::speech::speech)
+        .and_then(crate::talk::speech::speech)
     else {
         return Ok(notice);
     };
@@ -574,7 +574,7 @@ async fn with_sentence(app: &App, mut notice: Value) -> Result<Value, Refusal> {
     let id = agent.clone();
     let reference = app
         .scoped(&agent, async |tx| {
-            work::notice_reference(tx, item, &id).await
+            chat::notice_reference(tx, item, &id).await
         })
         .await?;
     notice["sentence"] = json!((speech.sentence)(
@@ -617,7 +617,7 @@ async fn notices_read_through(State(app): AppState, body: Bytes) -> JsonRes {
         .ok_or_else(unknown_notice)?;
     let unread = app
         .shared(async |tx| {
-            if work::notices_read_through(tx, NoticeId(through)).await? == NoticeRead::Unknown {
+            if chat::notices_read_through(tx, NoticeId(through)).await? == NoticeRead::Unknown {
                 return Ok(None);
             }
             Ok(Some(unread_notices(tx).await?))
@@ -631,7 +631,7 @@ async fn notice_read(State(app): AppState, Path(id): Path<String>) -> JsonRes {
     let id = parse_uuid(&id, unknown_notice)?;
     let notice = app
         .shared(async |tx| {
-            if work::notice_read(tx, NoticeId(id)).await? == NoticeRead::Unknown {
+            if chat::notice_read(tx, NoticeId(id)).await? == NoticeRead::Unknown {
                 return Ok(None);
             }
             Ok(Some(tx.query_one(NOTICE_ONE, &[&id]).await?.get(0)))

@@ -1,12 +1,12 @@
 //! What the core answers one engine session of a conversation's turn (docs/core/engine.md): the result of each host
 //! tool it runs, and the verdict on each call of the engine's own tools. A call that needs the person never waits: its
-//! question becomes a card, the person's to-do (crate::ask::todo), and their answer comes as a new turn
-//! (crate::serve::items). An approval given there is a stored grant (crate::ask::grant) that lets the call through
+//! question becomes a card, the person's to-do (crate::permissions::ask::todo), and their answer comes as a new turn
+//! (crate::serve::items). An approval given there is a stored grant (crate::permissions::ask::grant) that lets the call through
 //! once when it comes again.
 //!
 //! Each host tool call, and each call of the engine's own tools that became a card, has a row of `talk.tool_calls`
 //! under the model's call id: the history reads its question from it (crate::talk::history) and the record of secret
-//! uses its agent (crate::work::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
+//! uses its agent (crate::permissions::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
 //! of its own, so recovery (talk.recover_turns) must add none.
 
 use std::collections::BTreeMap;
@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
-use crate::ask::todo::{Todo, content_version};
-use crate::ask::{Question, grant};
-use crate::policy::{self, Roots, Rule};
+use crate::permissions::ask::todo::{Todo, content_version};
+use crate::permissions::ask::{Question, grant};
+use crate::permissions::policy::{self, Roots, Rule};
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
@@ -41,7 +41,7 @@ const STAGE: &str =
     "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
     VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
 
-/// What the call asked the person, with the content version its to-do is keyed by (crate::ask::todo::answered). A call
+/// What the call asked the person, with the content version its to-do is keyed by (crate::permissions::ask::todo::answered). A call
 /// of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the statement's,
 /// never before the creation of the to-do that was open for it.
 const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
@@ -114,8 +114,8 @@ impl Host<'_> {
         self.write(UNKNOWN, &[&self.turn]).await;
     }
 
-    /// The verdict on a call of the engine's own tools, by the rule table (crate::policy::rule), or on a call of an MCP
-    /// server's tool, by the server's trust (crate::policy::served).
+    /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
+    /// server's tool, by the server's trust (crate::permissions::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         let roots = Roots {
             workdir: &self.workdir,

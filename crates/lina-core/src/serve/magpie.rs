@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::{App, AppState, Refusal, Res, query, tagged_stamped};
-use crate::drive::person_zone;
+use crate::goals;
+use crate::goals::drive::person_zone;
 use crate::model::ModelError;
+use crate::settings;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::work;
 
 const SERVICES: [(&str, &[&str]); 6] = [
     ("OpenAI", &["openai", "codex", "chatgpt"]),
@@ -493,7 +494,7 @@ struct Standing {
 
 async fn models(State(app): AppState, headers: HeaderMap) -> Res {
     let settings = app
-        .shared(async |tx| work::settings_revision(tx, None).await)
+        .shared(async |tx| settings::settings_revision(tx, None).await)
         .await?
         .map(|r| r.settings)
         .unwrap_or_default();
@@ -737,7 +738,7 @@ async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
     let zone = person_zone(&app.services.store)
         .await
         .map_err(Refusal::store)?;
-    let ids = app.shared(async |tx| work::agents(tx).await).await?;
+    let ids = app.shared(async |tx| goals::agents(tx).await).await?;
     let (mut rows, mut total, mut purposes) = (
         Vec::with_capacity(ids.len()),
         Sums::default(),

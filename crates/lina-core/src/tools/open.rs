@@ -9,9 +9,9 @@ use uuid::Uuid;
 use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
+use crate::goals::{self, RunId};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
-use crate::work::{self, RunId};
 
 const PAGE_CHARS: i32 = 25_000;
 
@@ -242,7 +242,7 @@ async fn file(
     let run = RunId(run);
     let art = store
         .scoped(agent, async |tx| {
-            work::artifact_kept(tx, agent, run, name).await
+            goals::artifact_kept(tx, agent, run, name).await
         })
         .await
         .map_err(store_err)?

@@ -1,7 +1,8 @@
 //! Notices (lina#1655): one line an agent tells the person, never a to-do and never a card.
 
+use lina_core::goals;
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, Notice};
+use lina_core::talk::{self, Notice};
 use serde_json::{Value, json};
 
 use super::server::{Core, GOAL_DRIVER_ON};
@@ -39,7 +40,7 @@ async fn start_box(
     replies: Vec<Reply>,
 ) -> (super::support::Database, Store, Magpie, Core) {
     let (db, s) = setup_store(db).await;
-    sh! { s, |tx| work::machine_invite(tx, "box", &AgentId::new("alpha"), "box", Duration::from_secs(600)).await?; work::machine_join(tx, "box", "box-token").await?; Ok(()) };
+    sh! { s, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", Duration::from_secs(600)).await?; goals::machine_join(tx, "box", "box-token").await?; Ok(()) };
     let m = Magpie::start(replies);
     let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
     (db, s, m, c)
@@ -194,7 +195,7 @@ async fn the_read_is_newest_first_and_a_read_mark_is_one_event_once() {
     let data = json!({"machine": "box", "tools": [{"tool": "codex", "kind": "version", "exit_code": null}]});
     let written: Vec<String> = sh! { store, |tx|
         let (a, b) = (AgentId::new("alpha"), AgentId::new("beta"));
-        let rows = [work::notice_add(tx, &a, Notice::Word("I picked the window seat."), Some(goal.0)).await?, work::notice_add(tx, &a, Notice::ToolFailing(&data), None).await?, work::notice_add(tx, &b, Notice::Word("The code review is in."), None).await?];
+        let rows = [talk::notice_add(tx, &a, Notice::Word("I picked the window seat."), Some(goal.0)).await?, talk::notice_add(tx, &a, Notice::ToolFailing(&data), None).await?, talk::notice_add(tx, &b, Notice::Word("The code review is in."), None).await?];
         Ok(mapv(&rows, |n| n.0.to_string()))
     };
     let read = notices(&core).await;
@@ -215,7 +216,7 @@ async fn seed_paged(s: &Store) -> (Vec<uuid::Uuid>, uuid::Uuid) {
     sh! { s, |tx|
         let alpha = AgentId::new("alpha");
         let mut ids = Vec::with_capacity(120);
-        for _ in 0..120 { ids.push(work::notice_add(tx, &alpha, Notice::Word("Noted."), None).await?.0); }
+        for _ in 0..120 { ids.push(talk::notice_add(tx, &alpha, Notice::Word("Noted."), None).await?.0); }
         let mut sorted = ids.clone(); sorted.sort();
         let (lo, hi) = (sorted[0], sorted[1]);
         let rest: Vec<_> = ids.into_iter().filter(|id| *id != lo && *id != hi).collect();
@@ -237,7 +238,7 @@ async fn reading_through_the_newest_clears_unread_and_before_pages_past_a_shared
     let older_ids = notice_ids(&older);
     let mut walked = notice_ids(&read);
     walked.extend(older_ids.clone());
-    let added = sh! { store, |tx| work::notice_add(tx, &AgentId::new("alpha"), Notice::Word("A later line."), None).await };
+    let added = sh! { store, |tx| talk::notice_add(tx, &AgentId::new("alpha"), Notice::Word("A later line."), None).await };
     let after = notices(&core).await;
     seq! {
         eq! { read["unread"] => 120; notice_ids(&read) => exp_text[..100]; marked.status => 200; marked.json() => json!({"unread": 0}); events(&store, &exp_text[0]).await => 2; events(&store, &exp_text[1]).await => 1; older["unread"] => 0; older_ids => exp_text[100..]; walked => exp_text; after["unread"] => 1; }

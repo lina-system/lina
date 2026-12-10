@@ -1,0 +1,207 @@
+use std::fs::{self, File};
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use lina_core::goals::{self, Ask, Claimed, End, MachineId};
+use lina_core::store::{AgentId, Store};
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use crate::magpie::Magpie;
+use crate::server::{self, Core, OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
+use crate::support::Database;
+use crate::{api_get, api_req, db_init, new_task, open_goal, plan, queue, store, tmp_dir};
+
+const WAIT: Duration = Duration::from_secs(10);
+const ADDRESS: &str = "https://sign.in/?code=1";
+
+struct Served {
+    _db: Database,
+    core: Core,
+    _m: Magpie,
+    dir: PathBuf,
+    s: Store,
+    m: MachineId,
+}
+impl Served {
+    async fn start(name: &str) -> Self {
+        let db = db_init(name, &["alpha"]);
+        let s = store(&db, 1).await;
+        let m = sh! { &s, |tx| {
+            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?;
+            tx.execute("UPDATE goals.machines SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE machine_id = $1", &[&m.0]).await?;
+            Ok(m)
+        } };
+        let (dir, magpie) = (
+            tmp_dir(&format!("devices-{name}")),
+            Magpie::start(Vec::new()),
+        );
+        let stdout = dir.join("stdout");
+        let child = server::command(&db, &magpie)
+            .args(owner_args(&dir))
+            .stdout(File::create(&stdout).unwrap())
+            .stderr(File::create(dir.join("stderr")).unwrap())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        let line = loop {
+            if let Some((l, _)) = fs::read_to_string(&stdout).unwrap().split_once('\n') {
+                break l.to_owned();
+            }
+            ok! { Instant::now() < deadline, "lina-core serve wrote no line" };
+            thread::sleep(Duration::from_millis(20));
+        };
+        Self {
+            _db: db,
+            core: Core::listening(child, &line),
+            _m: magpie,
+            dir,
+            s,
+            m,
+        }
+    }
+    async fn post(&self, p: &str, from: Option<&str>, b: &Value) -> (u16, String) {
+        let r = api_req(Method::POST, &self.core, p, Some(server::TOKEN), from)
+            .json(b)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    }
+    async fn err(
+        &self,
+        p: &str,
+        from: Option<&str>,
+        b: &Value,
+        st_want: u16,
+        code: &str,
+    ) -> String {
+        let (st, ans) = self.post(p, from, b).await;
+        eq! { (st, err_code(&ans)), (st_want, json!(code)), "{ans}" };
+        ans
+    }
+    async fn runners(&self) -> (Value, String) {
+        let r = api_get(&self.core, "/devices").await;
+        eq! { r.status(), 200 };
+        let body = r.text().await.unwrap();
+        let read: Value = serde_json::from_str(&body).unwrap();
+        let m = read["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "box")
+            .unwrap_or_else(|| panic!("no box: {read}"));
+        (m["runners"].clone(), body)
+    }
+    async fn running(&self) -> Claimed {
+        let g = open_goal(&self.s, "alpha", "Ship it", None).await;
+        let t = plan(&self.s, g, &[new_task("Write it", &[])]).await[0];
+        queue(&self.s, t, None).await;
+        sh! { &self.s, |tx| goals::run_claim(tx, self.m, &["codex".into()], &[], Duration::from_secs(60)).await }.expect("takes run")
+    }
+    async fn asks(&self) -> Vec<(String, String, String)> {
+        sh! { &self.s, |tx| Ok(tx.query("SELECT action, target, state FROM goals.machine_asks ORDER BY asked_at, ask_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
+    }
+    async fn events(&self) -> Vec<String> {
+        sh! { &self.s, |tx| Ok(tx.query("SELECT id FROM public.events WHERE source = 'work' AND kind = 'machine' ORDER BY seq", &[]).await?.iter().map(|r| r.get(0)).collect()) }
+    }
+}
+
+fn err_code(body: &str) -> Value {
+    serde_json::from_str::<Value>(body).unwrap()["error"]["code"].clone()
+}
+fn r_row(name: &str, sign_in: Option<&str>, signing_in: bool) -> Value {
+    json!({"name": name, "state": "passing", "failure": null, "signIn": sign_in, "signingIn": signing_in})
+}
+
+#[tokio::test]
+async fn a_restart_is_refused_while_a_run_is_active_and_asking_again_is_the_same_ask() {
+    let s = Served::start("devices_restart").await;
+    let (run, events, restart) = (
+        s.running().await,
+        s.events().await,
+        json!({"service": "worker"}),
+    );
+    s.err(
+        "/devices/box/restart",
+        Some(OWNER_ADDRESS),
+        &restart,
+        409,
+        "run_active",
+    )
+    .await;
+    eq! { (s.asks().await, s.events().await), (vec![], events) };
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: None,
+        head: None,
+    };
+    sh! { &s.s, |tx| goals::run_end(tx, run.run, run.claim, end).await };
+    let started = json!({"ok": true, "device": "box", "action": "restart", "state": "started"});
+    for _ in 0..2 {
+        let (st, body) = s
+            .post("/devices/box/restart", Some(OWNER_ADDRESS), &restart)
+            .await;
+        eq! { (st, serde_json::from_str::<Value>(&body).unwrap()), (200, started.clone()), "{body}" };
+    }
+    eq! { s.asks().await, [("restart".into(), "worker".into(), "started".into())] };
+}
+
+#[tokio::test]
+async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_runner_with_no_address_anywhere() {
+    let s = Served::start("devices_sign_in").await;
+    let evs = |n: usize| vec![s.m.0.to_string(); n];
+    eq! { s.events().await, evs(1) };
+    let (mut answers, codex) = (Vec::new(), json!({"runner": "codex"}));
+    let (st, body) = s
+        .post("/devices/box/sign-in", Some(OWNER_ADDRESS), &codex)
+        .await;
+    eq! { (st, serde_json::from_str::<Value>(&body).unwrap()), (202, json!({"ok": true, "device": "box", "action": "sign-in", "state": "started"})), "{body}" };
+    answers.push(body);
+    eq! { s.events().await, evs(2) };
+    let (read, body) = s.runners().await;
+    eq! { read, json!([r_row("claude", None, false), r_row("codex", None, true)]) };
+    answers.push(body);
+    answers.push(
+        s.err(
+            "/devices/box/sign-in",
+            Some(OWNER_ADDRESS),
+            &codex,
+            409,
+            "sign_in_running",
+        )
+        .await,
+    );
+    eq! { s.events().await, evs(2) };
+    let end = async |st: &str| sh! { &s.s, |tx| goals::machine_ask_end(tx, "box", Ask::SignIn { runner: "codex" }, st).await };
+    ok! { !end(ADDRESS).await, "an address is not one word" };
+    eq! { s.events().await, evs(2) };
+    ok! { end("signed_in").await };
+    eq! { s.events().await, evs(3) };
+    let (read, body) = s.runners().await;
+    eq! { read, json!([r_row("claude", None, false), r_row("codex", Some("signed_in"), false)]) };
+    answers.push(body);
+    let rows: Vec<String> = sh! { &s.s, |tx| Ok(tx.query("SELECT row_to_json(e)::text FROM public.events e", &[]).await?.iter().map(|r| r.get(0)).collect()) };
+    drop(s.core);
+    let output = ["stdout", "stderr"].map(|f| fs::read_to_string(s.dir.join(f)).unwrap());
+    for text in answers.into_iter().chain(output).chain(rows) {
+        ok! { !text.contains("sign.in") && !text.contains("code=1"), "{text}" };
+    }
+}
+
+#[tokio::test]
+async fn a_restart_and_a_sign_in_from_a_device_that_is_not_the_owner_s_are_refused() {
+    let s = Served::start("devices_not_owner").await;
+    let events = s.events().await;
+    for (p, body) in [
+        ("/devices/box/restart", json!({"service": "worker"})),
+        ("/devices/box/sign-in", json!({"runner": "codex"})),
+    ] {
+        for from in [Some(OTHER_ADDRESS), None] {
+            s.err(p, from, &body, 403, "not_owner_device").await;
+        }
+    }
+    eq! { (s.asks().await, s.events().await), (vec![], events) };
+}

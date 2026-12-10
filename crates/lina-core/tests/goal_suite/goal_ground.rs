@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::common::*;
 use crate::opening;
-use lina_core::work::{Content, Decision, Origin};
+use lina_core::goals::{Content, Decision, Origin};
 
 const FINISH: &str = "Finish report: The work stands.";
 const TOLD: &str = "It is done.";
@@ -28,7 +28,7 @@ async fn seed_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static s
             message: None,
             why: None,
         };
-        shared(&s, async |tx| work::decision_add(tx, goal, dec).await).await;
+        shared(&s, async |tx| goals::decision_add(tx, goal, dec).await).await;
         if tier == 3 {
             let sql =
                 "SELECT decision_id FROM goals.decisions WHERE goal_id = $1 AND sentence = $2";

@@ -25,16 +25,16 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, items};
-use crate::drive;
-use crate::failure::{Cause, Failure};
-use crate::frames::{Delivery, Envelope, Frame};
-use crate::references::{self, Scope};
+use crate::goals::drive;
+use crate::goals::tick;
+use crate::goals::{self, Automation, Job, Move, RoutineId};
 use crate::store::AgentId;
+use crate::talk::failure::{Cause, Failure};
+use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
+use crate::talk::references::{self, Scope};
 use crate::talk::steer::Steer;
 use crate::talk::{self, Admission, Opener, Target, Turn};
-use crate::tick;
-use crate::work::{self, Automation, Job, Move, RoutineId};
 
 const MAX_CHARS: usize = 4000;
 /// Room for a message of MAX_CHARS with every character escaped as a surrogate pair, 12 bytes each.
@@ -496,10 +496,10 @@ async fn automations(State(app): AppState, Path(agent): Path<String>) -> JsonRes
     let agent = AgentId::new(agent);
     let automations = app
         .shared(async |tx| {
-            if !work::agent_served(tx, &agent).await? {
+            if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            Ok(Ok(work::automations(tx, &agent).await?))
+            Ok(Ok(goals::automations(tx, &agent).await?))
         })
         .await??;
     Ok(Json(json!({"automations": automations})))
@@ -509,14 +509,14 @@ async fn move_automation(app: &App, agent: String, id: &str, change: Move) -> Js
     let (agent, id) = (AgentId::new(agent), routine(id)?);
     let line = app
         .shared(async |tx| {
-            if !work::agent_served(tx, &agent).await? {
+            if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            if work::automation(tx, &agent, id).await?.is_none() {
+            if goals::automation(tx, &agent, id).await?.is_none() {
                 return Ok(Err(unknown_automation()));
             }
-            work::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
-            Ok(work::automation(tx, &agent, id)
+            goals::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
+            Ok(goals::automation(tx, &agent, id)
                 .await?
                 .ok_or_else(unknown_automation))
         })
@@ -547,11 +547,11 @@ async fn automation_remove(
 ) -> Res<StatusCode> {
     let (agent, id) = (AgentId::new(agent), routine(&id)?);
     app.shared(async |tx| {
-        if !work::agent_served(tx, &agent).await? {
+        if !goals::agent_served(tx, &agent).await? {
             return Ok(Err(Refusal::unknown_agent(&agent)));
         }
         let moved =
-            work::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
+            goals::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
         Ok(moved.then_some(()).ok_or_else(unknown_automation))
     })
     .await??;
@@ -571,11 +571,11 @@ async fn automation_run(
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
             let Some((conversation, prompt)) =
-                work::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
+                goals::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
             else {
                 return Ok(Err(unknown_automation()));
             };
-            let line = work::automation(tx, &agent, id)
+            let line = goals::automation(tx, &agent, id)
                 .await?
                 .expect("a routine that fired is listed");
             let turn = crate::talk::queue(

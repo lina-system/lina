@@ -323,15 +323,15 @@ async fn a_run_keeps_the_line_it_said_after_it_ends() {
     );
 
     let first = r.take().await;
-    assert!(shared(&s, async |tx| work::line_set(tx, task.0, said).await).await);
+    assert!(shared(&s, async |tx| goals::line_set(tx, task.0, said).await).await);
     assert_eq!(item(&core, task.0).await["line"], said);
 
     r.exit(&first, "result: blocked\nstands: 초안만 있습니다.\nnext: 나머지를 읽습니다.\n\n사이트가 멈췄습니다.").await;
     reaches(&s, task, first.run, "unverified").await;
     let a = alpha();
-    let v = work::Verdict::Rejected;
+    let v = goals::Verdict::Rejected;
     assert!(
-        shared(&s, async |tx| work::run_verdict(
+        shared(&s, async |tx| goals::run_verdict(
             tx,
             first.run,
             &a,
@@ -341,14 +341,14 @@ async fn a_run_keeps_the_line_it_said_after_it_ends() {
         .await)
         .await
     );
-    assert!(shared(&s, async |tx| work::line_set(tx, task.0, replaced).await).await);
+    assert!(shared(&s, async |tx| goals::line_set(tx, task.0, replaced).await).await);
     let nr = NewRun {
         brief: "Compare the prices.",
         started_by: StartedBy::Agent,
         tool: Some("claude"),
     };
     assert!(
-        shared(&s, async |tx| work::run_queue(tx, task, nr).await)
+        shared(&s, async |tx| goals::run_queue(tx, task, nr).await)
             .await
             .is_some()
     );

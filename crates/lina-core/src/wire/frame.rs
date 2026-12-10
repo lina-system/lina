@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::sources;
+use crate::memory::sources;
 
 /// Protocol version (both sides build from one tree, so nothing is negotiated).
 pub const VERSION: u32 = 1;

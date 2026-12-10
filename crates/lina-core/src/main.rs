@@ -1,7 +1,5 @@
 mod data_report;
-mod keep;
 mod read_back;
-mod roster;
 mod storage_backup;
 mod storage_check;
 
@@ -13,17 +11,19 @@ use std::time::{Duration, SystemTime};
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
-use lina_core::agent;
 use lina_core::forge::Git;
+use lina_core::goals::cron::{self as routine, RoutineError};
+use lina_core::goals::{self, RoutineChange};
 use lina_core::large_files::{Address, LargeFiles};
+use lina_core::memory::keep::{self, KeepError};
+use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
-use lina_core::routine::{self, RoutineError};
+use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
-use lina_core::voice::{self, VoiceError};
 use lina_core::wire::{before, lines};
-use lina_core::work::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
-use lina_core::work::{self, RoutineChange};
+use lina_core::world::agent;
+use lina_core::world::voice::{self, VoiceError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -93,28 +93,12 @@ enum Error {
     MigrationBelow(&'static str, String),
     #[error("{0}")]
     Storage(String),
-    #[error("the spool line at byte {offset} breaks a rule: {rule}")]
-    Spool { offset: u64, rule: &'static str },
-    #[error("line {line} of the export breaks a rule: {rule}")]
-    Export { line: usize, rule: &'static str },
-    #[error("no stored room {room} is read through the account {account} of channel {channel}")]
-    NoRoom {
-        channel: String,
-        account: String,
-        room: String,
-    },
-    #[error("{0}")]
-    Pass(String),
-    #[error("no open linking to-do holds the pair {0}")]
-    NoPair(i32),
-    #[error(
-        "the pair {0} would put two accounts answered as different people under one person; answer it different or later"
-    )]
-    Apart(i32),
-    #[error("the account {account} of channel {channel} is linked to no person")]
-    NoLink { channel: String, account: String },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
+    #[error(transparent)]
+    Keep(#[from] KeepError),
+    #[error(transparent)]
+    People(#[from] PeopleError),
     #[error(transparent)]
     Agent(#[from] agent::SetError),
     #[error(transparent)]
@@ -174,7 +158,7 @@ async fn area_repos(client: &Client) -> Result<(Vec<String>, Vec<String>), Error
     .await?;
     Ok((
         current,
-        query_strings(client, lina_core::work::AREA_REPOS).await?,
+        query_strings(client, lina_core::goals::AREA_REPOS).await?,
     ))
 }
 
@@ -288,7 +272,7 @@ fn op(account: Account) -> Op {
 fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
     #[cfg(feature = "test-tools")]
     if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
-        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
+        let items = lina_core::permissions::secrets::StandIn::read(&PathBuf::from(path))?;
         return Ok(Some(Vault::StandIn {
             name: name.to_owned(),
             items,
@@ -604,7 +588,7 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     );
     store
         .shared(async |tx| {
-            work::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
+            goals::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
         })
         .await?;
     println!("lina-runner join {core} {code}");
@@ -690,37 +674,33 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["keep", "channels", "pass", c, m, at, n] => {
-            keep::passes::good(&owner_client().await?, c, m, at, n).await
+            Ok(keep::passes::good(&owner_client().await?, c, m, at, n).await?)
         }
         ["keep", "channels", "failed", c, m, at, code] => {
-            keep::passes::failed(&owner_client().await?, c, m, at, code).await
+            Ok(keep::passes::failed(&owner_client().await?, c, m, at, code).await?)
         }
         ["keep", "channels", "held", c, m] => {
-            keep::passes::held(&owner_client().await?, c, m).await
+            Ok(keep::passes::held(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "lift", c, m] => {
-            keep::passes::lift(&owner_client().await?, c, m).await
+            Ok(keep::passes::lift(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "leave-out", c, a, r] => {
-            keep::channels::leave_out(&mut owner_client().await?, c, a, r).await
+            Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
         }
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
             keep::channels::keep(&mut owner, export).await?;
-            roster::propose(&mut owner).await
+            Ok(people::propose(&mut owner).await?)
         }
-        ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
+        ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;
-            roster::answer(
-                &mut owner_store().await?,
-                pair,
-                roster::Answer::parse(answer)?,
-            )
-            .await
+            let answer = people::Answer::parse(answer).ok_or(Error::Usage)?;
+            Ok(people::answer(&mut owner_store().await?, pair, answer).await?)
         }
-        ["roster", "split", c, a] => roster::split(&mut owner_store().await?, c, a).await,
+        ["roster", "split", c, a] => Ok(people::split(&mut owner_store().await?, c, a).await?),
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,
         ["serve", flags @ ..] => serve(flags).await,

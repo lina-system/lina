@@ -30,11 +30,11 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{env as std_env, fs};
 
 use lina_core::artifacts;
-use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::work::secrets::Entry as SecretEntry;
-use lina_core::work::{
+use lina_core::goals::{
     self, GoalId, MachineId, Needs, NewRun, NewTask, RunId, StartedBy, TaskId, TaskKind, TaskNeeds,
 };
+use lina_core::permissions::secrets::Entry as SecretEntry;
+use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_runner::Scratch;
 use magpie::Magpie;
 use reqwest::StatusCode;
@@ -85,7 +85,7 @@ async fn open_goal(store: &Store, title: &str) -> GoalId {
         .await
         .unwrap();
     shared(store, async |tx| {
-        work::goal_open(tx, &owner, conv, title, "do it", None, None).await
+        goals::goal_open(tx, &owner, conv, title, "do it", None, None).await
     })
     .await
 }
@@ -137,13 +137,13 @@ async fn queue_one(store: &Store, goal_title: &str, o: TaskOpts<'_>) -> (GoalId,
             needs: TaskNeeds::own(o.needs),
             secrets: o.secrets,
         };
-        let task = work::plan_change(tx, goal, &[nt], &[]).await?[0];
+        let task = goals::plan_change(tx, goal, &[nt], &[]).await?[0];
         let nr = NewRun {
             brief: o.brief,
             started_by: StartedBy::Plan,
             tool: o.tool,
         };
-        Ok((task, work::run_queue(tx, task, nr).await?.unwrap()))
+        Ok((task, goals::run_queue(tx, task, nr).await?.unwrap()))
     })
     .await;
     (goal, task, run)
@@ -157,7 +157,7 @@ async fn queue_run(store: &Store, task: TaskId, brief: &str, tool: Option<&str>)
             started_by: StartedBy::Plan,
             tool,
         };
-        Ok(work::run_queue(tx, task, nr).await?.unwrap())
+        Ok(goals::run_queue(tx, task, nr).await?.unwrap())
     })
     .await
 }
@@ -167,8 +167,8 @@ async fn join_machine(store: &Store, name: &str) -> (MachineId, String) {
     let token = format!("synthetic-token-{name}");
     let id = shared(store, async |tx| {
         let keeper = AgentId::new("alpha");
-        work::machine_invite(tx, name, &keeper, name, Duration::from_secs(600)).await?;
-        work::machine_join(tx, name, &token).await
+        goals::machine_invite(tx, name, &keeper, name, Duration::from_secs(600)).await?;
+        goals::machine_join(tx, name, &token).await
     })
     .await
     .unwrap();
@@ -496,13 +496,13 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
                 })
                 .collect();
             let mut runs = Vec::new();
-            for t in work::plan_change(tx, goal, &tasks, &[]).await? {
+            for t in goals::plan_change(tx, goal, &tasks, &[]).await? {
                 let nr = NewRun {
                     brief: BRIEF,
                     started_by: StartedBy::Plan,
                     tool: None,
                 };
-                runs.push(work::run_queue(tx, t, nr).await?.unwrap());
+                runs.push(goals::run_queue(tx, t, nr).await?.unwrap());
             }
             Ok(runs)
         })
@@ -650,7 +650,7 @@ async fn researched(name: &str) -> Researched {
                 needs: Default::default(),
                 secrets: vec![],
             };
-            work::plan_change(
+            goals::plan_change(
                 tx,
                 goal,
                 &[
@@ -748,7 +748,7 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     })
     .await;
     assert!(
-        r.h.shared(async |tx| work::goal_stop(tx, r.goal, "the person stopped it").await)
+        r.h.shared(async |tx| goals::goal_stop(tx, r.goal, "the person stopped it").await)
             .await
     );
     tokio::task::spawn_blocking(move || fs::write(&staged, bytes))

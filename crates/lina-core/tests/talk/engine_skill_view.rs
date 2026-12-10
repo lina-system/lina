@@ -8,7 +8,7 @@ use super::*;
 
 const SECRET: &str = "synthetic-secret-6612";
 const VAR: &str = "SKILL_TEST_TOKEN";
-const MASK: &str = lina_core::redact::SECRET;
+const MASK: &str = lina_core::permissions::redact::SECRET;
 
 fn view(id: &str, name: &str) -> Reply {
     call1(id, "skill_view", json!({"name": name}))

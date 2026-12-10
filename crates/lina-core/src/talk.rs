@@ -1,9 +1,24 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
 mod compact;
-pub mod history;
-pub mod run;
-pub mod steer;
+pub mod failure;
+pub(crate) mod frames;
+pub(crate) mod history;
+mod notice;
+pub mod point;
+pub(crate) mod references;
+pub(crate) mod run;
+pub(crate) mod shells;
+pub(crate) mod speech;
+pub(crate) mod split;
+pub(crate) mod steer;
+pub(crate) mod tool_notice;
+
+pub(crate) use notice::notice_reference;
+pub use notice::{
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say,
+    notices_owed, notices_read_through,
+};
 
 use std::path::PathBuf;
 
@@ -12,18 +27,17 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::ask::todo;
-use crate::briefing;
 use crate::events;
-use crate::failure::Failure;
-use crate::frames::Frame;
-use crate::goal;
+use crate::goals::{self, EndedBy, session as goal};
+use crate::memory::briefing;
 use crate::model::{self, with_images};
-use crate::point::{Pointer, PointerKind};
+use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
-use crate::work::{self, EndedBy};
+use failure::Failure;
+use frames::Frame;
+use point::{Pointer, PointerKind};
 
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
@@ -65,21 +79,21 @@ const LAST: &str = "SELECT uid FROM talk.messages
      ORDER BY message_id DESC LIMIT 1";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
 
-pub enum Admission {
+pub(crate) enum Admission {
     Admitted(Turn),
     UnknownAgent,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     App,
     Goal,
 }
 
 #[derive(Clone, Copy)]
-pub struct Target {
-    pub conversation: Option<Uuid>,
-    pub item: Option<Uuid>,
+pub(crate) struct Target {
+    pub(crate) conversation: Option<Uuid>,
+    pub(crate) item: Option<Uuid>,
 }
 
 pub struct Turn {
@@ -107,17 +121,17 @@ impl Turn {
     }
 }
 
-pub fn uid(agent: &AgentId) -> String {
+pub(crate) fn uid(agent: &AgentId) -> String {
     opening(agent, Uuid::new_v4())
 }
 
 /// Opening message uid of turn `id`, used so steers can name the message before storage.
-pub fn opening(agent: &AgentId, id: Uuid) -> String {
+pub(crate) fn opening(agent: &AgentId, id: Uuid) -> String {
     format!("agent:{}:{}", agent.as_str(), id.simple())
 }
 
 /// Dropped receivers do not stop the running turn.
-pub fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
+pub(crate) fn send(frames: &UnboundedSender<Frame>, frame: Frame) {
     let _ = frames.send(frame);
 }
 
@@ -126,7 +140,7 @@ pub(crate) fn end_frames(frames: &UnboundedSender<Frame>, frame: Frame) {
     send(frames, Frame::Done);
 }
 
-pub fn pointed(
+pub(crate) fn pointed(
     frames: &UnboundedSender<Frame>,
     message: String,
     pointer: Pointer,
@@ -150,11 +164,14 @@ pub fn pointed(
     );
 }
 
-pub async fn agent(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Row>, StoreError> {
+pub(crate) async fn agent(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
 }
 
-pub async fn app_conversation(
+pub(crate) async fn app_conversation(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
@@ -186,7 +203,7 @@ pub(crate) async fn system(
 }
 
 #[derive(Clone, Copy)]
-pub enum Opener {
+pub(crate) enum Opener {
     Owner,
     Routine,
     Goal,
@@ -214,7 +231,7 @@ pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
     item.map(|item| json!({"ref": Pointer { kind: PointerKind::Item, id: item.to_string() }}))
 }
 
-pub async fn queue_turn(
+pub(crate) async fn queue_turn(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
@@ -241,7 +258,7 @@ pub async fn queue_turn(
     clippy::too_many_arguments,
     reason = "a turn's identity, its agent row, its message and that message's native members"
 )]
-pub async fn queue(
+pub(crate) async fn queue(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
@@ -288,7 +305,7 @@ async fn add_user_msg(
     clippy::too_many_arguments,
     reason = "a message's turn, uid and first line, then its words, images and native members"
 )]
-pub async fn insert_message(
+pub(crate) async fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
     uid: &str,
@@ -338,7 +355,7 @@ pub(crate) async fn insert_note(
 }
 
 /// Admits an owner turn, closing non-secret open questions of its conversation with `words`.
-pub async fn admit(
+pub(crate) async fn admit(
     store: &Store,
     agent: &AgentId,
     target: Target,
@@ -355,16 +372,16 @@ pub async fn admit(
                 Some(c) => c,
                 None => app_conversation(tx, agent, &row).await?,
             };
-            // Close raised todos before locking the conversation (work mutations take the events lock first).
-            for raised in work::todos_raised(tx, &todo::prefix(conversation)).await? {
-                if work::todo_told(tx, raised)
+            // Close raised todos before locking the conversation (goals mutations take the events lock first).
+            for raised in goals::todos_raised(tx, &todo::prefix(conversation)).await? {
+                if goals::todo_told(tx, raised)
                     .await?
                     .and_then(|t| t.once_key)
                     .is_some_and(|k| todo::secret(&k).is_some())
                 {
                     continue;
                 }
-                work::todo_close(tx, raised, Some(words), EndedBy::Person, None).await?;
+                goals::todo_close(tx, raised, Some(words), EndedBy::Person, None).await?;
             }
             let native = pointing(target.item);
             let turn = match goal::of_conversation(tx, conversation).await? {
@@ -460,7 +477,10 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
     }
 }
 
-pub async fn conversation(store: &Store, agent: &AgentId) -> Result<Option<Uuid>, StoreError> {
+pub(crate) async fn conversation(
+    store: &Store,
+    agent: &AgentId,
+) -> Result<Option<Uuid>, StoreError> {
     store
         .scoped(agent, async |tx| {
             let Some(row) = self::agent(tx, agent).await? else {
@@ -471,7 +491,7 @@ pub async fn conversation(store: &Store, agent: &AgentId) -> Result<Option<Uuid>
         .await
 }
 
-pub async fn workspace(
+pub(crate) async fn workspace(
     store: &Store,
     agent: &AgentId,
 ) -> Result<Option<(Option<PathBuf>, usize)>, StoreError> {

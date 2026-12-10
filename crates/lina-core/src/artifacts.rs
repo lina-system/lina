@@ -11,9 +11,9 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::forge::{self, Forge as _, Git};
+use crate::goals::{self, Artifact, Claim, RunId};
 use crate::large_files::Pointer;
 use crate::store::{Store, StoreError};
-use crate::work::{self, Artifact, Claim, RunId};
 
 /// Max total bytes under `<home>/artifacts` (docs/design/storage-by-address.md).
 pub const STAGING_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
@@ -138,7 +138,7 @@ pub async fn keep(
         return Err(KeepError::Pointer);
     }
     if !store
-        .shared(async |tx| work::artifact_claim_holds(tx, run, claim).await)
+        .shared(async |tx| goals::artifact_claim_holds(tx, run, claim).await)
         .await?
     {
         return Ok(false);
@@ -166,12 +166,12 @@ pub async fn keep(
     stage(path.clone(), bytes).await?;
     let result = store
         .shared(async |tx| {
-            work::artifact_add(tx, run, Some(claim), name, &sha256, size, false).await
+            goals::artifact_add(tx, run, Some(claim), name, &sha256, size, false).await
         })
         .await;
     if !matches!(result, Ok(true)) && !existed {
         let used = store
-            .shared(async |tx| work::artifact_blob_used(tx, run, &sha256).await)
+            .shared(async |tx| goals::artifact_blob_used(tx, run, &sha256).await)
             .await;
         if matches!(used, Ok(false)) {
             let _ = tokio::task::spawn_blocking(move || remove_staged(&path)).await;
@@ -229,7 +229,7 @@ pub async fn read_settled(
         res => return Ok(res),
     };
     let now = store
-        .shared(async |tx| work::artifact(tx, run, name).await)
+        .shared(async |tx| goals::artifact(tx, run, name).await)
         .await?;
     Ok(match now {
         Some(now) if now.commit.is_some() => read(home, forge, run, name, &now).await,

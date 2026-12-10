@@ -7,11 +7,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
-use crate::failure::Failure;
-use crate::frames::Frame;
 use crate::model;
 use crate::services::Services;
 use crate::store::AgentId;
+use crate::talk::failure::Failure;
+use crate::talk::frames::Frame;
 use crate::talk::{Opener, Target, Turn, end_frames, insert_message, opening, pointing};
 use crate::wire::frame::Words;
 
@@ -168,12 +168,12 @@ mod tests {
     use uuid::Uuid;
 
     use super::{Steer, Steers, take};
-    use crate::failure::Cause;
-    use crate::frames::Frame;
     use crate::model::Magpie;
     use crate::services::{AppTools, Services};
-    use crate::shells::Shells;
     use crate::store::{AgentId, Store};
+    use crate::talk::failure::Cause;
+    use crate::talk::frames::Frame;
+    use crate::talk::shells::Shells;
     use crate::talk::{Target, Turn, opening};
 
     fn services() -> Services {

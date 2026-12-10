@@ -2,8 +2,8 @@
 
 use std::fs;
 
+use lina_core::goals;
 use lina_core::store::{AgentId, Store};
-use lina_core::work;
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -57,7 +57,7 @@ async fn fixture(name: &str) -> Fixture {
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
     store
         .shared(async |tx| {
-            work::goal_open(
+            goals::goal_open(
                 tx,
                 &AgentId::new("alpha"),
                 conversation,

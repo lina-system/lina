@@ -17,10 +17,10 @@ use super::desk::media_type;
 use super::runner::{Machine, invalid_name, stale_claim};
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::artifacts;
+use crate::goals::{self, Claim, RunId};
 use crate::large_files::{
     Bucket, For, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Sha256,
 };
-use crate::work::{self, Claim, RunId};
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const LARGE_FILE: &str = "application/vnd.lina.large-file+json";
@@ -180,7 +180,7 @@ async fn ask(
     let large_files = store_for(&app, ask.size)?;
     let (run, claim) = (RunId(run), header_claim(&headers)?);
     if !app
-        .shared(async |tx| work::artifact_claim_holds(tx, run, claim).await)
+        .shared(async |tx| goals::artifact_claim_holds(tx, run, claim).await)
         .await?
     {
         return Err(stale_claim());
@@ -194,7 +194,7 @@ async fn ask(
     let size = ask.size.cast_signed();
     if !app
         .shared(async |tx| {
-            work::artifact_add(tx, run, Some(claim), &name, &ask.sha256.0, size, true).await
+            goals::artifact_add(tx, run, Some(claim), &name, &ask.sha256.0, size, true).await
         })
         .await?
     {

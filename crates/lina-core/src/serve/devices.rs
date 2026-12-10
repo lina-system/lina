@@ -22,7 +22,8 @@ use super::{
     App, AppState, JsonRes, Refusal, Res, etag_hash, json_field, json_trimmed, mint, now,
     tagged_bytes, tagged_stamped,
 };
-use crate::work::{self, Ask, Asked, PairingId};
+use crate::goals::{self, Ask, Asked};
+use crate::permissions::{self, PairingId};
 
 const SERVICES: [&str; 2] = ["worker", "proxy"];
 /// 32 letters and digits with none that reads as another, so a byte % 32 picks each with the same chance.
@@ -52,7 +53,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 }
 
 async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
-    let machines = app.shared(async |tx| work::machines(tx).await).await?;
+    let machines = app.shared(async |tx| goals::machines(tx).await).await?;
     Ok(tagged_stamped(&headers, json!({"machines": machines})))
 }
 
@@ -84,7 +85,7 @@ async fn sign_in(
 
 async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
     let asked = app
-        .shared(async |tx| work::machine_ask(tx, &name, ask).await)
+        .shared(async |tx| goals::machine_ask(tx, &name, ask).await)
         .await?;
     let (status, action) = match ask {
         Ask::Restart { .. } => (StatusCode::OK, "restart"),
@@ -149,7 +150,7 @@ async fn pair_start(
         .map(|b| char::from(ALPHABET[usize::from(b % 32)]))
         .collect();
     let id = app
-        .shared(async |tx| work::pairing_start(tx, &name, &code, CODE_LIFE).await)
+        .shared(async |tx| permissions::pairing_start(tx, &name, &code, CODE_LIFE).await)
         .await?;
     Ok(Json(
         json!({"ok": true, "id": id.0, "name": name, "code": code, "expires_in": CODE_LIFE.as_secs()}),
@@ -169,7 +170,7 @@ pub(super) async fn pair(State(app): AppState, body: Result<Bytes, BytesRejectio
     }
     let token = mint();
     let (id, name) = app
-        .shared(async |tx| work::pairing_redeem(tx, &code, &token).await)
+        .shared(async |tx| permissions::pairing_redeem(tx, &code, &token).await)
         .await?
         .ok_or_else(bad_code)?;
     Ok(Json(json!({"token": token, "id": id.0, "name": name})))
@@ -177,7 +178,7 @@ pub(super) async fn pair(State(app): AppState, body: Result<Bytes, BytesRejectio
 
 async fn pairings(State(app): AppState, headers: HeaderMap) -> Res {
     let pairings: Vec<Value> = app
-        .shared(async |tx| work::pairings(tx).await)
+        .shared(async |tx| permissions::pairings(tx).await)
         .await?
         .into_iter()
         .map(|p| json!({"id": p.id.0, "name": p.name, "paired_at": p.paired_at}))
@@ -191,7 +192,7 @@ async fn pair_remove(State(app): AppState, _d: Device, Path(id): Path<String>) -
         Ok(id) => {
             let id = PairingId(id);
             let removed = app
-                .shared(async |tx| work::pairing_remove(tx, id).await)
+                .shared(async |tx| permissions::pairing_remove(tx, id).await)
                 .await?;
             if removed {
                 app.tickets.revoke(id).await;
@@ -362,7 +363,7 @@ async fn agent_avatar(State(app): AppState, Path(agent): Path<String>, headers: 
     if !valid {
         return Err(Refusal::not_found("unknown_avatar", missing));
     }
-    let agents = app.shared(async |tx| work::agents(tx).await).await?;
+    let agents = app.shared(async |tx| goals::agents(tx).await).await?;
     if agents.iter().all(|known| known.id != agent) {
         return Err(Refusal::not_found("unknown_avatar", missing));
     }

@@ -10,9 +10,10 @@ use std::{
 };
 
 use lina_core::{
-    routine,
+    goals::{self, EndedBy, NewRun, RoutineChange, StartedBy, cron},
+    permissions,
     store::AgentId,
-    work::{self, EndedBy, NewRun, RoutineChange, StartedBy},
+    talk,
 };
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
@@ -146,13 +147,13 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let sha256 = lina_core::artifacts::sha256(b"the notes");
     let (notice, pairing, silent) = sh! { store, |tx|
         let alpha = AgentId::new("alpha");
-        assert!(work::todo_close(tx, reopen, Some(""), EndedBy::Person, None).await?);
-        let notice = work::notice_add(tx, &alpha, work::Notice::Word("The train leaves at nine."), Some(goal.0)).await?;
-        seq! { work::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE goals.machines SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
-        let pairing = work::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
-        let silent = work::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
-        let shed = work::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?;
-        work::run_claim(tx, shed, &["codex".to_owned()], &[], Duration::ZERO).await?;
+        assert!(goals::todo_close(tx, reopen, Some(""), EndedBy::Person, None).await?);
+        let notice = talk::notice_add(tx, &alpha, talk::Notice::Word("The train leaves at nine."), Some(goal.0)).await?;
+        seq! { goals::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE goals.machines SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
+        let pairing = permissions::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
+        let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
+        let shed = goals::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?;
+        goals::run_claim(tx, shed, &["codex".to_owned()], &[], Duration::ZERO).await?;
         Ok((notice, pairing, silent))
     };
     let run = queue_run(&store, book, None).await;
@@ -168,7 +169,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         on: None,
     };
     let (alpha, now) = (AgentId::new("alpha"), SystemTime::now().into());
-    let yearly = routine::set(&store, &alpha, "yearly", ch, now)
+    let yearly = cron::set(&store, &alpha, "yearly", ch, now)
         .await
         .unwrap()
         .unwrap();

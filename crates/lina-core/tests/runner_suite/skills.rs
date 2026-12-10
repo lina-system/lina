@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lina_core::goals::{Needs, RunId, TaskId, TaskKind};
 use lina_core::store::Store;
-use lina_core::work::{Needs, RunId, TaskId, TaskKind};
 use serde_json::{Value, json};
 
 use super::lina_runner::{self, Runner, Scratch, git};

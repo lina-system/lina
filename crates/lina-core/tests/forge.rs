@@ -16,9 +16,9 @@ use lina_core::artifacts;
 use lina_core::forge::{
     self, Author, Change, Entry, Forge, ForgeError, Git, Hit, ListedKind, Version, Writes,
 };
+use lina_core::goals::verify;
+use lina_core::goals::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::verify;
-use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use magpie::Magpie;
 use server::{Core, TOKEN};
 use support::Database;
@@ -133,7 +133,7 @@ impl Ctx {
     }
     async fn set_area(&self, g: GoalId, a: &str) {
         assert!(
-            self.shared(async |tx| work::goal_area(tx, g, a).await)
+            self.shared(async |tx| goals::goal_area(tx, g, a).await)
                 .await
         );
     }
@@ -198,11 +198,11 @@ impl Ctx {
             .unwrap();
         let (goal, m) = store
             .shared(async |tx| {
-                let g = work::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
-                work::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
+                let g = goals::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
+                goals::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
                 Ok((
                     g,
-                    work::machine_join(tx, "box", "synthetic-token-box")
+                    goals::machine_join(tx, "box", "synthetic-token-box")
                         .await?
                         .unwrap(),
                 ))
@@ -235,14 +235,14 @@ impl Ctx {
                     needs: Default::default(),
                     secrets: vec![],
                 };
-                let task = work::plan_change(tx, goal, &[t], &[]).await?[0];
+                let task = goals::plan_change(tx, goal, &[t], &[]).await?[0];
                 let nr = NewRun {
                     brief: "write",
                     started_by: StartedBy::Plan,
                     tool: None,
                 };
-                let run = work::run_queue(tx, task, nr).await?.unwrap();
-                let cl = work::run_claim(tx, m, &["claude".into()], &[], Duration::from_secs(600))
+                let run = goals::run_queue(tx, task, nr).await?.unwrap();
+                let cl = goals::run_claim(tx, m, &["claude".into()], &[], Duration::from_secs(600))
                     .await?
                     .unwrap();
                 assert_eq!(cl.run, run);
@@ -263,7 +263,7 @@ impl Ctx {
             head: None,
         };
         assert!(
-            self.shared(async |tx| work::run_end(tx, cl.run, cl.claim, end).await)
+            self.shared(async |tx| goals::run_end(tx, cl.run, cl.claim, end).await)
                 .await
         );
         verify::one(&self.store, cl.run).await.unwrap();
@@ -319,7 +319,7 @@ impl Ctx {
         let mut out = Vec::new();
         for (n, _) in FILES {
             let c = self
-                .shared(async |tx| work::artifact(tx, run, n).await)
+                .shared(async |tx| goals::artifact(tx, run, n).await)
                 .await
                 .unwrap()
                 .commit

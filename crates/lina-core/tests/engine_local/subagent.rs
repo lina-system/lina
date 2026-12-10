@@ -1,7 +1,7 @@
 //! A run of the plain subagent on the engine (lina#106).
 
+use lina_core::goals::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -40,7 +40,7 @@ async fn started(name: &str, brief: &str) -> Run {
     let run = store
         .shared(async |tx| {
             let goal: GoalId =
-                work::goal_open(tx, &owner, conv, "ship", "do it", None, None).await?;
+                goals::goal_open(tx, &owner, conv, "ship", "do it", None, None).await?;
             let task = NewTask {
                 title: "Look it up".into(),
                 purpose: "Look it up".into(),
@@ -53,8 +53,8 @@ async fn started(name: &str, brief: &str) -> Run {
                 needs: Default::default(),
                 secrets: Vec::new(),
             };
-            let task = work::plan_change(tx, goal, &[task], &[]).await?[0];
-            Ok(work::run_queue(
+            let task = goals::plan_change(tx, goal, &[task], &[]).await?[0];
+            Ok(goals::run_queue(
                 tx,
                 task,
                 NewRun {

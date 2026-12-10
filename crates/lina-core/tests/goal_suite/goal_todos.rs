@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::common::*;
-use lina_core::work::{Answer, Answered, EndedBy, Source, Stand, TodoId};
+use lina_core::goals::{Answer, Answered, EndedBy, Source, Stand, TodoId};
 
 const QUEUED: &str = "queued: Collect vendors";
 const SHADE: &str = "Which shade?";
@@ -45,10 +45,10 @@ fn shade(goal: GoalId, task: Option<TaskId>, judgement: bool) -> NewTodo<'static
 async fn ask(s: &Store, new: NewTodo<'static>) -> TodoId {
     let a = alpha();
     shared(s, async |tx| {
-        if let Some(t) = work::todo_ask_again(tx, &a, new).await? {
+        if let Some(t) = goals::todo_ask_again(tx, &a, new).await? {
             return Ok(t);
         }
-        Ok(work::todo_open(tx, &a, new).await?.unwrap())
+        Ok(goals::todo_open(tx, &a, new).await?.unwrap())
     })
     .await
 }
@@ -168,7 +168,7 @@ async fn a_close_on_the_persons_earlier_word_takes_no_words_of_this_turn() {
     let (db, s) = store("goal_close_earlier").await;
     let (goal, _, _) = open_goal(&s, "alpha", "Plan the pottery class", "do it well", &[]).await;
     shared(&s, async |tx| {
-        work::goal_stop(tx, goal, "it used its 40 runs").await
+        goals::goal_stop(tx, goal, "it used its 40 runs").await
     })
     .await;
     let new = NewTodo {
@@ -225,13 +225,13 @@ async fn a_judgement_asked_again_is_not_ended_by_the_rest() {
     let src = EndedBy::Agent(Source::Evidence);
     let note = Some("답은 아직 없음");
     shared(&s, async |tx| {
-        work::todo_close(tx, question, None, src, note).await
+        goals::todo_close(tx, question, None, src, note).await
     })
     .await;
 
     assert_eq!(ask(&s, shade(goal, None, true)).await, question);
     let ans = shared(&s, async |tx| {
-        work::todo_answer(tx, size, Answer::Rest).await
+        goals::todo_answer(tx, size, Answer::Rest).await
     })
     .await;
     assert_eq!(ans, Answered::Ended(vec![size]));

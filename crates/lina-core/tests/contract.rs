@@ -33,11 +33,11 @@ use std::{
 };
 
 use futures_util::StreamExt as _;
-use lina_core::store::{AgentId, Store};
-use lina_core::work::{
+use lina_core::goals::{
     self, Check, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, StartedBy, TaskId,
     TaskKind, TodoId,
 };
+use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
 use reqwest::{Method, RequestBuilder, header::HeaderMap};
 use serde_json::{Map, Value, json};
@@ -341,7 +341,7 @@ fn task(title: &str, doer: Option<&str>) -> NewTask {
     seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![] } }
 }
 async fn plan(s: &Store, g: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
-    sh! { s, |tx| work::plan_change(tx, g, tasks, &[]).await }
+    sh! { s, |tx| goals::plan_change(tx, g, tasks, &[]).await }
 }
 async fn plan_t(s: &Store, g: GoalId, titles: &[&str]) -> Vec<TaskId> {
     plan(s, g, &mapv(titles, |t| task(t, None))).await
@@ -361,19 +361,19 @@ async fn ask(
 ) -> TodoId {
     let (why, o, r, j) = meta;
     let opts = mapv(o, |s| (*s).to_owned());
-    sh! { s, |tx| work::todo_open(tx, &AgentId::new(k), NewTodo { goal: gt.0, task: gt.1, what: w, why, recommend: r, material: "", once_key: None, options: &opts, due: None, judgement: j, held: false, opened_by: OpenedBy::Agent }).await }.unwrap()
+    sh! { s, |tx| goals::todo_open(tx, &AgentId::new(k), NewTodo { goal: gt.0, task: gt.1, what: w, why, recommend: r, material: "", once_key: None, options: &opts, due: None, judgement: j, held: false, opened_by: OpenedBy::Agent }).await }.unwrap()
 }
 #[allow(dead_code)]
 fn facts_with(
-    os: work::Os,
+    os: goals::Os,
     gpus: &[(u32, u64)],
     slots: u32,
     gpu_slots: u32,
     steady: bool,
     fast_link: bool,
-) -> work::Facts {
-    let gpus = mapv(gpus, |&(index, memory)| work::Gpu { index, memory });
-    seq! { work::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link } }
+) -> goals::Facts {
+    let gpus = mapv(gpus, |&(index, memory)| goals::Gpu { index, memory });
+    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link } }
 }
 #[allow(dead_code)]
 async fn join_machine(
@@ -382,25 +382,25 @@ async fn join_machine(
     code: &str,
     token: &str,
     tools: &[&str],
-    facts: work::Facts,
-) -> work::MachineId {
+    facts: goals::Facts,
+) -> goals::MachineId {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| let m = work::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?; work::machine_join(tx, code, token).await?.unwrap(); work::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
+    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?; goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
 }
 #[allow(dead_code)]
-async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> work::RunId {
-    sh! { s, |tx| Ok(work::run_queue(tx, task_id, NewRun { brief: "go", started_by: StartedBy::Plan, tool }).await?.unwrap()) }
+async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::RunId {
+    sh! { s, |tx| Ok(goals::run_queue(tx, task_id, NewRun { brief: "go", started_by: StartedBy::Plan, tool }).await?.unwrap()) }
 }
 #[allow(dead_code)]
 async fn claim_run(
     s: &Store,
-    m: work::MachineId,
+    m: goals::MachineId,
     tools: &[&str],
     gpus: &[u32],
     lease: Duration,
-) -> Option<work::Claimed> {
+) -> Option<goals::Claimed> {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| work::run_claim(tx, m, &tools, gpus, lease).await }
+    sh! { s, |tx| goals::run_claim(tx, m, &tools, gpus, lease).await }
 }
 async fn items(c: &Core, q: &str) -> Vec<Value> {
     arr(&get_ok(c, "GET /work/items", &format!("/work/items{q}")).await["items"]).to_vec()
@@ -420,7 +420,7 @@ async fn talk(c: &Core, agent: &str, msg: &str) {
     seq! { assert_eq!(a.status, 200); assert!(evs.ends_with(&["run.completed", "done"]), "turn of {agent} incomplete: {fs:?}"); }
 }
 async fn stand(s: &Store, g: GoalId) -> Value {
-    let st = sh! { s, |tx| work::stand(tx, g).await }.unwrap();
+    let st = sh! { s, |tx| goals::stand(tx, g).await }.unwrap();
     let name = match st.reading {
         Reading::NotStarted => "not_started",
         Reading::Running => "running",
@@ -546,15 +546,15 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     goal_missing_the_counts_fails(&read(None, None).await);
     let ts = ["Book the train", "Book the hotel", "Pack the bag"];
     let tasks = plan_t(&store, goal, &ts).await;
-    let m = sh! { &store, |tx| work::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await };
+    let m = sh! { &store, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await };
     let q = queue_run(&store, tasks[0], None).await;
     let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
     seq! {
         read(Some(0), Some(3)).await;
         assert_eq!(c.run, q);
-        sh! { &store, |tx| let end = End { cause: "exit", exit_code: Some(0), result: Some("done"), head: None }; assert!(work::run_end(tx, c.run, c.claim, end).await? && work::run_check(tx, c.run, Check::Proven).await?); Ok(()) };
+        sh! { &store, |tx| let end = End { cause: "exit", exit_code: Some(0), result: Some("done"), head: None }; assert!(goals::run_end(tx, c.run, c.claim, end).await? && goals::run_check(tx, c.run, Check::Proven).await?); Ok(()) };
         read(Some(1), Some(3)).await;
-        sh! { &store, |tx| work::plan_change(tx, goal, &[], &[(tasks[1], "not needed")]).await };
+        sh! { &store, |tx| goals::plan_change(tx, goal, &[], &[(tasks[1], "not needed")]).await };
         read(Some(1), Some(2)).await;
     }
 }
@@ -674,7 +674,7 @@ async fn the_person_s_list_holds_each_agent_s_open_to_do_under_its_agent() {
 #[tokio::test]
 async fn at_each_moment_of_a_goal_the_item_reads_its_state_what_it_waits_for_and_its_line() {
     let (_db, store, _m, core, goal, _) = trip("contract_moments").await;
-    let line = async |l: &str| assert!(sh! { &store, |tx| work::line_set(tx, goal.0, l).await });
+    let line = async |l: &str| assert!(sh! { &store, |tx| goals::line_set(tx, goal.0, l).await });
     let read = async |st: &str, l: &str| {
         let (r, s) = (item(&core, goal.0).await, stand(&store, goal).await);
         seq! { assert_eq!(s["state"], st); check!(r; "state" => s["state"], "detail" => s["detail"], "line" => l); r }
@@ -683,7 +683,7 @@ async fn at_each_moment_of_a_goal_the_item_reads_its_state_what_it_waits_for_and
         line("Working out a plan.").await; read("running", "Working out a plan.").await;
         plan_t(&store, goal, &["Book the train"]).await; todo(&store, "alpha", Some(goal), "Which day suits you?").await;
         line("Waiting on the day.").await; assert_ne!(read("waiting", "Waiting on the day.").await["detail"], json!([]));
-        sh! { &store, |tx| work::goal_stop(tx, goal, "The trip is off.").await };
+        sh! { &store, |tx| goals::goal_stop(tx, goal, "The trip is off.").await };
         line("Stopped as asked.").await; assert_eq!(read("stopped", "Stopped as asked.").await["detail"], json!(["The trip is off."]));
     }
 }
@@ -837,7 +837,7 @@ async fn a_revised_to_do_keeps_its_id_and_card_one_event_arrives_and_a_new_optio
     let options = ["Thu".to_owned(), "Fri".to_owned()];
     seq! {
         assert_eq!(next(&mut socket).await["events"], json!([]));
-        assert!(sh! { &store, |tx| work::todo_revise(tx, asked, work::Revision { what: "When do we leave?", why: "Friday was asked for.", recommend: "Fri", material: "", options: &options }).await });
+        assert!(sh! { &store, |tx| goals::todo_revise(tx, asked, goals::Revision { what: "When do we leave?", why: "Friday was asked for.", recommend: "Fri", material: "", options: &options }).await });
         expect_todos(&mut socket, &[&asked.0.to_string()]).await;
         let read = item(&core, asked.0).await;
         check!(read; "id" => asked.0.to_string(), "state" => "waiting"); check!(read["todo"]; "options" => json!(["Thu", "Fri"]), "answer" => Value::Null);

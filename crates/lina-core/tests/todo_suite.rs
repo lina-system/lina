@@ -9,13 +9,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Days, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
-use lina_core::show_held;
-use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::work::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
-use lina_core::work::{
+use lina_core::goals::{
     self, Check, EndedBy, Filter, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy, Reading,
-    RunId, Same, SettingsEdit, SettingsWrite, StartedBy, TaskId, TaskKind, TaskNeeds, TodoId,
+    RunId, Same, StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
+use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
+use lina_core::push;
+use lina_core::settings::{self, SettingsEdit, SettingsWrite};
+use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_mock_magpie as magpie;
 use magpie::{Magpie, Reply, Request};
 use reqwest::{Method, StatusCode};
@@ -192,11 +193,11 @@ async fn open_goal(
         VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id";
     let conv: Uuid = scoped(s, async |tx| Ok(tx.query_one(sql, &[]).await?.get(0))).await;
     let (goal, tasks) = shared(s, async |tx| {
-        let g = work::goal_open(tx, &ag, conv, title, dir, None, None).await?;
+        let g = goals::goal_open(tx, &ag, conv, title, dir, None, None).await?;
         let out = if ts.is_empty() {
             vec![]
         } else {
-            work::plan_change(tx, g, ts, &[]).await?
+            goals::plan_change(tx, g, ts, &[]).await?
         };
         Ok((g, out))
     })
@@ -204,11 +205,11 @@ async fn open_goal(
     (goal, conv, tasks)
 }
 async fn goal_done(s: &Store, g: GoalId) {
-    let res = shared(s, async |tx| work::goal_done_by_person(tx, g).await).await;
-    assert!(matches!(res, work::Marked::Done));
+    let res = shared(s, async |tx| goals::goal_done_by_person(tx, g).await).await;
+    assert!(matches!(res, goals::Marked::Done));
 }
 async fn goal_stop(s: &Store, g: GoalId, why: &str) {
-    assert!(shared(s, async |tx| work::goal_stop(tx, g, why).await).await);
+    assert!(shared(s, async |tx| goals::goal_stop(tx, g, why).await).await);
 }
 fn new_task(title: &str, tool: Option<&str>, secrets: Vec<secrets::Entry>) -> NewTask {
     NewTask {
@@ -247,7 +248,7 @@ fn new_todo<'a>(
 }
 async fn insert_todo(s: &Store, new: NewTodo<'_>) -> TodoId {
     let f = shared(s, async |tx| {
-        Ok(work::todo_open(tx, &AgentId::new(AGENT), new)
+        Ok(goals::todo_open(tx, &AgentId::new(AGENT), new)
             .await?
             .unwrap())
     });
@@ -270,7 +271,7 @@ async fn queue_run(s: &Store, task: TaskId, brief: &str, tool: Option<&str>) -> 
         tool,
     };
     shared(s, async |tx| {
-        Ok(work::run_queue(tx, task, new).await?.unwrap())
+        Ok(goals::run_queue(tx, task, new).await?.unwrap())
     })
     .await
 }
@@ -746,15 +747,15 @@ async fn plan_refuses_a_task_with_no_purpose() {
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
-    let g = |index, memory| work::Gpu { index, memory };
+    let g = |index, memory| goals::Gpu { index, memory };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
-    let facts = work::Facts {
-        os: work::Os::Linux,
+    let facts = goals::Facts {
+        os: goals::Os::Linux,
         arch: "x86_64".into(),
         cpus: 32,
         memory: 128_000,
         gpus,
-        permissions: work::Permissions::default(),
+        permissions: goals::Permissions::default(),
         unconfined: vec![],
         user_setup: vec![],
         slots: 1,
@@ -763,10 +764,10 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         fast_link: true,
     };
     shared(s, async |tx| {
-        work::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
+        goals::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
         let tok = format!("synthetic-token-{name}");
-        let m = work::machine_join(tx, name, &tok).await?.unwrap();
-        work::machine_seen(tx, m, tools, &facts).await?;
+        let m = goals::machine_join(tx, name, &tok).await?.unwrap();
+        goals::machine_seen(tx, m, tools, &facts).await?;
         Ok(m)
     })
     .await
@@ -780,8 +781,8 @@ async fn render_queued(s: &Store, tool: Option<&str>) -> RunId {
     let (_, _, tasks) = open_goal(s, "render", "render it", &[task]).await;
     queue_run(s, tasks[0], "render it", tool).await
 }
-async fn claim_run(s: &Store, m: MachineId, ts: &[String], gpus: &[u32]) -> Option<work::Claimed> {
-    shared(s, async |tx| work::run_claim(tx, m, ts, gpus, LEASE).await).await
+async fn claim_run(s: &Store, m: MachineId, ts: &[String], gpus: &[u32]) -> Option<goals::Claimed> {
+    shared(s, async |tx| goals::run_claim(tx, m, ts, gpus, LEASE).await).await
 }
 
 #[tokio::test]
@@ -1098,8 +1099,8 @@ async fn secret_queued(s: &Store, secrets: Vec<secrets::Entry>) -> RunId {
 async fn box_machine(s: &Store) -> String {
     let token = "synthetic-token-box".to_owned();
     shared(s, async |tx| {
-        work::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
-        work::machine_join(tx, "box", &token).await
+        goals::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
+        goals::machine_join(tx, "box", &token).await
     })
     .await;
     token
@@ -1246,7 +1247,7 @@ async fn a_claim_reads_the_vault_after_its_commit_and_hands_nothing_once_its_run
     let dropped = env.store.shared(async |tx| {
         let sql = "SELECT task_id, goal_id FROM goals.runs JOIN goals.tasks USING (task_id) WHERE run_id = $1";
         let r = tx.query_one(sql, &[&run_id.0]).await?;
-        work::plan_change(tx, GoalId(r.get(1)), &[], &[(TaskId(r.get(0)), "not needed")]).await
+        goals::plan_change(tx, GoalId(r.get(1)), &[], &[(TaskId(r.get(0)), "not needed")]).await
     });
     tokio::time::timeout(Duration::from_secs(5), dropped)
         .await
@@ -1351,8 +1352,8 @@ async fn setup_beta_person(db: &Database, s: &Store, zone: Tz, ceiling: i64) {
     let by = json!({"kind": "cli", "principal": "owner", "device": "local"});
     let patch = json!({"todos": {"ceiling": ceiling}});
     let written = shared(s, async |tx| {
-        let newest = work::settings_revision(tx, None).await?.unwrap();
-        work::settings_write(tx, &newest.etag(), SettingsEdit::Patch(&patch), &by, false).await
+        let newest = settings::settings_revision(tx, None).await?.unwrap();
+        settings::settings_write(tx, &newest.etag(), SettingsEdit::Patch(&patch), &by, false).await
     })
     .await;
     assert!(matches!(written, SettingsWrite::Written { .. }));
@@ -1362,10 +1363,10 @@ async fn answered(s: &Store, goal: GoalId) {
     shared(s, async |tx| {
         let mut new = new_todo(Some(goal), None, "Shall we start?", &[]);
         new.why = "The build waits on it.";
-        let todo = work::todo_open(tx, &AgentId::new(AGENT), new)
+        let todo = goals::todo_open(tx, &AgentId::new(AGENT), new)
             .await?
             .unwrap();
-        work::todo_close(tx, todo, Some("Yes."), EndedBy::Person, None).await
+        goals::todo_close(tx, todo, Some("Yes."), EndedBy::Person, None).await
     })
     .await;
 }
@@ -1391,7 +1392,7 @@ async fn listed(s: &Store) -> Vec<String> {
         on_person: true,
         ..Filter::default()
     };
-    let items = shared(s, async |tx| work::items(tx, &f).await).await;
+    let items = shared(s, async |tx| goals::items(tx, &f).await).await;
     let mut out = Vec::new();
     for i in items {
         out.push(
@@ -1411,7 +1412,7 @@ async fn carded(s: &Store) -> Vec<String> {
     .await
 }
 async fn pushed(s: &Store) -> Vec<String> {
-    let owed = shared(s, async |tx| work::push_owed(tx).await).await;
+    let owed = shared(s, async |tx| push::push_owed(tx).await).await;
     let mut out = Vec::new();
     for o in owed {
         let v: Value = serde_json::from_str(&o.message).unwrap();
@@ -1442,7 +1443,7 @@ async fn judgements_of_a_goal_session_reach_the_person_at_set_times_two_a_day_in
     setup_beta_person(&db, &s, ZONE, 2).await;
     let u = "https://push.example/phone";
     let sub = shared(&s, async |tx| {
-        work::push_subscribe(tx, u, &[4; 65], &[7; 16], None).await
+        push::push_subscribe(tx, u, &[4; 65], &[7; 16], None).await
     });
     sub.await;
     desk(&s, &[]).await;
@@ -1635,19 +1636,19 @@ async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_end
     let agent = AgentId::new(AGENT);
     let lease = Duration::from_secs(60);
     let cl = shared(&s, async |tx| {
-        let mc = work::machine_invite(tx, "bench", &agent, "bench", lease).await?;
-        work::run_claim(tx, mc, &["claude".to_owned()], &[], lease).await
+        let mc = goals::machine_invite(tx, "bench", &agent, "bench", lease).await?;
+        goals::run_claim(tx, mc, &["claude".to_owned()], &[], lease).await
     });
     let cl = cl.await.expect("a queued run to claim");
-    let end = work::End {
+    let end = goals::End {
         cause: "exit",
         exit_code: Some(0),
         result: Some("Sanded."),
         head: None,
     };
     let fin = shared(&s, async |tx| {
-        assert!(work::run_end(tx, cl.run, cl.claim, end).await?);
-        assert!(work::run_check(tx, cl.run, Check::Proven).await?);
+        assert!(goals::run_end(tx, cl.run, cl.claim, end).await?);
+        assert!(goals::run_check(tx, cl.run, Check::Proven).await?);
         Ok(())
     });
     fin.await;
@@ -1749,7 +1750,7 @@ async fn item_state(s: &Store, id: Uuid) -> String {
 }
 async fn held_on_the_person(s: &Store, g: GoalId, t: TaskId) {
     until("waiting", async || {
-        let st = shared(s, async |tx| work::stand(tx, g).await)
+        let st = shared(s, async |tx| goals::stand(tx, g).await)
             .await
             .unwrap();
         st.reading == Reading::Waiting && st.detail == [WHAT]
@@ -1905,8 +1906,8 @@ async fn an_answer_to_one_of_two_goals_same_decisions_ends_both() {
             recommend: EARLIER,
             ..new_todo(Some(g), None, w, opts)
         };
-        let first = work::todo_open(tx, &agent, new(g0, WHAT)).await?.unwrap();
-        let Same::Opened(second) = work::todo_same(tx, &agent, first, new(g1, RETITLED)).await?
+        let first = goals::todo_open(tx, &agent, new(g0, WHAT)).await?.unwrap();
+        let Same::Opened(second) = goals::todo_same(tx, &agent, first, new(g1, RETITLED)).await?
         else {
             panic!()
         };
@@ -1944,11 +1945,11 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
     let (goal, _, first) = twin_goal(&s, WHAT).await;
     let second = shared(&s, async |tx| {
         let t = release_task("Announce", "announced");
-        let task = work::plan_change(tx, goal, &[t], &[]).await?[0];
+        let task = goals::plan_change(tx, goal, &[t], &[]).await?[0];
         let mut new = new_todo(Some(goal), Some(task), other, &[]);
         new.why = "The announcement waits on it.";
         new.recommend = "Yes";
-        work::todo_open(tx, &agent, new).await?;
+        goals::todo_open(tx, &agent, new).await?;
         Ok(task)
     })
     .await;

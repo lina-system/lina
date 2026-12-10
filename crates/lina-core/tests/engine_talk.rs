@@ -16,8 +16,6 @@ mod harness;
 #[allow(unused_imports, reason = "the modules use the helpers they need")]
 use harness::*;
 
-#[path = "talk/brain.rs"]
-mod brain;
 #[path = "talk/briefing.rs"]
 mod briefing;
 #[path = "talk/call_records.rs"]
@@ -46,6 +44,8 @@ mod mcp_servers;
 mod memory;
 #[path = "talk/nightly.rs"]
 mod nightly;
+#[path = "talk/pages.rs"]
+mod pages;
 #[path = "talk/point.rs"]
 mod point;
 #[path = "talk/read_file.rs"]

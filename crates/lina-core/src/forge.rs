@@ -17,9 +17,9 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::artifacts;
+use crate::goals::RunId;
 use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, Store, StoreError};
-use crate::work::RunId;
 
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";
@@ -940,7 +940,7 @@ async fn move_from_previous_area(store: &Store, forge: &impl Forge) {
         move_goal(store, forge, goal, &src, &area).await;
     }
     // Folders saved via Desk have no artifact rows, so check area repository trees directly.
-    let area_repos = store.shared(async |tx| crate::work::area_repos(tx).await);
+    let area_repos = store.shared(async |tx| crate::goals::area_repos(tx).await);
     let Some(repos) = report_store(area_repos.await) else {
         return;
     };

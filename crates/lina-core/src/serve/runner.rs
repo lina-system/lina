@@ -20,18 +20,18 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::run_after::{self, AfterFile};
+use crate::goals::run_result::RunResult;
+use crate::goals::run_skills::{self, Folder, Skills};
+use crate::goals::{
+    self, AfterRow, Claim, Claimed, End, MachineId, NewRun, RunId, StartedBy, guidance, subagent,
+    verify,
+};
 use crate::large_files::Pointer;
-use crate::run_after::{self, AfterFile};
-use crate::run_result::RunResult;
-use crate::run_skills::{self, Folder, Skills};
+use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
+use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
 use crate::skills;
 use crate::store::{self, Store, StoreError, Transaction};
-use crate::work::secrets::{self, Secrets, SecretsError, Used, Vault};
-use crate::work::{
-    self, AfterRow, Claim, Claimed, End, MachineId, NewRun, RunId, SecretAction, SecretBy,
-    SecretUse, StartedBy,
-};
-use crate::{guidance, subagent, verify};
 
 const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
 /// Under the runner's 30s request timeout so the runner gets the poll's answer before giving up.
@@ -63,9 +63,9 @@ struct Poll {
     free_gpus: Vec<u32>,
     tools: Vec<String>,
     claims: Vec<Held>,
-    facts: work::Facts,
+    facts: goals::Facts,
     #[serde(default)]
-    failing: Vec<work::FailingTool>,
+    failing: Vec<goals::FailingTool>,
 }
 
 #[derive(Deserialize)]
@@ -187,7 +187,7 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
 
 /// Re-joins queued tasks joined at another skills folder version so runs receive the files they were joined at.
 async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError> {
-    let waiting = work::runs_with_skills(tx).await?;
+    let waiting = goals::runs_with_skills(tx).await?;
     if waiting.is_empty() {
         return Ok(Read::Needless);
     }
@@ -204,9 +204,9 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
             .map_err(|error| error.to_string())
             .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
         match joined {
-            Ok(needs) => work::task_needs_set(tx, run.task, &needs).await?,
+            Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
             Err(refusal) => {
-                work::run_unjoined(tx, run.run, &format!("skills: {refusal}")).await?;
+                goals::run_unjoined(tx, run.run, &format!("skills: {refusal}")).await?;
             }
         }
     }
@@ -233,7 +233,7 @@ async fn give(
         match gathered {
             Ok(skills) => Some(skills),
             Err(error) => {
-                work::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {error}"))
+                goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {error}"))
                     .await?;
                 return Ok(None);
             }
@@ -244,7 +244,7 @@ async fn give(
     } else {
         guidance::Task::Other
     };
-    let after_rows = work::artifacts_after(tx, claimed.task).await?;
+    let after_rows = goals::artifacts_after(tx, claimed.task).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
@@ -283,9 +283,10 @@ async fn handed(
             // The read happened even if the claim expired meanwhile, so its connection record comes first.
             if let Some(vault) = vault {
                 let titles: Vec<&str> = entries.iter().map(|e| e.item.as_str()).collect();
-                work::connection_read(tx, vault.name(), &titles, read.as_ref().map(|_| ())).await?;
+                permissions::connection_read(tx, vault.name(), &titles, read.as_ref().map(|_| ()))
+                    .await?;
             }
-            if !work::run_renew(tx, run, claim, app.lease).await? {
+            if !goals::run_renew(tx, run, claim, app.lease).await? {
                 return Ok(None);
             }
             let used = match read {
@@ -304,7 +305,7 @@ async fn handed(
                     vault: vault.name(),
                     by: SecretBy::Run(run),
                 };
-                work::secret_use(tx, row).await?;
+                permissions::secret_use(tx, row).await?;
             }
             Ok(Some(used))
         })
@@ -344,13 +345,13 @@ async fn unread(
     let until = SystemTime::now() + SECRETS_WAIT;
     match error {
         SecretsError::Away(line) => {
-            work::run_waits(tx, run, claim, until, &format!("secrets: {line}")).await?;
+            goals::run_waits(tx, run, claim, until, &format!("secrets: {line}")).await?;
         }
         error @ SecretsError::Off => {
-            work::run_waits(tx, run, claim, until, &format!("secrets: {error}")).await?;
+            goals::run_waits(tx, run, claim, until, &format!("secrets: {error}")).await?;
         }
         SecretsError::Missing(title) => {
-            work::run_unstarted(
+            goals::run_unstarted(
                 tx,
                 run,
                 claim,
@@ -359,7 +360,7 @@ async fn unread(
             .await?;
         }
         error => {
-            work::run_unstarted(tx, run, claim, &format!("secrets: {error}")).await?;
+            goals::run_unstarted(tx, run, claim, &format!("secrets: {error}")).await?;
         }
     }
     Ok(())
@@ -402,7 +403,7 @@ async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
         Ok(Ok(files)) => {
             given.after = files;
             let holds = app
-                .shared(async |tx| work::run_renew(tx, run, claim, app.lease).await)
+                .shared(async |tx| goals::run_renew(tx, run, claim, app.lease).await)
                 .await?;
             return Ok(holds.then_some(given));
         }
@@ -413,7 +414,7 @@ async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
             AFTER_READ_LIMIT.as_secs()
         ),
     };
-    app.shared(async |tx| work::run_unstarted(tx, run, claim, &cause).await)
+    app.shared(async |tx| goals::run_unstarted(tx, run, claim, &cause).await)
         .await?;
     Ok(None)
 }
@@ -535,7 +536,7 @@ where
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(unauthorized)?;
         let machine = Store::from_ref(state)
-            .shared(async |tx| work::machine_by_token(tx, token).await)
+            .shared(async |tx| goals::machine_by_token(tx, token).await)
             .await
             .map_err(Refusal::store)?
             .ok_or_else(unauthorized)?;
@@ -546,7 +547,7 @@ where
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     let token = mint();
     let machine = app
-        .shared(async |tx| work::machine_join(tx, &join.code, &token).await)
+        .shared(async |tx| goals::machine_join(tx, &join.code, &token).await)
         .await?
         .ok_or_else(|| {
             Refusal::new(
@@ -569,17 +570,17 @@ async fn poll(
     let (stop, notes, run) = app
         .shared(async |tx| {
             // machine_tools reads tools as the set that was working, before this poll replaces it.
-            work::machine_tools(tx, machine, &poll.failing).await?;
-            work::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
+            goals::machine_tools(tx, machine, &poll.failing).await?;
+            goals::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
-                if work::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
+                if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
                     kept.push(held.run);
                 } else {
                     stop.push(held.run);
                 }
             }
-            let notes = work::run_notes_hand(tx, &kept)
+            let notes = goals::run_notes_hand(tx, &kept)
                 .await?
                 .into_iter()
                 .map(|(run, words)| Note { run, words })
@@ -593,9 +594,9 @@ async fn poll(
                     if let Read::Folder(read) = read {
                         folder = Some(read);
                     }
-                    work::run_claim(tx, machine, tools, free, lease).await?
+                    goals::run_claim(tx, machine, tools, free, lease).await?
                 } else {
-                    work::run_claim_without_skills(tx, machine, tools, free, lease).await?
+                    goals::run_claim_without_skills(tx, machine, tools, free, lease).await?
                 };
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
@@ -605,7 +606,7 @@ async fn poll(
                     app.started.elapsed(),
                     app.lease,
                 ) {
-                    claimed = work::run_take(tx, machine, tools, free, app.hold, lease).await?;
+                    claimed = goals::run_take(tx, machine, tools, free, app.hold, lease).await?;
                 }
             }
             let run = match claimed {
@@ -645,11 +646,11 @@ async fn end(
                     "secrets: the value of \"{}\" was in {}",
                     leak.item, leak.file
                 );
-                return work::run_unstarted(tx, run, claim, &cause).await;
+                return goals::run_unstarted(tx, run, claim, &cause).await;
             }
             if let Some(until) = report.limit_until {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return work::run_waits(tx, run, claim, until, "usage limit").await;
+                return goals::run_waits(tx, run, claim, until, "usage limit").await;
             }
             let kind = tx
                 .query_opt(KIND, &[&run.0])
@@ -663,7 +664,7 @@ async fn end(
                 result: report.result.as_deref(),
                 head: report.head.as_deref(),
             };
-            work::run_end(tx, run, claim, end).await
+            goals::run_end(tx, run, claim, end).await
         })
         .await?;
     if !ended {
@@ -741,14 +742,14 @@ pub(super) async fn leases(app: Arc<App>) {
             .services
             .store
             .shared(async |tx| {
-                for lapsed in work::runs_lapsed(tx).await? {
-                    if work::run_lost(tx, lapsed.run).await? {
+                for lapsed in goals::runs_lapsed(tx).await? {
+                    if goals::run_lost(tx, lapsed.run).await? {
                         let next = NewRun {
                             brief: &lapsed.brief,
                             started_by: StartedBy::Rule,
                             tool: lapsed.tool.as_deref(),
                         };
-                        work::run_queue(tx, lapsed.task, next).await?;
+                        goals::run_queue(tx, lapsed.task, next).await?;
                     }
                 }
                 Ok(())
@@ -777,7 +778,7 @@ pub(super) async fn verifying(app: Arc<App>) {
 mod tests {
     use super::*;
     use crate::large_files::POINTER_LIMIT;
-    use crate::work::secrets::StandIn;
+    use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
     use axum::extract::{FromRequest, Request};

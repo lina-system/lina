@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::refine::{self, summary::Summary};
+use crate::memory::refine::{self, summary::Summary};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
 use crate::talk::{self, Turn};

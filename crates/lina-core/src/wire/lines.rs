@@ -6,8 +6,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::model::Call;
-use crate::split::{self, Splitter};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::split::{self, Splitter};
 
 #[derive(Clone, Debug)]
 pub struct Conversation {
@@ -18,7 +18,7 @@ pub struct Conversation {
 #[derive(Clone, Copy, Debug)]
 pub struct Rows {
     pub turn: Uuid,
-    /// Blank lines between blocks end a bubble (crate::split), matching the live stream.
+    /// Blank lines between blocks end a bubble (crate::talk::split), matching the live stream.
     pub blank: bool,
     /// Fresh sessions do not persist lines, so row ids are scoped to `turn` to avoid collisions across turns.
     pub fresh: bool,

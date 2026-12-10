@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::common::*;
 use lina_core::artifacts;
-use lina_core::verify;
+use lina_core::goals::verify;
 
 const NOTES: &str = "the shed notes";
 const RUN_RESULT: &str = "result: done\nstands: It is written.\nnext: Read the files.\nartifacts: notes.md\n\nSee the files.";
@@ -23,9 +23,9 @@ async fn proven(s: &Store, home: &Path) -> RunId {
         tool: None,
     };
     let (run, claim) = shared(s, async |tx| {
-        let run = work::run_queue(tx, tasks[0], nr).await?.unwrap();
+        let run = goals::run_queue(tx, tasks[0], nr).await?.unwrap();
         let (tools, dur) = (["claude".into()], Duration::from_secs(600));
-        let c = work::run_claim(tx, machine, &tools, &[], dur)
+        let c = goals::run_claim(tx, machine, &tools, &[], dur)
             .await?
             .unwrap();
         Ok((run, c.claim))

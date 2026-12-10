@@ -14,7 +14,7 @@ async fn stuck_goal(s: &Store) -> GoalId {
     })
     .await;
     shared(s, async |tx| {
-        let g = work::goal_open(
+        let g = goals::goal_open(
             tx,
             &agent,
             conv,
@@ -25,7 +25,7 @@ async fn stuck_goal(s: &Store) -> GoalId {
         )
         .await?;
         for _ in 0..3 {
-            assert!(work::goal_wake(tx, g).await?);
+            assert!(goals::goal_wake(tx, g).await?);
         }
         Ok(g)
     })

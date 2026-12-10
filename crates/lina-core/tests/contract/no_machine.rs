@@ -1,18 +1,18 @@
 use super::{
-    Duration, NewTask, claim_run, eq, facts_with, goal, item, join_machine, plan, queue_run, seq,
-    setup_core, task, work,
+    Duration, NewTask, claim_run, eq, facts_with, goal, goals, item, join_machine, plan, queue_run,
+    seq, setup_core, task,
 };
 
 const GPU_TOOL: &str = "gpu-stand-in";
 const LEASE: Duration = Duration::from_secs(600);
 
-async fn assert_no_machine(core: &super::Core, id: work::TaskId, expected: bool) {
+async fn assert_no_machine(core: &super::Core, id: goals::TaskId, expected: bool) {
     let r = item(core, id.0).await;
     eq! { r["task"]["runs"][0]["state"] => "queued"; r["task"]["runs"][0]["no_machine"] => expected; }
 }
-fn own_needs(title: &str, needs: work::Needs) -> NewTask {
+fn own_needs(title: &str, needs: goals::Needs) -> NewTask {
     NewTask {
-        needs: work::TaskNeeds::own(needs),
+        needs: goals::TaskNeeds::own(needs),
         ..task(title, None)
     }
 }
@@ -25,7 +25,7 @@ async fn setup_task(
     super::Store,
     super::Magpie,
     super::Core,
-    work::TaskId,
+    goals::TaskId,
 ) {
     let (db, store, m, core) = setup_core(db, vec![]).await;
     let (g, _) = goal(&store, "alpha", "Ship it").await;
@@ -35,10 +35,10 @@ async fn setup_task(
 async fn join_os(
     s: &super::Store,
     name: &str,
-    os: work::Os,
+    os: goals::Os,
     tools: &[&str],
     gpus: &[(u32, u64)],
-) -> work::MachineId {
+) -> goals::MachineId {
     let (code, tok, f) = (
         format!("code-{name}"),
         format!("token-{name}"),
@@ -51,22 +51,22 @@ async fn join_os(
 async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() {
     let (_db, s, _m, c, first) =
         setup_task("contract_no_machine", task("Write it", None), None).await;
-    seq! { assert_eq!(item(&c, first.0).await["task"]["runs"].as_array().map(Vec::len), Some(1)); assert_no_machine(&c, first, true).await; join_os(&s, "box", work::Os::Linux, &["codex"], &[]).await; assert_no_machine(&c, first, false).await; }
+    seq! { assert_eq!(item(&c, first.0).await["task"]["runs"].as_array().map(Vec::len), Some(1)); assert_no_machine(&c, first, true).await; join_os(&s, "box", goals::Os::Linux, &["codex"], &[]).await; assert_no_machine(&c, first, false).await; }
 }
 
 #[tokio::test]
 async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
     let mac_task = own_needs(
         "Build the app",
-        work::Needs {
-            os: Some(work::Os::Macos),
+        goals::Needs {
+            os: Some(goals::Os::Macos),
             ..Default::default()
         },
     );
     let (_db, s, _m, c, first) = setup_task("contract_task_needs", mac_task, None).await;
-    let linux = join_os(&s, "box", work::Os::Linux, &["codex"], &[]).await;
+    let linux = join_os(&s, "box", goals::Os::Linux, &["codex"], &[]).await;
     seq! { assert_no_machine(&c, first, true).await; assert_eq!(claim_run(&s, linux, &["codex"], &[], LEASE).await, None); }
-    let mac = join_os(&s, "mac", work::Os::Macos, &["codex"], &[]).await;
+    let mac = join_os(&s, "mac", goals::Os::Macos, &["codex"], &[]).await;
     seq! { assert_no_machine(&c, first, false).await; assert_eq!(claim_run(&s, mac, &["codex"], &[], LEASE).await.map(|x| x.task), Some(first)); }
 }
 
@@ -77,7 +77,7 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
     let gpu = |m| {
         own_needs(
             "Transcribe",
-            work::Needs {
+            goals::Needs {
                 gpu_memory: Some(m),
                 ..Default::default()
             },
@@ -86,7 +86,7 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
     let ts = [gpu(16_000), task("Write it", None), gpu(64_000)];
     let [batch, plain, huge] = plan(&s, g, &ts).await.try_into().unwrap();
     let facts = facts_with(
-        work::Os::Linux,
+        goals::Os::Linux,
         &[(0, 48_000), (1, 24_000), (2, 8_000)],
         4,
         2,
@@ -112,14 +112,14 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
 async fn a_run_that_names_no_tool_reads_no_machine_while_only_a_gpu_tool_is_joined() {
     let (_db, s, _m, c, first) =
         setup_task("contract_plain_vs_gpu", task("Write it", None), None).await;
-    let r = join_os(&s, "render", work::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await;
-    seq! { assert_no_machine(&c, first, true).await; assert_eq!(claim_run(&s, r, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "coder", work::Os::Linux, &["codex"], &[]).await; assert_no_machine(&c, first, false).await; }
+    let r = join_os(&s, "render", goals::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await;
+    seq! { assert_no_machine(&c, first, true).await; assert_eq!(claim_run(&s, r, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "coder", goals::Os::Linux, &["codex"], &[]).await; assert_no_machine(&c, first, false).await; }
 }
 
 #[tokio::test]
 async fn a_run_that_names_a_gpu_tool_reads_no_machine_while_no_joined_gpu_fits_its_row() {
     let t = task("Transcribe", None);
     let (_db, s, _m, c, first) = setup_task("contract_named_gpu_small", t, Some(GPU_TOOL)).await;
-    let small = join_os(&s, "small", work::Os::Linux, &[GPU_TOOL], &[(0, 4_000)]).await;
-    seq! { assert_no_machine(&c, first, true).await; assert_eq!(claim_run(&s, small, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "fit", work::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await; assert_no_machine(&c, first, false).await; }
+    let small = join_os(&s, "small", goals::Os::Linux, &[GPU_TOOL], &[(0, 4_000)]).await;
+    seq! { assert_no_machine(&c, first, true).await; assert_eq!(claim_run(&s, small, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "fit", goals::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await; assert_no_machine(&c, first, false).await; }
 }

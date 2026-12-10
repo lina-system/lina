@@ -51,8 +51,6 @@ macro_rules! srows {
 
 #[path = "memory_suite/agent_effort.rs"]
 mod agent_effort;
-#[path = "memory_suite/brain.rs"]
-mod brain;
 #[path = "memory_suite/channels.rs"]
 mod channels;
 #[path = "memory_suite/data_report.rs"]
@@ -61,10 +59,12 @@ mod data_report;
 mod linking;
 #[path = "memory_suite/migrate.rs"]
 mod migrate;
+#[path = "memory_suite/pages.rs"]
+mod pages;
 #[path = "memory_suite/search.rs"]
 mod search;
-#[path = "memory_suite/search_work.rs"]
-mod search_work;
+#[path = "memory_suite/search_goals.rs"]
+mod search_goals;
 #[path = "memory_suite/secrets_check.rs"]
 mod secrets_check;
 #[path = "memory_suite/session_backfill.rs"]

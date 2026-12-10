@@ -837,7 +837,7 @@ pub async fn open_todo_why(
     store(db)
         .await
         .scoped(&keeper, async |tx| {
-            let new = lina_core::work::NewTodo {
+            let new = lina_core::goals::NewTodo {
                 goal: None,
                 task: None,
                 what,
@@ -849,9 +849,9 @@ pub async fn open_todo_why(
                 due: None,
                 judgement: false,
                 held: false,
-                opened_by: lina_core::work::OpenedBy::Agent,
+                opened_by: lina_core::goals::OpenedBy::Agent,
             };
-            lina_core::work::todo_open(tx, &keeper, new).await
+            lina_core::goals::todo_open(tx, &keeper, new).await
         })
         .await
         .unwrap()

@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Entry, Needs, Step, Tools, arg_str, err};
-use crate::ask::Question;
-use crate::shells::Shells;
+use crate::permissions::ask::Question;
 use crate::skills::{self, Found, Skill};
 use crate::store::AgentId;
+use crate::talk::shells::Shells;
 
 const SKIP: &str = "Skip";
 

@@ -16,9 +16,9 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
+use lina_core::goals::{self, GoalId, RunId, TaskId};
 use lina_core::large_files::{Address, Bucket, For, LARGEST, LargeFiles, Object, POINTER_LIMIT};
 use lina_core::store::Store;
-use lina_core::work::{self, GoalId, RunId, TaskId};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
@@ -397,7 +397,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     assert_eq!(fake.keys("files"), std::slice::from_ref(&big_hex));
     assert!(!sizes(&core.home.join("artifacts")).contains(&BIG_SIZE));
     let row = async |name: &str| {
-        shared(&store, async |tx| work::artifact(tx, run, name).await)
+        shared(&store, async |tx| goals::artifact(tx, run, name).await)
             .await
             .unwrap()
     };

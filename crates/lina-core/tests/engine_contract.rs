@@ -752,7 +752,7 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
         let store = Store::connect(&s.db.app_dsn(), 2).await.unwrap();
         let ag = AgentId::new("alpha");
         let (t, p) = tp;
-        use lina_core::work::goal_open;
+        use lina_core::goals::goal_open;
         let r =
             store.shared(async |tx| goal_open(tx, &ag, conv, t, p, None, None).await.map(|_| ()));
         r.await.unwrap();

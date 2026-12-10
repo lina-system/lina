@@ -163,7 +163,7 @@ async fn keep_masks_secrets_keys_and_urls_and_grades_external() {
                 lacks! { &nat; &fake_tok };
             }
             "key" => {
-                let mask = lina_core::redact::KEY_MASK;
+                let mask = lina_core::permissions::redact::KEY_MASK;
                 assert!(
                     c == format!(
                         "before the block\n{}after the block",

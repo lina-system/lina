@@ -6,10 +6,10 @@ use tokio::sync::Notify;
 
 use crate::forge::Git;
 use crate::model::{Embedding, Magpie};
-use crate::shells::Shells;
+use crate::permissions::secrets::Vault;
 use crate::store::Store;
+use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
-use crate::work::secrets::Vault;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppTools {

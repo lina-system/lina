@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use lina_core::goals::{self, RunId, TaskId, TaskKind};
+use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::store::Store;
-use lina_core::work::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
-use lina_core::work::{self, RunId, TaskId, TaskKind};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -162,7 +162,7 @@ async fn a_run_is_handed_its_variable_and_its_file_and_leaves_no_value_behind() 
     c.start().await;
     c.reaches(run, "proven").await;
     let stored = shared(&c.store, async |tx| {
-        work::artifact(tx, run, "notes.md").await
+        goals::artifact(tx, run, "notes.md").await
     })
     .await
     .unwrap();

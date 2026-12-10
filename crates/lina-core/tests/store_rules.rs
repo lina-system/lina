@@ -2,8 +2,6 @@
 //! constraints, triggers, views, and a migration body run twice or over existing rows. One module for each group of
 //! migrations; every test gets a fresh database of the migrated store.
 
-#[path = "store_rules/brain.rs"]
-mod brain;
 #[path = "store_rules/confirm.rs"]
 mod confirm;
 #[path = "store_rules/grants.rs"]
@@ -16,6 +14,8 @@ mod identity;
 mod line_events;
 #[path = "store_rules/line_states.rs"]
 mod line_states;
+#[path = "store_rules/memory_pages.rs"]
+mod memory_pages;
 #[path = "store_rules/pages.rs"]
 mod pages;
 #[path = "store_rules/repeated.rs"]

@@ -470,7 +470,12 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         sys(req).to_owned()
     };
     let of_a = told("a").await;
-    assert!(of_a == format!("{chat}\n\n{}", include_str!("../../src/goal.md").trim()));
+    assert!(
+        of_a == format!(
+            "{chat}\n\n{}",
+            include_str!("../../src/goals/session.md").trim()
+        )
+    );
     has! { &of_a; "Rowan asks a about bees." };
     let of_b = told("b").await;
     lacks! { &of_b; "## You and the person", "Rowan asks a about bees." };

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
-use lina_core::work::{Failure, FailureKind, Gpu, Permissions};
+use lina_core::goals::runner_tools::{Brief, Mode, Tool, UPDATE, VERSION};
+use lina_core::goals::{Failure, FailureKind, Gpu, Permissions};
 use rustix::process::Signal;
 use serde_json::Value;
 use tokio::process::Command;

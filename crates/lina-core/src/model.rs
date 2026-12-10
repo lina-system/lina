@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::failure::{Cause, Failure};
 use crate::store::AgentId;
+use crate::talk::failure::{Cause, Failure};
 
 /// One tool call of an assistant message, as the model sent it.
 /// Serialized in the OpenAI shape, the one the request body and `talk.messages.tool_calls` share.

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use lina_core::work::{self, FailingTool, Failure, FailureKind};
+use lina_core::goals::{self, FailingTool, Failure, FailureKind};
 
 use super::*;
 
@@ -157,7 +157,7 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
         store(&db)
             .await
             .shared(async |tx| {
-                let mid = work::machine_invite(
+                let mid = goals::machine_invite(
                     tx,
                     "box",
                     &AgentId::new("alpha"),
@@ -173,7 +173,7 @@ async fn skills_notes_incremental_adds_and_machine_isolation() {
                         tail: "not signed in".into(),
                     },
                 };
-                work::machine_tools(tx, mid, &[fail]).await
+                goals::machine_tools(tx, mid, &[fail]).await
             })
             .await
             .unwrap();

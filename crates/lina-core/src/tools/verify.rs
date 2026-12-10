@@ -1,11 +1,11 @@
 //! verify: records the goal session's verdict on an unverified run or retries the task.
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, goal_task, parse_args};
-use crate::drive::{self, LIMITS, Rejected};
 use crate::events;
-use crate::goal::Goal;
+use crate::goals::drive::{self, LIMITS, Rejected};
+use crate::goals::session::Goal;
+use crate::goals::{self, NewRun, RunId, StartedBy, TaskId};
 use crate::store::Transaction;
-use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -65,12 +65,12 @@ async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Val
         .await?
         .map(|r| RunId(r.get(0)));
     let verdict = match args.verdict {
-        Verdict::Accept => work::Verdict::Accepted,
-        Verdict::Reject => work::Verdict::Rejected,
+        Verdict::Accept => goals::Verdict::Accepted,
+        Verdict::Reject => goals::Verdict::Rejected,
         Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args).await,
     };
     let verified = match unverified {
-        Some(run) => work::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
+        Some(run) => goals::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
         None => false,
     };
     ensure!(
@@ -78,7 +78,7 @@ async fn verify(tx: &Transaction<'_>, ctx: &Ctx, args: &Arguments) -> Result<Val
         format!("task {n} has no run that waits for a verdict")
     );
     if let Some(line) = &args.line {
-        work::line_set(tx, goal.id.0, line).await?;
+        goals::line_set(tx, goal.id.0, line).await?;
     }
     Ok(json!({"verified": n}))
 }
@@ -110,7 +110,7 @@ async fn retry(
     );
     ensure!(live < LIMITS.live, live_msg);
     if let Some(run) = unverified {
-        work::run_verdict(tx, run, &ctx.agent, work::Verdict::Rejected, &args.note).await?;
+        goals::run_verdict(tx, run, &ctx.agent, goals::Verdict::Rejected, &args.note).await?;
     }
     let (row, last) = (
         tx.query_one(TASK, &[&task.0]).await?,
@@ -130,9 +130,9 @@ async fn retry(
     };
     let msg =
         format!("task {n} has a run on its way, is handed to an agent or is no longer planned");
-    ensure!(work::run_queue(tx, task, new).await?.is_some(), msg);
+    ensure!(goals::run_queue(tx, task, new).await?.is_some(), msg);
     if let Some(line) = &args.line {
-        work::line_set(tx, goal.id.0, line).await?;
+        goals::line_set(tx, goal.id.0, line).await?;
     }
     Ok(json!({"queued": n}))
 }

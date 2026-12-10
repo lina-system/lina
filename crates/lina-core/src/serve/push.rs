@@ -30,8 +30,8 @@ use tokio::time::{self, Instant};
 use url::{Host, Url};
 
 use super::{App, AppState, JsonRes, Refusal, json_body, tagged};
+use crate::push::{self, Owed};
 use crate::store::{self, StoreError};
-use crate::work::{self, Owed};
 
 const KEY_ENV: &str = "LINA_PUSH_VAPID_PRIVATE_KEY";
 const ENDPOINT_LIMIT: usize = 2048;
@@ -159,7 +159,7 @@ async fn subscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) ->
         Some(_) => return Err(invalid_subscription("expirationTime is not a time")),
     };
     let (id, created) = app
-        .shared(async |tx| work::push_subscribe(tx, &req.endpoint, &p256dh, &auth, expires).await)
+        .shared(async |tx| push::push_subscribe(tx, &req.endpoint, &p256dh, &auth, expires).await)
         .await?;
     Ok(Json(json!({"ok": true, "id": id, "created": created})))
 }
@@ -168,7 +168,7 @@ async fn unsubscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) 
     let req: RemoveRequest =
         json_body(body).ok_or_else(|| invalid_subscription(r#"the body is {"endpoint": text}"#))?;
     let removed = app
-        .shared(async |tx| work::push_unsubscribe(tx, &req.endpoint).await)
+        .shared(async |tx| push::push_unsubscribe(tx, &req.endpoint).await)
         .await?;
     Ok(Json(json!({"ok": true, "removed": removed})))
 }
@@ -218,7 +218,7 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
     let Some(owed) = read(
         app.services
             .store
-            .shared(async |tx| work::push_owed(tx).await)
+            .shared(async |tx| push::push_owed(tx).await)
             .await,
     ) else {
         return true;
@@ -234,14 +234,14 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
                 let shown = (!owed.close).then_some(owed.message.as_str());
                 app.services
                     .store
-                    .shared(async |tx| work::push_shown(tx, device, &owed.tag, shown).await)
+                    .shared(async |tx| push::push_shown(tx, device, &owed.tag, shown).await)
                     .await
             }
             Ok(StatusCode::NOT_FOUND | StatusCode::GONE) => {
                 stopped = Some(device);
                 app.services
                     .store
-                    .shared(async |tx| work::push_gone(tx, device).await)
+                    .shared(async |tx| push::push_gone(tx, device).await)
                     .await
             }
             failed => {

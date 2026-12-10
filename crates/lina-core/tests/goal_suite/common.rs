@@ -13,11 +13,12 @@ use crate::opening;
 pub use crate::server::{Core, GOAL_DRIVER_ON, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support;
 pub use crate::support::Database;
-pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
-pub use lina_core::work::{
+pub use lina_core::goals::{
     self, Claim, Claimed, End, Facts, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy,
     Reading, RunId, Stand, StartedBy, TaskId, TaskKind, TodoId,
 };
+use lina_core::settings;
+pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use reqwest::StatusCode;
 pub use serde_json::{Value, json};
 use tokio_postgres::Row;
@@ -156,12 +157,12 @@ pub async fn set_ceiling(s: &Store, ceiling: u32) {
     let by = json!({"kind": "cli", "principal": "owner", "device": "local"});
     let patch = json!({"todos": {"ceiling": ceiling}});
     let w = shared(s, async |tx| {
-        let rev = work::settings_revision(tx, None).await?.unwrap();
-        let edit = work::SettingsEdit::Patch(&patch);
-        work::settings_write(tx, &rev.etag(), edit, &by, false).await
+        let rev = settings::settings_revision(tx, None).await?.unwrap();
+        let edit = settings::SettingsEdit::Patch(&patch);
+        settings::settings_write(tx, &rev.etag(), edit, &by, false).await
     })
     .await;
-    assert!(matches!(w, work::SettingsWrite::Written { .. }));
+    assert!(matches!(w, settings::SettingsWrite::Written { .. }));
 }
 pub fn assert_contains_all(haystack: &str, needles: &[&str]) {
     for needle in needles {
@@ -273,8 +274,8 @@ pub async fn invite_join(s: &Store, name: &str) -> (MachineId, String) {
     let tok = format!("synthetic-token-{name}");
     let id = shared(s, async |tx| {
         let ttl = Duration::from_secs(600);
-        work::machine_invite(tx, name, &alpha(), name, ttl).await?;
-        work::machine_join(tx, name, &tok).await
+        goals::machine_invite(tx, name, &alpha(), name, ttl).await?;
+        goals::machine_join(tx, name, &tok).await
     })
     .await
     .unwrap();
@@ -291,7 +292,7 @@ pub async fn join_machine(
     let f = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1, "steady": true, "fast_link": true, "unconfined": unconfined});
     let facts: Facts = serde_json::from_value(f).unwrap();
     shared(s, async |tx| {
-        work::machine_seen(tx, id, &owned, &facts).await
+        goals::machine_seen(tx, id, &owned, &facts).await
     })
     .await;
     (id, tok)
@@ -328,7 +329,7 @@ pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {
 }
 pub async fn open_todo(s: &Store, agent: &str, new: NewTodo<'_>) -> TodoId {
     let id = AgentId::new(agent);
-    shared(s, async |tx| work::todo_open(tx, &id, new).await)
+    shared(s, async |tx| goals::todo_open(tx, &id, new).await)
         .await
         .unwrap()
 }
@@ -347,11 +348,11 @@ pub async fn open_goal(
     let conv = goal_conv(s, a).await;
     let id = AgentId::new(a);
     shared(s, async |tx| {
-        let g = work::goal_open(tx, &id, conv, title, dir, None, None).await?;
+        let g = goals::goal_open(tx, &id, conv, title, dir, None, None).await?;
         let ids = if tasks.is_empty() {
             Vec::new()
         } else {
-            work::plan_change(tx, g, tasks, &[]).await?
+            goals::plan_change(tx, g, tasks, &[]).await?
         };
         Ok((g, conv, ids))
     })
@@ -371,7 +372,7 @@ pub async fn todo_state(s: &Store, todo: Uuid) -> String {
     q1(s, sql, &[&todo]).await
 }
 pub async fn stand(s: &Store, goal: GoalId) -> Stand {
-    shared(s, async |tx| work::stand(tx, goal).await)
+    shared(s, async |tx| goals::stand(tx, goal).await)
         .await
         .unwrap()
 }
@@ -543,7 +544,7 @@ pub async fn end_run(s: &Store, run: RunId, claim: Claim, result: Option<&str>) 
         result,
         head: None,
     };
-    shared(s, async |tx| work::run_end(tx, run, claim, e).await).await
+    shared(s, async |tx| goals::run_end(tx, run, claim, e).await).await
 }
 pub struct GoalBox {
     pub db: Database,

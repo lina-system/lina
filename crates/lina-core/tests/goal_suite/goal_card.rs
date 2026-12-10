@@ -61,7 +61,7 @@ async fn a_stuck_goal_with_no_line_shows_none_of_the_core_s_lines() {
     let (goal, _, tasks) = open_goal(&s, "alpha", "Find chair vendors", "do it", &vendors).await;
     let drops = [(tasks[0], "not needed")];
     let dropped = shared(&s, async |tx| {
-        work::plan_change(tx, goal, &[], &drops).await
+        goals::plan_change(tx, goal, &[], &drops).await
     })
     .await;
     assert!(dropped.is_empty());

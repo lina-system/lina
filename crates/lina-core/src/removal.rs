@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
 use crate::forge::{self, Git};
+use crate::goals;
 use crate::large_files::{Bucket, LargeFiles, Sha256};
 use crate::store::{Store, StoreError};
-use crate::work;
 
 pub const UNNAMED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SCRATCH_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -119,7 +119,7 @@ async fn read_pointers(forge: &Git, repo: &str) -> Result<HashSet<Sha256>, (bool
 async fn read_forge(store: &Store, forge: &Git) -> Named {
     let files = async {
         let (current, repos) = store
-            .shared(async |tx| Ok((work::areas(tx).await?, work::area_repos(tx).await?)))
+            .shared(async |tx| Ok((goals::areas(tx).await?, goals::area_repos(tx).await?)))
             .await
             .map_err(store_err)?;
         let mut named = read_pointers(forge, forge::INBOX)

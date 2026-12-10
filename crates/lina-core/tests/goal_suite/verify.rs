@@ -24,7 +24,7 @@ async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
         tool,
     };
     let run = shared(s, async |tx| {
-        Ok(work::run_queue(tx, tasks[0], nr).await?.unwrap())
+        Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
     })
     .await;
     (goal, tasks[0], run)
@@ -32,7 +32,7 @@ async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
 async fn try_claim(s: &Store, machine: MachineId, tool: &str) -> Option<Claimed> {
     let (tools, dur) = ([tool.into()], Duration::from_secs(600));
     shared(s, async |tx| {
-        work::run_claim(tx, machine, &tools, &[], dur).await
+        goals::run_claim(tx, machine, &tools, &[], dur).await
     })
     .await
 }
@@ -239,18 +239,18 @@ async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) ->
     let (machine, _) = invite_join(&s, "box").await;
     let (_, _, run) = queued_with(&s, None).await;
     let cl = claim(&s, machine).await;
-    let end = work::End {
+    let end = goals::End {
         cause,
         exit_code,
         result: Some(RUN_RESULT),
         head: None,
     };
     assert!(
-        shared(&s, async |tx| work::run_end(tx, cl.run, cl.claim, end)
+        shared(&s, async |tx| goals::run_end(tx, cl.run, cl.claim, end)
             .await)
         .await
     );
-    lina_core::verify::one(&s, run).await.unwrap();
+    lina_core::goals::verify::one(&s, run).await.unwrap();
     let st = states(&s, run).await;
     drop(db);
     st

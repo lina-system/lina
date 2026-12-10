@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::routine::{self, RoutineError};
-use lina_core::tick::tick;
-use lina_core::work::{RoutineChange, RoutineId};
+use lina_core::goals::cron::{self, RoutineError};
+use lina_core::goals::tick::tick;
+use lina_core::goals::{RoutineChange, RoutineId};
 
 const PROMPT: &str = "Write down what changed.";
 
@@ -15,7 +15,7 @@ fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
 }
 async fn set(s: &Store, name: &str, change: RoutineChange<'_>, now: DateTime<Utc>) -> RoutineId {
-    routine::set(s, &alpha(), name, change, now)
+    cron::set(s, &alpha(), name, change, now)
         .await
         .unwrap()
         .unwrap()
@@ -227,7 +227,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
 async fn a_refused_set_leaves_no_conversation() {
     let (_db, s) = store("tick_refused").await;
     let at = instant("2030-01-01T00:00:00Z");
-    let refused = routine::set(&s, &alpha(), "nightly", new("0 0 * *", "UTC"), at)
+    let refused = cron::set(&s, &alpha(), "nightly", new("0 0 * *", "UTC"), at)
         .await
         .unwrap();
     assert!(

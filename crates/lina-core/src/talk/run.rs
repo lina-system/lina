@@ -19,19 +19,19 @@ use uuid::Uuid;
 
 use super::{Kind, Turn, compact, end_frames, send, steer};
 use crate::events;
-use crate::failure::{Cause, Failure};
-use crate::frames::{Frame, Step, ToolCall};
-use crate::goal;
+use crate::goals::session;
 use crate::host::Host;
+use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose};
-use crate::policy;
+use crate::permissions::policy;
+use crate::permissions::redact;
 use crate::prompt;
-use crate::redact;
 use crate::services::{AppTools, Services};
 use crate::skills;
-use crate::sources::{self, Held, Original};
-use crate::split::{Piece, Splitter};
 use crate::store::{STORE_FAILED, StoreError, Transaction};
+use crate::talk::failure::{Cause, Failure};
+use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
 use crate::wire::frame::{
@@ -599,7 +599,7 @@ async fn setup(
     let kind = super::kind(tx, turn).await?;
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,
-        Kind::Goal => goal::keep_rules(tx, turn).await?,
+        Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
     let (texts, images): (Vec<String>, Vec<Vec<String>>) = opening
@@ -618,7 +618,7 @@ async fn setup(
         Kind::App => skills::note(tx, &services.home, turn, &role).await?,
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
-    goal::note(tx, turn, kind, &timezone).await?;
+    session::note(tx, turn, kind, &timezone).await?;
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
@@ -635,7 +635,7 @@ async fn setup(
             .map(|r| r.get::<_, String>(0)),
     );
     if kind == Kind::App {
-        notes.extend(crate::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
     }
     Ok(Setup {
         kind,
@@ -667,8 +667,10 @@ fn folder(engine: &Engine, setup: &Setup) -> PathBuf {
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
     let Some(tz) = timezone else { return Ok(None) };
-    turn.scoped(&services.store, async |tx| goal::hear(tx, turn, &tz).await)
-        .await
+    turn.scoped(&services.store, async |tx| {
+        session::hear(tx, turn, &tz).await
+    })
+    .await
 }
 
 struct Conversing<'a, 's> {
@@ -1257,7 +1259,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (work mutations take events lock first).
-            crate::ask::todo::withdraw(tx, turn.id).await?;
+            crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;
             }

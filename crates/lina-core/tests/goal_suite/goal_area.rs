@@ -1,5 +1,5 @@
 use crate::common::*;
-use lina_core::work::Marked;
+use lina_core::goals::Marked;
 
 const TITLE: &str = "Buy chairs";
 const PURPOSE: &str = "A chair to sit on";
@@ -18,14 +18,14 @@ fn open_with(area: Option<&str>) -> Value {
 async fn done_area(s: &Store, area: &str) {
     let (agent, conv) = (alpha(), goal_conv(s, "alpha").await);
     shared(s, async |tx| {
-        let g = work::goal_open(tx, &agent, conv, area, "do it", Some(area), None).await?;
-        assert_eq!(work::goal_done_by_person(tx, g).await?, Marked::Done);
+        let g = goals::goal_open(tx, &agent, conv, area, "do it", Some(area), None).await?;
+        assert_eq!(goals::goal_done_by_person(tx, g).await?, Marked::Done);
         Ok(())
     })
     .await;
 }
 async fn areas(s: &Store) -> Vec<String> {
-    shared(s, async |tx| work::areas(tx).await).await
+    shared(s, async |tx| goals::areas(tx).await).await
 }
 async fn standing(s: &Store, title: &str) -> (Uuid, Option<String>, String) {
     shared(s, async |tx| {
@@ -114,7 +114,7 @@ async fn an_open_goal_can_change_its_area_and_one_that_is_not_open_cannot() {
     let (goal, _, _) = open_goal(&s, "alpha", TITLE, DIRECTION, &[]).await;
     let opened = work_events(&s, goal.0).await;
     let area =
-        async |name: &str| shared(&s, async |tx| work::goal_area(tx, goal, name).await).await;
+        async |name: &str| shared(&s, async |tx| goals::goal_area(tx, goal, name).await).await;
 
     assert!(area("album").await);
     assert_eq!(standing(&s, TITLE).await.0, goal.0);
@@ -124,11 +124,11 @@ async fn an_open_goal_can_change_its_area_and_one_that_is_not_open_cannot() {
     assert!(area("shelf").await);
     assert_standing(&s, goal.0, Some("shelf"), None, opened + 2).await;
     assert_eq!(
-        shared(&s, async |tx| work::area_repos(tx).await).await,
+        shared(&s, async |tx| goals::area_repos(tx).await).await,
         ["album", "shelf"]
     );
 
-    assert!(shared(&s, async |tx| work::goal_stop(tx, goal, "waiting").await).await);
+    assert!(shared(&s, async |tx| goals::goal_stop(tx, goal, "waiting").await).await);
     let after = work_events(&s, goal.0).await;
     assert!(!area("album").await);
     assert_standing(&s, goal.0, Some("shelf"), Some("stopped"), after).await;
@@ -355,7 +355,7 @@ async fn the_person_names_an_area_and_a_repeat_or_a_refusal_writes_nothing() {
     }
     assert_standing(&s, goal.0, Some("studio"), None, written).await;
 
-    assert!(shared(&s, async |tx| work::goal_stop(tx, goal, "waiting").await).await);
+    assert!(shared(&s, async |tx| goals::goal_stop(tx, goal, "waiting").await).await);
     let held = work_events(&s, goal.0).await;
     post_err(&core, &path, json!({"area": "album"}), 409, "not_open").await;
     assert_standing(&s, goal.0, Some("studio"), None, held).await;

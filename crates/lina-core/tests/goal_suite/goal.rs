@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::common::*;
 use crate::opening;
+use lina_core::goals::{Answer, Check};
 use lina_core::store::OwnerStore;
-use lina_core::work::{Answer, Check};
 use reqwest::StatusCode;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -132,7 +132,7 @@ async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
     let (db, s) = store(name).await;
     let (goal, conv, _) = one_task(&s).await;
     assert!(
-        shared(&s, async |tx| work::goal_stop(
+        shared(&s, async |tx| goals::goal_stop(
             tx,
             goal,
             "it used its 40 runs"
@@ -171,7 +171,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
     let rest = sys
         .strip_prefix(&base)
         .unwrap_or_else(|| panic!("{head:?}"));
-    let goal_md = include_str!("../../src/goal.md").trim();
+    let goal_md = include_str!("../../src/goals/session.md").trim();
     assert_eq!(
         rest,
         format!("\n\nYou are alpha, a LINA agent.\n\n{goal_md}")
@@ -494,7 +494,7 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let checking = reads(&s, goal, Reading::Waiting, &["checks: Ship it"]).await;
 
     let chk = Check::Rejected("required check red: ci");
-    assert!(shared(&s, async |tx| work::run_check(tx, first.run, chk).await).await);
+    assert!(shared(&s, async |tx| goals::run_check(tx, first.run, chk).await).await);
     wait_runs(&s, tasks[0], 2).await;
     let both = runs(&s, tasks[0]).await;
     assert_eq!(both[0].verified_by.as_deref(), Some("core"));
@@ -1135,8 +1135,8 @@ async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
             why: "need owner ok",
             ..new_todo(Some(goal_a), "Confirm finish")
         };
-        let todo = work::todo_open(tx, &alpha(), nt).await?.unwrap();
-        work::todo_answer(tx, todo, Answer::Text("Yes.")).await
+        let todo = goals::todo_open(tx, &alpha(), nt).await?.unwrap();
+        goals::todo_answer(tx, todo, Answer::Text("Yes.")).await
     })
     .await;
     let sql = "UPDATE goals.goals SET state = 'done', state_why = 'person', state_at = now(), changed_at = now() WHERE goal_id = $1";
@@ -1154,7 +1154,7 @@ async fn a_resumed_goal_uses_fresh_wakes_inside_drive_lock() {
         started_by: StartedBy::Plan,
         tool: None,
     };
-    shared(&s, async |tx| work::run_queue(tx, task_a, nr).await)
+    shared(&s, async |tx| goals::run_queue(tx, task_a, nr).await)
         .await
         .unwrap();
     owner

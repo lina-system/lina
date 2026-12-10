@@ -5,10 +5,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
-use lina_core::routine;
+use lina_core::goals::cron;
+use lina_core::goals::tick::tick;
+use lina_core::goals::{RoutineChange, RoutineId};
 use lina_core::store::{AgentId, OwnerStore, Store};
-use lina_core::tick::tick;
-use lina_core::work::{RoutineChange, RoutineId};
 use lina_mock_magpie as magpie;
 use magpie::{Magpie, Reply, Request};
 use reqwest::Method;
@@ -482,7 +482,7 @@ async fn set_routine(store: &Store, agent: &str, name: &str, at: &str) -> Routin
         prompt: Some(PROMPT),
         on: None,
     };
-    routine::set(store, &AgentId::new(agent), name, ch, instant(at))
+    cron::set(store, &AgentId::new(agent), name, ch, instant(at))
         .await
         .unwrap()
         .unwrap()

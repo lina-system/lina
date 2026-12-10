@@ -251,7 +251,7 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
 
     let why = "The person cancelled the order.";
     let ok = scoped(&s, "alpha", async |tx| {
-        work::goal_stop(tx, GoalId(goal), why).await
+        goals::goal_stop(tx, GoalId(goal), why).await
     })
     .await;
     assert!(ok);

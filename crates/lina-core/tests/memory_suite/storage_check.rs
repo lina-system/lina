@@ -8,8 +8,8 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use lina_core::artifacts;
+use lina_core::goals::{self, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_core::store::AgentId;
-use lina_core::work::{self, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio_postgres::Client;
@@ -169,9 +169,9 @@ async fn run_in_films(db: &support::Database, o: &Client) -> RunId {
         secrets: vec![],
     };
     sh! { &s, |tx| {
-        let g = work::goal_open(tx, &id, conv, "film", "do it", Some("films"), None).await?;
-        let tid = work::plan_change(tx, g, &[task], &[]).await?[0];
-        Ok(work::run_queue(tx, tid, NewRun { brief: "film", started_by: StartedBy::Plan, tool: None }).await?.unwrap())
+        let g = goals::goal_open(tx, &id, conv, "film", "do it", Some("films"), None).await?;
+        let tid = goals::plan_change(tx, g, &[task], &[]).await?[0];
+        Ok(goals::run_queue(tx, tid, NewRun { brief: "film", started_by: StartedBy::Plan, tool: None }).await?.unwrap())
     } }
 }
 

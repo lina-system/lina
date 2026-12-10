@@ -9,12 +9,12 @@ use super::{
     Ctx, Needs, Step, ToolErr, Tools, arg_str, err, goal_chat, goal_task, parse_args, refuse,
     store_err,
 };
-use crate::drive;
-use crate::goal;
-use crate::point::{self, Pointer, PointerKind};
+use crate::goals::drive;
+use crate::goals::session;
+use crate::goals::{self, GoalId, NewTodo, OpenedBy, Same, TodoId};
 use crate::store::Transaction;
+use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::{self, Kind};
-use crate::work::{self, GoalId, NewTodo, OpenedBy, Same, TodoId};
 
 const BUDGET: usize = 1_000;
 const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
@@ -151,12 +151,12 @@ async fn open(
         opened_by: OpenedBy::Person,
     };
     if args.own {
-        let todo = work::todo_open(tx, agent, new)
+        let todo = goals::todo_open(tx, agent, new)
             .await?
             .expect("a to-do with no once key always opens");
         return card_res(tx, chat, conversation, todo, None).await;
     }
-    let conv_goal = goal::of_conversation(tx, conversation).await?;
+    let conv_goal = session::of_conversation(tx, conversation).await?;
     let goal = match (&conv_goal, args.goal.as_deref()) {
         (Some(g), _) => Some(g.id),
         (None, Some(raw)) => {
@@ -181,7 +181,7 @@ async fn open(
             let row = tx
                 .query_one(MAY_HOLD, &[turn_id, &due_s, zone, &agent.as_str()])
                 .await?;
-            row.get::<_, bool>(0) && work::goal_busy(tx, g, task).await?
+            row.get::<_, bool>(0) && goals::goal_busy(tx, g, task).await?
         }
         _ => false,
     };
@@ -195,7 +195,7 @@ async fn open(
     (new.options, new.judgement, new.held, new.opened_by) =
         (&args.options, args.judgement, held, OpenedBy::Agent);
     let todo = match same_as.map(TodoId) {
-        Some(same) => match work::todo_same(tx, agent, same, new).await? {
+        Some(same) => match goals::todo_same(tx, agent, same, new).await? {
             Same::Merged(todo) => return card_res(tx, chat, conversation, todo, Some(held)).await,
             Same::Opened(todo) => todo,
             Same::NotHeld => {
@@ -204,7 +204,7 @@ async fn open(
         },
         None => {
             if !args.different {
-                let conflicts = work::todo_held(tx, agent, &args.options).await?;
+                let conflicts = goals::todo_held(tx, agent, &args.options).await?;
                 if !conflicts.is_empty() {
                     let list: Vec<Value> = conflicts
                         .iter()
@@ -221,11 +221,11 @@ async fn open(
                         .collect();
                     return Err(json!({"held": list, "error": "No to-do opened: you already keep an open to-do with these choices. Call again with same_as set to its id if it is the same decision, or with different: true if it is not."}).into());
                 }
-                if let Some(todo) = work::todo_ask_again(tx, agent, new).await? {
+                if let Some(todo) = goals::todo_ask_again(tx, agent, new).await? {
                     return card_res(tx, chat, conversation, todo, Some(held)).await;
                 }
             }
-            work::todo_open(tx, agent, new)
+            goals::todo_open(tx, agent, new)
                 .await?
                 .expect("a to-do with no once key always opens")
         }
@@ -246,7 +246,7 @@ async fn card_res(
     release: Option<bool>,
 ) -> Result<Value, ToolErr> {
     if let Some(held) = release
-        && (held || !work::todo_release(tx, todo).await?)
+        && (held || !goals::todo_release(tx, todo).await?)
     {
         return Ok(json!({"todo": todo.0}));
     }

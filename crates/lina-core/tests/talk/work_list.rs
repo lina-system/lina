@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use lina_core::work::{self, Answer, Answered, NewTodo, OpenedBy, TodoId};
+use lina_core::goals::{self, Answer, Answered, NewTodo, OpenedBy, TodoId};
 use uuid::Uuid;
 
 use super::*;
@@ -31,7 +31,7 @@ async fn goal(st: &Store, agent: &str, title: &str) -> Uuid {
         .scoped(&id, async |tx| Ok(tx.query_one(q, &[&agent]).await?.get(0)))
         .await
         .unwrap();
-    st.shared(async |tx| work::goal_open(tx, &id, conv, title, "do it", None, None).await)
+    st.shared(async |tx| goals::goal_open(tx, &id, conv, title, "do it", None, None).await)
         .await
         .unwrap()
         .0
@@ -87,7 +87,7 @@ async fn add_todo(
         opened_by: OpenedBy::Agent,
     };
     let id = st
-        .shared(async |tx| work::todo_open(tx, agent, new).await)
+        .shared(async |tx| goals::todo_open(tx, agent, new).await)
         .await
         .unwrap()
         .unwrap()
@@ -117,7 +117,7 @@ fn todo_line(
 
 async fn close_todo(st: &Store, id: Uuid) {
     let ans = st
-        .shared(async |tx| work::todo_answer(tx, TodoId(id), Answer::Text("sent")).await)
+        .shared(async |tx| goals::todo_answer(tx, TodoId(id), Answer::Text("sent")).await)
         .await
         .unwrap();
     assert!(matches!(ans, Answered::Ended(_)));
@@ -144,15 +144,15 @@ async fn work_list_spans_truncation_held_and_watcher() {
         close_todo(&st, closed_td).await;
         let open_g = goal(&st, "alpha", "Plan the trip").await;
         assert!(
-            st.shared(async |tx| work::line_set(tx, open_g, "The train is booked.").await)
+            st.shared(async |tx| goals::line_set(tx, open_g, "The train is booked.").await)
                 .await
                 .unwrap()
         );
         let done_g = goal(&st, "alpha", "File the taxes").await;
         assert!(
-            st.shared(async |tx| work::goal_done(
+            st.shared(async |tx| goals::goal_done(
                 tx,
-                lina_core::work::GoalId(done_g),
+                lina_core::goals::GoalId(done_g),
                 Some("Filed."),
                 &[],
                 &[]
@@ -222,7 +222,7 @@ async fn work_list_spans_truncation_held_and_watcher() {
         for n in 0..19 {
             let id = goal(&st, "alpha", &format!("g{n:02}")).await;
             assert!(
-                st.shared(async |tx| work::line_set(tx, id, &long).await)
+                st.shared(async |tx| goals::line_set(tx, id, &long).await)
                     .await
                     .unwrap()
             );

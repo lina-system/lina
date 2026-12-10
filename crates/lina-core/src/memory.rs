@@ -1,0 +1,11 @@
+//! Memory domain: pages, briefings, channel intake, linking, refinement, and sources.
+
+pub(crate) mod briefing;
+pub(crate) mod channel_notice;
+pub mod keep;
+pub mod pages;
+pub mod people;
+pub(crate) mod refine;
+pub(crate) mod sources;
+
+pub use channel_notice::channel_notices;

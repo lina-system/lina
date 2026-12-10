@@ -4,8 +4,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err};
+use crate::goals::{self, EndedBy, Source, TodoId};
 use crate::talk;
-use crate::work::{self, EndedBy, Source, TodoId};
 
 const BUDGET: usize = 1_000;
 const KEEPER: &str =
@@ -59,7 +59,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         (Source::ThisTurn(row.get(0)), words)
                     }
                 };
-                if !kept || !work::todo_close(tx, TodoId(todo), stored.as_deref(), EndedBy::Agent(source), Some(answer)).await? {
+                if !kept || !goals::todo_close(tx, TodoId(todo), stored.as_deref(), EndedBy::Agent(source), Some(answer)).await? {
                     let row = tx.query_opt(ENDED, &[&todo, &ctx.agent.as_str()]).await?.ok_or_else(|| err(NOT_KEPT))?;
                     let by = match row.get::<_, &str>("ended_by") { "person" => "the person", "agent" => "an agent", _ => "the core" };
                     let note = format!("{by} already ended this to-do with this answer; it needs no closing");

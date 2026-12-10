@@ -7,8 +7,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{AGENT, CONVERSATION};
-use crate::point::Pointer;
 use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::talk::point::Pointer;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
 /// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
@@ -18,7 +18,7 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 /// one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while the
 /// owner's message of a waiting turn is stored early and does not count. A turn's notes, its skills note
 /// (crate::skills::note) and what the core's former hooks told the model (a `hook` row), are for the model only and
-/// stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
+/// stay out, as does the material that opens the turn of a goal's end (crate::goals::end).
 /// The messages the history shows, and each question a call put to the person (`talk.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message

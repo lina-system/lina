@@ -1,7 +1,7 @@
-//! remember: stores one declarative line about the person on a brain page via `memory.remember_line`.
+//! remember: stores one declarative line about the person on a memory page via `memory.remember_line`.
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse};
-use crate::redact;
+use crate::permissions::redact;
 use crate::store::Transaction;
 use serde::Deserialize;
 use serde_json::{Value, json};
