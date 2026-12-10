@@ -12,7 +12,9 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
 1. `db.dump` (`pg_dump` custom format) written before git bundles so commits match rows.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` if present (missing area/inbox fails).
 
-Cleans `*.partial`, folders older than `--keep` (default `30` days), and `db.dump`/`brain.bundle` older than `30` days.
+Cleans `*.partial`, folders older than `--keep` (default `30` days), and `db.dump` and `brain.bundle` older than `30` days.
+
+Nothing runs `lina-core storage backup` on a schedule. Backups the person sets per server are tracked in #587.
 
 ## `lina-core storage check`
 

@@ -3,7 +3,7 @@
 //! A port of the detection half of `tools/approval_detection.py` (hardline floor and dangerous
 //! patterns) for the POSIX shell. It reads the command text only, so it is a net under the model's
 //! mistakes, not a security boundary: anything the shell builds at run time (`$var`, `$(cmd)`, a
-//! script file) is beyond it, as SECURITY.md says of the Python original.
+//! script file) is beyond it.
 
 mod normalize;
 mod patterns;

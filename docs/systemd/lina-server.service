@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=%h/lina-server/env
-ExecStart=%h/lina-server/lina-core serve --listen 127.0.0.1:8642 --engine %h/lina-server/lina-engine --forge file://%h/lina-server/forge/{repo}.git
+ExecStart=%h/lina-server/lina-core serve --listen 127.0.0.1:8642 --engine %h/lina-server/lina-engine --forge file://%h/lina-server/repos/{repo}.git
 Restart=on-failure
 RestartSec=5
 
