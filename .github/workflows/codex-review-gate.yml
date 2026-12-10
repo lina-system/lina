@@ -6,7 +6,8 @@ name: Merge gates
 # pull request carries the `no-issue` label) and "dev green" (the latest dev push CI passed, or
 # this is a `dev-red-fix` pull request that removes dev's red and adds none, or the owner set
 # `dev-red-approved`) and "Manifesto freeze" (the pull request leaves MANIFESTO.md and
-# MANIFESTO.ko.md alone, or carries the `manifesto-approved` label).
+# MANIFESTO.ko.md alone or carries the `manifesto-approved` label, and leaves ARCHITECTURE.md
+# and ARCHITECTURE.ko.md alone or carries the `architecture-approved` label).
 # Judged by scripts/ci/codex_review_gate.py.
 #
 # Not pull_request: that event runs the workflow file from the pull request, so the pull
