@@ -15,9 +15,11 @@ afterEach(async () => { for (const dir of cleanup.splice(0)) await fs.rm(dir, { 
 const replay = (frames: readonly EngineFrame[]) => coreLines(frames as readonly Frame[]);
 const user = (text: string) => ({ role: "user" as const, content: text, timestamp: Date.now() });
 
-async function makeSession() {
+async function makeSession(agentInRoot = false) {
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lina-lines-")));
 	cleanup.push(root);
+	// The session takes the agent folder when it is made, so it is set first.
+	if (agentInRoot) setAgentDir(path.join(root, "agent"));
 	const frames: EngineFrame[] = [];
 	const failNext: { type: EngineFrame["type"] | undefined } = { type: undefined };
 	const send = (frame: EngineFrame): void => {
@@ -40,9 +42,8 @@ function expectCoreHolds(storage: FrameSessionStorage, file: string, frames: rea
 describe("an image's bytes are in the core's lines", () => {
 	test("also after a reopen, which rewrites no line and needs no file of the engine", async () => {
 		const agentDir = getAgentDir();
-		const { root, frames, manager } = await makeSession();
-		setAgentDir(path.join(root, "agent"));
 		try {
+			const { root, frames, manager } = await makeSession(true);
 			const data = "A".repeat(4000);
 			await manager.ensureOnDisk();
 			manager.appendMessage({ role: "user", content: [{ type: "image", mimeType: "image/png", data }], timestamp: Date.now() });
