@@ -37,7 +37,7 @@ Both skills accept `repo`, `path`, `visibility`, `message`, and `include-secrets
 | Hermes Agent | 🟡 Partial | skills |
 | Kiro | 🟡 Partial | MCP server list, skills |
 | OpenClaw | 🟡 Partial | skills |
-| OpenCode | 🟡 Partial | opencode.json with MCP servers (secret), Antigravity auth plugin settings |
+| OpenCode | 🟡 Partial | opencode.json with MCP servers (secret), ExampleIDE auth plugin settings |
 | Qwen Code | 🟡 Partial | skills |
 | Trae | 🟡 Partial | skills |
 | GitHub Copilot CLI | 👀 Detected | config.json holds only a first-launch stamp |
@@ -67,7 +67,7 @@ Both skills accept `repo`, `path`, `visibility`, `message`, and `include-secrets
 | Program | Support | What is saved |
 | --- | --- | --- |
 | VS Code | ✅ Full | settings, keybindings, extension list |
-| Antigravity | 👀 Detected | installed; no user settings written yet |
+| ExampleIDE | 👀 Detected | installed; no user settings written yet |
 | Cursor | 🗓️ Planned | not installed here |
 | Windsurf | 🗓️ Planned | not installed here |
 | Zed | 🗓️ Planned | not installed here |
@@ -93,8 +93,8 @@ Both skills accept `repo`, `path`, `visibility`, `message`, and `include-secrets
 | Program | Support | What is saved |
 | --- | --- | --- |
 | Arc | 👀 Detected | installed; nothing saved |
-| Aside | 👀 Detected | installed; memory and accounts are account state |
-| Chrome | 👀 Detected | working browser (profile Bran); extensions not saved yet |
+| ExampleBrowser | 👀 Detected | installed; memory and accounts are account state |
+| Chrome | 👀 Detected | working browser; extensions not saved yet |
 | Edge | 👀 Detected | Windows default browser; not used for work |
 | Firefox | 🗓️ Planned | not installed here |
 | Safari | 🗓️ Planned | macOS only |

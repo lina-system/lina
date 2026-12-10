@@ -35,7 +35,7 @@ Full means settings and lists are saved, restored and checked against the machin
 | Agent CLI | Hermes Agent | Partial | skills |
 | Agent CLI | Kiro | Partial | MCP server list, skills |
 | Agent CLI | OpenClaw | Partial | skills |
-| Agent CLI | OpenCode | Partial | opencode.json with MCP servers (secret), Antigravity auth plugin settings |
+| Agent CLI | OpenCode | Partial | opencode.json with MCP servers (secret), ExampleIDE auth plugin settings |
 | Agent CLI | Qwen Code | Partial | skills |
 | Agent CLI | Trae | Partial | skills |
 | Agent CLI | GitHub Copilot CLI | Detected | config.json holds only a first-launch stamp |
@@ -50,7 +50,7 @@ Full means settings and lists are saved, restored and checked against the machin
 | Proxy | CLIProxyAPI | Full | config.yaml, auth tokens (secret), hidden service task, launcher |
 | Proxy | OpenCodex | Full | config.json with known and disabled models, Codex provider config, npm pin |
 | IDE | VS Code | Full | settings, keybindings, extension list |
-| IDE | Antigravity | Detected | installed; no user settings written yet |
+| IDE | ExampleIDE | Detected | installed; no user settings written yet |
 | IDE | Cursor | Planned | not installed here |
 | IDE | Windsurf | Planned | not installed here |
 | IDE | Zed | Planned | not installed here |
@@ -61,8 +61,8 @@ Full means settings and lists are saved, restored and checked against the machin
 | Terminal | Windows Terminal | Full | settings.json with profiles |
 | Terminal | PowerShell 7 | Detected | prerequisite checked by bootstrap; no profile here |
 | Browser | Arc | Detected | installed; nothing saved |
-| Browser | Aside | Detected | installed; memory and accounts are account state |
-| Browser | Chrome | Detected | working browser (profile Bran); extensions not saved yet |
+| Browser | ExampleBrowser | Detected | installed; memory and accounts are account state |
+| Browser | Chrome | Detected | working browser; extensions not saved yet |
 | Browser | Edge | Detected | Windows default browser; not used for work |
 | Browser | Firefox | Planned | not installed here |
 | Browser | Safari | Planned | macOS only |

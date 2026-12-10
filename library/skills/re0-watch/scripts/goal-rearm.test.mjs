@@ -7,11 +7,11 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const prose = 'Keep these answered until merged or closed: oven-sh/bun #43901, router-for-me/CLIProxyAPI #6124 and issue #6250, lidge-jun/opencodex #6262, #6269 and #6274. Each continuation runs node C:/Users/x/stallwatch.mjs --repo oven-sh/bun --once.';
+const prose = 'Keep these answered until merged or closed: oven-sh/bun #43901, example-org/proxy #6124 and issue #6250, example-org/codex-tool #6262, #6269 and #6274. Each continuation runs node C:/Users/x/stallwatch.mjs --repo oven-sh/bun --once.';
 const goal = (objective, status = 'active') => ({ goal: { objective, status } });
 
 test('reads ids from prose written before the Watch ids line existed', () => {
-  assert.deepEqual(watchIds(prose), ['oven-sh/bun#43901', 'router-for-me/CLIProxyAPI#6124', 'router-for-me/CLIProxyAPI#6250', 'lidge-jun/opencodex#6262', 'lidge-jun/opencodex#6269', 'lidge-jun/opencodex#6274']);
+  assert.deepEqual(watchIds(prose), ['oven-sh/bun#43901', 'example-org/proxy#6124', 'example-org/proxy#6250', 'example-org/codex-tool#6262', 'example-org/codex-tool#6269', 'example-org/codex-tool#6274']);
 });
 
 test('supersedes an unfinished goal and carries every id the new objective forgot', () => {
