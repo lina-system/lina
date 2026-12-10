@@ -5,7 +5,7 @@
 
 use serde_json::json;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
 use crate::store;
@@ -55,16 +55,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "goal_open",
-        Entry {
-            description: "Open a goal for work the person asks for that takes more than this conversation can do now: \
+        Entry::plain(
+            "Open a goal for work the person asks for that takes more than this conversation can do now: \
                 several steps, a change to a repository, research, anything that needs workers. The goal gets a \
                 session of its own that plans it into tasks, hands them out and checks the results, and its card in \
                 this conversation shows where it stands. Do not open a goal for a question you can answer now, nor \
                 while a choice the person said is theirs is unanswered: ask it first. Do not open a second goal for work an open goal already holds: point the person's words at it with \
                 goal_tell. Purpose is why the person wants it, in their terms, kept apart from the direction you write for its session. \
-                One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."
-                .to_owned(),
-            parameters: json!({
+                One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox.",
+            json!({
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
@@ -74,15 +73,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["title", "purpose", "direction"]
             }),
-            step: Step::Goal,
-            preview: Box::new(|args| args["title"].as_str().unwrap_or_default().to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Goal,
+            Some(BUDGET),
+            |args| args["title"].as_str().unwrap_or_default().to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
                 Box::pin(async move {
                     let purpose = args["purpose"].as_str().unwrap_or_default().trim();
@@ -149,6 +143,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     })
                 })
             }),
-        },
+        ),
     );
 }

@@ -1,6 +1,5 @@
-//! The disk limit of the runner's folder, over tasks/ and files/ together (docs/design/storage-by-address.md, "A work
-//! machine's local copy"). The run loop and `lina-runner fetch` measure and drop with the one [`sweep`], and may do so
-//! at the same time, so what is already gone counts as dropped.
+//! Disk limit over tasks/ and files/ (docs/design/storage-by-address.md). Run loop and
+//! `lina-runner fetch` share `sweep`, which may run concurrently so missing entries count as gone.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -13,39 +12,31 @@ use lina_core::large_files::Sha256;
 
 use crate::folder::LOG;
 
-/// A fetched file that no run linked for this long is dropped whatever the disk holds: the forgetting rule's time.
 const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 #[error("the disk limit of {0} GiB is reached, raise --disk")]
 pub struct Full(pub u64);
 
-/// Held for the whole of a sweep, while a fetch looks into files/ or publishes there, and while a run locks its
-/// log.txt: a sweep drops no file a fetch is linking, and no task starts while one is under way. Never held across a
-/// download. It is the lock of tasks/ itself, so the folder gains no file. Locks are taken in the order [`downloads`],
-/// gate, log.txt.
+/// Lock order: downloads, gate, log.txt. Never hold gate across a download.
 pub fn gate(folder: &Path) -> io::Result<File> {
     let tasks = folder.join("tasks");
     fs::create_dir_all(&tasks)?;
     File::open(tasks)
 }
 
-/// Held by a fetch for its whole download: downloads come one at a time, so each counts only its own incoming bytes,
-/// and a partial file found while holding it is no one's. It is the lock of the folder itself.
 pub fn downloads(folder: &Path) -> io::Result<File> {
     File::open(folder)
 }
 
-/// The bytes of a `--disk` of this many GiB.
 pub fn bytes(gib: u64) -> u64 {
     gib.saturating_mul(1 << 30)
 }
 
-/// What was read, or None when it is not there.
-fn present<T>(read: io::Result<T>) -> io::Result<Option<T>> {
+pub(crate) fn present<T>(read: io::Result<T>) -> io::Result<Option<T>> {
     match read {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        read => read.map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        r => r.map(Some),
     }
 }
 
@@ -53,10 +44,9 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let Some(read) = present(fs::read_dir(folder))? else {
         return Ok(Vec::new());
     };
-    read.map(|entry| entry.map(|entry| entry.path())).collect()
+    read.map(|e| e.map(|e| e.path())).collect()
 }
 
-/// The bytes of every regular file at or under `path`, by apparent length, with no link followed.
 fn size(path: &Path) -> io::Result<u64> {
     let Some(found) = present(fs::symlink_metadata(path))? else {
         return Ok(0);
@@ -64,23 +54,19 @@ fn size(path: &Path) -> io::Result<u64> {
     if found.is_dir() {
         entries(path)?
             .iter()
-            .try_fold(0, |sum, path| Ok(sum + size(path)?))
-    } else if found.is_file() {
-        Ok(found.len())
+            .try_fold(0, |sum, p| Ok(sum + size(p)?))
     } else {
-        Ok(0)
+        Ok(if found.is_file() { found.len() } else { 0 })
     }
 }
 
-/// Whether a run is driven in this task folder: its process holds the lock on log.txt. The probe's own lock is let go
-/// at once, not by dropping the file: a process another thread is starting holds a copy of the handle until it runs,
-/// and the lock with it, so the sweep would take its own probe for a run and keep the folder.
 fn running(task: &Path) -> bool {
+    // Unlock explicitly rather than on drop: a concurrent process spawn can inherit the fd across
+    // fork and retain the flock, making a sweep mistake its probe for a running task (lina#2001).
     File::open(task.join(LOG))
         .is_ok_and(|log| log.try_lock().map_or(true, |()| log.unlock().is_err()))
 }
 
-/// The names the links at or under `path` point to.
 fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
     let Some(found) = present(fs::symlink_metadata(path))? else {
         return Ok(());
@@ -90,24 +76,20 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
             names.extend(target.file_name().map(OsStr::to_owned));
         }
     } else if found.is_dir() {
-        for path in entries(path)? {
-            linked(&path, names)?;
+        for p in entries(path)? {
+            linked(&p, names)?;
         }
     }
     Ok(())
 }
 
-/// Under the [`gate`]. Drops, in the design's order, until the folder holds `limit` bytes or less with `extra` still
-/// to come. A running task's folder and the files it linked are never dropped; false when no room is left beside
-/// them. `partials` says the caller holds [`downloads`]; without it a partial file is counted and kept.
 pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Result<bool> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));
-    let mut idle = Vec::new();
-    let mut kept = HashSet::new();
+    let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
         if running(&task) {
             linked(&task.join("work/large"), &mut kept)?;
-        } else if fs::symlink_metadata(&task).is_ok_and(|found| found.is_dir()) {
+        } else if fs::symlink_metadata(&task).is_ok_and(|m| m.is_dir()) {
             idle.push(task);
         }
     }
@@ -118,8 +100,6 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Resul
     Ok(!over(used))
 }
 
-/// Drops what files/ holds unused for UNUSED, and while over, fetched and partial files, least recently used first:
-/// they cost only a fetch to get back. A partial file only with `partials`. Returns the bytes still used.
 fn drop_files(
     files: &Path,
     kept: &HashSet<OsString>,
@@ -132,10 +112,7 @@ fn drop_files(
         let Some(name) = path.file_name() else {
             continue;
         };
-        // Any other name is a partial file, which a fetch may be writing right now.
-        let fetched = name
-            .to_str()
-            .is_some_and(|name| name.parse::<Sha256>().is_ok());
+        let fetched = name.to_str().is_some_and(|n| n.parse::<Sha256>().is_ok());
         if kept.contains(name) || !(fetched || partials) {
             continue;
         }
@@ -148,10 +125,7 @@ fn drop_files(
     held.sort_by_key(|(modified, ..)| *modified);
     let now = SystemTime::now();
     for (modified, len, path) in held {
-        let unused = now
-            .duration_since(modified)
-            .is_ok_and(|unused| unused > UNUSED);
-        if unused || over(used) {
+        if now.duration_since(modified).is_ok_and(|d| d > UNUSED) || over(used) {
             present(fs::remove_file(&path))?;
             used = used.saturating_sub(len);
         }
@@ -159,29 +133,25 @@ fn drop_files(
     Ok(used)
 }
 
-/// While over, removes task folders that are not running, the one whose log.txt was written longest ago first, and one
-/// with no log.txt before them all. Returns the bytes still used.
 fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) -> io::Result<u64> {
     let mut held = Vec::new();
     for task in tasks {
         let log = present(fs::metadata(task.join(LOG)))?;
-        held.push((log.map(|log| log.modified()).transpose()?, task));
+        held.push((log.map(|l| l.modified()).transpose()?, task));
     }
     held.sort();
     for (_, task) in held {
         if !over(used) {
             break;
         }
-        // Locked while the folder goes: a folder whose log.txt someone holds is never removed.
         let log = present(File::open(task.join(LOG)))?;
-        if log.as_ref().is_some_and(|log| log.try_lock().is_err()) {
+        if log.as_ref().is_some_and(|l| l.try_lock().is_err()) {
             continue;
         }
         let len = size(&task)?;
         match present(fs::remove_dir_all(&task)) {
             Ok(_) => used = used.saturating_sub(len),
-            // One folder that cannot go keeps no other from going.
-            Err(error) => eprintln!("lina-runner: could not remove {}: {error}", task.display()),
+            Err(e) => eprintln!("lina-runner: could not remove {}: {e}", task.display()),
         }
     }
     Ok(used)
@@ -189,7 +159,6 @@ fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) ->
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::os::unix::fs::symlink;
     use std::process;
     use std::sync::Arc;
@@ -201,169 +170,119 @@ mod tests {
 
     use super::*;
     use crate::folder::Folder;
+    use crate::test_support::{TempDir, write};
 
-    /// A runner's folder of the test's own, removed when dropped.
-    struct Machine(PathBuf);
-
-    impl Machine {
-        fn new(name: &str) -> Self {
-            let path = env::temp_dir().join(format!("lina-runner-disk-{name}-{}", process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(path.join("files")).unwrap();
-            Self(path)
-        }
-
-        /// A file of `len` bytes, last modified `days` ago.
-        fn file(&self, at: &str, len: usize, days: u64) -> PathBuf {
-            let path = self.0.join(at);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, vec![0; len]).unwrap();
-            let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-            File::open(&path).unwrap().set_modified(then).unwrap();
-            path
-        }
-
-        /// A fetched file of 100 bytes, named by the sha256 of `digit`s.
-        fn fetched(&self, digit: char, days: u64) -> PathBuf {
-            let sha256 = digit.to_string().repeat(64);
-            self.file(&format!("files/{sha256}"), 100, days)
-        }
-
-        /// A task folder of 100 bytes whose log.txt was written `days` ago.
-        fn task(&self, name: &str, days: u64) -> PathBuf {
-            self.file(&format!("tasks/{name}/log.txt"), 0, days);
-            self.file(&format!("tasks/{name}/work/made"), 100, days);
-            self.0.join("tasks").join(name)
-        }
+    fn aged(root: &Path, at: &str, len: usize, days: u64) -> PathBuf {
+        let p = root.join(at);
+        write(&p, vec![0; len]);
+        let mtime = SystemTime::now() - Duration::from_secs(days * 86400);
+        File::open(&p).unwrap().set_modified(mtime).unwrap();
+        p
     }
-
-    impl Drop for Machine {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn fetched(root: &Path, d: char, days: u64) -> PathBuf {
+        aged(
+            root,
+            &format!("files/{}", d.to_string().repeat(64)),
+            100,
+            days,
+        )
+    }
+    fn task(root: &Path, name: &str, days: u64) -> PathBuf {
+        aged(root, &format!("tasks/{name}/log.txt"), 0, days);
+        aged(root, &format!("tasks/{name}/work/made"), 100, days);
+        root.join("tasks").join(name)
     }
 
     #[test]
-    fn files_go_before_task_folders_and_the_least_recently_used_first() {
-        let machine = Machine::new("order");
-        let (newer, older) = (machine.fetched('a', 1), machine.fetched('b', 2));
-        let (recent, stale) = (machine.task("recent", 3), machine.task("stale", 9));
-        let silent = machine.task("silent", 0);
+    fn sweep_evicts_lru_files_then_tasks_and_respects_unused_and_running_locks() {
+        let (t1, t2, t3) = (TempDir::new("d1"), TempDir::new("d2"), TempDir::new("d3"));
+        let (r1, r2, r3) = (t1.path(), t2.path(), t3.path());
+        let (newer, older) = (fetched(r1, 'a', 1), fetched(r1, 'b', 2));
+        let (recent, stale) = (task(r1, "recent", 3), task(r1, "stale", 9));
+        let silent = task(r1, "silent", 0);
         fs::remove_file(silent.join("log.txt")).unwrap();
-        let left = || [&older, &newer, &silent, &stale, &recent].map(|path| path.exists());
+        let p1 = [&older, &newer, &silent, &stale, &recent];
+        for (lim, extra, exp) in [
+            (500, 0, [true; 5]),
+            (500, 100, [false, true, true, true, true]),
+            (300, 0, [false, false, true, true, true]),
+            (200, 0, [false, false, false, true, true]),
+            (100, 0, [false, false, false, false, true]),
+        ] {
+            assert!(sweep(r1, lim, extra, true).unwrap() && p1.map(|p| p.exists()) == exp);
+        }
 
-        assert!(sweep(&machine.0, 500, 0, true).unwrap());
-        assert_eq!(left(), [true; 5]);
-        assert!(sweep(&machine.0, 500, 100, true).unwrap());
-        assert_eq!(left(), [false, true, true, true, true]);
-        assert!(sweep(&machine.0, 300, 0, true).unwrap());
-        assert_eq!(left(), [false, false, true, true, true]);
-        assert!(sweep(&machine.0, 200, 0, true).unwrap());
-        assert_eq!(left(), [false, false, false, true, true]);
-        assert!(sweep(&machine.0, 100, 0, true).unwrap());
-        assert_eq!(left(), [false, false, false, false, true]);
-    }
+        let (old, young) = (fetched(r2, 'a', 31), fetched(r2, 'b', 29));
+        let aband = aged(r2, &format!("files/.{}.7", "c".repeat(64)), 100, 31);
+        let cut = aged(r2, &format!("files/.{}.8", "d".repeat(64)), 100, 0);
+        let p2 = [&old, &young, &aband, &cut];
+        for (lim, partials, fits, exp) in [
+            (u64::MAX, false, true, [false, true, true, true]),
+            (u64::MAX, true, true, [false, true, false, true]),
+            (50, false, false, [false, false, false, true]),
+            (50, true, true, [false, false, false, false]),
+        ] {
+            assert!(sweep(r2, lim, 0, partials).unwrap() == fits && p2.map(|p| p.exists()) == exp);
+        }
 
-    #[test]
-    fn a_running_task_and_the_files_it_linked_stay_even_when_they_leave_no_room() {
-        let machine = Machine::new("running");
-        let (linked, other) = (machine.fetched('a', 40), machine.fetched('b', 1));
-        let task = machine.task("running", 9);
-        fs::create_dir_all(task.join("work/large/sub")).unwrap();
-        symlink(&linked, task.join("work/large/sub/clip.mp4")).unwrap();
-        let lock = File::open(task.join(LOG)).unwrap();
+        let (linked, other) = (fetched(r3, 'a', 40), fetched(r3, 'b', 1));
+        let running = task(r3, "running", 9);
+        fs::create_dir_all(running.join("work/large/sub")).unwrap();
+        symlink(&linked, running.join("work/large/sub/clip.mp4")).unwrap();
+        let lock = File::open(running.join(LOG)).unwrap();
         lock.lock().unwrap();
-
-        assert!(!sweep(&machine.0, 150, 0, true).unwrap());
-        assert!(task.join("work/made").exists());
-        assert!(linked.exists());
-        assert!(!other.exists());
-        assert!(sweep(&machine.0, 200, 0, true).unwrap());
-
-        // Not by a drop: a git that another test is starting may hold a copy of the handle for a moment.
+        assert!(!sweep(r3, 150, 0, true).unwrap());
+        assert!(running.join("work/made").exists() && linked.exists() && !other.exists());
+        assert!(sweep(r3, 200, 0, true).unwrap());
         lock.unlock().unwrap();
-        assert!(sweep(&machine.0, 200, 0, true).unwrap());
-        assert!(!linked.exists());
-        assert!(task.exists());
+        assert!(sweep(r3, 200, 0, true).unwrap() && !linked.exists() && running.exists());
     }
 
     #[test]
-    fn what_files_holds_unused_for_30_days_goes_under_the_limit_too() {
-        let machine = Machine::new("unused");
-        let (old, young) = (machine.fetched('a', 31), machine.fetched('b', 29));
-        let abandoned = machine.file(&format!("files/.{}.7", "c".repeat(64)), 100, 31);
-        let cut_off = machine.file(&format!("files/.{}.8", "d".repeat(64)), 100, 0);
-
-        // A sweep that does not hold the downloads lock keeps every partial file: a fetch may be writing it.
-        assert!(sweep(&machine.0, u64::MAX, 0, false).unwrap());
-        assert!(!old.exists());
-        assert!(young.exists() && abandoned.exists() && cut_off.exists());
-        assert!(sweep(&machine.0, u64::MAX, 0, true).unwrap());
-        assert!(!abandoned.exists());
-        assert!(young.exists() && cut_off.exists());
-        assert!(!sweep(&machine.0, 50, 0, false).unwrap());
-        assert!(!young.exists() && cut_off.exists());
-        // Over the limit, a partial file a cut-off fetch left goes, so a new fetch of it finds room.
-        assert!(sweep(&machine.0, 50, 0, true).unwrap());
-        assert!(!cut_off.exists());
-    }
-
-    #[test]
-    fn a_task_opened_while_a_sweep_removes_its_folder_is_running_to_the_next_sweep() {
-        let machine = Machine::new("start");
-        let id = Uuid::nil();
-        let task = machine.task(&id.to_string(), 9);
-        // A sweep under way, about to remove the folder: it holds the gate and the task's log.txt.
-        let held = gate(&machine.0).unwrap();
+    fn concurrent_open_and_process_spawns_preserve_running_tasks() {
+        let temp = TempDir::new("disk-start");
+        let (root, id) = (temp.path(), Uuid::nil());
+        let dir = task(root, &id.to_string(), 9);
+        let (held, log) = (gate(root).unwrap(), File::open(dir.join(LOG)).unwrap());
         held.lock().unwrap();
-        let log = File::open(task.join(LOG)).unwrap();
         log.lock().unwrap();
         let (done, opened) = mpsc::channel();
-        let folder = machine.0.clone();
+        let folder = root.to_path_buf();
         let opener = thread::spawn(move || done.send(Folder::open(&folder, id)).unwrap());
-
         let early = opened.recv_timeout(Duration::from_millis(100));
         assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
-        fs::remove_dir_all(&task).unwrap();
-        // Not by a drop: a git that another test is starting may hold a copy of the handle for a moment.
+        fs::remove_dir_all(&dir).unwrap();
         log.unlock().unwrap();
         held.unlock().unwrap();
-        let open = opened.recv_timeout(Duration::from_secs(10));
-        let _open = open.unwrap().unwrap();
+        let _open = opened
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         opener.join().unwrap();
+        aged(root, &format!("tasks/{id}/work/made"), 100, 0);
+        assert!(!sweep(root, 0, 0, true).unwrap() && dir.join("work/made").exists());
 
-        machine.file(&format!("tasks/{id}/work/made"), 100, 0);
-        assert!(!sweep(&machine.0, 0, 0, true).unwrap());
-        assert!(task.join("work/made").exists());
-    }
-
-    /// A process another thread starts holds a copy of every open file until it runs its program, and with it any lock
-    /// on one: a sweep's check of a task folder must not leave its lock behind for that copy (lina#2001).
-    #[test]
-    fn the_order_holds_while_other_threads_start_processes() {
         let stop = Arc::new(AtomicBool::new(false));
         let starting: Vec<_> = (0..8)
             .map(|_| {
-                let stop = stop.clone();
+                let s = Arc::clone(&stop);
                 thread::spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
+                    while !s.load(Ordering::Relaxed) {
                         process::Command::new("true").status().unwrap();
                     }
                 })
             })
             .collect();
         let wrong = (0..200)
-            .filter(|round| {
-                let machine = Machine::new(&format!("starting-{round}"));
-                let (recent, stale) = (machine.task("recent", 3), machine.task("stale", 9));
-                assert!(sweep(&machine.0, 100, 0, true).unwrap());
+            .filter(|_| {
+                let t = TempDir::new("disk-race");
+                let (recent, stale) = (task(t.path(), "recent", 3), task(t.path(), "stale", 9));
+                assert!(sweep(t.path(), 100, 0, true).unwrap());
                 stale.exists() || !recent.exists()
             })
             .count();
         stop.store(true, Ordering::Relaxed);
-        starting
-            .into_iter()
-            .for_each(|thread| thread.join().unwrap());
+        starting.into_iter().for_each(|t| t.join().unwrap());
         assert_eq!(wrong, 0, "the newer folder went in {wrong} of 200 sweeps");
     }
 }

@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use serde_json::json;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::work::{self, RoutineChange};
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -16,13 +16,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "routine_set",
-        Entry {
-            description: "Create or change a routine that runs a prompt in this conversation at the times the cron \
+        Entry::plain(
+            "Create or change a routine that runs a prompt in this conversation at the times the cron \
                 field names. Use it when the person asks for a routine (\"every morning\", \"each Friday at 5\"). A new \
                 routine needs cron, zone and prompt; to change one, give its name and only the fields that change. \
-                state 'off' pauses it and 'on' resumes it from the next slot."
-                .to_owned(),
-            parameters: json!({
+                state 'off' pauses it and 'on' resumes it from the next slot.",
+            json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Short name of the routine, e.g. 'morning-news'; the same name changes the same routine"},
@@ -33,15 +32,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["name"]
             }),
-            step: Step::Other,
-            preview: Box::new(|args| args["name"].as_str().unwrap_or_default().to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(100_000),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Other,
+            Some(100_000),
+            |args| args["name"].as_str().unwrap_or_default().to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
                     let Some(name) = args["name"].as_str() else {
@@ -67,6 +61,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }
                 })
             }),
-        },
+        ),
     );
 }

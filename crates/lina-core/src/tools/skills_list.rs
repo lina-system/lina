@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::skills::{self, Found};
 use crate::store::AgentId;
 use crate::talk::Kind;
@@ -26,33 +26,23 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 }
 
 fn entry(home: PathBuf, agent: AgentId, role: String, goal: bool) -> Entry {
-    let folders = if goal {
-        vec![home.join("skills")]
-    } else {
-        skills::folders(&home, &agent).to_vec()
-    };
     let description = if goal {
         "List the skills a worker is given from the library, each as its folder name and one line. Name them on a \
          task in plan. A name that is not here is refused, and no run is made. A subagent task names none."
     } else {
         "List the skills you can load (name and description). Load one with skill_view(name)."
     };
-    Entry {
-        description: description.into(),
-        parameters: json!({"type": "object", "properties": {}}),
-        step: Step::Other,
-        preview: Box::new(|_| String::new()),
-        sharing: Box::new(move |_| Sharing {
-            paths: folders.to_vec(),
-            writes: false,
-        }),
-        budget: Some(100_000),
-        ask: Box::new(|_| None),
-        body: Box::new(move |_, _, _, _| {
+    Entry::plain(
+        description,
+        json!({"type": "object", "properties": {}}),
+        Step::Other,
+        Some(100_000),
+        |_| String::new(),
+        Box::new(move |_, _| {
             let (home, agent, role) = (home.clone(), agent.clone(), role.clone());
             Box::pin(async move { list(&home, &agent, &role, goal) })
         }),
-    }
+    )
 }
 
 fn list(home: &Path, agent: &AgentId, role: &str, one_line: bool) -> Value {

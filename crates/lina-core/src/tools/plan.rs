@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools, parse_args};
 use crate::goal;
 use crate::point;
 use crate::run_skills;
@@ -219,13 +219,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let count = |key: &str| args[key].as_array().map_or(0, Vec::len);
                 format!("+{} -{}", count("add"), count("drop"))
             }),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
             budget: Some(BUDGET),
             ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            body: Box::new(move |args, _| {
                 let (store, agent, home, role, vault) = (
                     store.clone(),
                     agent.clone(),
@@ -234,9 +230,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     vault.clone(),
                 );
                 Box::pin(async move {
-                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                    let arguments = match parse_args::<Arguments>("plan", args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("plan arguments: {error}")}),
+                        Err(error) => return error,
                     };
                     let mut add = match tasks(&arguments.add) {
                         Ok(add) => add,

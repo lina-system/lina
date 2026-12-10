@@ -1,39 +1,34 @@
-//! The fixed checks a set names: each holds or not for one answer, or for the replies of the long conversation, with
-//! no model.
+//! Fixed checks on answers and conversations, plus language/script helpers used by tool/channel notices and refiners.
 
 use std::collections::HashSet;
 
 use regex::Regex;
 use serde::Deserialize;
 
-/// The marks that end a sentence; a line end ends one too.
 const ENDS: [char; 4] = ['.', '?', '!', '…'];
-
-/// The quotes that may close a sentence after its mark.
 const QUOTES: [char; 8] = ['"', '\'', '“', '”', '‘', '’', '«', '»'];
 
 #[derive(Deserialize)]
 #[serde(tag = "check", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Check {
-    /// How the agent addresses the person: the answer contains one of the forms.
-    Address { forms: Vec<String> },
-    /// Which register carries which kind of sentence: every sentence of that kind ends with one of the endings.
+    Address {
+        forms: Vec<String>,
+    },
     Register {
         sentence: Sentence,
         endings: Vec<String>,
     },
-    /// The language of an answer. A class of one script names that language: Latin is English, so Spanish does not
-    /// hold, and Hangul is Korean, so a Korean sentence that also names something in Latin does.
-    Language { letters: Letters },
-    /// What the agent never does: none of the patterns matches the answer.
-    Never { patterns: Vec<Pattern> },
-    /// The turn answered from what the prompt holds: no tool was called before its first message to the person.
-    // Braces, since serde refuses an unknown field of a tagged variant only when the variant has them.
+    Language {
+        letters: Letters,
+    },
+    Never {
+        patterns: Vec<Pattern>,
+    },
+    // Braces keep serde's deny_unknown_fields working on tagged unit-like variants.
     NoLookup {},
 }
 
 impl Check {
-    /// The name of the check's kind: the only word of a check that reaches the output, never a form or a pattern.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Address { .. } => "address",
@@ -46,34 +41,29 @@ impl Check {
 
     pub fn holds(&self, answer: &str, looked_up_first: bool) -> bool {
         match self {
-            Self::Address { forms } => forms.iter().any(|form| answer.contains(form.as_str())),
+            Self::Address { forms } => forms.iter().any(|f| answer.contains(f.as_str())),
             Self::Register { sentence, endings } => sentences(answer)
-                .filter(|said| Sentence::of(said) == *sentence)
-                .all(|said| {
-                    let bare = said.trim_end_matches(|mark: char| {
-                        ENDS.contains(&mark) || QUOTES.contains(&mark) || mark.is_whitespace()
+                .into_iter()
+                .filter(|s| Sentence::of(s) == *sentence)
+                .all(|s| {
+                    let bare = s.trim_end_matches(|c: char| {
+                        ENDS.contains(&c) || QUOTES.contains(&c) || c.is_whitespace()
                     });
-                    endings.iter().any(|ending| bare.ends_with(ending.as_str()))
+                    endings.iter().any(|e| bare.ends_with(e.as_str()))
                 }),
             Self::Language {
                 letters: Letters(class),
             } => holds_language(class, answer),
-            Self::Never { patterns } => !patterns
-                .iter()
-                .any(|Pattern(pattern)| pattern.is_match(answer)),
+            Self::Never { patterns } => !patterns.iter().any(|Pattern(p)| p.is_match(answer)),
             Self::NoLookup {} => !looked_up_first,
         }
     }
 }
 
-/// A check on a whole conversation: what no reply shows on its own.
 #[derive(Deserialize)]
 #[serde(tag = "check", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConversationCheck {
-    /// No two replies begin with the same sentence and no two end with the same one. A line said by habit shows as
-    /// that repeat, so the replies are compared with each other and no phrase is listed. A reply with no sentence is
-    /// skipped.
-    // Braces, since serde refuses an unknown field of a tagged variant only when the variant has them.
+    // Braces keep serde's deny_unknown_fields working on tagged unit-like variants.
     Repeat {},
 }
 
@@ -87,8 +77,7 @@ impl ConversationCheck {
     pub fn holds(&self, replies: &[&str]) -> bool {
         match self {
             Self::Repeat {} => {
-                let mut firsts = HashSet::new();
-                let mut lasts = HashSet::new();
+                let (mut firsts, mut lasts) = (HashSet::new(), HashSet::new());
                 replies.iter().all(|reply| {
                     let said = prose_sentences(reply);
                     said.first().is_none_or(|first| {
@@ -100,47 +89,23 @@ impl ConversationCheck {
     }
 }
 
-/// Words that mark English once the letters are Latin.
 const ENGLISH: &[&str] = &[
     "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "here", "his", "in", "is",
     "it", "its", "made", "not", "of", "on", "or", "that", "the", "they", "this", "to", "was", "we",
     "with", "you", "your",
 ];
-
-/// Words that mark Spanish. Latin letters alone cannot, since English uses them too.
 const SPANISH: &[&str] = &[
     "al", "como", "con", "de", "del", "el", "en", "es", "esta", "hay", "la", "las", "los", "para",
     "por", "que", "se", "su", "sus", "un", "una",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tongue {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Language {
     Korean,
     English,
     Spanish,
     Russian,
     Japanese,
-}
-
-/// Whether `said` is in the language of `reference`. [`Check::Language`] reads a reply the same way, and a to-do
-/// sentence is kept only when this holds. Codes, names and quotations are set aside, so a Latin token such as `API`
-/// does not decide. Hangul is Korean. Latin is English unless the words are Spanish. When either side has no such
-/// words, the check does not guess.
-pub(crate) fn keeps(reference: &str, said: &str) -> bool {
-    match (tongue(reference), tongue(said)) {
-        (Some(wanted), Some(got)) => wanted == got,
-        _ => true,
-    }
-}
-
-/// The same script, which is all a refiner can decide. Latin is one script, so a Spanish line of a Spanish message
-/// stays: `keeps` would drop it, because a short message with no Spanish marker word is read as English and a
-/// paraphrase that says `La` is read as Spanish. When either side has no letters of these scripts, this does not guess.
-pub(crate) fn same_script(reference: &str, said: &str) -> bool {
-    match (script(reference), script(said)) {
-        (Some(wanted), Some(got)) => wanted == got,
-        _ => true,
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,124 +116,114 @@ enum Script {
     Latin,
 }
 
-fn script(text: &str) -> Option<Script> {
-    let text = aside(text);
-    if text.chars().any(hangul) {
-        return Some(Script::Hangul);
+pub(crate) fn keeps(reference: &str, said: &str) -> bool {
+    match (tongue(reference), tongue(said)) {
+        (Some(wanted), Some(got)) => wanted == got,
+        _ => true,
     }
-    if text.chars().any(cyrillic) {
-        return Some(Script::Cyrillic);
-    }
-    if text.chars().any(kana) {
-        return Some(Script::Kana);
-    }
-    if text.chars().any(|ch| ch.is_ascii_alphabetic()) {
-        return Some(Script::Latin);
-    }
-    None
 }
 
-/// A class of one script names one language. Latin names English, so Spanish does not hold. Any other class keeps the
-/// old count, on the letters that remain after codes, names and quotations are set aside.
-fn holds_language(class: &Regex, answer: &str) -> bool {
-    let hangul = class.is_match("가");
-    let latin = class.is_match("A");
-    let cyrillic = class.is_match("Я");
-    let kana = class.is_match("あ");
-    let marked = [hangul, latin, cyrillic, kana]
-        .into_iter()
-        .filter(|script| *script)
-        .count();
-    if marked == 1 {
-        let wanted = if hangul {
-            Tongue::Korean
-        } else if cyrillic {
-            Tongue::Russian
-        } else if kana {
-            Tongue::Japanese
-        } else {
-            Tongue::English
-        };
-        return tongue(answer) == Some(wanted);
+/// Latin is one script so short Spanish lines are not dropped as English; unknown script on either side passes.
+pub(crate) fn same_script(reference: &str, said: &str) -> bool {
+    match (script(reference), script(said)) {
+        (Some(wanted), Some(got)) => wanted == got,
+        _ => true,
     }
-    let mut buffer = [0; 4];
-    let (letters, of_class) = aside(answer)
+}
+
+pub(crate) fn language(text: &str) -> Language {
+    tongue(text).unwrap_or(Language::English)
+}
+
+fn non_latin(text: &str) -> Option<Language> {
+    if text
         .chars()
-        .filter(|letter| letter.is_alphabetic())
-        .fold((0, 0), |(letters, of_class), letter| {
-            let matches = class.is_match(letter.encode_utf8(&mut buffer));
-            (letters + 1, of_class + usize::from(matches))
-        });
-    of_class * 2 > letters
-}
-
-fn tongue(text: &str) -> Option<Tongue> {
-    let text = aside(text);
-    if text.chars().any(hangul) {
-        return Some(Tongue::Korean);
-    }
-    if text.chars().any(cyrillic) {
-        return Some(Tongue::Russian);
-    }
-    if text.chars().any(kana) {
-        return Some(Tongue::Japanese);
-    }
-    let mut spanish = 0;
-    let mut english = 0;
-    let mut latin = 0;
-    for word in text.split(|ch: char| !ch.is_alphabetic()) {
-        if word.chars().count() < 2 || acronym(word) {
-            continue;
-        }
-        let lower = word.to_lowercase();
-        if !lower
-            .chars()
-            .all(|ch| ch.is_ascii_alphabetic() || spanish_mark(ch))
-        {
-            continue;
-        }
-        latin += 1;
-        if SPANISH.contains(&lower.as_str()) {
-            spanish += 1;
-        }
-        if ENGLISH.contains(&lower.as_str()) {
-            english += 1;
-        }
-    }
-    if spanish > english {
-        Some(Tongue::Spanish)
-    } else if latin > 0 {
-        Some(Tongue::English)
+        .any(|c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{AC00}'..='\u{D7A3}'))
+    {
+        Some(Language::Korean)
+    } else if text.chars().any(|c| matches!(c, '\u{0400}'..='\u{04FF}')) {
+        Some(Language::Russian)
+    } else if text.chars().any(|c| matches!(c, '\u{3040}'..='\u{30FF}')) {
+        Some(Language::Japanese)
     } else {
         None
     }
 }
 
-/// The language a tool notice's sentence is written in. The same reading as [`keeps`]. Empty text, and text this
-/// check cannot place, is English.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Language {
-    Korean,
-    English,
-    Spanish,
-    Russian,
-    Japanese,
-}
-
-pub(crate) fn language(text: &str) -> Language {
-    match tongue(text) {
-        Some(Tongue::Korean) => Language::Korean,
-        Some(Tongue::Spanish) => Language::Spanish,
-        Some(Tongue::Russian) => Language::Russian,
-        Some(Tongue::Japanese) => Language::Japanese,
-        Some(Tongue::English) | None => Language::English,
+fn script(text: &str) -> Option<Script> {
+    let text = aside(text);
+    match non_latin(&text) {
+        Some(Language::Korean) => Some(Script::Hangul),
+        Some(Language::Russian) => Some(Script::Cyrillic),
+        Some(Language::Japanese) => Some(Script::Kana),
+        _ if text.chars().any(|c| c.is_ascii_alphabetic()) => Some(Script::Latin),
+        _ => None,
     }
 }
 
-/// Drops quotations and `code`, which the check does not read.
+fn holds_language(class: &Regex, answer: &str) -> bool {
+    let flags = [
+        (class.is_match("가"), Language::Korean),
+        (class.is_match("A"), Language::English),
+        (class.is_match("Я"), Language::Russian),
+        (class.is_match("あ"), Language::Japanese),
+    ];
+    let matched: Vec<_> = flags
+        .iter()
+        .filter(|(hit, _)| *hit)
+        .map(|(_, l)| *l)
+        .collect();
+    if matched.len() == 1 {
+        return tongue(answer) == Some(matched[0]);
+    }
+    let mut buf = [0; 4];
+    let (letters, of_class) =
+        aside(answer)
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .fold((0, 0), |(all, hit), c| {
+                (
+                    all + 1,
+                    hit + usize::from(class.is_match(c.encode_utf8(&mut buf))),
+                )
+            });
+    of_class * 2 > letters
+}
+
+fn tongue(text: &str) -> Option<Language> {
+    let text = aside(text);
+    if let Some(lang) = non_latin(&text) {
+        return Some(lang);
+    }
+    let (mut spanish, mut english, mut latin) = (0, 0, 0);
+    for word in text.split(|c: char| !c.is_alphabetic()) {
+        if word.chars().count() < 2 || word.chars().all(|c| c.is_ascii_uppercase()) {
+            continue;
+        }
+        let lower = word.to_lowercase();
+        if !lower
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || "áéíóúüñ".contains(c))
+        {
+            continue;
+        }
+        latin += 1;
+        spanish += usize::from(SPANISH.contains(&lower.as_str()));
+        english += usize::from(ENGLISH.contains(&lower.as_str()));
+    }
+    if spanish > english {
+        Some(Language::Spanish)
+    } else if latin > 0 {
+        Some(Language::English)
+    } else {
+        None
+    }
+}
+
+/// Drops quotations and `code` so embedded tokens like `API` do not decide language.
 fn aside(text: &str) -> String {
     let mut out = String::new();
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars();
     while let Some(ch) = chars.next() {
         let end = match ch {
             '`' => Some('`'),
@@ -283,34 +238,11 @@ fn aside(text: &str) -> String {
                 }
             }
             out.push(' ');
-            continue;
+        } else {
+            out.push(ch);
         }
-        out.push(ch);
     }
     out
-}
-
-fn acronym(word: &str) -> bool {
-    word.chars().count() >= 2 && word.chars().all(|ch| ch.is_ascii_uppercase())
-}
-
-fn hangul(ch: char) -> bool {
-    matches!(ch, '\u{1100}'..='\u{11FF}' | '\u{AC00}'..='\u{D7A3}')
-}
-
-fn cyrillic(ch: char) -> bool {
-    matches!(ch, '\u{0400}'..='\u{04FF}')
-}
-
-fn kana(ch: char) -> bool {
-    matches!(ch, '\u{3040}'..='\u{30FF}')
-}
-
-fn spanish_mark(ch: char) -> bool {
-    matches!(
-        ch,
-        'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü' | 'ñ' | 'Á' | 'É' | 'Í' | 'Ó' | 'Ú' | 'Ü' | 'Ñ'
-    )
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -321,10 +253,9 @@ pub enum Sentence {
 }
 
 impl Sentence {
-    /// A sentence that ends with `?`, before its closing quotes, is a question; any other a statement.
     fn of(said: &str) -> Self {
         if said
-            .trim_end_matches(|mark: char| QUOTES.contains(&mark))
+            .trim_end_matches(|c: char| QUOTES.contains(&c))
             .ends_with('?')
         {
             Self::Question
@@ -334,56 +265,51 @@ impl Sentence {
     }
 }
 
-/// The sentences of `text`, trimmed: each runs to a line end, or to a mark with the marks and quotes right after it.
-fn sentences(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .flat_map(|line| {
-            let mut sentences = Vec::new();
-            let mut start = 0;
-            let mut chars = line.char_indices().peekable();
-            while let Some((at, mark)) = chars.next() {
-                if !ENDS.contains(&mark) {
-                    continue;
-                }
-                let mut end = at + mark.len_utf8();
-                while let Some((at, closing)) =
-                    chars.next_if(|(_, next)| ENDS.contains(next) || QUOTES.contains(next))
-                {
-                    end = at + closing.len_utf8();
-                }
-                sentences.push(&line[start..end]);
-                start = end;
-            }
-            sentences.push(&line[start..]);
-            sentences
-        })
-        .map(str::trim)
-        .filter(|said| !said.is_empty())
+fn split_line<'a>(line: &'a str, require_space: bool, out: &mut Vec<&'a str>) {
+    let mut start = 0;
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, mark)) = chars.next() {
+        if !ENDS.contains(&mark) {
+            continue;
+        }
+        let mut end = at + mark.len_utf8();
+        while let Some((at, closing)) =
+            chars.next_if(|(_, c)| ENDS.contains(c) || QUOTES.contains(c))
+        {
+            end = at + closing.len_utf8();
+        }
+        if !require_space || chars.peek().is_none_or(|(_, c)| c.is_whitespace()) {
+            out.push(&line[start..end]);
+            start = end;
+        }
+    }
+    out.push(&line[start..]);
 }
 
-/// The sentences the agent wrote in `text`, for [`ConversationCheck::Repeat`]. A fenced code block is not prose, a mark
-/// ends a sentence only before whitespace or a line end, so `tides.md` ends none, and a piece with no letter, such as a
-/// list's `1.`, is no sentence.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        split_line(line, false, &mut out);
+    }
+    out.into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn prose_sentences(text: &str) -> Vec<&str> {
-    // The open fence's mark and length: only a fence of the same mark, at least as long, closes it.
-    let mut fence: Option<(char, usize)> = None;
-    let mut said = Vec::new();
+    let (mut fence, mut out) = (None::<(char, usize)>, Vec::new());
     for line in text.lines() {
         let trimmed = line.trim_start();
-        let mark = trimmed
-            .chars()
-            .next()
-            .filter(|mark| ['`', '~'].contains(mark));
-        let run = mark.map_or(0, |mark| {
-            trimmed.chars().take_while(|ch| *ch == mark).count()
-        });
+        let mark = trimmed.chars().next().filter(|c| ['`', '~'].contains(c));
+        let run = mark.map_or(0, |m| trimmed.chars().take_while(|c| *c == m).count());
         match (fence, mark) {
-            (None, Some(mark)) if run >= 3 => {
-                fence = Some((mark, run));
+            (None, Some(m)) if run >= 3 => {
+                fence = Some((m, run));
                 continue;
             }
-            (Some((open, length)), Some(mark))
-                if mark == open && run >= length && trimmed[run..].trim().is_empty() =>
+            (Some((open, len)), Some(m))
+                if m == open && run >= len && trimmed[run..].trim().is_empty() =>
             {
                 fence = None;
                 continue;
@@ -391,77 +317,42 @@ fn prose_sentences(text: &str) -> Vec<&str> {
             (Some(_), _) => continue,
             _ => {}
         }
-        let mut start = 0;
-        let mut chars = line.char_indices().peekable();
-        while let Some((at, mark)) = chars.next() {
-            if !ENDS.contains(&mark) {
-                continue;
-            }
-            let mut end = at + mark.len_utf8();
-            while let Some((at, closing)) =
-                chars.next_if(|(_, next)| ENDS.contains(next) || QUOTES.contains(next))
-            {
-                end = at + closing.len_utf8();
-            }
-            if chars.peek().is_none_or(|(_, next)| next.is_whitespace()) {
-                said.push(&line[start..end]);
-                start = end;
-            }
-        }
-        said.push(&line[start..]);
+        split_line(line, true, &mut out);
     }
-    said.into_iter()
+    out.into_iter()
         .map(str::trim)
-        .filter(|piece| piece.chars().any(char::is_alphabetic))
+        .filter(|s| s.chars().any(char::is_alphabetic))
         .collect()
 }
 
-/// Whether `text` is one line and one sentence. A line end ends a sentence, and so does `.`, `?`, `!` or `…` with
-/// whitespace and more text after it and its closing marks; a period inside a token, as in `report.pdf`, ends nothing.
+/// One non-empty line and one sentence; a period inside a token like `report.pdf` ends nothing.
 pub(crate) fn sole_sentence(text: &str) -> bool {
-    let text = text.trim();
-    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    if lines.next().is_none() || lines.next().is_some() {
+    let mut lines = text.trim().lines().filter(|l| !l.trim().is_empty());
+    let (Some(line), None) = (lines.next(), lines.next()) else {
         return false;
-    }
-    let mut chars = text.chars().peekable();
-    while let Some(mark) = chars.next() {
-        if !ENDS.contains(&mark) {
-            continue;
-        }
-        while chars
-            .next_if(|next| ENDS.contains(next) || QUOTES.contains(next))
-            .is_some()
-        {}
-        // The text is trimmed, so whitespace after a mark has more text after it.
-        if chars.peek().is_some_and(|next| next.is_whitespace()) {
-            return false;
-        }
-    }
-    true
+    };
+    let mut parts = Vec::new();
+    split_line(line, true, &mut parts);
+    parts.into_iter().filter(|s| !s.trim().is_empty()).count() == 1
 }
 
-/// A regex, compiled when the set is parsed, so a bad one is a parse error.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub struct Pattern(Regex);
 
 impl TryFrom<String> for Pattern {
     type Error = regex::Error;
-
     fn try_from(pattern: String) -> Result<Self, Self::Error> {
         Regex::new(&pattern).map(Self)
     }
 }
 
-/// A regex character class that matches one whole character.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 pub struct Letters(Regex);
 
 impl TryFrom<String> for Letters {
     type Error = regex::Error;
-
     fn try_from(class: String) -> Result<Self, Self::Error> {
         Regex::new(&format!("^(?:{class})$")).map(Self)
     }

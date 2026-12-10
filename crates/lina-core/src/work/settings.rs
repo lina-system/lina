@@ -1,5 +1,4 @@
-//! The work settings' revisions: their reads, and [`settings_write`], the only writer of `work.settings`. A store with
-//! no revision is r0: no time, no author, no base, `{}`.
+//! Work settings revisions and ETag-guarded merge/rollback writes.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -8,35 +7,24 @@ use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
-use super::lock;
 use super::read::Person;
 use super::settings_check::check;
+use super::{exec, lock, query_map, query_opt_col};
 use crate::store::{StoreError, Transaction};
 
-const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings
-    FROM work.settings WHERE rev = $1";
-
-const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings
-    FROM work.settings ORDER BY rev DESC LIMIT 1";
-
-/// The settings before revision $1: r0's `{}` when there is no row below it.
+const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM work.settings WHERE rev = $1";
+const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM work.settings ORDER BY rev DESC LIMIT 1";
 const PREVIOUS: &str =
     "SELECT settings FROM work.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
-
-/// Returns the row as the store holds it, so the ETag of the answer is the ETag of the next read.
 const INSERT: &str = "INSERT INTO work.settings (rev, by, base, settings, changes, rollback_of)
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING rev, extract(epoch FROM at)::float8, by, base, settings";
-
 const EVENT: &str = "INSERT INTO memory.events (source, kind, id) VALUES ('settings', $1, $2)";
-
-/// Each revision in the contract's `AuditLine` shape, newest first.
 const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
         'rev', 'r' || rev, 'at', extract(epoch FROM at)::float8, 'by', by, 'base', 'r' || base,
         'changes', changes, 'rollback_of', 'r' || rollback_of))
     FROM work.settings ORDER BY rev DESC LIMIT $1";
 
-/// One revision of the settings.
 pub struct SettingsRevision {
     pub rev: i32,
     pub at: Option<f64>,
@@ -66,8 +54,6 @@ impl SettingsRevision {
         }
     }
 
-    /// The revision and a hash of its settings, so a read of a revision that changed nothing is 304 and a write
-    /// names the revision it was made on.
     pub fn etag(&self) -> String {
         self.etag_with(&Person::default(), false)
     }
@@ -90,32 +76,25 @@ impl SettingsRevision {
     }
 }
 
-/// A change of the settings.
 #[derive(Clone, Copy)]
 pub enum SettingsEdit<'a> {
-    /// An RFC 7396 merge patch on the newest settings.
     Patch(&'a Value),
-    /// The settings of the revision before the newest, so a second rollback undoes the first.
     Rollback,
 }
 
 pub enum SettingsWrite {
-    /// The new revision and its changes; the newest revision and no changes when the edit changed nothing.
     Written {
         revision: SettingsRevision,
         changes: Vec<Value>,
         etag: String,
     },
-    /// `expect` is not the newest revision's ETag; this is the newest and its tag.
     Stale {
         revision: SettingsRevision,
         etag: String,
     },
-    /// The settings would not be valid: (dotted path, message) for each fault.
     Invalid(Vec<(String, String)>),
 }
 
-/// The revision `rev`, the newest when `rev` is None, or None when no revision has that number.
 pub async fn settings_revision(
     transaction: &Transaction<'_>,
     rev: Option<i32>,
@@ -131,29 +110,21 @@ pub async fn settings_revision(
     }
 }
 
-async fn newest(transaction: &Transaction<'_>) -> Result<SettingsRevision, StoreError> {
-    Ok(transaction
+async fn newest(tx: &Transaction<'_>) -> Result<SettingsRevision, StoreError> {
+    Ok(tx
         .query_opt(NEWEST, &[])
         .await?
         .as_ref()
         .map_or_else(SettingsRevision::start, SettingsRevision::from_row))
 }
 
-/// The newest `limit` revisions in the contract's `AuditLine` shape, newest first.
 pub async fn settings_history(
     transaction: &Transaction<'_>,
     limit: i64,
 ) -> Result<Vec<Value>, StoreError> {
-    Ok(transaction
-        .query(HISTORY, &[&limit])
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect())
+    query_map(transaction, HISTORY, &[&limit], |row| row.get(0)).await
 }
 
-/// Makes `edit` on the newest settings when `expect` is their ETag, written by `by` (the contract's `By`), as a new
-/// revision with one `settings` event, unless it changes nothing.
 pub async fn settings_write(
     transaction: &Transaction<'_>,
     expect: &str,
@@ -179,12 +150,15 @@ pub async fn settings_write(
             (settings, None, "revised")
         }
         SettingsEdit::Rollback if newest.rev == 0 => {
-            let fault = (String::new(), "no revision to roll back yet".to_owned());
-            return Ok(SettingsWrite::Invalid(vec![fault]));
+            return Ok(SettingsWrite::Invalid(vec![(
+                String::new(),
+                "no revision to roll back yet".to_owned(),
+            )]));
         }
         SettingsEdit::Rollback => {
-            let previous = transaction.query_opt(PREVIOUS, &[&newest.rev]).await?;
-            let settings = previous.map_or_else(|| json!({}), |row| row.get(0));
+            let settings = query_opt_col(transaction, PREVIOUS, &[&newest.rev])
+                .await?
+                .unwrap_or_else(|| json!({}));
             if let Some(by) = by.as_object_mut() {
                 by.insert("kind".to_owned(), json!("rollback"));
             }
@@ -217,9 +191,7 @@ pub async fn settings_write(
             ],
         )
         .await?;
-    transaction
-        .execute(EVENT, &[&kind, &format!("r{rev}")])
-        .await?;
+    exec(transaction, EVENT, &[&kind, &format!("r{rev}")]).await?;
     let revision = SettingsRevision::from_row(&row);
     let etag = revision.etag_with(&person, picture);
     Ok(SettingsWrite::Written {
@@ -229,7 +201,6 @@ pub async fn settings_write(
     })
 }
 
-/// RFC 7396: an object merges key by key, null removes a key, anything else replaces the target whole.
 fn merge(target: &mut Value, patch: &Value) {
     let Value::Object(patch) = patch else {
         patch.clone_into(target);
@@ -250,47 +221,49 @@ fn merge(target: &mut Value, patch: &Value) {
     }
 }
 
-/// One `{path, from, to}` for each leaf that differs, by dotted path; a list or an empty object is one leaf. The
-/// paths of `old` come first, in its order, then the new ones.
+fn leaves_map<'a>(items: &'a [(Vec<&'a str>, &'a Value)]) -> HashMap<&'a [&'a str], &'a Value> {
+    items.iter().map(|(p, v)| (p.as_slice(), *v)).collect()
+}
+
 fn changes(old: &Value, new: &Value) -> Vec<Value> {
-    // Leaves are matched by their keys, not by the dotted path: a key may hold a dot.
+    // Leaves are matched by key slices, not dotted paths, because a key may contain a dot.
     let (before, after) = (leaves(old), leaves(new));
-    let was: HashMap<&[&str], &Value> = before
-        .iter()
-        .map(|(path, value)| (path.as_slice(), *value))
-        .collect();
-    let is: HashMap<&[&str], &Value> = after
-        .iter()
-        .map(|(path, value)| (path.as_slice(), *value))
-        .collect();
-    let added = after
-        .iter()
-        .map(|(path, _)| path.as_slice())
-        .filter(|path| !was.contains_key(path));
+    let (was, is) = (leaves_map(&before), leaves_map(&after));
     before
         .iter()
-        .map(|(path, _)| path.as_slice())
-        .chain(added)
-        .filter_map(|path| {
-            let (from, to) = (was.get(path), is.get(path));
-            (from != to).then(|| json!({"path": path.join("."), "from": from, "to": to}))
+        .map(|(p, _)| p.as_slice())
+        .chain(
+            after
+                .iter()
+                .map(|(p, _)| p.as_slice())
+                .filter(|p| !was.contains_key(p)),
+        )
+        .filter_map(|p| {
+            let (from, to) = (was.get(p), is.get(p));
+            (from != to).then(|| json!({"path": p.join("."), "from": from, "to": to}))
         })
         .collect()
 }
 
 fn leaves(value: &Value) -> Vec<(Vec<&str>, &Value)> {
-    fn walk<'a>(value: &'a Value, path: Vec<&'a str>, out: &mut Vec<(Vec<&'a str>, &'a Value)>) {
+    fn walk<'a>(
+        value: &'a Value,
+        path: &mut Vec<&'a str>,
+        out: &mut Vec<(Vec<&'a str>, &'a Value)>,
+    ) {
         match value {
             Value::Object(fields) if !fields.is_empty() => {
                 for (key, value) in fields {
-                    walk(value, [path.as_slice(), &[key.as_str()]].concat(), out);
+                    path.push(key.as_str());
+                    walk(value, path, out);
+                    path.pop();
                 }
             }
-            _ if !path.is_empty() => out.push((path, value)),
+            _ if !path.is_empty() => out.push((path.clone(), value)),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    walk(value, Vec::new(), &mut out);
+    walk(value, &mut Vec::new(), &mut out);
     out
 }

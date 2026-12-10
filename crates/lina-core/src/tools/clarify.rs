@@ -5,7 +5,7 @@ use std::future;
 
 use serde_json::{Value, json};
 
-use super::{Entry, Sharing, Step, Tools};
+use super::{Entry, Step, Tools};
 use crate::ask::Question;
 
 const MAX_CHOICES: usize = 4;
@@ -33,10 +33,6 @@ fn entry() -> Entry {
         }),
         step: Step::AskingThePerson,
         preview: Box::new(preview),
-        sharing: Box::new(|_| Sharing {
-            paths: Vec::new(),
-            writes: false,
-        }),
         budget: None,
         ask: Box::new(|args| {
             let (question, choices, recommend, judgement) = parse(args).ok()?;
@@ -48,7 +44,7 @@ fn entry() -> Entry {
                 secret: None,
             })
         }),
-        body: Box::new(|args, _, _, _| {
+        body: Box::new(|args, _| {
             let result = match parse(&args) {
                 // The host answers every call that parses with its card (crate::host), so this arm never runs.
                 Ok(_) => {

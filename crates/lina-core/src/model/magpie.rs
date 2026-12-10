@@ -8,11 +8,8 @@ use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::Sender;
 
-use super::{
-    Completion, Embed, MAX_TEXT, Message, Model, ModelError, Out, Purpose, Request, WIDTH, stream,
-};
+use super::{Completion, Embed, MAX_TEXT, Message, ModelError, Purpose, Request, WIDTH, stream};
 use crate::failure::Cause;
 use crate::store::{Store, StoreError, Transaction};
 
@@ -204,33 +201,11 @@ impl Magpie {
         url
     }
 
-    /// Sends the request with the image parts of its owner's messages and tool results, unless its model refused them
-    /// before. A model that refuses them gets the same request once more with their summaries, and is remembered when
-    /// it takes that.
-    async fn send(&self, request: &Request<'_>) -> Result<Sent, ModelError> {
-        let images = request.messages.iter().any(|message| {
-            matches!(message, Message::User { parts, .. } | Message::Tool { parts, .. } if !parts.is_empty())
-        }) && !self.refused().contains(request.model);
-        match self.post(request, images).await {
-            Err(ModelError::Final { .. }) if images => {
-                let response = self.post(request, false).await?;
-                self.refuse(request.model);
-                Ok(response)
-            }
-            answer => answer,
-        }
-    }
-
-    fn refused(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// One POST, which has its row: a failed one writes it here, and a reply that came is read by [`Model::complete`],
-    /// which writes the row when the reply ends.
-    async fn post(&self, request: &Request<'_>, images: bool) -> Result<Sent, ModelError> {
+    /// One POST, which has its row: a failed one writes it here, and a reply that came is read by [`Magpie::complete`].
+    async fn post(&self, request: &Request<'_>) -> Result<Sent, ModelError> {
         let started = SystemTime::now();
         let began = Instant::now();
-        match self.open(request, images).await {
+        match self.open(request).await {
             Ok(response) => Ok(Sent {
                 response,
                 started,
@@ -276,26 +251,23 @@ impl Magpie {
         }
     }
 
-    async fn open(&self, request: &Request<'_>, images: bool) -> Result<Response, ModelError> {
+    fn refused(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn open(&self, request: &Request<'_>) -> Result<Response, ModelError> {
         let session = session_header(request.conversation)?;
         let messages: Vec<Value> =
             std::iter::once(json!({"role": "system", "content": request.system}))
-                .chain(request.messages.iter().map(|each| message(each, images)))
+                .chain(request.messages.iter().map(message))
                 .collect();
-        let mut body = json!({
+        let body = json!({
             "model": request.model,
             "reasoning_effort": request.effort,
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": messages,
         });
-        if !request.tools.is_empty() {
-            body["tools"] = request
-                .tools
-                .iter()
-                .map(|function| json!({"type": "function", "function": function}))
-                .collect();
-        }
         let mut response = self
             .http
             .post(self.endpoint.clone())
@@ -388,19 +360,15 @@ impl Magpie {
     }
 }
 
-impl Model for Magpie {
-    async fn complete(
-        &self,
-        request: Request<'_>,
-        text: Sender<Out>,
-    ) -> Result<Completion, ModelError> {
-        let sent = self.send(&request).await?;
+impl Magpie {
+    pub async fn complete(&self, request: Request<'_>) -> Result<Completion, ModelError> {
+        let sent = self.post(&request).await?;
         let label = format!(
             "{} {} {}",
             request.conversation, request.model, request.effort
         );
         let mut first = None;
-        let result = stream::read(sent.response, &text, &self.key, &label, &mut first).await;
+        let result = stream::read(sent.response, &self.key, &label, &mut first).await;
         let course = Course {
             started: sent.started,
             duration: sent.began.elapsed(),
@@ -580,22 +548,10 @@ fn matryoshka(mut vector: Vec<f32>) -> Option<Vec<f32>> {
     Some(vector)
 }
 
-/// A user or tool message's content is its parts when the request sends images, else its text.
-fn message(message: &Message, images: bool) -> Value {
+fn message(message: &Message) -> Value {
     match message {
-        Message::User { parts, .. } if images && !parts.is_empty() => {
-            json!({"role": "user", "content": parts})
-        }
         Message::User { content, .. } => json!({"role": "user", "content": content}),
-        Message::Assistant { content, calls } if calls.is_empty() => {
-            json!({"role": "assistant", "content": content})
-        }
-        Message::Assistant { content, calls } => {
-            json!({"role": "assistant", "content": content, "tool_calls": calls})
-        }
-        Message::Tool { call, parts, .. } if images && !parts.is_empty() => {
-            json!({"role": "tool", "tool_call_id": call, "content": parts})
-        }
+        Message::Assistant { content, .. } => json!({"role": "assistant", "content": content}),
         Message::Tool { call, content, .. } => {
             json!({"role": "tool", "tool_call_id": call, "content": content})
         }

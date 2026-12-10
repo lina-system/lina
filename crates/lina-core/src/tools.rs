@@ -22,12 +22,11 @@ mod verify;
 mod work_list;
 
 use std::collections::BTreeMap;
-use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use futures_util::future::{self, BoxFuture};
+use futures_util::future::BoxFuture;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
@@ -35,32 +34,15 @@ use uuid::Uuid;
 use crate::ask::Question;
 use crate::frames::{Frame, Step};
 use crate::services::{AppTools, Services};
-use crate::store::AgentId;
+use crate::store::{AgentId, StoreError};
 use crate::talk::{Kind, Turn};
 
-/// The body of a tool: the parsed argument object, the person's answer when the call asked a Clarify question,
-/// where it leaves what it has so far, and the call's id, to the result object. It never fails: a refusal is an
-/// object with an "error" string.
-pub type Body =
-    Box<dyn Fn(Value, Option<String>, Sofar, String) -> BoxFuture<'static, Value> + Send + Sync>;
-
-/// What a call has when the limit ends it: a body with something to keep leaves here how to read it, and
-/// the timed-out result carries that object's members.
-pub type Sofar = Arc<Mutex<Option<Box<dyn FnOnce() -> Value + Send>>>>;
-
-/// The result of a call that was not started because the person steered the turn.
-const NOT_RUN: &str = "Not run: the person sent a message while this reply's calls were running, so this call was not \
-                       started. Read their message first, then call the tool again if it is still needed.";
+/// The body of a tool: parsed argument object and the call's id to the JSON result.
+/// A refusal is an object with an "error" string.
+pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
 
 /// The question a call puts to the person before it runs, from its parsed argument object.
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
-
-/// What a call touches. It runs beside the other calls of its reply, unless one of them writes a path it touches or
-/// it writes one they touch.
-pub struct Sharing {
-    pub paths: Vec<PathBuf>,
-    pub writes: bool,
-}
 
 /// One tool of the table.
 pub struct Entry {
@@ -71,18 +53,41 @@ pub struct Entry {
     pub step: Step,
     /// The one short line for the talk frame.
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
-    pub sharing: Box<dyn Fn(&Value) -> Sharing + Send + Sync>,
-    /// The longest result in characters the model reads whole, or None for a tool that pages itself.
+    /// The longest result in characters the model reads whole, or None for a tool that uses the round cap.
     pub budget: Option<usize>,
     /// The question a call puts to the person before it runs; None for a call that asks nothing.
     pub ask: Ask,
     pub body: Body,
 }
 
-/// Where a call of a reply is.
-pub enum Progress {
-    Started,
-    Ended,
+impl Entry {
+    pub fn plain(
+        description: impl Into<String>,
+        parameters: Value,
+        step: Step,
+        budget: Option<usize>,
+        preview: impl Fn(&Value) -> String + Send + Sync + 'static,
+        body: Body,
+    ) -> Self {
+        Self {
+            description: description.into(),
+            parameters,
+            step,
+            preview: Box::new(preview),
+            budget,
+            ask: Box::new(|_| None),
+            body,
+        }
+    }
+}
+
+pub(super) fn parse_args<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, Value> {
+    serde_json::from_value(args)
+        .map_err(|error| json!({"error": format!("{name} arguments: {error}")}))
+}
+
+pub(super) fn store_err(error: StoreError) -> Value {
+    json!({"error": crate::store::stored(error)})
 }
 
 /// What a turn's tools are made from. The fields are in name order; a tool that needs more of the turn adds a field.
@@ -222,72 +227,20 @@ impl Tools {
         (self.check(name, arguments).ok()?.ask)(arguments)
     }
 
-    /// Runs the calls of one reply, each with the person's answer to its Clarify question, and returns their results
-    /// in reply order. Calls that may share run together; `progress` hears when the call at an index starts and ends.
-    /// A call still running at the limit is dropped there, which ends what it started, and answers that it timed out.
-    /// Once `steered`, no further run starts: a steer kills nothing, and the calls it kept from starting say so.
-    pub async fn run(
-        &self,
-        calls: &[(&str, &Value, Option<String>, &str)],
-        steered: impl Fn() -> bool,
-        progress: impl Fn(usize, Progress),
-    ) -> Vec<Value> {
-        let checked: Vec<Result<&Entry, Value>> = calls
-            .iter()
-            .map(|(name, arguments, _, _)| self.check(name, arguments))
-            .collect();
-        let sharing: Vec<Sharing> = checked
-            .iter()
-            .zip(calls)
-            .map(|(checked, (_, arguments, _, _))| match checked {
-                Ok(entry) => (entry.sharing)(arguments),
-                Err(_) => Sharing {
-                    paths: Vec::new(),
-                    writes: false,
-                },
-            })
-            .collect();
-        let progress = &progress;
-        let mut results = Vec::with_capacity(calls.len());
-        for run in plan(&sharing) {
-            if steered() {
-                results.extend(run.map(|_| json!({"error": NOT_RUN})));
-                continue;
-            }
-            let started = run.clone().map(|index| {
-                let sofar = Sofar::default();
-                let call: BoxFuture<'static, Value> = match &checked[index] {
-                    Ok(entry) => (entry.body)(
-                        calls[index].1.clone(),
-                        calls[index].2.clone(),
-                        sofar.clone(),
-                        calls[index].3.to_owned(),
-                    ),
-                    Err(refusal) => Box::pin(future::ready(refusal.clone())),
-                };
-                async move {
-                    progress(index, Progress::Started);
-                    let ended = tokio::time::timeout(self.limit, call).await;
-                    let result = ended.unwrap_or_else(|_| self.late(&sofar));
-                    progress(index, Progress::Ended);
-                    result
-                }
-            });
-            results.extend(future::join_all(started).await);
-        }
-        results
-    }
-
-    /// The result of a call the limit ended: what the call had so far, and the error that says so.
-    fn late(&self, sofar: &Sofar) -> Value {
-        let kept = sofar.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let mut result = kept.map_or_else(|| json!({}), |kept| kept());
-        result["error"] = json!(format!(
-            "Timed out: the call ran past the limit of {} s and was ended. Long work is handed on, not run here: a \
-             conversation session hands it to the goal session, and a goal session to a worker.",
-            self.limit.as_secs()
-        ));
-        result
+    /// Runs one call of the table; a call still running past the limit is dropped and returns a timeout error.
+    pub async fn run(&self, name: &str, arguments: &Value, call_id: &str) -> Value {
+        let entry = match self.check(name, arguments) {
+            Ok(entry) => entry,
+            Err(refusal) => return refusal,
+        };
+        let call = (entry.body)(arguments.clone(), call_id.to_owned());
+        tokio::time::timeout(self.limit, call).await.unwrap_or_else(|_| {
+            json!({"error": format!(
+                "Timed out: the call ran past the limit of {} s and was ended. Long work is handed on, not run here: a \
+                 conversation session hands it to the goal session, and a goal session to a worker.",
+                self.limit.as_secs()
+            )})
+        })
     }
 
     /// The call's entry, or the refusal the model reads instead of a result.
@@ -305,51 +258,21 @@ impl Tools {
         Ok(entry)
     }
 
-    /// What the model reads of results given together, in reply order with their tool names: a result over its tool's
-    /// budget is saved and shortened, then the largest are until all of them fit.
-    pub fn fit(&self, results: Vec<(&str, String)>) -> Vec<String> {
-        let budgeted = results
-            .into_iter()
-            .map(|(name, text)| (self.entries.get(name).and_then(|entry| entry.budget), text))
-            .collect();
-        budget::fit(&self.home, budgeted)
+    /// Shortens a result over the tool's budget (or the round cap when none) and saves the whole text to disk.
+    pub fn fit(&self, name: &str, text: String) -> String {
+        budget::fit(
+            &self.home,
+            self.entries.get(name).and_then(|entry| entry.budget),
+            text,
+        )
     }
-}
-
-/// The runs of a reply, in order: the calls of a run start together, and a run starts when the one before it ended.
-fn plan(sharing: &[Sharing]) -> Vec<Range<usize>> {
-    let mut runs = Vec::new();
-    let mut start = 0;
-    let mut held: Vec<(&Path, bool)> = Vec::new();
-    for (index, Sharing { paths, writes }) in sharing.iter().enumerate() {
-        let conflict = paths.iter().any(|path| {
-            held.iter()
-                .any(|(other, wrote)| (*writes || *wrote) && overlap(path, other))
-        });
-        if conflict {
-            runs.push(start..index);
-            start = index;
-            held.clear();
-        }
-        held.extend(paths.iter().map(|path| (path.as_path(), *writes)));
-    }
-    if start < sharing.len() {
-        runs.push(start..sharing.len());
-    }
-    runs
-}
-
-/// Two paths overlap when one holds the other, component by component.
-fn overlap(left: &Path, right: &Path) -> bool {
-    left.starts_with(right) || right.starts_with(left)
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::future;
     use std::path::Path;
-
-    use tokio::sync::Barrier;
 
     use super::*;
     use crate::shells::Shells;
@@ -362,84 +285,6 @@ mod tests {
         std::env::temp_dir().join(format!("lina-core-tools-{}", uuid::Uuid::new_v4().simple()))
     }
 
-    /// A tool that touches the path its arguments name.
-    fn entry(writes: bool, budget: Option<usize>, body: Body) -> Entry {
-        Entry {
-            description: String::new(),
-            parameters: json!({"type": "object"}),
-            step: Step::Other,
-            preview: Box::new(|_| String::new()),
-            sharing: Box::new(move |args| Sharing {
-                paths: vec![PathBuf::from(args["path"].as_str().unwrap())],
-                writes,
-            }),
-            budget,
-            ask: Box::new(|_| None),
-            body,
-        }
-    }
-
-    #[tokio::test]
-    async fn calls_on_different_paths_run_together_and_answer_in_order() {
-        let barrier = Arc::new(Barrier::new(2));
-        let mut tools = Tools::new(home(), LIMIT);
-        let body: Body = Box::new(move |args, _, _, _| {
-            let barrier = barrier.clone();
-            Box::pin(async move {
-                barrier.wait().await;
-                args
-            })
-        });
-        tools.register("wait", entry(false, None, body));
-        let (a, b) = (json!({"path": "/srv/a"}), json!({"path": "/srv/b"}));
-
-        let calls = [("wait", &a, None, "a"), ("wait", &b, None, "b")];
-        let results = tokio::time::timeout(
-            Duration::from_secs(5),
-            tools.run(&calls, || false, |_, _| {}),
-        )
-        .await
-        .expect("each call waits for the other, so both were in flight");
-
-        assert_eq!(results, [a, b]);
-    }
-
-    #[tokio::test]
-    async fn a_call_that_writes_a_path_another_touches_runs_after_it() {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let mut tools = Tools::new(home(), LIMIT);
-        for (name, writes) in [("write", true), ("read", false)] {
-            let log = log.clone();
-            let body: Body = Box::new(move |args, _, _, _| {
-                let log = log.clone();
-                Box::pin(async move {
-                    log.lock().unwrap().push(format!("start {name}"));
-                    tokio::task::yield_now().await;
-                    log.lock().unwrap().push(format!("end {name}"));
-                    args
-                })
-            });
-            tools.register(name, entry(writes, None, body));
-        }
-        let (dir, file) = (json!({"path": "/srv/a"}), json!({"path": "/srv/a/b.txt"}));
-
-        tools
-            .run(
-                &[
-                    ("write", &dir, None, "write"),
-                    ("read", &file, None, "read"),
-                ],
-                || false,
-                |_, _| {},
-            )
-            .await;
-
-        assert_eq!(
-            *log.lock().unwrap(),
-            ["start write", "end write", "start read", "end read"]
-        );
-    }
-
     fn saved(note: &str) -> String {
         let path = note
             .lines()
@@ -449,43 +294,37 @@ mod tests {
     }
 
     #[test]
-    fn a_result_over_its_budget_is_saved_and_shortened() {
+    fn results_over_budget_or_round_cap_are_saved_and_shortened() {
         let mut tools = Tools::new(home(), LIMIT);
-        let body: Body = Box::new(|args, _, _, _| Box::pin(future::ready(args)));
-        tools.register("big", entry(false, Some(1_000), body));
+        let body: Body = Box::new(|args, _| Box::pin(future::ready(args)));
+        tools.register(
+            "big",
+            Entry::plain(
+                "",
+                json!({"type": "object"}),
+                Step::Other,
+                Some(1_000),
+                |_| String::new(),
+                body,
+            ),
+        );
         let text = "é line\n".repeat(300);
-
-        let fitted = tools.fit(vec![("big", text.clone())]);
-
+        let fitted = tools.fit("big", text.clone());
         assert!(
-            fitted[0].starts_with(
+            fitted.starts_with(
                 "<persisted-output>\nThis tool result was too large (2100 characters)."
             )
         );
-        assert!(fitted[0].contains("Read that file to see specific sections"));
-        assert!(fitted[0].chars().count() < 2_000);
-        assert_eq!(saved(&fitted[0]), text);
-    }
+        assert!(fitted.contains("Read that file to see specific sections"));
+        assert!(fitted.chars().count() < 2_000);
+        assert_eq!(saved(&fitted), text);
 
-    #[test]
-    fn a_round_over_its_total_shortens_the_largest_first() {
-        let tools = Tools::new(home(), LIMIT);
-        let sizes = [60_000, 120_000, 50_000];
-        let texts: Vec<String> = sizes.iter().map(|size| "x".repeat(*size)).collect();
-
-        let fitted = tools.fit(texts.iter().map(|text| ("search", text.clone())).collect());
-
-        assert!(
-            fitted
-                .iter()
-                .map(|text| text.chars().count())
-                .sum::<usize>()
-                < 200_000
-        );
-        assert_eq!(fitted[0], texts[0]);
-        assert!(fitted[1].starts_with("<persisted-output>"));
-        assert_eq!(saved(&fitted[1]), texts[1]);
-        assert_eq!(fitted[2], texts[2]);
+        let small = "x".repeat(60_000);
+        assert_eq!(tools.fit("search", small.clone()), small);
+        let huge = "x".repeat(205_000);
+        let capped = tools.fit("search", huge.clone());
+        assert!(capped.starts_with("<persisted-output>"));
+        assert_eq!(saved(&capped), huge);
     }
 
     fn contract_steps() -> BTreeSet<String> {

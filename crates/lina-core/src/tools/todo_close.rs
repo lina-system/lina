@@ -6,7 +6,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::store;
 use crate::talk;
 use crate::work::{self, EndedBy, Source, TodoId};
@@ -43,13 +43,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "todo_close",
-        Entry {
-            description: "End an open to-do you keep, with one line of what was decided or done, and where that came \
+        Entry::plain(
+            "End an open to-do you keep, with one line of what was decided or done, and where that came \
                 from: this_turn when the person's message of this turn answers this to-do, earlier when they said or \
                 chose it before, evidence when it is settled with no word of theirs. A judgement ends only with \
-                this_turn."
-                .to_owned(),
-            parameters: json!({
+                this_turn.",
+            json!({
                 "type": "object",
                 "properties": {
                     "todo": {"type": "string", "description": "The to-do's id"},
@@ -63,15 +62,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["todo", "answer", "source"]
             }),
-            step: Step::TodoList,
-            preview: Box::new(|args| args["todo"].as_str().unwrap_or_default().to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::TodoList,
+            Some(BUDGET),
+            |args| args["todo"].as_str().unwrap_or_default().to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
                     let Some(answer) = args["answer"].as_str() else {
@@ -148,6 +142,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
-        },
+        ),
     );
 }

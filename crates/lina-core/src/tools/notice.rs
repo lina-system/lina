@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::goal;
 use crate::store::{self, AgentId, Store};
 use crate::work::{self, Notice};
@@ -19,34 +19,25 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "notice",
-        Entry {
-            description: "Tell the person one line they should know and need not act on: something that happened in \
+        Entry::plain(
+            "Tell the person one line they should know and need not act on: something that happened in \
                 this goal. It goes to their notices, never to a to-do or a card. A tier-2 decision you record with plan \
-                is told by itself. For a decision that is theirs, use todo_open."
-                .to_owned(),
-            parameters: json!({
+                is told by itself. For a decision that is theirs, use todo_open.",
+            json!({
                 "type": "object",
                 "properties": {
                     "line": {"type": "string", "description": "One sentence, in the person's language."}
                 },
                 "required": ["line"]
             }),
-            step: Step::Other,
-            preview: Box::new(|args| {
-                let line = args["line"].as_str().unwrap_or_default();
-                line.split_whitespace().collect::<Vec<_>>().join(" ")
-            }),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Other,
+            Some(BUDGET),
+            |args| args["line"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" "),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move { tell(&store, &agent, conversation, &args).await })
             }),
-        },
+        ),
     );
 }
 

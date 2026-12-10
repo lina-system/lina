@@ -1,6 +1,5 @@
 mod magpie;
 mod parts;
-mod report_card;
 mod stream;
 
 use std::time::Duration;
@@ -209,17 +208,13 @@ pub struct Request<'a> {
     pub conversation: &'a str,
     pub system: &'a str,
     pub messages: &'a [Message],
-    /// The function definitions offered, each `{name, description, parameters}`.
-    pub tools: &'a [Value],
 }
 
 pub struct Completion {
-    /// Everything sent on the channel, concatenated.
+    /// Complete visible text from the streamed reply.
     pub text: String,
     /// Magpie's last `usage` object, as it sent it.
     pub usage: Option<Value>,
-    /// The tool calls the reply ended with, in the reply's order.
-    pub calls: Vec<Call>,
 }
 
 /// Why a call failed; the message is redacted and capped, safe to store and to show.
@@ -253,25 +248,6 @@ impl ModelError {
         };
         Failure { cause, text }
     }
-}
-
-/// What a completion sends as it arrives. Text is the visible reply. A report is the title and line of a `report`
-/// call so far, and it is not part of the reply's text.
-pub enum Out {
-    Text(String),
-    Report {
-        call_id: String,
-        title: String,
-        line: String,
-    },
-}
-
-pub trait Model: Send + Sync {
-    fn complete(
-        &self,
-        request: Request<'_>,
-        text: tokio::sync::mpsc::Sender<Out>,
-    ) -> impl Future<Output = Result<Completion, ModelError>> + Send;
 }
 
 /// The width of every stored vector.

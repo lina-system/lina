@@ -18,7 +18,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::quoted::{self, Quoted};
@@ -212,13 +212,9 @@ fn entry(agent: AgentId, store: Store, disk: Disk) -> Entry {
         }),
         step: Step::Memory,
         preview: Box::new(|args| args["ref"].as_str().unwrap_or_default().to_owned()),
-        sharing: Box::new(|_| Sharing {
-            paths: Vec::new(),
-            writes: false,
-        }),
         budget: None,
         ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _, _| {
+        body: Box::new(move |args, _| {
             let (agent, store, disk) = (agent.clone(), store.clone(), disk.clone());
             Box::pin(async move { open(&store, &agent, &disk, &args).await })
         }),

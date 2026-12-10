@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::frames::Frame;
 use crate::goal;
 use crate::point::{self, NewReport, Pointer, PointerKind};
@@ -40,9 +40,9 @@ fn entry(
     conversation: Uuid,
     frames: UnboundedSender<Frame>,
 ) -> Entry {
-    Entry {
-        description: "Write a long report as a document the person opens from the chat. Use it when you have more to tell than about three short chat messages: a long result, findings, a plan, a review. The full text (markdown: headings, tables, lists, links) goes into body. The chat shows the report's title and summary and your line on what the person must do with it, so never paste the report's text into the chat.".into(),
-        parameters: json!({
+    Entry::plain(
+        "Write a long report as a document the person opens from the chat. Use it when you have more to tell than about three short chat messages: a long result, findings, a plan, a review. The full text (markdown: headings, tables, lists, links) goes into body. The chat shows the report's title and summary and your line on what the person must do with it, so never paste the report's text into the chat.",
+        json!({
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "The report's title."},
@@ -52,20 +52,16 @@ fn entry(
             },
             "required": ["title", "summary", "body", "line"]
         }),
-        step: Step::Report,
-        preview: Box::new(|args| one_line(&args["title"])),
-        // It touches no path, and it has an effect: a stop while it runs tells the model it may have written.
-        sharing: Box::new(|_| Sharing {
-            paths: Vec::new(),
-            writes: true,
-        }),
-        budget: Some(BUDGET),
-        ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _, call| {
+        Step::Report,
+        Some(BUDGET),
+        |args| one_line(&args["title"]),
+        Box::new(move |args, call| {
             let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
-            Box::pin(async move { write(&store, &agent, conversation, &frames, &args, &call).await })
+            Box::pin(
+                async move { write(&store, &agent, conversation, &frames, &args, &call).await },
+            )
         }),
-    }
+    )
 }
 
 /// The text with every run of whitespace one space, and no space at either end.

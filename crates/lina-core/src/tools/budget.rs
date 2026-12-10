@@ -8,36 +8,17 @@ use std::path::Path;
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The characters the results of one round may take together.
+/// Maximum characters when a tool specifies no per-tool budget.
 const ROUND: usize = 200_000;
 const PREVIEW: usize = 1_500;
 
-/// Each result shortened when it is over its own budget, then the largest left whole until they fit together.
-pub fn fit(home: &Path, results: Vec<(Option<usize>, String)>) -> Vec<String> {
-    let mut shortened = Vec::with_capacity(results.len());
-    let mut texts: Vec<String> = results
-        .into_iter()
-        .map(|(budget, text)| {
-            let over = budget.is_some_and(|budget| text.chars().count() > budget);
-            shortened.push(over);
-            if over { shorten(home, &text) } else { text }
-        })
-        .collect();
-    let mut sizes: Vec<usize> = texts.iter().map(|text| text.chars().count()).collect();
-    while sizes.iter().sum::<usize>() > ROUND {
-        // Reversed, so of equal sizes the first in reply order goes.
-        let Some(index) = (0..texts.len())
-            .rev()
-            .filter(|index| !shortened[*index])
-            .max_by_key(|index| sizes[*index])
-        else {
-            break;
-        };
-        texts[index] = shorten(home, &texts[index]);
-        sizes[index] = texts[index].chars().count();
-        shortened[index] = true;
+/// Shortens `text` when it exceeds `budget` (or [`ROUND`] when unbudgeted).
+pub fn fit(home: &Path, budget: Option<usize>, text: String) -> String {
+    if text.chars().count() > budget.unwrap_or(ROUND) {
+        shorten(home, &text)
+    } else {
+        text
     }
-    texts
 }
 
 /// Saves the whole text to a fresh file under the home and returns the block the model reads instead.

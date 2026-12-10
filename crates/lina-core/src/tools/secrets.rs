@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::ask::Question;
 use crate::goal;
 use crate::store::{self, AgentId, Store};
@@ -103,7 +103,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         store: needs.services.store.clone(),
         vault: needs.services.secrets.clone(),
     });
-    let shared = scope.scratch.clone();
     let asked = scope.vault.clone();
     tools.register(
         "secrets",
@@ -143,13 +142,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     None => action.to_owned(),
                 }
             }),
-            sharing: Box::new(move |args| Sharing {
-                paths: files(args, &shared),
-                writes: args["action"] != "list",
-            }),
             budget: Some(BUDGET),
             ask: Box::new(move |args| question(args, asked.as_deref()?)),
-            body: Box::new(move |args, _, _, call| {
+            body: Box::new(move |args, call| {
                 let scope = scope.clone();
                 Box::pin(async move { run(&scope, args, &call).await })
             }),
@@ -171,18 +166,6 @@ fn schema(description: &str) -> Value {
         },
         "required": ["label", "source"]
     })
-}
-
-/// The scratch files the call's `file` sources name, so the call runs after a command of the same reply that writes
-/// one.
-fn files(args: &Value, scratch: &Path) -> Vec<PathBuf> {
-    let fields = args["fields"].as_array().into_iter().flatten();
-    fields
-        .chain(Some(&args["field"]))
-        .filter(|field| field["source"] == "file")
-        .filter_map(|field| field["path"].as_str())
-        .map(|path| scratch.join(path))
-        .collect()
 }
 
 /// The approval a delete or a share asks before it runs: its code as the summary, and its data. The call's title is

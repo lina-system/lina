@@ -7,9 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools, parse_args, store_err};
 use crate::redact;
-use crate::store::{self, AgentId, StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 
 /// Every result is a line ref, or a similar line with one short instruction.
 const BUDGET: usize = 2_000;
@@ -50,16 +50,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "remember",
-        Entry {
-            description: "Keep one line of what the person told you about themselves or their world, where a search in \
+        Entry::plain(
+            "Keep one line of what the person told you about themselves or their world, where a search in \
                 any later conversation finds it. It keeps what they said, never something they asked you to make, \
                 build or write: that is work for a goal or the tool that does it. The text is one plain declarative sentence of at most 300 characters, in the person's language; about: us is \
                 for what holds only between you and the person. Set replaces to the line: ref of a line a search or \
                 open showed that the new text supersedes. A line close to one already kept comes back unwritten: \
                 call again with replaces set to it if the new text supersedes it, or with keeps set to it if both \
-                hold. Nothing is shown to the person."
-                .to_owned(),
-            parameters: json!({
+                hold. Nothing is shown to the person.",
+            json!({
                 "type": "object",
                 "properties": {
                     "text": {"type": "string", "description": "The sentence to keep"},
@@ -69,20 +68,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["text"]
             }),
-            step: Step::Memory,
-            preview: Box::new(|args| args["text"].as_str().unwrap_or_default().to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Memory,
+            Some(BUDGET),
+            |args| args["text"].as_str().unwrap_or_default().to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
-                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                    let arguments = match parse_args::<Arguments>("remember", args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("remember arguments: {error}")}),
+                        Err(error) => return error,
                     };
                     let checked = match checked(&arguments) {
                         Ok(checked) => checked,
@@ -93,10 +87,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             remember(transaction, &agent, turn_id, &checked).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
+                        .unwrap_or_else(store_err)
                 })
             }),
-        },
+        ),
     );
 }
 

@@ -1,11 +1,4 @@
-//! The refine loop: one task that derives, off the turn path, what the stored rows hold for later. A refiner reads its
-//! next input from the rows in one scoped transaction, works on it with the model while no transaction is open, and
-//! stores what it made in a second. What is due is recomputed from the rows each time, so the loop keeps no queue and
-//! no state, and a killed core repeats at most the one model call that was in flight. It runs once at start and again
-//! each time a turn ends (`Services::refine`); no turn waits for it. A short conversation that is not quiet yet also
-//! wakes it when that conversation has been quiet for an hour. The nightly batch runs in the same task when its
-//! routine fires: every refiner with no minimum batch, then `promote`, then `consolidate`, each of those two within
-//! its own budget for the night.
+//! Background refine loop: derives summaries, person facts, extracted lines, promotions, consolidations, and vectors.
 
 pub mod consolidate;
 pub mod embed;
@@ -17,45 +10,49 @@ pub mod summary;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
+use tokio_postgres::Row;
 
-use crate::model::{Message, Model, ModelError, Purpose, Request};
+use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::quoted::{self, Quoted};
 use crate::services::Services;
-use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::store::{self, AgentId, StoreError, Transaction};
+use crate::talk;
 
 const AGENTS: &str = "SELECT id FROM work.agents WHERE model IS NOT NULL ORDER BY id";
+const CURRENT_AGENT: &str = "SELECT public.lina_current_agent()";
+const NOTE: &str = "INSERT INTO memory.refine_passed (refiner, subject, reason) VALUES ($1, $2, $3)
+    ON CONFLICT (refiner, subject) DO NOTHING";
+const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = $1 AND subject = $2";
+const SET_MARK: &str =
+    "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ($1, $2, $3)
+    ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
+const NIGHT_CALLS: usize = 20;
+const NIGHT_CHARS: usize = 100_000;
 
-/// One kind of row the loop derives, for one agent at a time: every call runs in a transaction scoped to that agent.
 pub trait Refiner: Send + Sync {
-    /// Its name in `memory.refine_marks`; the loop names it when it reports an error.
     const NAME: &'static str;
     type Batch: Send;
     type Output: Send;
 
-    /// The next input, or None. It reads raw rows only, never a summary as evidence.
     fn next(
         &self,
         transaction: &Transaction<'_>,
     ) -> impl Future<Output = Result<Option<Self::Batch>, StoreError>> + Send;
-
-    /// The model work. No transaction is open. A refiner decides itself what a failed call gives; None leaves the
-    /// input for a later pass and ends the drain, so a call that keeps failing is not asked again before the next wake.
     fn refine(
         &self,
-        model: &impl Model,
+        model: &Magpie,
         agent: &AgentId,
         batch: &Self::Batch,
     ) -> impl Future<Output = Option<Self::Output>> + Send;
-
-    /// How many rows of `output` were passed over. The loop adds these up and reports the count for the pass.
     fn passed(&self, _output: &Self::Output) -> u32 {
         0
     }
-
-    /// The output rows and the new mark, in one transaction.
     fn store(
         &self,
         transaction: &Transaction<'_>,
@@ -64,16 +61,32 @@ pub trait Refiner: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-/// A pass at once, then one after each wake. A wake that comes during a pass is kept, so the pass after it sees the
-/// turn that woke it. A short conversation that is not quiet yet wakes the loop when its hour ends, unless a turn
-/// ends first. `night` wakes it for the nightly batch instead of a pass. The sleep holds no transaction.
+#[derive(Clone)]
+pub(super) struct ModelSpec {
+    pub(super) name: String,
+    pub(super) effort: String,
+    pub(super) timezone: String,
+}
+
+impl ModelSpec {
+    pub(super) fn from_row(row: &Row) -> Self {
+        Self {
+            name: row.get("model"),
+            effort: row.get("reasoning_effort"),
+            timezone: row.get("timezone"),
+        }
+    }
+}
+
 pub async fn run(services: &Services, night: &Notify) {
     let mut nightly = false;
     loop {
-        // The clock at the start of the pass. A short conversation that becomes quiet during the pass was not due
-        // when `next` looked, so the wait below still owes it a pass. One that was already quiet is left out, and a
-        // failed model call waits for the next turn.
-        let opened = opened(&services.store).await;
+        // Capture clock before pass so conversations turning quiet mid-pass still schedule a wake.
+        let opened = services
+            .store
+            .shared(async |tx| Ok(tx.query_one("SELECT now()", &[]).await?.get(0)))
+            .await
+            .ok();
         if nightly {
             batch(services).await;
         } else {
@@ -88,50 +101,47 @@ pub async fn run(services: &Services, night: &Notify) {
     }
 }
 
-/// The database clock as the pass opens, or none when the store cannot say.
-async fn opened(store: &Store) -> Option<SystemTime> {
-    store
-        .shared(async |transaction| Ok(transaction.query_one("SELECT now()", &[]).await?.get(0)))
-        .await
-        .ok()
+pub(super) async fn served_rows(tx: &Transaction<'_>) -> Result<Vec<AgentId>, StoreError> {
+    Ok(tx
+        .query(AGENTS, &[])
+        .await?
+        .iter()
+        .map(|r| AgentId::new(r.get::<_, String>(0)))
+        .collect())
 }
 
-/// The agents the core serves; none when the store cannot say, which is reported.
+pub(super) async fn current_agent(
+    tx: &Transaction<'_>,
+) -> Result<Option<(AgentId, ModelSpec)>, StoreError> {
+    let agent = AgentId::new(tx.query_one(CURRENT_AGENT, &[]).await?.get::<_, String>(0));
+    Ok(talk::agent(tx, &agent)
+        .await?
+        .map(|row| (agent, ModelSpec::from_row(&row))))
+}
+
 async fn served(services: &Services) -> Vec<AgentId> {
-    let agents = services
+    services
         .store
-        .shared(async |transaction| {
-            Ok(transaction
-                .query(AGENTS, &[])
-                .await?
-                .iter()
-                .map(|row| AgentId::new(row.get::<_, String>(0)))
-                .collect::<Vec<_>>())
+        .shared(async |tx| served_rows(tx).await)
+        .await
+        .unwrap_or_else(|error| {
+            store::report(&error);
+            Vec::new()
         })
-        .await;
-    agents.unwrap_or_else(|error| {
-        store::report(&error);
-        Vec::new()
-    })
 }
 
-/// Every refiner of every agent the core serves, until none has an input.
 async fn pass(services: &Services) {
     for agent in &served(services).await {
         drain(services, agent, &summary::Summary::LOOP).await;
         drain(services, agent, &person::Person::LOOP).await;
         drain(services, agent, &extract::Extract).await;
-        // After the three above, so what they made in this pass gets its vector in it too. A model the gateway does
-        // not list, or has refused as unknown, is not asked.
+        // Vectors run last so newly refined rows are embedded in the same pass.
         if services.embed.asking() {
             drain(services, agent, &embed::Vectors(&services.embed)).await;
         }
     }
 }
 
-/// The nightly batch: the refiners of a pass with no minimum batch, then `promote` for every agent, then
-/// `consolidate`, so a line confirmed tonight enters compiled truth tonight, and the vectors last. It ends with one
-/// line on the core's standard error that says what the two spent.
 async fn batch(services: &Services) {
     let agents = served(services).await;
     for agent in &agents {
@@ -158,8 +168,6 @@ async fn batch(services: &Services) {
     );
 }
 
-/// Refines the agent's inputs of one refiner until it has none. A store error ends the agent's pass, so a store that
-/// fails is not asked again until the next wake. Rows passed over in the pass are counted on the core's standard error.
 async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
     let mut passed = 0;
     loop {
@@ -182,13 +190,11 @@ async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
     }
 }
 
-/// One input. `more` is false when the refiner had none or left this input for a later pass.
 pub struct Advance {
     pub more: bool,
     pub passed: u32,
 }
 
-/// One input refined and stored. `more` is false when the refiner had none or left it for a later pass.
 pub async fn step<R: Refiner>(
     services: &Services,
     agent: &AgentId,
@@ -196,7 +202,7 @@ pub async fn step<R: Refiner>(
 ) -> Result<Advance, StoreError> {
     let Some(batch) = services
         .store
-        .scoped(agent, async |transaction| refiner.next(transaction).await)
+        .scoped(agent, async |tx| refiner.next(tx).await)
         .await?
     else {
         return Ok(Advance {
@@ -213,33 +219,25 @@ pub async fn step<R: Refiner>(
     let passed = refiner.passed(&output);
     services
         .store
-        .scoped(agent, async move |transaction| {
-            refiner.store(transaction, batch, output).await
+        .scoped(agent, async move |tx| {
+            refiner.store(tx, batch, output).await
         })
         .await?;
     Ok(Advance { more: true, passed })
 }
 
-const NOTE: &str = "INSERT INTO memory.refine_passed (refiner, subject, reason) VALUES ($1, $2, $3)
-    ON CONFLICT (refiner, subject) DO NOTHING";
-
-/// Records one row a refiner passed over, or read only in part, and why.
 pub(super) async fn note(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     refiner: &str,
     subject: &str,
     reason: &str,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(NOTE, &[&refiner, &subject, &reason])
-        .await?;
+    tx.execute(NOTE, &[&refiner, &subject, &reason]).await?;
     Ok(())
 }
 
-/// One call of the agent's model with one user message and no tools, in one attempt. Nobody reads the text as it
-/// comes: the answer is taken whole.
 pub async fn ask(
-    model: &impl Model,
+    model: &Magpie,
     purpose: Purpose<'_>,
     name: &str,
     effort: &str,
@@ -258,28 +256,64 @@ pub async fn ask(
         conversation,
         system,
         messages: &messages,
-        tools: &[],
     };
-    let (text, mut deltas) = mpsc::channel(32);
-    let (completion, ()) = tokio::join!(model.complete(request, text), async {
-        while deltas.recv().await.is_some() {}
-    });
-    completion.map(|completion| completion.text)
+    model.complete(request).await.map(|done| done.text)
 }
 
-/// The most model calls one refiner of the nightly batch makes in a night.
-const NIGHT_CALLS: usize = 20;
-/// The most input characters, system prompt included, one refiner of the nightly batch sends in a night.
-const NIGHT_CHARS: usize = 100_000;
+pub(super) async fn ask_night(
+    model: &Magpie,
+    purpose: Purpose<'_>,
+    spec: &ModelSpec,
+    refiner: &str,
+    subject: &str,
+    system: &str,
+    input: &str,
+) -> Option<String> {
+    ask(
+        model,
+        purpose,
+        &spec.name,
+        &spec.effort,
+        subject,
+        system,
+        input,
+    )
+    .await
+    .map_err(|err| {
+        eprintln!(
+            "lina-core: the {refiner} refiner leaves {subject} for a later night: {}",
+            err.into_message()
+        )
+    })
+    .ok()
+}
 
-const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = $1 AND subject = $2";
-const SET_MARK: &str =
-    "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ($1, $2, $3)
-    ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
+pub(super) fn json_object(answer: &str) -> Option<Map<String, Value>> {
+    let answer = answer.trim();
+    let json = answer
+        .strip_prefix("```")
+        .and_then(|f| f.strip_suffix("```"))
+        .map_or(answer, |f| f.trim_start_matches("json").trim());
+    serde_json::from_str(json).ok()
+}
 
-/// What one refiner of the nightly batch spent tonight, and the subjects it asked. Its mark for a subject is the
-/// digest of the last request it read a valid answer to, so an input that did not change is not asked again; an
-/// answer off its shape leaves the mark, so the subject is asked again the next night.
+pub(super) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
+    serde_json::from_str(answer.get(answer.find('{')?..=answer.rfind('}')?)?).ok()
+}
+
+pub(super) fn quoted_block(rows: &[(String, String, String, String)]) -> String {
+    let quoted: Vec<Quoted<'_>> = rows
+        .iter()
+        .map(|(source, date, origin, text)| Quoted {
+            source,
+            date,
+            origin,
+            text,
+        })
+        .collect();
+    quoted::block(&quoted)
+}
+
 #[derive(Default)]
 pub struct Night(Mutex<Spent>);
 
@@ -288,34 +322,28 @@ struct Spent {
     calls: usize,
     chars: usize,
     asked: HashSet<String>,
-    /// The budget that stopped the refiner, once one did.
     stopped: Option<&'static str>,
 }
 
-/// Whether a refiner of the nightly batch asks about a subject.
 pub enum Admit {
-    /// Its mark holds this request, or it was asked tonight.
     Skip,
-    /// Ask: the call is counted.
     Ask,
-    /// The budget is spent: ask nothing more tonight.
     Spent,
 }
 
 impl Night {
-    /// Admits the request about `subject`, and counts it when it is to be asked.
     pub async fn admit(
         &self,
-        transaction: &Transaction<'_>,
+        tx: &Transaction<'_>,
         refiner: &str,
         subject: &str,
         system: &str,
         input: &str,
     ) -> Result<Admit, StoreError> {
-        let mark: Option<String> = transaction
+        let mark: Option<String> = tx
             .query_opt(MARK, &[&refiner, &subject])
             .await?
-            .map(|row| row.get(0));
+            .map(|r| r.get(0));
         if mark.as_deref() == Some(digest(system, input).as_str()) {
             return Ok(Admit::Skip);
         }
@@ -353,7 +381,6 @@ impl fmt::Display for Night {
     }
 }
 
-/// The sha256 of a request in hex: a mark of the nightly batch.
 pub fn digest(system: &str, input: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(system.as_bytes());
@@ -362,15 +389,12 @@ pub fn digest(system: &str, input: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
-/// Moves a mark of the nightly batch for `subject` to `digest`.
 pub async fn set_mark(
-    transaction: &Transaction<'_>,
+    tx: &Transaction<'_>,
     refiner: &str,
     subject: &str,
     digest: &str,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(SET_MARK, &[&refiner, &subject, &digest])
-        .await?;
+    tx.execute(SET_MARK, &[&refiner, &subject, &digest]).await?;
     Ok(())
 }

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use tokio_postgres::Row;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::model::{self, Embed as _, Embedding};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store, stored};
@@ -49,8 +49,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 }
 
 fn entry(agent: AgentId, store: Store, embed: Embedding) -> Entry {
-    Entry {
-        description: format!(
+    Entry::plain(
+        format!(
             "Search what was said earlier in your conversations, the messages shared with every agent, and the work \
              record every agent reads (goals, to-dos and decisions, another agent's included). A word matches any \
              text that holds it, inside longer words too; Korean particles may stay on. Rows holding more of the \
@@ -64,7 +64,7 @@ fn entry(agent: AgentId, store: Store, embed: Embedding) -> Entry {
              profile or card, and try other words before you say nothing is there. Up to {DEFAULT_LIMIT} hits by \
              default. A line is on the page every agent shares or on your own page, and the hit names which."
         ),
-        parameters: json!({
+        json!({
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "The words to look for, separated by spaces."},
@@ -72,19 +72,14 @@ fn entry(agent: AgentId, store: Store, embed: Embedding) -> Entry {
             },
             "required": ["query"]
         }),
-        step: Step::Memory,
-        preview: Box::new(|args| args["query"].as_str().unwrap_or_default().to_owned()),
-        sharing: Box::new(|_| Sharing {
-            paths: Vec::new(),
-            writes: false,
-        }),
-        budget: Some(100_000),
-        ask: Box::new(|_| None),
-        body: Box::new(move |args, _, _, _| {
+        Step::Memory,
+        Some(100_000),
+        |args| args["query"].as_str().unwrap_or_default().to_owned(),
+        Box::new(move |args, _| {
             let (agent, store, embed) = (agent.clone(), store.clone(), embed.clone());
             Box::pin(async move { search(&store, &embed, &agent, &args).await })
         }),
-    }
+    )
 }
 
 async fn search(store: &Store, embed: &Embedding, agent: &AgentId, args: &Value) -> Value {

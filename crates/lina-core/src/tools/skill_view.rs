@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools};
 use crate::ask::Question;
 use crate::shells::Shells;
 use crate::skills::{self, Found, Required, Skill};
@@ -50,7 +50,6 @@ struct View {
 }
 
 fn entry(view: View) -> Entry {
-    let folders = skills::folders(&view.home, &view.agent);
     let asker = view.clone();
     Entry {
         description: "Load a skill: its instructions (SKILL.md) and the list of its other files. Pass file_path to read one of those files.".into(),
@@ -72,15 +71,11 @@ fn entry(view: View) -> Entry {
             Some(file_path) => format!("{} {file_path}", name(args)),
             None => name(args).to_owned(),
         }),
-        sharing: Box::new(move |_| Sharing {
-            paths: folders.to_vec(),
-            writes: false,
-        }),
         budget: Some(100_000),
         ask: Box::new(move |args| asker.question(args)),
-        body: Box::new(move |args, answer, _, _| {
+        body: Box::new(move |args, _| {
             let view = view.clone();
-            Box::pin(async move { view.view(&args, answer) })
+            Box::pin(async move { view.view(&args) })
         }),
     }
 }
@@ -173,25 +168,13 @@ impl View {
         })
     }
 
-    fn view(&self, args: &Value, answer: Option<String>) -> Value {
+    fn view(&self, args: &Value) -> Value {
         let skill = match self.skill(name(args)) {
             Ok(skill) => skill,
             Err(refusal) => return json!({"error": refusal}),
         };
         if let Some(file_path) = file_path(args) {
             return linked(&skill, file_path);
-        }
-        let value = answer
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != SKIP);
-        let asked = self
-            .asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&skill.name);
-        if let (Some(value), Some(variable)) = (value, asked) {
-            self.shells.set(self.conversation, &variable, value);
         }
         self.whole(&skill)
     }

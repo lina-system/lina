@@ -1,41 +1,79 @@
-//! The work view: its reads, the agents, the list of items and one item, each with an ETag so a view that reads again
-//! on every event gets a 304 when nothing it shows changed; and its writes: marking a goal done, renaming a goal,
-//! giving a goal an area, opening again a to-do the person ended, cancelling a silent run, adding an item and
-//! answering a to-do, which for a question that became the person's to-do (crate::ask::todo), a decision a goal's end
-//! opened, or a to-do an agent opened outside a goal, and for each to-do of that kind the answer also ends as the same
-//! decision, starts the turn that carries the answer. `keep` on a decision's to-do ends it and starts no turn. Empty
-//! text on a to-do an agent opened outside a goal ends it and starts no turn.
+//! Work view, reports and notices: `/agents`, `/work/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, Uri, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::gate::Device;
-use super::{App, Refusal, query, talk};
+use super::{App, AppState, JsonRes, Refusal, Res, json_field, query, tagged, talk};
 use crate::ask::grant;
 use crate::ask::todo::{APPROVE, KEEP, Key, Kind, Setting};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Opener;
 use crate::work::{
-    self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
-    Reopened, RunId, TodoId,
+    self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, NoticeId, NoticeRead,
+    OpenedBy, Renamed, Reopened, RunId, TodoId,
 };
 
-/// How many finished items a list holds when it names no `limit`.
 const FINISHED: i64 = 50;
+const NEWEST_NOTICES: i64 = 100;
+
+macro_rules! report_summary {
+    () => {
+        "'id', report_id, 'title', title, 'summary', summary, 'agent', agent, 'item_id', item_id,
+         'private', private, 'version', newest, 'createdAt', extract(epoch FROM created_at)::bigint,
+         'updatedAt', extract(epoch FROM updated_at)::bigint"
+    };
+}
+const REPORTS_LIST: &str = concat!(
+    "SELECT jsonb_build_object(",
+    report_summary!(),
+    ") FROM work.reports WHERE version = newest AND ($1::text IS NULL OR item_id = $1) ORDER BY updated_at DESC, report_id"
+);
+const REPORT_ONE: &str = concat!(
+    "SELECT jsonb_build_object(",
+    report_summary!(),
+    ", 'body', body, 'shownVersion', version, 'versions', (
+        SELECT jsonb_agg(jsonb_build_object('version', w.version, 'at', extract(epoch FROM w.at)::bigint, 'title', w.title, 'summary', w.summary) ORDER BY w.version)
+        FROM work.reports w WHERE w.report_id = r.report_id))
+    FROM work.reports r WHERE report_id = $1 AND version = coalesce($2::bigint, newest)"
+);
+
+macro_rules! notice_obj {
+    () => {
+        "jsonb_build_object('id', notice_id, 'agent', agent, 'kind', kind, 'sentence', coalesce(sentence, ''),
+            'data', data, 'item_id', item_id, 'at', extract(epoch FROM at)::bigint, 'read', read_at IS NOT NULL)"
+    };
+}
+const NOTICES_LIST: &str = concat!(
+    "SELECT ",
+    notice_obj!(),
+    " FROM work.notices ORDER BY at DESC, notice_id DESC LIMIT $1"
+);
+/// Keyset pagination by `(at, notice_id)` so notices sharing `at` are neither skipped nor repeated.
+const NOTICES_BEFORE: &str = concat!(
+    "SELECT ",
+    notice_obj!(),
+    " FROM work.notices WHERE (at, notice_id) < (SELECT at, notice_id FROM work.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
+);
+const NOTICES_UNREAD: &str = "SELECT count(*) FROM work.notices WHERE read_at IS NULL";
+const NOTICE_HAS: &str = "SELECT FROM work.notices WHERE notice_id = $1";
+const NOTICE_ONE: &str = concat!(
+    "SELECT ",
+    notice_obj!(),
+    " FROM work.notices WHERE notice_id = $1"
+);
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -48,74 +86,70 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/work/items/{id}/area", post(area))
         .route("/work/items/{id}/reopen", post(reopen))
         .route("/runs/{run}/cancel", post(cancel))
+        .route("/reports", get(reports))
+        .route("/reports/{id}", get(report))
+        .route("/notices", get(notices))
+        .route("/notices/read", post(notices_read_through))
+        .route("/notices/{id}/read", post(notice_read))
 }
 
 fn invalid_filter() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
+    Refusal::bad_request(
         "invalid_filter",
         "conversation must be a uuid and limit a whole number above 0",
     )
 }
-
 pub(super) fn unknown_item() -> Refusal {
-    Refusal::new(
-        StatusCode::NOT_FOUND,
-        "unknown_item",
-        "no goal, task or to-do has this id",
-    )
+    Refusal::not_found("unknown_item", "no goal, task or to-do has this id")
 }
-
-fn bad_request(code: &'static str, message: &str) -> Refusal {
-    Refusal::new(StatusCode::BAD_REQUEST, code, message)
+fn unknown_goal() -> Refusal {
+    Refusal::not_found("unknown_item", "no goal has this id")
+}
+fn unknown_notice() -> Refusal {
+    Refusal::not_found("unknown_notice", "no notice has this id")
 }
 
 fn refused(answered: Answered) -> Refusal {
     match answered {
         Answered::Unknown => unknown_item(),
-        Answered::NotOpen => Refusal::new(
-            StatusCode::CONFLICT,
-            "not_open",
-            "the item is not an open to-do",
-        ),
-        Answered::NotAnOption => bad_request("not_an_option", "the to-do offers no such option"),
+        Answered::NotOpen => Refusal::conflict("not_open", "the item is not an open to-do"),
+        Answered::NotAnOption => {
+            Refusal::bad_request("not_an_option", "the to-do offers no such option")
+        }
         Answered::NoRecommendation => {
-            bad_request("no_recommendation", "the to-do has no recommendation")
+            Refusal::bad_request("no_recommendation", "the to-do has no recommendation")
         }
         Answered::Judgement => {
-            bad_request("judgement", "a judgement takes the person's own answer")
+            Refusal::bad_request("judgement", "a judgement takes the person's own answer")
         }
-        Answered::NotEndable => bad_request("not_endable", "this to-do needs an answer"),
+        Answered::NotEndable => Refusal::bad_request("not_endable", "this to-do needs an answer"),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }
 
-async fn agents(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Refusal> {
-    let agents = app
-        .services
-        .store
-        .shared(async |transaction| work::agents(transaction).await)
-        .await
-        .map_err(Refusal::store)?;
+async fn load_item(tx: &Transaction<'_>, id: Uuid, hold: Duration) -> Result<Item, StoreError> {
+    Ok(work::item(tx, id, hold)
+        .await?
+        .expect("an updated goal or to-do is an item"))
+}
+
+async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
+    let agents = app.shared(async |tx| work::agents(tx).await).await?;
     Ok(tagged(&headers, &json!({"agents": agents})))
 }
 
-async fn list(
-    State(app): State<Arc<App>>,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
+async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
     let agent = query(&uri, "agent").map(AgentId::new);
     let conversation = query(&uri, "conversation")
-        .map(|value| value.parse::<Uuid>())
+        .map(|v| v.parse::<Uuid>())
         .transpose()
         .map_err(|_| invalid_filter())?;
     // A limit below 1 is refused here, not by the store as an error.
     let limit = query(&uri, "limit")
-        .map(|value| value.parse::<NonZeroU32>())
+        .map(|v| v.parse::<NonZeroU32>())
         .transpose()
         .map_err(|_| invalid_filter())?
-        .map_or(FINISHED, |limit| i64::from(limit.get()));
+        .map_or(FINISHED, |l| i64::from(l.get()));
     let filter = Filter {
         on_person: query(&uri, "on_person").as_deref() == Some("true"),
         agent: agent.as_ref(),
@@ -124,31 +158,20 @@ async fn list(
         hold: app.hold,
     };
     let items = app
-        .services
-        .store
-        .shared(async |transaction| work::items(transaction, &filter).await)
-        .await
-        .map_err(Refusal::store)?;
+        .shared(async |tx| work::items(tx, &filter).await)
+        .await?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
-async fn one(
-    State(app): State<Arc<App>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
+async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
     let item = app
-        .services
-        .store
-        .shared(async |transaction| work::item(transaction, id, app.hold).await)
-        .await
-        .map_err(Refusal::store)?
+        .shared(async |tx| work::item(tx, id, app.hold).await)
+        .await?
         .ok_or_else(unknown_item)?;
     Ok(tagged(&headers, &json!(item)))
 }
 
-/// The contract's `NewItem`. As talk does, a body that does not parse is an empty one.
 #[derive(Default, Deserialize)]
 struct NewItem {
     agent: Option<String>,
@@ -156,20 +179,7 @@ struct NewItem {
     due: Option<String>,
 }
 
-/// The contract's `NewTitle`. A body that does not parse is an empty title.
-#[derive(Default, Deserialize)]
-struct NewTitle {
-    title: Option<String>,
-}
-
-/// The contract's `NewArea`. A body that does not parse is an empty area.
-#[derive(Default, Deserialize)]
-struct NewArea {
-    area: Option<String>,
-}
-
-/// The contract's `Answer`: exactly one of three bodies, each with no other field, so a null or a stray field is not
-/// read as absent.
+/// Exactly one of `option`, `text`, or `rest: as_recommended`, rejecting nulls and stray fields.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AnswerBody {
@@ -177,75 +187,56 @@ enum AnswerBody {
     Text(TextBody),
     Rest(RestBody),
 }
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OptionBody {
     option: String,
 }
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TextBody {
     text: String,
 }
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RestBody {
     rest: AsRecommended,
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum AsRecommended {
     AsRecommended,
 }
 
-impl AnswerBody {
-    fn answer(&self) -> Answer<'_> {
-        match self {
-            Self::Option(body) => Answer::Option(&body.option),
-            Self::Text(body) => Answer::Text(&body.text),
-            Self::Rest(RestBody {
-                rest: AsRecommended::AsRecommended,
-            }) => Answer::Rest,
-        }
-    }
-}
-
-async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refusal> {
-    enum Added {
-        Item(Item),
-        UnknownAgent(AgentId),
-        NoAgent,
-    }
-
+async fn add(State(app): AppState, body: Bytes) -> Res {
     let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
     let text = new.text.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
-        return Err(bad_request("empty_text", "text is empty"));
+        return Err(Refusal::bad_request("empty_text", "text is empty"));
     }
     let due = new
         .due
-        .map(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d"))
+        .map(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d"))
         .transpose()
-        .map_err(|_| bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
+        .map_err(|_| Refusal::bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
     let named = new.agent;
-    let added = app
-        .services
-        .store
-        .shared(async |transaction| {
+    let item = app
+        .shared(async |tx| {
             let agent = match named {
                 Some(id) => AgentId::new(id),
-                None => match work::person(transaction).await?.lina_agent {
+                None => match work::person(tx).await?.lina_agent {
                     Some(id) => AgentId::new(id),
-                    None => return Ok(Added::NoAgent),
+                    None => {
+                        return Ok(Err(Refusal::bad_request(
+                            "no_agent",
+                            "name an agent, or set lina_agent",
+                        )));
+                    }
                 },
             };
-            if !work::agent_served(transaction, &agent).await? {
-                return Ok(Added::UnknownAgent(agent));
+            if !work::agent_served(tx, &agent).await? {
+                return Ok(Err(Refusal::unknown_agent(&agent)));
             }
             let new = NewTodo {
                 goal: None,
@@ -261,352 +252,252 @@ async fn add(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Refus
                 held: false,
                 opened_by: OpenedBy::Person,
             };
-            let todo = work::todo_open(transaction, &agent, new)
+            let todo = work::todo_open(tx, &agent, new)
                 .await?
                 .expect("a to-do with no once_key always opens");
-            Ok(match work::item(transaction, todo.0, app.hold).await? {
-                Some(item) => Added::Item(item),
-                None => Added::UnknownAgent(agent),
-            })
+            Ok(work::item(tx, todo.0, app.hold)
+                .await?
+                .ok_or_else(|| Refusal::unknown_agent(&agent)))
         })
-        .await
-        .map_err(Refusal::store)?;
-    match added {
-        Added::Item(item) => Ok((StatusCode::CREATED, Json(item)).into_response()),
-        Added::UnknownAgent(agent) => Err(Refusal::unknown_agent(&agent)),
-        Added::NoAgent => Err(bad_request("no_agent", "name an agent, or set lina_agent")),
-    }
+        .await??;
+    Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
-async fn answer(
-    State(app): State<Arc<App>>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Result<Response, Refusal> {
+async fn answer(State(app): AppState, Path(id): Path<String>, body: Bytes) -> JsonRes {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
     let Json(body) = Json::<AnswerBody>::from_bytes(&body).map_err(|_| {
-        bad_request(
+        Refusal::bad_request(
             "invalid_answer",
             "the body holds exactly one of option, text and rest: as_recommended",
         )
     })?;
-    let answer = match body.answer() {
-        Answer::Text(words) if words.trim().is_empty() => Answer::Text(""),
-        other => other,
+    let answer = match &body {
+        AnswerBody::Option(b) => Answer::Option(&b.option),
+        AnswerBody::Text(b) if b.text.trim().is_empty() => Answer::Text(""),
+        AnswerBody::Text(b) => Answer::Text(&b.text),
+        AnswerBody::Rest(RestBody {
+            rest: AsRecommended::AsRecommended,
+        }) => Answer::Rest,
     };
     let todo = TodoId(id);
-    let keeper = app
-        .services
-        .store
-        .shared(async |transaction| work::todo_keeper(transaction, todo).await)
-        .await
-        .map_err(Refusal::store)?;
-    if let Some(keeper) = keeper {
+    if let Some(keeper) = app
+        .shared(async |tx| work::todo_keeper(tx, todo).await)
+        .await?
+    {
         return answer_todo(&app, todo, answer, &keeper).await;
     }
-    let answered = app
-        .services
-        .store
-        .shared(async |transaction| {
-            let todos = match work::todo_answer(transaction, todo, answer).await? {
+    let items = app
+        .shared(async |tx| {
+            let todos = match work::todo_answer(tx, todo, answer).await? {
                 Answered::Ended(todos) => todos,
-                refusal => return Ok(Err(refused(refusal))),
+                r => return Ok(Err(refused(r))),
             };
-            Ok(Ok(ended(transaction, todos, app.hold).await?))
+            let mut items = Vec::with_capacity(todos.len());
+            for ended in todos {
+                items.push(load_item(tx, ended.0, app.hold).await?);
+            }
+            Ok(Ok(items))
         })
-        .await
-        .map_err(Refusal::store)?;
-    Ok(Json(json!({"items": answered?})).into_response())
+        .await??;
+    Ok(Json(json!({"items": items})))
 }
 
-async fn reopen(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, Refusal> {
-    let id = Uuid::parse_str(&id).map_err(|_| unknown_todo())?;
+async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
+    let unknown = || Refusal::not_found("unknown_item", "no to-do has this id");
+    let id = Uuid::parse_str(&id).map_err(|_| unknown())?;
     let item = app
-        .services
-        .store
-        .shared(async |transaction| {
-            Ok(match work::todo_reopen(transaction, TodoId(id)).await? {
-                Reopened::Open => Ok(work::item(transaction, id, app.hold)
-                    .await?
-                    .expect("a reopened to-do is an item")),
-                Reopened::Unknown => Err(unknown_todo()),
-                Reopened::Refused => Err(Refusal::new(
-                    StatusCode::CONFLICT,
+        .shared(async |tx| {
+            Ok(match work::todo_reopen(tx, TodoId(id)).await? {
+                Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Unknown => Err(unknown()),
+                Reopened::Refused => Err(Refusal::conflict(
                     "not_reopenable",
                     "the to-do is open, or an answer or the core ended it",
                 )),
             })
         })
-        .await
-        .map_err(Refusal::store)??;
-    Ok(Json(item).into_response())
+        .await??;
+    Ok(Json(item))
 }
 
-fn unknown_todo() -> Refusal {
-    Refusal::new(
-        StatusCode::NOT_FOUND,
-        "unknown_item",
-        "no to-do has this id",
-    )
-}
-
-/// The person marks a goal done, which accepts every file of its runs. It answers the goal's item.
-async fn done(
-    State(app): State<Arc<App>>,
-    _device: Device,
-    Path(id): Path<String>,
-) -> Result<Response, Refusal> {
+async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_item())?;
     let item = app
-        .services
-        .store
-        .shared(async |transaction| {
-            Ok(
-                match work::goal_done_by_person(transaction, GoalId(id)).await? {
-                    Marked::Done => Ok(work::item(transaction, id, app.hold)
-                        .await?
-                        .expect("a goal is an item")),
-                    Marked::Unknown => Err(unknown_item()),
-                    Marked::Refused => Err(Refusal::new(
-                        StatusCode::CONFLICT,
-                        "not_done",
-                        "the goal is not open, or a task is planned or a run has no verdict",
-                    )),
-                },
-            )
+        .shared(async |tx| {
+            Ok(match work::goal_done_by_person(tx, GoalId(id)).await? {
+                Marked::Done => Ok(load_item(tx, id, app.hold).await?),
+                Marked::Unknown => Err(unknown_item()),
+                Marked::Refused => Err(Refusal::conflict(
+                    "not_done",
+                    "the goal is not open, or a task is planned or a run has no verdict",
+                )),
+            })
         })
-        .await
-        .map_err(Refusal::store)??;
-    Ok(Json(item).into_response())
+        .await??;
+    Ok(Json(item))
 }
 
-fn unknown_goal() -> Refusal {
-    Refusal::new(StatusCode::NOT_FOUND, "unknown_item", "no goal has this id")
-}
-
-/// The person renames a goal. An empty title is refused before the store, and the earlier title stays.
 async fn title(
-    State(app): State<Arc<App>>,
+    State(app): AppState,
     _device: Device,
     Path(id): Path<String>,
     body: Bytes,
-) -> Result<Response, Refusal> {
+) -> JsonRes<Item> {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
-    let Json(new) = Json::<NewTitle>::from_bytes(&body).unwrap_or_default();
-    let title = new.title.unwrap_or_default();
-    let title = title.trim().to_owned();
-    if title.is_empty() {
-        return Err(bad_request("empty_title", "the title is empty"));
-    }
+    let title = json_field(Ok(body), "title")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
     let item = app
-        .services
-        .store
-        .shared(async |transaction| {
+        .shared(async |tx| {
             Ok(
-                match work::goal_rename_by_person(transaction, GoalId(id), &title).await? {
-                    Renamed::Changed | Renamed::Unchanged => {
-                        Ok(work::item(transaction, id, app.hold)
-                            .await?
-                            .expect("a goal is an item"))
-                    }
+                match work::goal_rename_by_person(tx, GoalId(id), &title).await? {
+                    Renamed::Changed | Renamed::Unchanged => Ok(load_item(tx, id, app.hold).await?),
                     Renamed::Unknown => Err(unknown_goal()),
                 },
             )
         })
-        .await
-        .map_err(Refusal::store)??;
-    Ok(Json(item).into_response())
+        .await??;
+    Ok(Json(item))
 }
 
-/// The person gives a goal an area, or changes the area it has. An empty area is refused before the store,
-/// and so are the names `inbox` and `brain`: `inbox` is where a goal with no area keeps its files, and
-/// `brain` is the wiki repository.
 async fn area(
-    State(app): State<Arc<App>>,
+    State(app): AppState,
     _device: Device,
     Path(id): Path<String>,
     body: Bytes,
-) -> Result<Response, Refusal> {
+) -> JsonRes<Item> {
     let id = Uuid::parse_str(&id).map_err(|_| unknown_goal())?;
-    let Json(new) = Json::<NewArea>::from_bytes(&body).unwrap_or_default();
-    let area = new.area.unwrap_or_default();
-    let area = area.trim().to_owned();
-    if area.is_empty() {
-        return Err(bad_request("empty_area", "the area is empty"));
-    }
+    let area = json_field(Ok(body), "area")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Refusal::bad_request("empty_area", "the area is empty"))?;
     if area == crate::forge::INBOX || area == crate::forge::BRAIN {
         let message = if area == crate::forge::INBOX {
             "inbox is the repository of a goal with no area"
         } else {
             "brain is the wiki repository, not an area"
         };
-        return Err(bad_request("reserved_area", message));
+        return Err(Refusal::bad_request("reserved_area", message));
     }
+    let invalid =
+        || Refusal::bad_request("invalid_area", "the area must be a single repository name");
     if !work::valid_area(&area) {
-        return Err(bad_request(
-            "invalid_area",
-            "the area must be a single repository name",
-        ));
+        return Err(invalid());
     }
     let item = app
-        .services
-        .store
-        .shared(async |transaction| {
+        .shared(async |tx| {
             Ok(
-                match work::goal_area_by_person(transaction, GoalId(id), &area).await? {
-                    AreaSet::Changed | AreaSet::Unchanged => {
-                        Ok(work::item(transaction, id, app.hold)
-                            .await?
-                            .expect("a goal is an item"))
-                    }
+                match work::goal_area_by_person(tx, GoalId(id), &area).await? {
+                    AreaSet::Changed | AreaSet::Unchanged => Ok(load_item(tx, id, app.hold).await?),
                     AreaSet::Unknown => Err(unknown_goal()),
-                    AreaSet::NotOpen => Err(Refusal::new(
-                        StatusCode::CONFLICT,
-                        "not_open",
-                        "the goal is not open",
-                    )),
-                    AreaSet::Invalid => Err(bad_request(
-                        "invalid_area",
-                        "the area must be a single repository name",
-                    )),
+                    AreaSet::NotOpen => Err(Refusal::conflict("not_open", "the goal is not open")),
+                    AreaSet::Invalid => Err(invalid()),
                 },
             )
         })
-        .await
-        .map_err(Refusal::store)??;
-    Ok(Json(item).into_response())
+        .await??;
+    Ok(Json(item))
 }
 
-/// The person cancels a run whose machine is silent; its task's next attempt is queued at once.
-async fn cancel(
-    State(app): State<Arc<App>>,
-    _device: Device,
-    Path(run): Path<String>,
-) -> Result<StatusCode, Refusal> {
-    let not_silent = || Refusal::new(StatusCode::CONFLICT, "not_silent", "the run is not silent");
+async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) -> Res<StatusCode> {
+    let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
     let run = RunId(Uuid::parse_str(&run).map_err(|_| not_silent())?);
-    let cancelled = app
-        .services
-        .store
-        .shared(async |transaction| work::run_cancel_silent(transaction, run, app.hold).await)
-        .await
-        .map_err(Refusal::store)?;
-    if !cancelled {
+    if !app
+        .shared(async |tx| work::run_cancel_silent(tx, run, app.hold).await)
+        .await?
+    {
         return Err(not_silent());
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Answers a to-do in its keeper's scope. Each to-do the answer ends that is a question that became the person's to-do,
-/// a decision a goal's end opened, or a to-do the keeper opened outside a goal, gets a new turn of the owner's that
-/// carries its answer, in the conversation its key names or else in the keeper's conversation, in the same commit; the
-/// turn joins its conversation's queue as a talk turn does. `keep` on a decision's to-do ends it and starts no turn.
-/// Empty text on a to-do the keeper opened outside a goal ends it and starts no turn. With the keeper no longer
-/// served, the answer starts no turn. An approval given here lets the call it was asked for run once without asking
-/// again.
+/// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
+/// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
     answer: Answer<'_>,
     keeper: &AgentId,
-) -> Result<Response, Refusal> {
+) -> JsonRes {
     let mut waiting = app.waiting.lock().await;
-    let answered = app
-        .services
-        .store
-        .scoped(keeper, async |transaction| {
-            let row = crate::talk::agent(transaction, keeper).await?;
+    let (items, turns, settings) = app
+        .scoped(keeper, async |tx| {
+            let row = crate::talk::agent(tx, keeper).await?;
             if let Answer::Text(words) = answer
-                && let Some(told) = work::todo_told(transaction, todo).await?
+                && let Some(told) = work::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
-                && Setting::of(once_key, words).is_some_and(|setting| !setting.long_enough())
+                && Setting::of(once_key, words).is_some_and(|s| !s.long_enough())
             {
-                return Ok(Err(bad_request(
+                return Ok(Err(Refusal::bad_request(
                     "secret_too_short",
-                    &format!(
+                    format!(
                         "a value for a skill's variable needs at least {} characters, so that it can be masked \
                          wherever a command shows it; the card stays open",
                         crate::work::secrets::SHORTEST
                     ),
                 )));
             }
-            let todos = match work::todo_answer(transaction, todo, answer).await? {
+            let todos = match work::todo_answer(tx, todo, answer).await? {
                 Answered::Ended(todos) => todos,
-                refusal => return Ok(Err(refused(refusal))),
+                r => return Ok(Err(refused(r))),
             };
             let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
-                let Some(told) = work::todo_told(transaction, ended).await? else {
-                    continue;
-                };
+                let Some(told) = work::todo_told(tx, ended).await? else { continue };
                 // A once_key that names no question and no decision is the core's own raise, which no agent waits on.
                 let key = match told.once_key.as_deref().map(Key::parse) {
                     None => None,
                     Some(None) => continue,
                     Some(key) => key,
                 };
-                if matches!(
-                    (&key, answer),
-                    (Some(Key::Decision { .. }), Answer::Option(KEEP))
-                ) {
-                    continue;
-                }
-                if key.is_none() && matches!(answer, Answer::Text("")) {
+                if matches!((&key, answer), (Some(Key::Decision { .. }), Answer::Option(KEEP)))
+                    || (key.is_none() && matches!(answer, Answer::Text("")))
+                {
                     continue;
                 }
                 if let (
                     true,
-                    Some(Key::Question {
-                        kind: Kind::Approval,
-                        conversation,
-                        content_version,
-                        ..
-                    }),
+                    Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
                 {
-                    // The turns read the stored grant. The keeper is the agent of
-                    // the key's conversation, as the grant's foreign key needs: only Todo::open writes a question's key,
-                    // with a turn's agent and conversation, and memory.turns ties the two.
-                    grant::grant(transaction, keeper, *conversation, content_version, &told.what)
-                        .await?;
-                    // A card that names an `ssh` machine is approved for its rule there until the conversation
-                    // ends (crate::policy::command_card).
+                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    // `ssh` cards also grant lasting keys for the conversation.
                     let lasting = told
                         .approval
                         .as_ref()
-                        .map(|approval| crate::policy::lasting_keys_of(&approval["data"]))
+                        .map(|a| crate::policy::lasting_keys_of(&a["data"]))
                         .unwrap_or_default();
                     for key in lasting {
-                        grant::grant(transaction, keeper, *conversation, &key, &told.what).await?;
+                        grant::grant(tx, keeper, *conversation, &key, &told.what).await?;
                     }
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
                     Some(Key::Decision { .. }) | None => {
-                        crate::talk::app_conversation(transaction, keeper, row).await?
+                        crate::talk::app_conversation(tx, keeper, row).await?
                     }
                 };
-                // A secret answer goes only to the conversation's shell, so the turn it starts does not quote it. An
-                // option of its card, Skip, gives no value, and the skill is not asked for it again.
+                // Secret answers go only to the conversation's shell so the follow-up turn does not quote the value.
                 let setting = match (told.once_key.as_deref(), answer) {
-                    (Some(once_key), Answer::Text(value)) => Setting::of(once_key, value),
-                    (Some(once_key), Answer::Option(_)) => Setting::declined(once_key),
+                    (Some(k), Answer::Text(v)) => Setting::of(k, v),
+                    (Some(k), Answer::Option(_)) => Setting::declined(k),
                     _ => None,
                 };
                 let said = match (setting, answer) {
-                    (Some(setting), Answer::Option(option)) => {
-                        settings.push(setting);
+                    (Some(s), Answer::Option(option)) => {
+                        settings.push(s);
                         option.to_owned()
                     }
-                    (Some(setting), _) => {
-                        let said = format!(
+                    (Some(s), _) => {
+                        let msg = format!(
                             "given. {} is set for this conversation's commands; its value is not shown",
-                            setting.variable
+                            s.variable
                         );
-                        settings.push(setting);
-                        said
+                        settings.push(s);
+                        msg
                     }
                     (None, _) => told.answer.clone(),
                 };
@@ -615,92 +506,161 @@ async fn answer_todo(
                     told.what
                 );
                 let native = Some(json!({"answers": ended.0}));
-                // A goal's session starts each turn with no stored lines, so its turn carries the goal's digest.
-                let turn = match crate::goal::of_conversation(transaction, conversation).await? {
+                // Goal sessions start with no stored lines, so goal turns carry the goal digest.
+                let turn = match crate::goal::of_conversation(tx, conversation).await? {
                     Some(goal) => {
-                        crate::goal::admit_words(
-                            transaction,
-                            &goal,
-                            row,
-                            Uuid::new_v4(),
-                            &words,
-                            &[],
-                            native,
-                        )
-                        .await?
+                        crate::goal::admit_words(tx, &goal, row, Uuid::new_v4(), &words, &[], native).await?
                     }
                     None => {
                         crate::talk::queue(
-                            transaction,
-                            keeper,
-                            row,
-                            conversation,
-                            Uuid::new_v4(),
-                            Opener::Owner,
-                            &words,
-                            &[],
-                            native,
-                        )
-                        .await?
+                            tx, keeper, row, conversation, Uuid::new_v4(), Opener::Owner, &words, &[], native,
+                        ).await?
                     }
                 };
                 turns.push(turn);
             }
-            Ok(Ok((
-                ended(transaction, todos, app.hold).await?,
-                turns,
-                settings,
-            )))
+            let mut items = Vec::with_capacity(todos.len());
+            for ended in todos {
+                items.push(load_item(tx, ended.0, app.hold).await?);
+            }
+            Ok(Ok((items, turns, settings)))
         })
-        .await
-        .map_err(Refusal::store)?;
-    let (items, turns, settings) = answered?;
+        .await??;
     for setting in settings {
         setting.set(&app.services.shells);
     }
     for turn in turns {
-        // An answer has no client to read the turn's frames.
-        let (frames, _) = mpsc::unbounded_channel();
-        talk::push(app, &mut waiting, (turn, frames, app.stops.subscribe()));
+        talk::push_quiet(app, &mut waiting, turn);
     }
-    Ok(Json(json!({"items": items})).into_response())
+    Ok(Json(json!({"items": items})))
 }
 
-/// The items of the to-dos an answer ended.
-async fn ended(
-    transaction: &Transaction<'_>,
-    todos: Vec<TodoId>,
-    hold: Duration,
-) -> Result<Vec<Item>, StoreError> {
-    let mut items = Vec::new();
-    for todo in todos {
-        items.push(
-            work::item(transaction, todo.0, hold)
+async fn reports(State(app): AppState, uri: Uri) -> JsonRes {
+    let item = query(&uri, "item");
+    let reports: Vec<Value> = app
+        .shared(async |tx| {
+            Ok(tx
+                .query(REPORTS_LIST, &[&item])
                 .await?
-                .expect("a to-do it ended is an item"),
-        );
-    }
-    Ok(items)
+                .iter()
+                .map(|r| r.get(0))
+                .collect())
+        })
+        .await?;
+    Ok(Json(json!({"reports": reports})))
 }
 
-/// The body with its ETag, or 304 with no body when the request already holds that ETag.
-fn tagged(headers: &HeaderMap, body: &Value) -> Response {
-    let body = body.to_string();
-    let mut hasher = DefaultHasher::new();
-    body.hash(&mut hasher);
-    let etag = format!("\"{:016x}\"", hasher.finish());
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .is_some_and(|held| held.as_bytes() == etag.as_bytes())
-    {
-        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
+    let version = match query(&uri, "version") {
+        None => None,
+        Some(text) => match text.parse::<i64>() {
+            Ok(v) if v >= 1 => Some(v),
+            _ => {
+                return Err(Refusal::bad_request(
+                    "invalid_version",
+                    "version must be a whole number from 1",
+                ));
+            }
+        },
+    };
+    let report: Option<Value> = app
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(REPORT_ONE, &[&id, &version])
+                .await?
+                .map(|r| r.get(0)))
+        })
+        .await?;
+    report
+        .map(Json)
+        .ok_or_else(|| Refusal::not_found("unknown_report", "no report or version has this id"))
+}
+
+async fn with_sentence(app: &App, mut notice: Value) -> Result<Value, Refusal> {
+    let Some(speech) = notice
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(crate::speech::speech)
+    else {
+        return Ok(notice);
+    };
+    if notice.get("sentence").and_then(Value::as_str) != Some("") {
+        return Ok(notice);
     }
-    (
-        [
-            (header::CONTENT_TYPE, "application/json".to_owned()),
-            (header::ETAG, etag),
-        ],
-        body,
-    )
-        .into_response()
+    let agent = AgentId::new(notice.get("agent").and_then(Value::as_str).unwrap_or(""));
+    let item = notice
+        .get("item_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let id = agent.clone();
+    let reference = app
+        .scoped(&agent, async |tx| {
+            work::notice_reference(tx, item, &id).await
+        })
+        .await?;
+    notice["sentence"] = json!((speech.sentence)(
+        notice.get("data").unwrap_or(&Value::Null),
+        &reference
+    ));
+    Ok(notice)
+}
+
+async fn notices(State(app): AppState, uri: Uri) -> JsonRes {
+    let before = query(&uri, "before")
+        .map(|v| Uuid::parse_str(&v).map_err(|_| unknown_notice()))
+        .transpose()?;
+    let (notices, unread) = app
+        .shared(async |tx| {
+            if let Some(id) = before
+                && tx.query_opt(NOTICE_HAS, &[&id]).await?.is_none()
+            {
+                return Ok(None);
+            }
+            let rows = match before {
+                Some(id) => tx.query(NOTICES_BEFORE, &[&id, &NEWEST_NOTICES]).await?,
+                None => tx.query(NOTICES_LIST, &[&NEWEST_NOTICES]).await?,
+            };
+            let notices: Vec<Value> = rows.iter().map(|r| r.get(0)).collect();
+            let unread: i64 = tx.query_one(NOTICES_UNREAD, &[]).await?.get(0);
+            Ok(Some((notices, unread)))
+        })
+        .await?
+        .ok_or_else(unknown_notice)?;
+    let mut spoken = Vec::with_capacity(notices.len());
+    for notice in notices {
+        spoken.push(with_sentence(&app, notice).await?);
+    }
+    Ok(Json(json!({"notices": spoken, "unread": unread})))
+}
+
+async fn notices_read_through(State(app): AppState, body: Bytes) -> JsonRes {
+    let through = json_field(Ok(body), "through")
+        .and_then(|s| Uuid::parse_str(&s).ok())
+        .ok_or_else(unknown_notice)?;
+    let unread = app
+        .shared(async |tx| {
+            if work::notices_read_through(tx, NoticeId(through)).await? == NoticeRead::Unknown {
+                return Ok(None);
+            }
+            Ok(Some(
+                tx.query_one(NOTICES_UNREAD, &[]).await?.get::<_, i64>(0),
+            ))
+        })
+        .await?
+        .ok_or_else(unknown_notice)?;
+    Ok(Json(json!({"unread": unread})))
+}
+
+async fn notice_read(State(app): AppState, Path(id): Path<String>) -> JsonRes {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_notice())?;
+    let notice = app
+        .shared(async |tx| {
+            if work::notice_read(tx, NoticeId(id)).await? == NoticeRead::Unknown {
+                return Ok(None);
+            }
+            Ok(Some(tx.query_one(NOTICE_ONE, &[&id]).await?.get(0)))
+        })
+        .await?
+        .ok_or_else(unknown_notice)?;
+    Ok(Json(with_sentence(&app, notice).await?))
 }

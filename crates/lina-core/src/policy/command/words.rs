@@ -1,45 +1,24 @@
 //! Command words and the `sh -c` payloads they carry, ported from `_iter_shell_command_word_spans`,
 //! `_execution_flag_findings` and `_bash_exec_payload` in `tools/approval_detection.py`.
 
-use super::scan::{self, Kind, Opts};
+use super::scan::{self, Kind};
 
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "ksh", "dash"];
-/// Commands whose quoted argument is code, not prose.
 const SHELL_CARRIERS: &[&str] = &["eval", "sh", "bash", "zsh", "ksh", "dash", "source", "."];
-/// Words that run the next word as a command (`sudo bash -c ...`).
+#[rustfmt::skip]
 const WRAPPERS: &[&str] = &[
-    "sudo", "env", "exec", "nohup", "setsid", "time", "command", "builtin", "nice", "timeout",
-    "stdbuf", "ionice", "chrt", "taskset", "chroot",
+    "sudo", "env", "exec", "nohup", "setsid", "time", "command", "builtin",
+    "nice", "timeout", "stdbuf", "ionice", "chrt", "taskset", "chroot",
 ];
 const BASH_OPTIONS_WITH_ARG: &[&str] = &["-O", "+O", "-o", "+o", "--init-file", "--rcfile"];
 const BASH_SHORT_OPTION_LETTERS: &str = "ilrsDcabefhkmnptuvxBCEHPTOo";
 
-/// A wrapper's options that take the next word as their value, so that word is not the command.
+#[rustfmt::skip]
 fn options_with_arg(wrapper: &str) -> &'static [&'static str] {
     match wrapper {
         "chroot" => &["--groups", "--userspec"],
-        "sudo" => &[
-            "-c",
-            "--close-from",
-            "-g",
-            "--group",
-            "-h",
-            "--host",
-            "-p",
-            "--prompt",
-            "-u",
-            "--user",
-        ],
-        "env" => &[
-            "-a",
-            "--argv0",
-            "-C",
-            "--chdir",
-            "-S",
-            "--split-string",
-            "-u",
-            "--unset",
-        ],
+        "sudo" => &["-c", "--close-from", "-g", "--group", "-h", "--host", "-p", "--prompt", "-u", "--user"],
+        "env" => &["-a", "--argv0", "-C", "--chdir", "-S", "--split-string", "-u", "--unset"],
         "exec" => &["-a"],
         "nice" => &["-n", "--adjustment"],
         "time" => &["-f", "--format", "-o", "--output"],
@@ -50,7 +29,6 @@ fn options_with_arg(wrapper: &str) -> &'static [&'static str] {
     }
 }
 
-/// Options after which the wrapper only queries (`command -v x`, `taskset -p 1`) and runs nothing.
 fn non_executing_options(wrapper: &str) -> &'static [&'static str] {
     match wrapper {
         "command" => &["-v", "-V"],
@@ -60,14 +38,12 @@ fn non_executing_options(wrapper: &str) -> &'static [&'static str] {
     }
 }
 
-fn positional_args(wrapper: &str) -> usize {
-    usize::from(matches!(wrapper, "chroot" | "chrt" | "taskset" | "timeout"))
-}
-
-/// The lowercased basename a command word names, after quotes and escapes are removed.
 fn command_name(word: &str) -> String {
-    let word = unquote(word);
-    word.rsplit('/').next().unwrap_or_default().to_lowercase()
+    unquote(word)
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
 }
 
 fn unquote(word: &str) -> String {
@@ -79,54 +55,51 @@ fn unquote(word: &str) -> String {
     }
 }
 
-/// `NAME=value`: an assignment before the command, not the command.
 fn is_assignment(word: &str) -> bool {
-    let name_len = word
+    let len = word
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
         .count();
-    name_len > 0
+    len > 0
         && !word.as_bytes()[0].is_ascii_digit()
-        && word.as_bytes().get(name_len) == Some(&b'=')
-        && !word[name_len..].contains('\n')
+        && word.as_bytes().get(len) == Some(&b'=')
+        && !word[len..].contains('\n')
 }
 
-/// Length of a redirection operator at the start of `text` (`2>`, `>>`, `<&`, ...).
 pub(super) fn redirection_len(text: &str) -> Option<usize> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let rest = &text[digits..];
     let op = [">>", "<<", "<>", ">&", "<&", ">|"]
         .iter()
-        .find(|op| rest.starts_with(**op))
-        .map(|op| op.len());
-    op.or_else(|| rest.starts_with(['<', '>']).then_some(1))
-        .map(|len| digits + len)
+        .find(|o| rest.starts_with(**o));
+    let len = op
+        .map(|o| o.len())
+        .or_else(|| rest.starts_with(['<', '>']).then_some(1))?;
+    Some(digits + len)
 }
 
-/// Spans of the words that may be executables: each command start's first word, and the word a
-/// wrapper runs, past its options, `NAME=value` assignments and redirections.
+/// Spans of executable words, past wrapper options, `NAME=value` assignments, and redirections.
 pub(super) fn command_words(text: &str) -> Vec<(usize, usize)> {
     let mut words = Vec::new();
     for start in scan::command_starts(text) {
-        let mut walk = WrapperWalk::default();
-        let mut pos = start;
+        let (mut walk, mut pos) = (WrapperWalk::default(), start);
         while pos < text.len() {
             let at = scan::skip_space(text, pos);
             if let Some(len) = redirection_len(&text[at..]) {
                 pos = scan::read_word(text, at + len).1;
                 continue;
             }
-            let (word_start, word_end) = scan::read_word(text, pos);
-            if word_start == word_end {
+            let (ws, we) = scan::read_word(text, pos);
+            if ws == we {
                 break;
             }
-            pos = word_end;
-            match walk.step(&text[word_start..word_end]) {
-                Next::Skip => {}
-                Next::Stop => break,
-                Next::Command { last } => {
-                    words.push((word_start, word_end));
-                    if last {
+            pos = we;
+            match walk.step(&text[ws..we]) {
+                Some(false) => {}
+                None => break,
+                Some(true) => {
+                    words.push((ws, we));
+                    if walk.wrapper.is_none() {
                         break;
                     }
                 }
@@ -144,85 +117,69 @@ struct WrapperWalk {
     skip_arg: bool,
 }
 
-enum Next {
-    Skip,
-    Stop,
-    /// A command word; `last` unless it is a wrapper whose own command follows.
-    Command {
-        last: bool,
-    },
-}
-
 impl WrapperWalk {
-    fn step(&mut self, word: &str) -> Next {
+    fn step(&mut self, word: &str) -> Option<bool> {
         let plain = unquote(word);
-        if self.skip_arg {
-            self.skip_arg = false;
-            return Next::Skip;
+        if std::mem::take(&mut self.skip_arg) {
+            return Some(false);
         }
         if let Some(wrapper) = self.wrapper.as_deref().filter(|_| !self.options_done) {
             if plain == "--" {
                 self.options_done = true;
-                return Next::Skip;
+                return Some(false);
             }
             if plain.starts_with('-') {
-                return self.wrapper_option(wrapper.to_owned(), &plain);
+                let opt = plain.split('=').next().unwrap_or_default();
+                // env -S splits its string into one command of its own; the rest is not a new executable.
+                let stop = (wrapper == "env"
+                    && (opt == "--split-string" || plain.starts_with("-S")))
+                    || non_executing_options(wrapper).contains(&opt)
+                    || (wrapper == "command"
+                        && !opt.starts_with("--")
+                        && opt[1..].contains(['v', 'V']));
+                if stop {
+                    return None;
+                }
+                self.skip_arg = !plain.contains('=') && options_with_arg(wrapper).contains(&opt);
+                return Some(false);
             }
         }
         if self.positionals > 0 {
             self.positionals -= 1;
-            return Next::Skip;
+            return Some(false);
         }
         if is_assignment(word) {
-            return Next::Skip;
+            return Some(false);
         }
         let name = command_name(word);
         if !WRAPPERS.contains(&name.as_str()) {
-            return Next::Command { last: true };
+            self.wrapper = None;
+            return Some(true);
         }
-        self.positionals = positional_args(&name);
+        self.positionals = usize::from(matches!(
+            name.as_str(),
+            "chroot" | "chrt" | "taskset" | "timeout"
+        ));
         self.wrapper = Some(name);
         self.options_done = false;
-        Next::Command { last: false }
-    }
-
-    fn wrapper_option(&mut self, wrapper: String, plain: &str) -> Next {
-        let option = plain.split('=').next().unwrap_or_default();
-        // env -S splits its string into one command of its own; the rest is not a new executable.
-        if wrapper == "env" && (option == "--split-string" || plain.starts_with("-S")) {
-            return Next::Stop;
-        }
-        let queries_only = non_executing_options(&wrapper).contains(&option)
-            || (wrapper == "command"
-                && !option.starts_with("--")
-                && option[1..].contains(['v', 'V']));
-        if queries_only {
-            return Next::Stop;
-        }
-        self.skip_arg = !plain.contains('=') && options_with_arg(&wrapper).contains(&option);
-        Next::Skip
+        Some(true)
     }
 }
 
-/// Whether a command word hands its quoted argument to a shell (`sh -c`, `eval`, `source`).
 pub(super) fn has_shell_carrier(text: &str) -> bool {
     command_words(text)
         .into_iter()
         .any(|(s, e)| SHELL_CARRIERS.contains(&command_name(&text[s..e]).as_str()))
 }
 
-/// The command strings that `bash|sh|zsh|ksh|dash -c` would run, in order.
 pub(super) fn shell_payloads(text: &str) -> Vec<String> {
     let mut payloads = Vec::new();
-    for segment in top_level_segments(text) {
-        for (start, end) in command_words(segment) {
-            if !SHELLS.contains(&command_name(&segment[start..end]).as_str()) {
-                continue;
-            }
-            let Some(tokens) = shlex_split(&segment[start..]) else {
-                continue;
-            };
-            if let Some(payload) = tokens.get(1..).and_then(bash_payload) {
+    for seg in top_level_segments(text) {
+        for (s, e) in command_words(seg) {
+            if SHELLS.contains(&command_name(&seg[s..e]).as_str())
+                && let Some(tokens) = shlex_split(&seg[s..])
+                && let Some(payload) = tokens.get(1..).and_then(bash_payload)
+            {
                 payloads.push(payload.to_owned());
             }
         }
@@ -230,61 +187,50 @@ pub(super) fn shell_payloads(text: &str) -> Vec<String> {
     payloads
 }
 
-/// Pieces between unquoted `; & | newline` and comments.
 fn top_level_segments(text: &str) -> Vec<&str> {
-    let mut segments = Vec::new();
-    let mut start = 0;
-    for step in scan::scan(
-        text,
-        0,
-        text.len(),
-        Opts {
-            comments: true,
-            ..Opts::default()
-        },
-    ) {
-        let separator = step.kind == Kind::Char
-            && step.quote.is_none()
-            && matches!(text.as_bytes()[step.i], b';' | b'&' | b'|' | b'\n');
-        if step.kind == Kind::Comment || separator {
-            if start < step.i {
-                segments.push(&text[start..step.i]);
+    let (mut segs, mut start) = (Vec::new(), 0);
+    for s in scan::scan(text, 0, text.len(), scan::TOP_LEVEL_COMMENTS) {
+        let sep = s.kind == Kind::Char
+            && s.quote.is_none()
+            && matches!(text.as_bytes()[s.i], b';' | b'&' | b'|' | b'\n');
+        if s.kind == Kind::Comment || sep {
+            if start < s.i {
+                segs.push(&text[start..s.i]);
             }
-            start = step.j;
+            start = s.j;
         }
     }
     if start < text.len() {
-        segments.push(&text[start..]);
+        segs.push(&text[start..]);
     }
-    segments
+    segs
 }
 
-/// The argument `-c` owns. `-o`/`-O` take the next argument even inside a bundle (`-oc`), and only
-/// the documented option letters form a bundle, so `-Wc` is not `-c`.
+/// `-o`/`-O` consume the next argument even in option bundles (`-oc`); only documented option letters bundle.
 fn bash_payload(args: &[String]) -> Option<&str> {
-    let mut index = 0;
-    while let Some(token) = args.get(index) {
-        if token == "--" || !token.starts_with(['-', '+']) {
+    let mut i = 0;
+    while let Some(tok) = args.get(i) {
+        if tok == "--" || !tok.starts_with(['-', '+']) {
             break;
         }
-        if BASH_OPTIONS_WITH_ARG.contains(&token.as_str()) {
-            index += 2;
+        if BASH_OPTIONS_WITH_ARG.contains(&tok.as_str()) {
+            i += 2;
             continue;
         }
-        let letters = &token[1..];
-        if token.starts_with("--")
-            || !letters
+        let letters = &tok[1..];
+        let short = !tok.starts_with("--")
+            && letters
                 .chars()
-                .all(|c| BASH_SHORT_OPTION_LETTERS.contains(c))
-        {
-            index += 1;
+                .all(|c| BASH_SHORT_OPTION_LETTERS.contains(c));
+        if !short {
+            i += 1;
             continue;
         }
-        let takes_arg = usize::from(letters.contains(['O', 'o']));
+        let arg = usize::from(letters.contains(['O', 'o']));
         if letters.contains('c') {
-            return args.get(index + 1 + takes_arg).map(String::as_str);
+            return args.get(i + 1 + arg).map(String::as_str);
         }
-        index += 1 + takes_arg;
+        i += 1 + arg;
     }
     None
 }
@@ -295,99 +241,62 @@ enum Lex {
     Word,
     Redirect,
     Quoted(char),
-    /// After a backslash; holds the quote to return to, or `None` for a bare word.
     Escaped(Option<char>),
 }
 
-/// Python's `shlex.shlex(text, posix=True, punctuation_chars="<>")` with `whitespace_split`:
-/// words split on blanks and around runs of `<`/`>`, quotes removed. `None` where shlex raises
-/// (an unclosed quote, a trailing backslash).
+/// Python `shlex.shlex(text, posix=True, punctuation_chars="<>")` with `whitespace_split`.
 fn shlex_split(text: &str) -> Option<Vec<String>> {
-    let mut lexer = Shlex {
-        tokens: Vec::new(),
-        token: String::new(),
-        quoted: false,
-        state: Lex::Space,
-    };
+    let (mut tokens, mut tok, mut quoted, mut st) = (Vec::new(), String::new(), false, Lex::Space);
     let mut chars = text.chars().peekable();
     while let Some(&c) = chars.peek() {
-        if lexer.feed(c) {
-            chars.next();
-        }
-    }
-    if matches!(lexer.state, Lex::Quoted(_) | Lex::Escaped(_)) {
-        return None;
-    }
-    lexer.emit();
-    Some(lexer.tokens)
-}
-
-struct Shlex {
-    tokens: Vec<String>,
-    token: String,
-    /// The current token had quotes, so even an empty one (`''`) is a token.
-    quoted: bool,
-    state: Lex,
-}
-
-impl Shlex {
-    fn emit(&mut self) {
-        if !self.token.is_empty() || self.quoted {
-            self.tokens.push(std::mem::take(&mut self.token));
-        }
-        self.quoted = false;
-    }
-
-    /// Read one character; `false` leaves it to be read again in the new state.
-    fn feed(&mut self, c: char) -> bool {
-        match self.state {
+        match st {
             Lex::Quoted(q) => {
-                self.quoted = true;
-                if c == q {
-                    self.state = Lex::Word;
+                quoted = true;
+                st = if c == q {
+                    Lex::Word
                 } else if c == '\\' && q == '"' {
-                    self.state = Lex::Escaped(Some('"'));
+                    Lex::Escaped(Some('"'))
                 } else {
-                    self.token.push(c);
-                }
+                    tok.push(c);
+                    st
+                };
             }
             Lex::Escaped(back) => {
                 // Inside double quotes only `\"` and `\\` are escapes; elsewhere the backslash stays.
                 if back.is_some() && c != '\\' && Some(c) != back {
-                    self.token.push('\\');
+                    tok.push('\\');
                 }
-                self.token.push(c);
-                self.state = back.map_or(Lex::Word, Lex::Quoted);
+                tok.push(c);
+                st = back.map_or(Lex::Word, Lex::Quoted);
             }
-            _ => return self.unquoted(c),
-        }
-        true
-    }
-
-    fn unquoted(&mut self, c: char) -> bool {
-        let redirect = c == '<' || c == '>';
-        match (self.state, c) {
-            (_, ' ' | '\t' | '\r' | '\n') => {
-                self.emit();
-                self.state = Lex::Space;
-            }
-            (Lex::Redirect, _) if !redirect => {
-                self.emit();
-                self.state = Lex::Space;
-                return false;
-            }
-            (Lex::Word, _) if redirect => {
-                self.emit();
-                self.state = Lex::Space;
-                return false;
-            }
-            (_, '\'' | '"') => self.state = Lex::Quoted(c),
-            (_, '\\') => self.state = Lex::Escaped(None),
             _ => {
-                self.token.push(c);
-                self.state = if redirect { Lex::Redirect } else { Lex::Word };
+                let redir = c == '<' || c == '>';
+                let ws = matches!(c, ' ' | '\t' | '\r' | '\n');
+                if ws || (st == Lex::Redirect && !redir) || (st == Lex::Word && redir) {
+                    if !tok.is_empty() || std::mem::take(&mut quoted) {
+                        tokens.push(std::mem::take(&mut tok));
+                    }
+                    st = Lex::Space;
+                    if !ws {
+                        continue;
+                    }
+                } else if matches!(c, '\'' | '"') {
+                    st = Lex::Quoted(c);
+                } else if c == '\\' {
+                    st = Lex::Escaped(None);
+                } else {
+                    tok.push(c);
+                    st = if redir { Lex::Redirect } else { Lex::Word };
+                }
             }
         }
-        true
+        chars.next();
     }
+    if matches!(st, Lex::Quoted(_) | Lex::Escaped(_)) {
+        return None;
+    }
+    if !tok.is_empty() || quoted {
+        tokens.push(tok);
+    }
+    Some(tokens)
 }

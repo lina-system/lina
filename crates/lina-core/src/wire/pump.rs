@@ -1,8 +1,5 @@
-//! The I/O around one engine process. The pump starts it in a process group of its own, reads its output a line at a time
-//! within the frame limit, feeds the lines to the session machine and does what the machine says. Every session ends the
-//! same way: the engine's input is closed, its whole process group is killed and the engine is reaped, so nothing the
-//! engine started outlives its session. A core that shuts down does the same to every engine that still runs
-//! ([`end_engines`]).
+//! Engine process I/O loop: starts the engine in its own process group, streams framed lines to/from [`Session`],
+//! and kills and reaps the entire process tree when the session or core shuts down ([`end_engines`]).
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -25,22 +22,16 @@ use tokio::time::{self, Instant};
 
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
+use super::session::{Act, End, Event, Session, Timer};
 use crate::process::kill_trees;
 use crate::redact;
 
-/// How long the output of an engine that exited, or was killed, is still read. What the engine started may hold the pipe open for
-/// ever, so its end cannot be waited for.
+/// Cap drain after engine exit because orphaned descendants may keep stdout/stderr pipes open indefinitely.
 const DRAIN: Duration = Duration::from_secs(1);
-use super::session::{Act, End, Event, Session, Timer};
-
-/// The only variables the engine inherits. Every other one stays out: the core's own environment holds the store's
-/// address, vault credentials and API keys.
+/// Strip store URLs, vault creds, and API keys from the engine's environment.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
-
-/// The most of the engine's standard error kept: its last bytes, for the core's log when a session fails.
 const TAIL: usize = 4 << 10;
 
-/// The process groups of the engines that run, and whether the core has begun to shut down.
 #[derive(Default)]
 struct Running {
     groups: HashSet<Pid>,
@@ -53,8 +44,7 @@ fn running() -> MutexGuard<'static, Running> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// An engine's process group among the running ones, until the engine is reaped: its id is the engine's process id,
-/// which no other process gets before then.
+/// Keeps the engine PID in `RUNNING.groups` until `reap` finishes killing its tree and reaps it.
 struct Listed(Pid);
 
 impl Drop for Listed {
@@ -63,11 +53,8 @@ impl Drop for Listed {
     }
 }
 
-/// Kills every engine that runs with its process group and everything it started, and lets no engine start after. It
-/// blocks; `main` calls it as the core shuts down. The engines are the core's children, each in a group of its own,
-/// so a signal that ends the core reaches none of them. A command an engine runs is a session of its own, outside that
-/// group, and only the engine knows it: an engine that died, or read the end of its input, with the core gone leaves
-/// such a command running, so each is found below its engine before the engine is killed.
+/// Kill every running engine's process tree and prevent new engines from starting (called on core shutdown).
+/// Engine commands run in separate sessions outside the engine's group, so `kill_trees` walks descendants first.
 pub fn end_engines() {
     let mut running = running();
     running.ended = true;
@@ -79,16 +66,11 @@ pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub dir: PathBuf,
-    /// The folder the engine keeps its own state in, which it learns as `LINA_ENGINE_HOME`. Must be absolute.
     pub home: PathBuf,
-    /// The folder the engine, and each command it runs, gets as `TMPDIR`; None for the core's own. Must be absolute.
     pub tmp: Option<PathBuf>,
-    /// Whether the commands the engine runs may write only in `tmp` and to `/dev/null`, where the operating system can
-    /// hold them to it ([`landlock`]). The engine's own writes stay free.
+    /// Confine engine commands to `tmp` and `/dev/null` via Landlock; engine writes remain unrestricted.
     pub held: bool,
-    /// How long the engine has to write `hello`.
     pub start_time: Duration,
-    /// How long it has to settle after `stop`, and to exit once its input is closed.
     pub stop_time: Duration,
 }
 
@@ -107,91 +89,52 @@ impl Launch {
     }
 }
 
-/// What a session reports: the events of its turns, then its one end.
 #[derive(Debug, PartialEq)]
 pub enum Report {
     Event(Event),
     End(End),
 }
 
+#[rustfmt::skip]
 enum Order {
-    Say(Words, When, Option<String>),
-    Stop,
-    Retry(Option<bool>),
-    Hold,
-    ToolResult(String, String, bool),
-    Verdict(String, Verdict),
-    End(End),
+    Say(Words, When, Option<String>), Stop, Retry(Option<bool>), Hold,
+    ToolResult(String, String, bool), Verdict(String, Verdict), End(End),
 }
 
-/// The caller's side of a session. Each call only queues for the pump, and a call after the end does nothing. Dropping
-/// the handle ends the session.
 pub struct Handle {
     commands: mpsc::UnboundedSender<Order>,
     pid: Option<u32>,
     tail: Arc<Mutex<Vec<u8>>>,
-    /// Set by the first stop, for the caller that keeps the lines (crate::wire::kept).
     stopped: watch::Sender<bool>,
 }
 
+#[rustfmt::skip]
 impl Handle {
-    /// `notes` go before `text` in the user message the engine makes of it.
     pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
-
-    pub fn retry(&self) {
-        let _ = self.commands.send(Order::Retry(None));
-    }
-
-    /// As [`Handle::retry`], with no image part in this or any later request of the session.
-    pub fn retry_without_images(&self) {
-        let _ = self.commands.send(Order::Retry(Some(false)));
-    }
-
-    pub fn hold(&self) {
-        let _ = self.commands.send(Order::Hold);
-    }
-
+    pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
+    pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
+    pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
     pub fn stop(&self) {
         self.stopped.send_replace(true);
         let _ = self.commands.send(Order::Stop);
     }
-
-    /// Turns true once the caller asked for a stop.
-    pub fn stopped(&self) -> watch::Receiver<bool> {
-        self.stopped.subscribe()
-    }
-
+    pub fn stopped(&self) -> watch::Receiver<bool> { self.stopped.subscribe() }
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool) {
-        let _ = self
-            .commands
-            .send(Order::ToolResult(id.into(), text.into(), is_error));
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error));
     }
-
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict) {
         let _ = self.commands.send(Order::Verdict(id.into(), verdict));
     }
-
-    /// The last lines the engine wrote to its standard error, redacted, for the core's own log and never a client: by
-    /// the session's end they are all read.
     pub fn stderr(&self) -> String {
         redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
     }
-
-    /// The engine's process id, for a test that kills it.
-    pub fn pid(&self) -> Option<u32> {
-        self.pid
-    }
-
-    /// A way to end the session that does not keep it alive: dropping the handle still hangs up.
-    pub fn ender(&self) -> Ender {
-        Ender(self.commands.downgrade())
-    }
+    pub fn pid(&self) -> Option<u32> { self.pid }
+    /// Weak handle so callers like `wire::kept` can end the session without keeping it alive.
+    pub fn ender(&self) -> Ender { Ender(self.commands.downgrade()) }
 }
 
-/// Ends a session with an error of the caller's own, as the one that keeps the lines does. It kills the engine as every
-/// end does. After the session is gone it does nothing.
 pub struct Ender(mpsc::WeakUnboundedSender<Order>);
 
 impl Ender {
@@ -202,26 +145,23 @@ impl Ender {
     }
 }
 
-/// Starts the engine and its session, which sends it `lines`, the stored lines of a session it reopens, before `open`.
-/// Must run inside a tokio runtime.
+/// Start the engine and its session, sending reopened `lines` before `open`. Must run inside a tokio runtime.
 pub fn start(
     open: Open,
     lines: Vec<String>,
     launch: Launch,
 ) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
-    let mut command = Command::new(&launch.program);
-    command
-        .args(&launch.args)
+    let mut cmd = Command::new(&launch.program);
+    cmd.args(&launch.args)
         .current_dir(&launch.dir)
         .env_clear()
         .envs(
             INHERITED
                 .iter()
-                .filter_map(|key| Some((key, std::env::var_os(key)?))),
+                .filter_map(|k| Some((k, std::env::var_os(k)?))),
         )
         .env("LINA_ENGINE_HOME", &launch.home)
-        // The engine's binary unpacks its native add-on before any of its own code runs, into the user's home
-        // folder unless this names another place.
+        // Engine unpacks its native add-on into $HOME unless PI_NATIVES_DIR is set.
         .env("PI_NATIVES_DIR", launch.home.join("natives"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -229,34 +169,36 @@ pub fn start(
         .process_group(0)
         .kill_on_drop(true);
     if let Some(tmp) = &launch.tmp {
-        command.env("TMPDIR", tmp);
+        cmd.env("TMPDIR", tmp);
     }
-    // Kept until the engine has started: the engine inherits the descriptor and puts the rules on the threads its
-    // shell runs on, which holds the shell and every program it starts.
-    let ruleset = match &launch.tmp {
-        Some(tmp) if launch.held => landlock::ruleset(&[tmp.as_path()])?,
-        _ => None,
+    // Keep `ruleset` alive across spawn so the engine inherits the Landlock fd.
+    let ruleset = if launch.held
+        && let Some(tmp) = &launch.tmp
+    {
+        let rs = landlock::ruleset(&[tmp.as_path()])?;
+        if let Some(r) = &rs {
+            let (fd, inherit) = r.inherited();
+            cmd.env("LINA_LANDLOCK_FD", fd.to_string())
+                .env("LINA_WRITE_ROOT", tmp);
+            // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
+            unsafe { cmd.pre_exec(inherit) };
+        }
+        rs
+    } else {
+        None
     };
-    if let (Some(ruleset), Some(tmp)) = (&ruleset, &launch.tmp) {
-        let (fd, inherit) = ruleset.inherited();
-        command
-            .env("LINA_LANDLOCK_FD", fd.to_string())
-            .env("LINA_WRITE_ROOT", tmp);
-        // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
-        unsafe { command.pre_exec(inherit) };
-    }
-    // Under the lock, so a core that shuts down kills this engine or never starts it.
+    // Spawn under RUNNING lock so shutdown kills this engine or rejects the start.
     let (mut child, group) = {
-        let mut running = running();
-        if running.ended {
+        let mut r = running();
+        if r.ended {
             return Err(io::Error::other("the core is shutting down"));
         }
-        let child = command.spawn()?;
+        let child = cmd.spawn()?;
         let group = child
             .id()
             .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?));
-        if let Some(group) = group {
-            running.groups.insert(group);
+        if let Some(g) = group {
+            r.groups.insert(g);
         }
         (child, group.map(Listed))
     };
@@ -272,20 +214,12 @@ pub fn start(
     let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail)));
     let (writes, written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, written));
-    let (commands, received) = mpsc::unbounded_channel();
+    let (commands, rx) = mpsc::unbounded_channel();
     let (reports, heard) = mpsc::unbounded_channel();
-    let pump = Pump {
-        child,
-        group,
-        stdout,
-        errors,
-        writes,
-        commands: received,
-        reports,
-        start_time: launch.start_time,
-        stop_time: launch.stop_time,
-    };
-    tokio::spawn(pump.run(open, lines));
+    let times = (launch.start_time, launch.stop_time);
+    tokio::spawn(run_pump(
+        child, group, stdout, errors, writes, rx, reports, open, lines, times,
+    ));
     Ok((
         Handle {
             commands,
@@ -297,12 +231,8 @@ pub fn start(
     ))
 }
 
-/// Reads the engine's standard error to its end, so the engine never waits on a full pipe, and keeps its last TAIL
-/// bytes.
-/// The kept tail of the engine's standard error as the core logs it.
 fn redacted_tail(tail: &[u8]) -> String {
     let text = String::from_utf8_lossy(tail);
-    // A tail cut in a line starts at the next whole one.
     let text = match text.split_once('\n') {
         Some((_, rest)) if tail.len() >= TAIL => rest,
         _ => &text,
@@ -313,15 +243,14 @@ fn redacted_tail(tail: &[u8]) -> String {
 async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
     let mut chunk = [0; TAIL];
     while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
-        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
-        tail.extend_from_slice(&chunk[..read]);
-        let over = tail.len().saturating_sub(TAIL);
-        tail.drain(..over);
+        let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
+        t.extend_from_slice(&chunk[..read]);
+        let over = t.len().saturating_sub(TAIL);
+        t.drain(..over);
     }
 }
 
-/// Writes frames to the engine on a task of its own, so a full pipe never holds the pump from reading: the engine may be
-/// writing too. Ends, and so closes the engine's input, when the pump drops its sender.
+/// Separate writer task prevents stdin backpressure from deadlocking stdout reads; drops stdin when pump drops `writes`.
 async fn write(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<Vec<u8>>) {
     while let Some(line) = lines.recv().await {
         if stdin.write_all(&line).await.is_err() {
@@ -330,36 +259,31 @@ async fn write(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<Vec<u8>
     }
 }
 
-/// Reads lines of at most `limit` bytes. A longer line is cut at one byte over, which the decoder refuses, and the rest
-/// of it is skipped, so no line holds more memory than that. Bytes after the last newline are no line: an engine that
-/// died while it wrote left them.
+/// Line reader capped at `limit + 1` bytes (so decoder returns `Oversize`); discards trailing bytes lacking `\n`.
 struct Lines<R> {
     reader: R,
     limit: usize,
     line: Vec<u8>,
-    /// `line` holds a whole line, which the next read replaces.
     complete: bool,
 }
 
 impl<R: AsyncBufRead + Unpin> Lines<R> {
-    /// False at the end of the output. Safe to drop and call again: what was read stays in `line`.
     async fn next(&mut self) -> io::Result<bool> {
-        if self.complete {
+        if std::mem::take(&mut self.complete) {
             self.line.clear();
-            self.complete = false;
         }
         loop {
-            let available = self.reader.fill_buf().await?;
-            if available.is_empty() {
+            let avail = self.reader.fill_buf().await?;
+            if avail.is_empty() {
                 return Ok(false);
             }
-            let newline = available.iter().position(|&byte| byte == b'\n');
-            let used = newline.map_or(available.len(), |at| at + 1);
-            let part = &available[..newline.unwrap_or(available.len())];
+            let nl = avail.iter().position(|&b| b == b'\n');
+            let used = nl.map_or(avail.len(), |at| at + 1);
+            let part = &avail[..nl.unwrap_or(avail.len())];
             let room = (self.limit + 1).saturating_sub(self.line.len());
             self.line.extend_from_slice(&part[..part.len().min(room)]);
             self.reader.consume(used);
-            if newline.is_some() {
+            if nl.is_some() {
                 self.complete = true;
                 return Ok(true);
             }
@@ -367,136 +291,97 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     }
 }
 
-struct Pump {
+#[allow(clippy::too_many_arguments)]
+#[rustfmt::skip]
+async fn run_pump(
     child: Child,
-    /// The engine's process group, read at the start: a child that was waited for has no id left.
-    group: Option<Listed>,
+    listed: Option<Listed>,
     stdout: ChildStdout,
-    /// The task that keeps the tail of the engine's standard error.
     errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>,
-    commands: mpsc::UnboundedReceiver<Order>,
+    mut commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>,
-    start_time: Duration,
-    stop_time: Duration,
-}
-
-impl Pump {
-    async fn run(self, open: Open, lines: Vec<String>) {
-        let Self {
-            child,
-            group: listed,
-            stdout,
-            errors,
-            writes,
-            mut commands,
-            reports,
-            start_time,
-            stop_time,
-        } = self;
-        let (mut session, mut acts) = Session::start(open, lines);
-        let group = listed.as_ref().map(|listed| listed.0);
-        // Created before polling `waitid`, so an exit after the check cannot miss its signal.
-        let mut sigchld = signal(SignalKind::child()).ok();
-        // Set when the engine exits: its output is read until then and no longer, however often a line still comes.
-        let mut drained: Option<Instant> = None;
-        let mut lines = Lines {
-            reader: BufReader::new(stdout),
-            limit: FRAME_LIMIT,
-            line: Vec::new(),
-            complete: false,
-        };
-        let mut deadline: Option<(Timer, Instant)> = None;
-        let end = 'session: loop {
-            for act in acts {
-                match act {
-                    Act::Send(frame) => {
-                        let mut line =
-                            serde_json::to_vec(&frame).expect("a frame to the engine serializes");
-                        line.push(b'\n');
-                        let _ = writes.send(line);
-                    }
-                    Act::Emit(event) => {
-                        let _ = reports.send(Report::Event(event));
-                    }
-                    Act::Arm(timer) => {
-                        let wait = match timer {
-                            Timer::Start => start_time,
-                            Timer::Stop => stop_time,
-                        };
-                        deadline = Some((timer, Instant::now() + wait));
-                    }
-                    Act::Disarm => deadline = None,
-                    Act::End(end) => break 'session end,
+    open: Open,
+    lines: Vec<String>,
+    (start_time, stop_time): (Duration, Duration),
+) {
+    let (mut session, mut acts) = Session::start(open, lines);
+    let group = listed.as_ref().map(|l| l.0);
+    // Register SIGCHLD before polling `waitid` so an immediate exit cannot be missed.
+    let mut sigchld = signal(SignalKind::child()).ok();
+    let mut drained: Option<Instant> = None;
+    let mut lines = Lines { reader: BufReader::new(stdout), limit: FRAME_LIMIT, line: Vec::new(), complete: false };
+    let mut deadline: Option<(Timer, Instant)> = None;
+    let end = 'session: loop {
+        for act in acts {
+            match act {
+                Act::Send(frame) => {
+                    let mut line = serde_json::to_vec(&frame).expect("frame serializes");
+                    line.push(b'\n');
+                    let _ = writes.send(line);
                 }
+                Act::Emit(event) => { let _ = reports.send(Report::Event(event)); }
+                Act::Arm(timer) => {
+                    let wait = match timer { Timer::Start => start_time, Timer::Stop => stop_time };
+                    deadline = Some((timer, Instant::now() + wait));
+                }
+                Act::Disarm => deadline = None,
+                Act::End(end) => break 'session end,
             }
-            acts = tokio::select! {
-                read = async {
-                    match drained {
-                        Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)),
-                        None => lines.next().await,
-                    }
-                } => match read {
-                    Ok(true) => match frame::decode(&lines.line) {
-                        Ok(frame) => session.frame(frame),
-                        Err(broken) => session.broken(&broken),
-                    },
-                    Ok(false) | Err(_) => session.output_closed(),
-                },
-                _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => {
-                    drained = Some(Instant::now() + DRAIN);
-                    Vec::new()
+        }
+        acts = tokio::select! {
+            read = async {
+                match drained {
+                    Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)),
+                    None => lines.next().await,
                 }
-                // Nobody reads the reports any more, so no ask or tool call would ever be answered.
-                () = reports.closed() => session.hang_up(),
-                command = commands.recv() => match command {
-                    Some(Order::Say(words, when, notes)) => session.say(words, when, notes),
-                    Some(Order::Stop) => session.stop(),
-                    Some(Order::Retry(images)) => session.retry(images),
-                    Some(Order::Hold) => session.hold(),
-                    Some(Order::ToolResult(id, text, is_error)) => {
-                        session.tool_result(id, text, is_error)
-                    }
-                    Some(Order::Verdict(id, verdict)) => session.verdict(id, verdict),
-                    Some(Order::End(end)) => session.fail(end),
-                    None => session.hang_up(),
+            } => match read {
+                Ok(true) => match frame::decode(&lines.line) {
+                    Ok(frame) => session.frame(frame),
+                    Err(broken) => session.broken(&broken),
                 },
-                timer = async {
-                    match deadline {
-                        Some((timer, at)) => {
-                            time::sleep_until(at).await;
-                            timer
-                        }
-                        None => future::pending().await,
-                    }
-                } => {
-                    deadline = None;
-                    session.expired(timer)
+                Ok(false) | Err(_) => session.output_closed(),
+            },
+            _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => {
+                drained = Some(Instant::now() + DRAIN);
+                Vec::new()
+            }
+            () = reports.closed() => session.hang_up(),
+            cmd = commands.recv() => match cmd {
+                Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
+                Some(Order::Stop) => session.stop(),
+                Some(Order::Retry(images)) => session.retry(images),
+                Some(Order::Hold) => session.hold(),
+                Some(Order::ToolResult(id, text, err)) => session.tool_result(id, text, err),
+                Some(Order::Verdict(id, verdict)) => session.verdict(id, verdict),
+                Some(Order::End(end)) => session.fail(end),
+                None => session.hang_up(),
+            },
+            timer = async {
+                match deadline {
+                    Some((t, at)) => { time::sleep_until(at).await; t }
+                    None => future::pending().await,
                 }
-            };
+            } => { deadline = None; session.expired(timer) }
         };
-        reap(child, listed, writes, &end, stop_time, sigchld).await;
-        drain(&mut lines, &reports).await;
-        // The tail is whole when the end is reported, unless something the engine started still holds the pipe.
-        let _ = time::timeout(DRAIN, errors).await;
-        let _ = reports.send(Report::End(end));
-    }
+    };
+    reap(child, listed, writes, &end, stop_time, sigchld).await;
+    drain(&mut lines, &reports).await;
+    let _ = time::timeout(DRAIN, errors).await;
+    let _ = reports.send(Report::End(end));
 }
 
-/// Waits until `pid` has exited without reaping it (`WNOWAIT`), keeping its PID pinned until [`reap`] finishes
-/// killing its process tree and removes it from [`RUNNING`].
+/// Wait until `pid` exits without reaping (`WNOWAIT`), keeping its PID pinned until tree kill completes.
 async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
     let (Some(pid), Some(sigchld)) = (pid, sigchld.as_mut()) else {
         return future::pending().await;
     };
+    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     loop {
-        match waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        ) {
+        match waitid(WaitId::Pid(pid), flags) {
             Ok(Some(_)) => return,
             Ok(None) => {}
-            Err(error) if error == rustix::io::Errno::INTR => continue,
+            Err(e) if e == rustix::io::Errno::INTR => continue,
             Err(_) => return,
         }
         if sigchld.recv().await.is_none() {
@@ -505,10 +390,8 @@ async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
     }
 }
 
-/// Closes the engine's input and kills its whole process group, then drops `listed` and reaps it. A session that
-/// ended normally lets the engine exit by itself first without reaping its PID early. The group is killed even after
-/// the engine exited, since what it started may not have. An engine killed while it lives had no chance to stop the
-/// commands it runs, each a session of its own outside the group, so they are killed with it (lina#358).
+/// Close input (on `End::Closed` only, so an engine exiting early can finish draining before kill), kill its
+/// process group/tree (lina#358), drop `listed` before reaping so the PID cannot be reused mid-kill, then reap.
 async fn reap(
     mut child: Child,
     listed: Option<Listed>,
@@ -517,32 +400,25 @@ async fn reap(
     stop_time: Duration,
     mut sigchld: Option<UnixSignal>,
 ) {
-    let group = listed.as_ref().map(|listed| listed.0);
+    let group = listed.as_ref().map(|l| l.0);
     let exited = *end == End::Closed && {
         drop(writes);
         time::timeout(stop_time, exited_unreaped(group, &mut sigchld))
             .await
             .is_ok()
     };
-    // Any other end kills before the input closes: an engine that read the end of its input would start to exit
-    // by itself and could write a line on the way.
     if let Some(group) = group {
         if exited {
             let _ = kill_process_group(group, Signal::KILL);
         } else {
-            // It reads the process table, which blocks.
             let _ = tokio::task::spawn_blocking(move || kill_trees(&[group])).await;
         }
     }
-    // Remove from `RUNNING.groups` (and wait for any in-flight `end_engines`) before reaping so the OS cannot
-    // reuse `child`'s PID while a tree kill still targets it.
     drop(listed);
     let _ = child.wait().await;
 }
 
-/// Reads what the engine had already written when the session ended. The core is the only store of the session's
-/// lines, so a `line` or `rewrite` in the pipe is still reported; anything else is dropped, since no one is left to
-/// answer it.
+/// Forward buffered `line`/`rewrite` frames after session end; drop interactive frames with no caller left.
 async fn drain<R: AsyncBufRead + Unpin>(
     lines: &mut Lines<R>,
     reports: &mpsc::UnboundedSender<Report>,
@@ -563,95 +439,59 @@ async fn drain<R: AsyncBufRead + Unpin>(
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use rustix::process::{kill_process, test_kill_process};
 
     use super::*;
 
     #[test]
-    fn a_private_key_block_the_tail_cuts_at_either_end_is_masked() {
-        let started =
-            redacted_tail(b"MIIEsecretbody\nmoresecret\n-----END PRIVATE KEY-----\nerror: boom\n");
-        assert_eq!(
-            started,
-            format!("{KEY}\n{KEY}\n{KEY}\nerror: boom", KEY = redact::KEY_MASK)
-        );
-        let ended = redacted_tail(
-            b"error: boom\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\nmoresecret",
-        );
-        assert_eq!(
-            ended,
-            format!("error: boom\n{KEY}\n{KEY}\n{KEY}", KEY = redact::KEY_MASK)
-        );
-        let whole = redacted_tail(
-            b"before\n-----BEGIN PRIVATE KEY-----\nMIIEsecretbody\n-----END PRIVATE KEY-----\nafter",
-        );
-        assert_eq!(
-            whole,
-            format!("before\n{KEY}\n{KEY}\n{KEY}\nafter", KEY = redact::KEY_MASK)
-        );
+    fn redacted_tail_and_line_limit() {
+        let k = redact::KEY_MASK;
+        for (input, exp) in [
+            (&b"MIIEsecretbody\nmoresecret\n-----END PRIVATE KEY-----\nerror: boom\n"[..], format!("{k}\n{k}\n{k}\nerror: boom")),
+            (b"error: boom\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\nmoresecret", format!("error: boom\n{k}\n{k}\n{k}")),
+            (b"before\n-----BEGIN PRIVATE KEY-----\nMIIEsecretbody\n-----END PRIVATE KEY-----\nafter", format!("before\n{k}\n{k}\n{k}\nafter")),
+        ] { assert_eq!(redacted_tail(input), exp); }
     }
 
     #[tokio::test]
-    async fn a_line_over_the_limit_is_cut_and_the_next_line_is_read_whole() {
-        let mut lines = Lines {
-            reader: &b"0123456789abcdef\nok\nunfinished"[..],
-            limit: 8,
-            line: Vec::new(),
-            complete: false,
-        };
+    async fn line_over_limit_is_cut_and_next_line_is_read() {
+        let mut lines = Lines { reader: &b"0123456789abcdef\nok\nunfinished"[..], limit: 8, line: Vec::new(), complete: false };
         assert!(lines.next().await.unwrap());
-        assert_eq!(
-            lines.line, b"012345678",
-            "one byte over, which a decoder refuses"
-        );
+        assert_eq!(lines.line, b"012345678", "one byte over, which a decoder refuses");
         assert!(lines.next().await.unwrap());
         assert_eq!(lines.line, b"ok");
-        assert!(
-            !lines.next().await.unwrap(),
-            "bytes with no newline are no line"
-        );
+        assert!(!lines.next().await.unwrap(), "bytes with no newline are no line");
     }
 
-    struct Cleanup {
-        dir: PathBuf,
-        pids: Vec<i32>,
-    }
+    struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
     impl Drop for Cleanup {
         fn drop(&mut self) {
             for &pid in &self.pids {
-                if !gone(pid)
-                    && let Some(pid) = Pid::from_raw(pid)
-                {
-                    let _ = kill_process(pid, Signal::KILL);
-                }
+                if !gone(pid) && let Some(pid) = Pid::from_raw(pid) { let _ = kill_process(pid, Signal::KILL); }
             }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
     fn gone(pid: i32) -> bool {
-        let killed = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rsplit(')')
-                .next()
-                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-        });
-        killed || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')));
+        zombie || test_kill_process(Pid::from_raw(pid).unwrap()).is_err()
     }
 
-    fn test_open() -> Open {
-        Open {
-            system_prompt: String::new(),
-            tools: Vec::new(),
-            models: Vec::new(),
-            model: String::new(),
-            effort: super::super::frame::Effort::None,
-            session: "unreaped-exit-test".to_owned(),
-            mcp_servers: Vec::new(),
-            tool_limit: 60,
-            env: super::super::frame::CommandEnv::default(),
-            ended_lines: 0,
+    fn waitid_nowait(pid: Pid) -> rustix::io::Result<Option<rustix::process::WaitIdStatus>> {
+        waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)
+    }
+
+    async fn until<T>(wait: Duration, mut step: impl FnMut() -> Option<T>) -> Option<T> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(v) = step() { return Some(v); }
+            if Instant::now() >= deadline { return None; }
+            time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -659,154 +499,45 @@ mod tests {
     async fn exited_engine_stays_unreaped_until_tree_cleanup_and_groups_removal() {
         let dir = std::env::temp_dir().join(format!("lina-core-pump-reap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let home = dir.join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(dir.join("home")).unwrap();
         let pid_file = dir.join("child.pid");
-        let mut cleanup = Cleanup {
-            dir: dir.clone(),
-            pids: Vec::new(),
-        };
-
-        let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir, home);
-        // The child inherits stdout so Pump stays in its 1s DRAIN window after the engine exits.
-        // Reading two lines (`open` and `say`) ensures a turn is in flight (`End::Exited`) when `sh` exits.
+        let mut cleanup = Cleanup { dir: dir.clone(), pids: Vec::new() };
+        let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir.clone(), dir.join("home"));
         launch.args = vec![
             "-c".into(),
-            concat!(
-                "sleep 30 & ",
-                "printf '%s\\n' \"$!\" > \"$1.tmp\" && ",
-                "mv \"$1.tmp\" \"$1\" && ",
-                "printf '{\"type\":\"hello\",\"version\":1}\\n' && ",
-                "printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && ",
-                "IFS= read -r _ && ",
-                "IFS= read -r _ && ",
-                "exit 0",
-            )
-            .into(),
-            "dummy-engine".into(),
-            pid_file.clone().into_os_string(),
+            "sleep 30 & printf '%s\\n' \"$!\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && printf '{\"type\":\"hello\",\"version\":1}\\n' && printf '{\"type\":\"line\",\"line\":\"ready\"}\\n' && IFS= read -r _ && IFS= read -r _ && exit 0".into(),
+            "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
-
-        let (handle, mut reports) = start(test_open(), Vec::new(), launch).unwrap();
-        let engine_pid_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();
-        let engine_pid = Pid::from_raw(engine_pid_raw).unwrap();
-        cleanup.pids.push(engine_pid_raw);
+        let open = Open {
+            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
+            tool_limit: 60, env: frame::CommandEnv::default(), ended_lines: 0,
+        };
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
+        let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();
+        let engine_pid = Pid::from_raw(engine_raw).unwrap();
+        cleanup.pids.push(engine_raw);
 
         time::timeout(Duration::from_secs(5), async {
-            loop {
-                match reports.recv().await.expect("engine emits ready line") {
-                    Report::Event(Event::Line(line)) if line == "ready" => break,
-                    Report::Event(_) => {}
-                    Report::End(end) => panic!("engine ended before ready: {}", end.name()),
-                }
-            }
-        })
-        .await
-        .expect("engine did not become ready in time");
-
-        handle.say("mid-turn", super::super::frame::When::Now, None);
-
-        let child_pid: i32 = time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(text) = std::fs::read_to_string(&pid_file)
-                    && let Ok(pid) = text.trim().parse()
-                {
-                    return pid;
-                }
-                time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("child pid file did not appear in time");
+            while !matches!(reports.recv().await.expect("ready"), Report::Event(Event::Line(ref l)) if l == "ready") {}
+        }).await.expect("ready timeout");
+        handle.say("mid-turn", When::Now, None);
+        let child_pid: i32 = until(Duration::from_secs(5), || std::fs::read_to_string(&pid_file).ok()?.trim().parse().ok()).await.expect("child pid");
         cleanup.pids.push(child_pid);
+        until(Duration::from_secs(2), || waitid_nowait(engine_pid).unwrap_or_else(|e| panic!("reaped {engine_raw}: {e}"))).await.expect("exit");
 
-        let exit_deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match waitid(
-                WaitId::Pid(engine_pid),
-                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-            ) {
-                Ok(Some(_)) => break,
-                Ok(None) => {}
-                Err(error) => {
-                    panic!(
-                        "exited engine {engine_pid_raw} was already reaped before observation: {error}"
-                    )
-                }
-            }
-            assert!(
-                Instant::now() < exit_deadline,
-                "engine did not exit in time"
-            );
-            time::sleep(Duration::from_millis(10)).await;
-        }
-
-        // Stay well inside the 1s DRAIN window and verify the exited engine remains unreaped
-        // while still in RUNNING.groups and while its descendant is still alive.
         let observe_until = Instant::now() + Duration::from_millis(250);
         while Instant::now() < observe_until {
-            assert!(
-                !matches!(reports.try_recv(), Ok(Report::End(_))),
-                "session reported end before drain and tree cleanup"
-            );
-            let in_groups = running().groups.contains(&engine_pid);
-            assert!(
-                in_groups,
-                "engine left RUNNING.groups before tree cleanup finished"
-            );
-            assert!(
-                !gone(child_pid),
-                "child {child_pid} died before tree cleanup"
-            );
-            assert!(
-                matches!(
-                    waitid(
-                        WaitId::Pid(engine_pid),
-                        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-                    ),
-                    Ok(Some(_))
-                ),
-                "exited engine {engine_pid_raw} was reaped before tree cleanup and RUNNING.groups removal"
-            );
+            assert!(!matches!(reports.try_recv(), Ok(Report::End(_))) && running().groups.contains(&engine_pid) && !gone(child_pid));
+            assert!(matches!(waitid_nowait(engine_pid), Ok(Some(_))));
             time::sleep(Duration::from_millis(25)).await;
         }
-
         let end = time::timeout(Duration::from_secs(10), async {
-            loop {
-                match reports.recv().await.expect("session reports end") {
-                    Report::Event(_) => {}
-                    Report::End(end) => return end,
-                }
-            }
-        })
-        .await
-        .expect("session did not end in time");
+            loop { if let Report::End(end) = reports.recv().await.expect("end") { return end; } }
+        }).await.expect("end timeout");
         assert_eq!(end, End::Exited);
-
-        let still_in_groups = running().groups.contains(&engine_pid);
-        assert!(
-            !still_in_groups,
-            "engine stayed in RUNNING.groups after session ended"
-        );
-        assert!(
-            matches!(
-                waitid(
-                    WaitId::Pid(engine_pid),
-                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-                ),
-                Err(rustix::io::Errno::CHILD)
-            ),
-            "engine {engine_pid_raw} was not reaped after cleanup"
-        );
-
-        let reap_deadline = Instant::now() + Duration::from_secs(2);
-        while !gone(child_pid) && Instant::now() < reap_deadline {
-            time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(
-            gone(child_pid),
-            "child {child_pid} survived session tree cleanup"
-        );
+        assert!(!running().groups.contains(&engine_pid));
+        assert!(matches!(waitid_nowait(engine_pid), Err(rustix::io::Errno::CHILD)));
+        assert!(until(Duration::from_secs(2), || gone(child_pid).then_some(())).await.is_some());
     }
 }

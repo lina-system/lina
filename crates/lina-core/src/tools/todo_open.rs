@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools, parse_args};
 use crate::drive;
 use crate::goal;
 use crate::point::{self, Pointer, PointerKind};
@@ -89,8 +89,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     }
     tools.register(
         "todo_open",
-        Entry {
-            description: "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
+        Entry::plain(
+            "Put a to-do on the person: a decision, an answer or an action only they can give. It is the \
                 only way to ask the person something that outlives this turn. Always give the reason. Give \
                 your recommendation when you have real ground for one, and leave `recommend` out when you do not. A decision you \
                 already keep open with the same choices is not opened again until you say which it is. The same what \
@@ -100,23 +100,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 on that goal, as one card the goal session sees, never with clarify; from your \
                 conversation, name the goal with `goal`. When the person asked for this on their list, set own true and \
                 leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow \
-                is taken from the day line of the prompt."
-                .to_owned(),
+                is taken from the day line of the prompt.",
             parameters,
-            step: Step::TodoList,
-            preview: Box::new(|args| args["what"].as_str().unwrap_or_default().to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::TodoList,
+            Some(BUDGET),
+            |args| args["what"].as_str().unwrap_or_default().to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent, frames) = (store.clone(), agent.clone(), frames.clone());
                 Box::pin(async move {
-                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                    let arguments = match parse_args::<Arguments>("todo_open", args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("todo_open arguments: {error}")}),
+                        Err(error) => return error,
                     };
                     let due = match checked(&arguments, with_person) {
                         Ok(due) => due,
@@ -149,7 +143,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     result
                 })
             }),
-        },
+        ),
     );
 }
 

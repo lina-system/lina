@@ -5,8 +5,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::store;
+use super::{Entry, Needs, Step, Tools, store_err};
 
 /// Every result is a goal title or a refusal that lists the agent's goals.
 const BUDGET: usize = 4_000;
@@ -35,29 +34,23 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "goal_tell",
-        Entry {
-            description: "Pass what the person just said to one of your open or stopped goals. Use it when their \
+        Entry::plain(
+            "Pass what the person just said to one of your open or stopped goals. Use it when their \
                 message is about a goal you already have (a change of direction, an answer, a new wish): the goal's \
                 own session reads their words at its next step. When they have already answered what the goal needs, \
                 pass that decision as decided, so the session records it and opens no to-do for it. Nothing is \
-                written to the chat."
-                .to_owned(),
-            parameters: json!({
+                written to the chat.",
+            json!({
                 "type": "object",
                 "properties": {
                     "goal": {"type": "string", "description": "The goal's id, as goal_open returned it or your goals' note names it"}
                 },
                 "required": ["goal"]
             }),
-            step: Step::Goal,
-            preview: Box::new(|args| args["goal"].as_str().unwrap_or_default().to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Goal,
+            Some(BUDGET),
+            |args| args["goal"].as_str().unwrap_or_default().to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
                     let goal = args["goal"]
@@ -99,9 +92,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             Ok(json!({"told": title}))
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
+                        .unwrap_or_else(store_err)
                 })
             }),
-        },
+        ),
     );
 }

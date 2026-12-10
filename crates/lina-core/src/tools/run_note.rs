@@ -5,9 +5,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools, parse_args, store_err};
 use crate::goal;
-use crate::store::{self, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 use crate::work::{self, Noted, RunId};
 
 /// Every result is the task's number or one short refusal.
@@ -29,12 +29,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "run_note",
-        Entry {
-            description: "Pass a note to the worker of a task's running run, which takes it at its next step while \
+        Entry::plain(
+            "Pass a note to the worker of a task's running run, which takes it at its next step while \
                 the run goes on. It is for words that do not change the task; a task whose words change it is dropped \
-                and added again."
-                .to_owned(),
-            parameters: json!({
+                and added again.",
+            json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "integer", "description": "The task's number"},
@@ -42,32 +41,25 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["task", "words"]
             }),
-            step: Step::Goal,
-            preview: Box::new(|args| format!("task {}", args["task"])),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Goal,
+            Some(BUDGET),
+            |args| format!("task {}", args["task"]),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
-                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                    let arguments = match parse_args::<Arguments>("run_note", args) {
                         Ok(arguments) => arguments,
-                        Err(error) => {
-                            return json!({"error": format!("run_note arguments: {error}")});
-                        }
+                        Err(error) => return error,
                     };
                     store
                         .scoped(&agent, async |transaction| {
                             note(transaction, conversation, &arguments).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
+                        .unwrap_or_else(store_err)
                 })
             }),
-        },
+        ),
     );
 }
 

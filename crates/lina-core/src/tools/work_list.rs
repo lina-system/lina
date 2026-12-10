@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_postgres::Row;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
-use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use super::{Entry, Needs, Step, Tools, parse_args, store_err};
+use crate::store::{AgentId, Store, StoreError, Transaction};
 
 /// Each list is at most this many lines. The `LIMIT` in each read is this number.
 const LINES: i64 = 20;
@@ -73,11 +73,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let (store, agent) = (needs.services.store.clone(), needs.agent.clone());
     tools.register(
         "work_list",
-        Entry {
-            description: "Call this when you need your open to-dos and the goals that are not done, and this turn's \
-                note did not list them."
-                .to_owned(),
-            parameters: json!({
+        Entry::plain(
+            "Call this when you need your open to-dos and the goals that are not done, and this turn's \
+                note did not list them.",
+            json!({
                 "type": "object",
                 "properties": {
                     "closed_days": {
@@ -95,26 +94,21 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }
             }),
             // A call lists to-dos and goals, so it is neither of those steps.
-            step: Step::Other,
-            preview: Box::new(|_| "open to-dos and goals".to_owned()),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: false,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Other,
+            Some(BUDGET),
+            |_| "open to-dos and goals".to_owned(),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move { run(&store, &agent, args).await })
             }),
-        },
+        ),
     );
 }
 
 async fn run(store: &Store, agent: &AgentId, args: Value) -> Value {
-    let arguments = match serde_json::from_value::<Arguments>(args) {
+    let arguments = match parse_args::<Arguments>("work_list", args) {
         Ok(arguments) => arguments,
-        Err(error) => return json!({"error": format!("work_list arguments: {error}")}),
+        Err(error) => return error,
     };
     let span = match span_of(&arguments) {
         Ok(span) => span,
@@ -125,7 +119,7 @@ async fn run(store: &Store, agent: &AgentId, args: Value) -> Value {
             list(transaction, agent, span).await
         })
         .await
-        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
+        .unwrap_or_else(store_err)
 }
 
 fn span_of(arguments: &Arguments) -> Result<Span, String> {

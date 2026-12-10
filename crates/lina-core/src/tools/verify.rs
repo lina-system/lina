@@ -6,11 +6,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools, parse_args, store_err};
 use crate::drive::{self, LIMITS, Rejected};
 use crate::events;
 use crate::goal::{self, Goal};
-use crate::store::{self, AgentId, StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::work::{self, NewRun, RunId, StartedBy, TaskId};
 
 /// Every result is the task's number or one short refusal.
@@ -52,13 +52,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "verify",
-        Entry {
-            description: "Verify a task's run that the core could not prove (its result says blocked, or it left no \
+        Entry::plain(
+            "Verify a task's run that the core could not prove (its result says blocked, or it left no \
                 readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to \
                 plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. \
-                Read the run's result in the digest before you verify."
-                .to_owned(),
-            parameters: json!({
+                Read the run's result in the digest before you verify.",
+            json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "integer", "description": "The task's number"},
@@ -69,36 +68,25 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": ["task", "verdict", "note"]
             }),
-            step: Step::Goal,
-            preview: Box::new(|args| {
-                format!(
-                    "task {} {}",
-                    args["task"],
-                    args["verdict"].as_str().unwrap_or_default()
-                )
-            }),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            Step::Goal,
+            Some(BUDGET),
+            |args| format!("task {} {}", args["task"], args["verdict"].as_str().unwrap_or_default()),
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
-                    let arguments = match serde_json::from_value::<Arguments>(args) {
+                    let arguments = match parse_args::<Arguments>("verify", args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("verify arguments: {error}")}),
+                        Err(error) => return error,
                     };
                     store
                         .scoped(&agent, async |transaction| {
                             verify(transaction, &agent, conversation, &arguments).await
                         })
                         .await
-                        .unwrap_or_else(|error| json!({"error": store::stored(error)}))
+                        .unwrap_or_else(store_err)
                 })
             }),
-        },
+        ),
     );
 }
 

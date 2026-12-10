@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::goal_open::unknown_area;
-use super::{Entry, Needs, Sharing, Step, Tools};
+use super::{Entry, Needs, Step, Tools, parse_args};
 use crate::ask::todo::{CHANGE, KEEP};
 use crate::goal::{self, Goal};
 use crate::point;
@@ -66,15 +66,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.register(
         "goal_set",
-        Entry {
-            description: "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and \
+        Entry::plain(
+            "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and \
                 cancels its runs on the way, open resumes a stopped goal, done ends it when every task is done or \
                 dropped and every run has a verdict. title is the goal's new title, and the earlier title stays. \
                 One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. \
                 Before done, write your finish report to the person yourself; done takes your one line on what now \
-                stands, and what worked and what failed in how the goal went."
-                .to_owned(),
-            parameters: json!({
+                stands, and what worked and what failed in how the goal went.",
+            json!({
                 "type": "object",
                 "properties": {
                     "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
@@ -87,27 +86,22 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 },
                 "required": []
             }),
-            step: Step::Goal,
-            preview: Box::new(|args| {
+            Step::Goal,
+            Some(BUDGET),
+            |args| {
                 args["state"]
                     .as_str()
                     .or_else(|| args["title"].as_str())
                     .or_else(|| args["area"].as_str())
                     .unwrap_or_default()
                     .to_owned()
-            }),
-            sharing: Box::new(|_| Sharing {
-                paths: Vec::new(),
-                writes: true,
-            }),
-            budget: Some(BUDGET),
-            ask: Box::new(|_| None),
-            body: Box::new(move |args, _, _, _| {
+            },
+            Box::new(move |args, _| {
                 let (store, agent) = (store.clone(), agent.clone());
                 Box::pin(async move {
-                    let mut arguments = match serde_json::from_value::<Arguments>(args) {
+                    let mut arguments = match parse_args::<Arguments>("goal_set", args) {
                         Ok(arguments) => arguments,
-                        Err(error) => return json!({"error": format!("goal_set arguments: {error}")}),
+                        Err(error) => return error,
                     };
                     if let Some(title) = arguments.title.as_mut() {
                         let trimmed = title.trim();
@@ -147,7 +141,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         .unwrap_or_else(|error| json!({"error": store::stored(error)}))
                 })
             }),
-        },
+        ),
     );
 }
 

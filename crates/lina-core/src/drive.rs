@@ -13,7 +13,7 @@ use crate::briefing::Briefing;
 use crate::events;
 use crate::goal::{self, Goal};
 use crate::goal_end;
-use crate::model::{self, Model};
+use crate::model;
 use crate::point;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
@@ -668,12 +668,8 @@ impl Sentence<'_> {
             conversation: &conversation,
             system: &system,
             messages: &messages,
-            tools: &[],
         };
-        let (sender, mut deltas) = tokio::sync::mpsc::channel(32);
-        let (completion, ()) = tokio::join!(services.model.complete(request, sender), async {
-            while deltas.recv().await.is_some() {}
-        });
+        let completion = services.model.complete(request).await;
         let text = match completion {
             Ok(completion) => completion.text,
             Err(error) => {

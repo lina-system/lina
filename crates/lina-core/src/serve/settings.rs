@@ -1,81 +1,45 @@
-//! The work settings: the settings now, their history, one revision, the runner the routing rules pick, and the two
-//! writes, a merge patch and a rollback, each made on the ETag the app read last and only from one of the owner's
-//! devices. `writable` says whether the gate admits the caller. Only the core's own validated writes change the
-//! settings, which is why `warnings` is empty.
+//! Work settings and per-agent settings: `/work/settings*` and `PATCH /agents/{agent}`.
+//! Writes require an owner device; `writable` reflects whether the gate admits the caller.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::response::IntoResponse;
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::gate::Device;
-use super::view::{holds, stamped};
-use super::{App, Refusal, query};
+use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
+use crate::agent::{self, Apply, Fault, Levels, SetError, Settings};
+use crate::store::AgentId;
 use crate::work::{self, SettingsEdit, SettingsRevision, SettingsWrite};
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
+const BUILT_IN_RUNNER: &str = "claude";
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/work/settings", get(current).patch(patch))
+        .route("/agents/{agent}", patch(change_agent))
+        .route("/work/settings", get(current).patch(patch_settings))
         .route("/work/settings/history", get(history))
         .route("/work/settings/history/{rev}", get(one))
         .route("/work/settings/rollback", post(rollback))
         .route("/work/settings/route", post(route))
 }
 
-fn invalid_limit() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_limit",
-        "limit must be a whole number from 1 to 500",
-    )
-}
-
 fn unknown_revision() -> Refusal {
-    Refusal::new(
-        StatusCode::NOT_FOUND,
-        "unknown_revision",
-        "no settings revision has this number",
-    )
+    Refusal::not_found("unknown_revision", "no settings revision has this number")
 }
 
 fn invalid_route() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
+    Refusal::bad_request(
         "invalid_route",
         r#"the body is {"labels": [text], "size": "S"|"M"|"L"|null}"#,
-    )
-}
-
-fn precondition_required() -> Refusal {
-    Refusal::new(
-        StatusCode::PRECONDITION_REQUIRED,
-        "precondition_required",
-        "send the ETag of the settings read last as If-Match",
-    )
-}
-
-fn invalid_patch() -> Refusal {
-    Refusal::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_patch",
-        "the body is a JSON merge patch: an object",
-    )
-}
-
-fn stale() -> Refusal {
-    Refusal::new(
-        StatusCode::PRECONDITION_FAILED,
-        "stale",
-        "the settings changed since this ETag; read them again",
     )
 }
 
@@ -89,208 +53,158 @@ fn invalid_settings(faults: &[(String, String)]) -> Refusal {
     if faults.len() > 1 {
         message.push_str(&format!(" (+{} more)", faults.len() - 1));
     }
-    Refusal::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "invalid_settings",
-        message,
-    )
+    Refusal::unprocessable("invalid_settings", message)
 }
 
-/// A revision in the contract's `Revision` shape.
-fn revision(revision: &SettingsRevision) -> Value {
-    json!({
-        "id": format!("r{}", revision.rev),
-        "at": revision.at,
-        "by": revision.by,
-        "base": revision.base.map(|base| format!("r{base}")),
-    })
+fn revision(r: &SettingsRevision) -> Value {
+    json!({"id": format!("r{}", r.rev), "at": r.at, "by": r.by, "base": r.base.map(|b| format!("r{b}"))})
 }
 
 async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
-    app.services
-        .store
-        .shared(async |transaction| work::settings_revision(transaction, None).await)
-        .await
-        .map_err(Refusal::store)?
-        .ok_or_else(|| unreachable!("the newest revision always exists: no row is r0"))
+    Ok(app
+        .shared(async |tx| work::settings_revision(tx, None).await)
+        .await?
+        .expect("the newest revision always exists: no row is r0"))
 }
 
-async fn person(app: &App) -> Result<(work::Person, bool), Refusal> {
-    let person = app
-        .services
-        .store
-        .shared(async |transaction| work::person(transaction).await)
-        .await
-        .map_err(Refusal::store)?;
+async fn has_picture(app: &App) -> bool {
     let home = app.services.home.clone();
-    let picture = tokio::task::spawn_blocking(move || super::local::person_has_picture(&home))
+    tokio::task::spawn_blocking(move || super::devices::person_has_picture(&home))
         .await
-        .unwrap_or(false);
-    Ok((person, picture))
+        .unwrap_or(false)
 }
 
-fn tag(
-    revision: &SettingsRevision,
-    person: &work::Person,
-    picture: bool,
-    writable: bool,
-) -> String {
-    let tag = revision.etag_with(person, picture);
-    match writable {
-        true => tag,
-        // A caller the gate does not admit gets a tag of its own. Its read after the gate's answer changed, such as
-        // after a whois that failed, is then no 304, and it never writes, so it needs no tag to write on.
-        false => format!("{}-ro\"", tag.trim_end_matches('"')),
-    }
-}
-
-fn with_person(mut view: Value, person: &work::Person, picture: bool) -> Value {
-    if let Some(id) = &person.lina_agent {
-        view["lina_agent"] = json!(id);
-    }
-    if let Some(id) = &person.watch_agent {
-        view["watch_agent"] = json!(id);
-    }
-    if let Some(name) = &person.name {
-        view["person_name"] = json!(name);
-    }
-    if picture {
-        view["person_picture"] = json!(true);
-    }
-    view
-}
-
-async fn current(
-    State(app): State<Arc<App>>,
-    device: Option<Device>,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
+async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMap) -> Res {
     let newest = newest(&app).await?;
-    let (person, picture) = person(&app).await?;
-    let etag = tag(&newest, &person, picture, device.is_some());
+    let person = app.shared(async |tx| work::person(tx).await).await?;
+    let picture = has_picture(&app).await;
+    let tag = newest.etag_with(&person, picture);
+    // Unadmitted callers get a distinct tag so a subsequent admitted read (after a transient whois failure)
+    // does not hit 304; unadmitted callers cannot write anyway.
+    let etag = if device.is_some() {
+        tag
+    } else {
+        format!("{}-ro\"", tag.trim_end_matches('"'))
+    };
     if holds(&headers, &etag) {
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
     }
-    let view = stamped(with_person(
-        json!({
-            "revision": revision(&newest),
-            "settings": newest.settings,
-            "writable": device.is_some(),
-            "warnings": [],
-            "errors": [],
-        }),
-        &person,
-        picture,
-    ));
-    Ok(([(header::ETAG, etag)], Json(view)).into_response())
+    let mut inner = json!({
+        "revision": revision(&newest), "settings": newest.settings,
+        "writable": device.is_some(), "warnings": [], "errors": [],
+    });
+    for (key, value) in [
+        ("lina_agent", &person.lina_agent),
+        ("watch_agent", &person.watch_agent),
+        ("person_name", &person.name),
+    ] {
+        if let Some(value) = value {
+            inner[key] = json!(value);
+        }
+    }
+    if picture {
+        inner["person_picture"] = json!(true);
+    }
+    Ok(([(header::ETAG, etag)], Json(stamped(inner))).into_response())
 }
 
-/// The ETag the write is made on; a weak one names the same revision.
 fn if_match(headers: &HeaderMap) -> Result<String, Refusal> {
-    let held = headers
-        .get(header::IF_MATCH)
-        .ok_or_else(precondition_required)?;
+    let held = headers.get(header::IF_MATCH).ok_or_else(|| {
+        Refusal::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+            "send the ETag of the settings read last as If-Match",
+        )
+    })?;
     let held = String::from_utf8_lossy(held.as_bytes());
     Ok(held.strip_prefix("W/").unwrap_or(&held).to_owned())
 }
 
-async fn patch(
-    State(app): State<Arc<App>>,
+async fn patch_settings(
+    State(app): AppState,
     device: Device,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Response, Refusal> {
+) -> Res {
     let expect = if_match(&headers)?;
     // Any other JSON value would replace the settings whole.
-    let Json(patch) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid_patch())?;
-    let patch = Value::Object(patch);
-    write(&app, &expect, SettingsEdit::Patch(&patch), &device).await
+    let Json(patch) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| {
+        Refusal::bad_request("invalid_patch", "the body is a JSON merge patch: an object")
+    })?;
+    write(
+        &app,
+        &expect,
+        SettingsEdit::Patch(&Value::Object(patch)),
+        &device,
+    )
+    .await
 }
 
-async fn rollback(
-    State(app): State<Arc<App>>,
-    device: Device,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
-    let expect = if_match(&headers)?;
-    write(&app, &expect, SettingsEdit::Rollback, &device).await
+async fn rollback(State(app): AppState, device: Device, headers: HeaderMap) -> Res {
+    write(&app, &if_match(&headers)?, SettingsEdit::Rollback, &device).await
 }
 
-async fn write(
-    app: &App,
-    expect: &str,
-    edit: SettingsEdit<'_>,
-    device: &Device,
-) -> Result<Response, Refusal> {
-    let by = device.by();
-    let home = app.services.home.clone();
-    let picture = tokio::task::spawn_blocking(move || super::local::person_has_picture(&home))
-        .await
-        .unwrap_or(false);
+async fn write(app: &App, expect: &str, edit: SettingsEdit<'_>, device: &Device) -> Res {
+    let (by, picture) = (device.by(), has_picture(app).await);
     let written = app
-        .services
-        .store
-        .shared(async |transaction| {
-            work::settings_write(transaction, expect, edit, &by, picture).await
-        })
-        .await
-        .map_err(Refusal::store)?;
+        .shared(async |tx| work::settings_write(tx, expect, edit, &by, picture).await)
+        .await?;
     match written {
         SettingsWrite::Written {
-            revision: written,
+            revision: w,
             changes,
             etag,
         } => {
-            let result = json!({"ok": true, "revision": revision(&written), "changes": changes});
+            let result = json!({"ok": true, "revision": revision(&w), "changes": changes});
             Ok(([(header::ETAG, etag)], Json(result)).into_response())
         }
-        SettingsWrite::Stale { etag, .. } => Ok(([(header::ETAG, etag)], stale()).into_response()),
+        SettingsWrite::Stale { etag, .. } => Ok((
+            [(header::ETAG, etag)],
+            Refusal::new(
+                StatusCode::PRECONDITION_FAILED,
+                "stale",
+                "the settings changed since this ETag; read them again",
+            ),
+        )
+            .into_response()),
         SettingsWrite::Invalid(faults) => Err(invalid_settings(&faults)),
     }
 }
 
-async fn history(State(app): State<Arc<App>>, uri: Uri) -> Result<Json<Value>, Refusal> {
+async fn history(State(app): AppState, uri: Uri) -> JsonRes {
     let limit = match query(&uri, "limit") {
         None => HISTORY,
         Some(text) => match text.parse::<i64>() {
             Ok(limit) if (1..=MOST_HISTORY).contains(&limit) => limit,
-            _ => return Err(invalid_limit()),
+            _ => {
+                return Err(Refusal::bad_request(
+                    "invalid_limit",
+                    "limit must be a whole number from 1 to 500",
+                ));
+            }
         },
     };
     let revisions = app
-        .services
-        .store
-        .shared(async |transaction| work::settings_history(transaction, limit).await)
-        .await
-        .map_err(Refusal::store)?;
+        .shared(async |tx| work::settings_history(tx, limit).await)
+        .await?;
     Ok(Json(stamped(json!({"revisions": revisions}))))
 }
 
-/// `r42`, `R42` and `42` name revision 42.
-fn revision_number(text: &str) -> Option<i32> {
-    let digits = text.strip_prefix(['r', 'R']).unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
-}
-
-async fn one(State(app): State<Arc<App>>, Path(rev): Path<String>) -> Result<Json<Value>, Refusal> {
-    let number = revision_number(&rev).ok_or_else(unknown_revision)?;
+async fn one(State(app): AppState, Path(rev): Path<String>) -> JsonRes {
+    let digits = rev.strip_prefix(['r', 'R']).unwrap_or(&rev);
+    let number = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse::<i32>().ok())
+        .flatten()
+        .ok_or_else(unknown_revision)?;
     let found = app
-        .services
-        .store
-        .shared(async |transaction| work::settings_revision(transaction, Some(number)).await)
-        .await
-        .map_err(Refusal::store)?
+        .shared(async |tx| work::settings_revision(tx, Some(number)).await)
+        .await?
         .ok_or_else(unknown_revision)?;
     Ok(Json(stamped(
         json!({"revision": revision(&found), "settings": found.settings}),
     )))
 }
 
-/// The contract's `RouteRequest`: the labels of an issue, and its size. Parsed into this shape, so a body of any
-/// other shape is refused as a whole.
 #[derive(Deserialize)]
 struct RouteRequest {
     #[serde(default)]
@@ -306,62 +220,49 @@ enum Size {
     L,
 }
 
-impl Size {
-    fn as_str(self) -> &'static str {
-        match self {
-            Size::S => "S",
-            Size::M => "M",
-            Size::L => "L",
-        }
-    }
-}
-
-async fn route(State(app): State<Arc<App>>, body: Bytes) -> Result<Json<Value>, Refusal> {
+async fn route(State(app): AppState, body: Bytes) -> JsonRes {
     // serde reads a struct from a JSON array too, and the contract's body is an object.
     if body.trim_ascii_start().first() != Some(&b'{') {
         return Err(invalid_route());
     }
     let Json(request) = Json::<RouteRequest>::from_bytes(&body).map_err(|_| invalid_route())?;
-    let (labels, size) = (
-        request.labels.unwrap_or_default(),
-        request.size.map(Size::as_str),
-    );
+    let labels = request.labels.unwrap_or_default();
+    let size = request.size.map(|s| match s {
+        Size::S => "S",
+        Size::M => "M",
+        Size::L => "L",
+    });
     let settings = newest(&app).await?.settings;
     let (runner, rule, matched) = match first_rule(&settings, &labels, size) {
         Some(rule) => (
             rule["runner"].clone(),
-            rule.get("name").filter(|name| name.is_string()).cloned(),
+            rule.get("name").filter(|n| n.is_string()).cloned(),
             true,
         ),
-        None => (json!(default_runner(&settings)), None, false),
+        None => {
+            let def = settings
+                .pointer("/worker/default_runner")
+                .and_then(Value::as_str)
+                .filter(|r| !r.is_empty())
+                .unwrap_or(BUILT_IN_RUNNER);
+            (json!(def), None, false)
+        }
     };
     Ok(Json(stamped(
         json!({"runner": runner, "rule": rule, "matched": matched}),
     )))
 }
 
-const BUILT_IN_RUNNER: &str = "claude";
-
-fn default_runner(settings: &Value) -> &str {
-    settings
-        .pointer("/worker/default_runner")
-        .and_then(Value::as_str)
-        .filter(|runner| !runner.is_empty())
-        .unwrap_or(BUILT_IN_RUNNER)
-}
-
-/// A configured runner that is not switched off, or the built-in one when the settings do not configure it.
 fn runner_is_on(settings: &Value, runner: &str) -> bool {
     match settings
         .pointer("/worker/runners")
-        .and_then(|runners| runners.get(runner))
+        .and_then(|r| r.get(runner))
     {
         Some(Value::Object(spec)) => spec.get("on") != Some(&json!(false)),
         _ => runner == BUILT_IN_RUNNER,
     }
 }
 
-/// The first rule of `worker.routing`, in order, whose runner is on and whose `when` holds.
 fn first_rule<'a>(settings: &'a Value, labels: &[String], size: Option<&str>) -> Option<&'a Value> {
     settings
         .pointer("/worker/routing")?
@@ -371,7 +272,7 @@ fn first_rule<'a>(settings: &'a Value, labels: &[String], size: Option<&str>) ->
             let on = rule
                 .get("runner")
                 .and_then(Value::as_str)
-                .is_some_and(|runner| runner_is_on(settings, runner));
+                .is_some_and(|r| runner_is_on(settings, r));
             on && match rule.get("when") {
                 None | Some(Value::Null) => true,
                 Some(when) => when.is_object() && when_holds(when, labels, size),
@@ -379,52 +280,107 @@ fn first_rule<'a>(settings: &'a Value, labels: &[String], size: Option<&str>) ->
         })
 }
 
-/// Every condition `when` names holds: `runner_label` is one of the labels, `labels_any` shares one, `size` lists the
-/// size. A condition of a wrong type, which a hand edit can leave, never holds, and a `when` with none always does.
+/// Every condition `when` names holds; wrong-typed conditions (hand edits) never hold, empty `when` always holds.
 fn when_holds(when: &Value, labels: &[String], size: Option<&str>) -> bool {
     let has = |label: &str| labels.iter().any(|held| held == label);
-    match when.get("runner_label") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(label)) if label.is_empty() || has(label) => {}
-        Some(_) => return false,
-    }
-    match when.get("labels_any") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(any))
-            if any.is_empty() || any.iter().filter_map(Value::as_str).any(has) => {}
-        Some(_) => return false,
-    }
-    match when.get("size") {
+    let runner_ok = match when.get("runner_label") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(label)) => label.is_empty() || has(label),
+        Some(_) => false,
+    };
+    let any_ok = match when.get("labels_any") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(any)) => any.is_empty() || any.iter().filter_map(Value::as_str).any(has),
+        Some(_) => false,
+    };
+    let size_ok = match when.get("size") {
         None | Some(Value::Null) => true,
         Some(Value::Array(sizes)) => {
-            sizes.is_empty() || size.is_some_and(|size| sizes.iter().any(|held| held == size))
+            sizes.is_empty() || size.is_some_and(|s| sizes.iter().any(|held| held == s))
         }
         Some(_) => false,
+    };
+    runner_ok && any_ok && size_ok
+}
+
+fn invalid_agent(message: impl Into<String>) -> Refusal {
+    Refusal::bad_request("invalid_agent", message)
+}
+
+async fn change_agent(
+    State(app): AppState,
+    Path(agent): Path<String>,
+    _device: Device,
+    body: Bytes,
+) -> Res {
+    let Json(body) = Json::<Map<String, Value>>::from_bytes(&body)
+        .map_err(|_| invalid_agent("the body must be a JSON object"))?;
+    let mut settings = Settings::default();
+    for (key, value) in &body {
+        let col = match key.as_str() {
+            "display_name" => &mut settings.display_name,
+            "color" => &mut settings.color,
+            "specialty" => &mut settings.specialty,
+            "model" => &mut settings.model,
+            "reasoning_effort" => &mut settings.reasoning_effort,
+            "timezone" => &mut settings.timezone,
+            _ => return Err(invalid_agent(format!("{key} is not a setting this writes"))),
+        };
+        *col = Some(
+            value
+                .as_str()
+                .ok_or_else(|| invalid_agent(format!("{key} must be a string")))?,
+        );
     }
+    let levels = if settings.sets_model_or_effort() {
+        app.services
+            .model
+            .read("/models")
+            .await
+            .map_or_else(|_| Levels::default(), |listing| Levels::read(&listing))
+    } else {
+        Levels::default()
+    };
+    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+    match agent::set(&mut client, &agent, &settings, &levels, Apply::Existing).await {
+        Ok(committed) if committed.event => app.services.store.notify(),
+        Ok(_) => {}
+        Err(SetError::Fault(Fault::Missing)) => {
+            return Err(Refusal::unknown_agent(&AgentId::new(agent)));
+        }
+        Err(SetError::Fault(fault)) => {
+            return Err(invalid_agent(format!("{}: {fault}", fault.field())));
+        }
+        Err(SetError::Postgres(error)) => return Err(Refusal::store(error.into())),
+    }
+    let id = AgentId::new(agent);
+    let written = app
+        .shared(async |tx| work::agents(tx).await)
+        .await?
+        .into_iter()
+        .find(|w| w.id == id.as_str())
+        .ok_or_else(|| Refusal::unknown_agent(&id))?;
+    Ok(Json(written).into_response())
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
-    use super::runner_is_on;
+    use super::*;
 
     #[test]
     fn runner_lookup_handles_slash_and_tilde_in_names() {
-        let settings = json!({
-            "worker": {
-                "runners": {
-                    "team/runner": {"on": true},
-                    "off/runner": {"on": false},
-                    "a~b": {"on": true},
-                    "claude": {"on": false}
-                }
-            }
-        });
-        assert!(runner_is_on(&settings, "team/runner"));
-        assert!(!runner_is_on(&settings, "off/runner"));
-        assert!(runner_is_on(&settings, "a~b"));
-        assert!(!runner_is_on(&settings, "claude"));
-        assert!(!runner_is_on(&settings, "missing"));
+        let settings = json!({"worker": {"runners": {
+            "team/runner": {"on": true}, "off/runner": {"on": false},
+            "a~b": {"on": true}, "claude": {"on": false}
+        }}});
+        for (name, on) in [
+            ("team/runner", true),
+            ("off/runner", false),
+            ("a~b", true),
+            ("claude", false),
+            ("missing", false),
+        ] {
+            assert_eq!(runner_is_on(&settings, name), on);
+        }
     }
 }

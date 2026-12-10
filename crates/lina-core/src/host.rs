@@ -90,10 +90,7 @@ impl Host<'_> {
             Err(error) => unkept(&error),
         };
         let is_error = result.get("error").is_some();
-        let text = self
-            .tools
-            .fit(vec![(&call.tool, result.to_string())])
-            .remove(0);
+        let text = self.tools.fit(&call.tool, result.to_string());
         (text, is_error)
     }
 
@@ -168,16 +165,9 @@ impl Host<'_> {
         }
     }
 
-    /// One call of the table, never steered: a host tool call is answered on its own.
+    /// One call of the table: a host tool call runs on its own.
     async fn run(&self, call: &Call, arguments: &Value) -> Value {
-        self.tools
-            .run(
-                &[(&call.tool, arguments, None, &call.call)],
-                || false,
-                |_, _| {},
-            )
-            .await
-            .remove(0)
+        self.tools.run(&call.tool, arguments, &call.call).await
     }
 
     async fn stage(&self, call: &Call) -> Result<(), StoreError> {
