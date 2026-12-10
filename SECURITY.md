@@ -23,7 +23,7 @@ Only the latest `v0.0.1-alpha.N` release receives security fixes. Older alpha re
 
 - Core (`crates/lina-core` and `services/store/`).
 - Agent engine (`engine/`, built as `lina-engine`).
-- Runner (`crates/lina-core/src/bin/lina-runner`, built as `lina-runner`).
+- Node program (`crates/lina-core/src/bin/lina-node`, built as `lina-node`).
 - Web app (`app/`).
 - macOS helper (`helper/macos/`).
 - Release archives published on the [releases page](https://github.com/lina-system/lina/releases) (`lina-core-*.tar.gz`, `lina-engine-*.tar.gz`, `lina-app-*.tar.gz`, `SHA256SUMS`, and their build attestations).

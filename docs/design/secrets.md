@@ -16,7 +16,7 @@ Core reads `--secrets <vault>` and `LINA_SECRETS_TOKEN` at startup (never via co
 - **Field sources**: `generate` (32 alnum), `file` (from conversation `$TMPDIR`, deleted after backend success), `text` (`concealed: true` for user-supplied secrets).
 - **Values < 8 chars** are refused for runtime injection/masking (`run` / command env) because short literals cannot be reliably redacted.
 
-## In a run (`lina-runner`)
+## In a run (`lina-node`)
 
 Tasks declare `secrets: [{item, field, env, file?}]`. On claim (outside the DB lock, 20s timeout), the core resolves values into `Given.secrets` (base64), logs `permissions.secret_uses`, injects env vars or `0600` key files (`tasks/<id>/secrets/`, cleaned on start and exit), masks `log.txt` output, and scans outgoing `git rev-list` commits, trees, and blobs (`GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any detected leak aborts the run as `unverified` (`cause: secrets: ...`) before those git pushes, `RESULT.md`, or staged uploads leave the machine.
 

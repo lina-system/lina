@@ -45,7 +45,7 @@ same path, below a folder for licences, so that two files named `LICENSE` do not
 
 | Archive | Holds | Files |
 | --- | --- | --- |
-| `lina-core` | For each Linux target: `lina-core`, `lina-runner`, `lina-telegram` and the `lina-engine` built for it. | `LICENSE`, `LICENSES/Hermes-MIT.txt`, the five files of the engine row, `library/NOTICES.md` |
+| `lina-core` | For each Linux target: `lina-core`, `lina-node`, `lina-telegram` and the `lina-engine` built for it. | `LICENSE`, `LICENSES/Hermes-MIT.txt`, the five files of the engine row, `library/NOTICES.md` |
 | `lina-engine` | For macOS arm64: `lina-engine` alone. | `LICENSE`, the five files of the engine row |
 | `app` | The web app: the built output of `app/`. | `LICENSE`, `LICENSES/Apache-2.0.txt`, and a notice file the build makes (below) |
 
