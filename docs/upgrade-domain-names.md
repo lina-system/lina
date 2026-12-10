@@ -13,7 +13,8 @@ once with them:
    table's row count and a digest of its rows. After `migrate`, `data report after-<version>.json --before
    before-<version>.json` (step 4) compares each table with the one it became. Expect `verdict: changed` with no
    `changed:` line: every `missing table:` line is a table that migrations `0204` and `0205` drop on purpose
-   (`ctx.*` and the tables no code read; the two migration files list them), `public.settings` is listed as
+   (`ctx.*` and the tables no code read; the two migration files list them), `missing columns: memory.pages
+   (root_id)` is the one column `0205` drops, `public.settings` is listed as
    `rewritten by a migration` with its row count as before (the key `devices.workers` is now `devices.nodes`), and
    `public.schema_migrations` gains one row per new migration. A `changed:` line, or a missing table that those two
    migrations do not name, means stop and restore.

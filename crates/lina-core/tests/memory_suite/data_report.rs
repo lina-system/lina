@@ -188,7 +188,10 @@ async fn a_report_of_an_alpha_1_store_compares_after_the_upgrade_with_only_the_d
     gone.push(("memory.pages".to_owned(), json!(["root_id"])));
     missing.sort_by(|a, b| a.0.cmp(&b.0));
     gone.sort_by(|a, b| a.0.cmp(&b.0));
-    eq! { missing, gone };
+    let only = |a: &[(String, Value)], b: &[(String, Value)]| -> Vec<(String, Value)> {
+        a.iter().filter(|x| !b.contains(x)).cloned().collect()
+    };
+    eq! { (only(&missing, &gone), only(&gone, &missing)), (vec![], vec![]) };
     eq! { (&cmp["changed"], &cmp["rewritten"]), (&json!([]), &json!([{"table": "public.settings", "rows": 2}])) };
     eq! { cmp["added_rows"], json!([{"table": "public.schema_migrations", "rows": crate::migrate::after_alpha_1()}]) };
 }
