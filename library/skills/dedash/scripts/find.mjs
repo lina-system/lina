@@ -11,7 +11,7 @@ const USAGE = 'usage: node find.mjs <paths...> [--json]';
 export class InputError extends Error {}
 export const SLOTS = ['sentence', 'label', 'range', 'protected'];
 
-const SKIP_DIRS = new Set(['.git', 'node_modules']), DASH = /[\u2013\u2014\u2015\u2E3A\u2E3B]/g, HAS_DASH = /[\u2013\u2014\u2015\u2E3A\u2E3B]/, EN = '\u2013';
+const SKIP_DIRS = new Set(['.git', 'node_modules']), DASH = /[\u2013\u2015\u2E3A\u2E3B]/g, HAS_DASH = /[\u2013\u2015\u2E3A\u2E3B]/, EN = '\u2013';
 const FENCE = /^\s*(\x60{3,}|~{3,})/, INLINE_CODE = /(\x60+)(?:(?!\1).)+?\1/g, URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)"'>]+/gi;
 const ATTRIBUTE = /([A-Za-z][\w:-]*)\s*=\s*"([^"]*)"/g, TEXT_ATTRIBUTES = new Set(['alt', 'title', 'aria-label']), IMAGE_ALT = /!\[([^\]]*)\]/g;
 const QUOTED = /"[^"]*"|\u201C[^\u201D]*\u201D/g, HEADING = /^\s{0,3}#{1,6}\s/, NAME = /^\s*[^.,;:!?]+?\s*$/;
