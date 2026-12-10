@@ -11,25 +11,25 @@ const ROOM_B: &str = "messages:discord:room-b";
 const SAIL: &str = "the sailboat is red";
 
 async fn msg(o: &Client, uid: &str, room: &str) -> i64 {
-    let q = "INSERT INTO memory.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', $3, 'x', $2) RETURNING message_id";
+    let q = "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', $3, 'x', $2) RETURNING message_id";
     one(o, q, &[&uid, &room, &format!("seen in {uid}")]).await
 }
 
 async fn ch_msg(o: &Client, key: &str) -> i64 {
-    let q = "WITH account AS (INSERT INTO channel.accounts (channel, key) VALUES ('signal', 'me') ON CONFLICT (channel, key) DO UPDATE SET key = excluded.key RETURNING account_id),
-                  room AS (INSERT INTO channel.rooms (account_id, key) SELECT account_id, 'room' FROM account ON CONFLICT (account_id, key) DO UPDATE SET key = excluded.key RETURNING room_id, account_id)
-             INSERT INTO channel.messages (room_id, key, sender, ts, text, live) SELECT room_id, $1, account_id, now(), 'the sailboat is red', true FROM room RETURNING message_id";
+    let q = "WITH account AS (INSERT INTO memory.channel_accounts (channel, key) VALUES ('signal', 'me') ON CONFLICT (channel, key) DO UPDATE SET key = excluded.key RETURNING account_id),
+                  room AS (INSERT INTO memory.channel_rooms (account_id, key) SELECT account_id, 'room' FROM account ON CONFLICT (account_id, key) DO UPDATE SET key = excluded.key RETURNING room_id, account_id)
+             INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live) SELECT room_id, $1, account_id, now(), 'the sailboat is red', true FROM room RETURNING message_id";
     one(o, q, &[&key]).await
 }
 
 async fn page(a: &Client) -> String {
-    one(a, "SELECT brain.person_page('soren', false)", &[]).await
+    one(a, "SELECT memory.person_page('soren', false)", &[]).await
 }
 
 async fn add(a: &Client, p: &str, t: &str, s: &[i64]) -> Option<i64> {
     one(
         a,
-        "SELECT brain.add_line($1, NULL, current_date, $2, $3)",
+        "SELECT memory.add_line($1, NULL, current_date, $2, $3)",
         &[&p, &t, &s],
     )
     .await
@@ -38,7 +38,7 @@ async fn add(a: &Client, p: &str, t: &str, s: &[i64]) -> Option<i64> {
 async fn events(o: &Client) -> Vec<(String, Vec<i64>, Option<i64>)> {
     q3(
         o,
-        "SELECT kind, sources, channel_source FROM brain.line_events ORDER BY event_id",
+        "SELECT kind, sources, channel_source FROM memory.line_events ORDER BY event_id",
         &[],
     )
     .await
@@ -61,7 +61,7 @@ async fn the_same_add_line_twice_writes_added_then_repeated_and_nothing_else() {
     check! {
         add(&alpha, &p, SAIL, &[later]).await => None;
         events(&o).await => [ev("added", &[first], None), ev("repeated", &[later], None)];
-        count_of(&o, "SELECT count(*) FROM brain.line_events WHERE line_id = $1", &[&line]).await => 2;
+        count_of(&o, "SELECT count(*) FROM memory.line_events WHERE line_id = $1", &[&line]).await => 2;
     }
 }
 
@@ -71,13 +71,13 @@ async fn a_channel_line_records_its_channel_source_when_added_and_when_repeated(
     let (first, later) = (ch_msg(&o, "one").await, ch_msg(&o, "two").await);
     let alpha = agent(&db, "alpha").await;
     let p = page(&alpha).await;
-    let call = "SELECT brain.add_channel_line($1, NULL, current_date, $2, $3)";
+    let call = "SELECT memory.add_channel_line($1, NULL, current_date, $2, $3)";
     let line: i64 = one(&alpha, call, &[&p, &SAIL, &first]).await;
     let again: Option<i64> = one(&alpha, call, &[&p, &SAIL, &later]).await;
     check! {
         again => None;
         events(&o).await => [ev("added", &[], Some(first)), ev("repeated", &[], Some(later))];
-        q1::<i64>(&o, "SELECT message_id FROM brain.line_channel_sources WHERE line_id = $1", &[&line]).await => [first];
+        q1::<i64>(&o, "SELECT message_id FROM memory.line_channel_sources WHERE line_id = $1", &[&line]).await => [first];
     }
 }
 
@@ -96,13 +96,13 @@ async fn each_confirmation_writes_confirmed_with_its_message() {
     let p = page(&alpha).await;
     seq! {
         add(&alpha, &p, SAIL, &[first]).await.unwrap(); add(&alpha, &p, SAIL, &[later]).await;
-        exec(&alpha, "SELECT brain.confirm_repeated()").await; exec(&alpha, "SELECT brain.confirm_repeated()").await;
+        exec(&alpha, "SELECT memory.confirm_repeated()").await; exec(&alpha, "SELECT memory.confirm_repeated()").await;
     }
     check! { events(&o).await => [ev("added", &[first], None), ev("repeated", &[later], None), ev("confirmed", &[later], None)]; }
     let line = add(&alpha, &p, "the pier closes at dusk", &[pier])
         .await
         .unwrap();
-    seq! { run(&alpha, "SELECT brain.confirm_line($1, $2)", &[&line, &pier_by]).await; assert_eq!(events(&o).await.pop().unwrap(), ev("confirmed", &[pier_by], None)); }
+    seq! { run(&alpha, "SELECT memory.confirm_line($1, $2)", &[&line, &pier_by]).await; assert_eq!(events(&o).await.pop().unwrap(), ev("confirmed", &[pier_by], None)); }
 }
 
 #[tokio::test]
@@ -111,8 +111,8 @@ async fn set_compiled_writes_replaced_with_the_old_text_cut_and_nothing_for_the_
     let alpha = agent(&db, "alpha").await;
     let p = page(&alpha).await;
     let long = "a".repeat(400);
-    table! { |t| { run(&alpha, "SELECT brain.set_compiled($1, $2)", &[&p, &t]).await; }; long.as_str(); "short"; "short"; }
-    let q = "SELECT line_id, kind, before, after FROM brain.line_events WHERE page_slug = $1 ORDER BY event_id";
+    table! { |t| { run(&alpha, "SELECT memory.set_compiled($1, $2)", &[&p, &t]).await; }; long.as_str(); "short"; "short"; }
+    let q = "SELECT line_id, kind, before, after FROM memory.line_events WHERE page_slug = $1 ORDER BY event_id";
     let rows: Vec<(Option<i64>, String, String, String)> = o
         .query(q, &[&p])
         .await
@@ -132,9 +132,9 @@ async fn an_agent_cannot_touch_the_history_or_call_write_line() {
     let p = page(&alpha).await;
     add(&alpha, &p, SAIL, &[first]).await.unwrap();
     refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
-        "SELECT * FROM brain.line_events"; "INSERT INTO brain.line_events (page_slug, kind) VALUES ('x', 'added')";
-        "UPDATE brain.line_events SET kind = 'added'"; "DELETE FROM brain.line_events";
-        "SELECT brain.write_line('x', NULL, current_date, 'x', '{}', NULL, '{}', 'used', NULL, NULL)";
+        "SELECT * FROM memory.line_events"; "INSERT INTO memory.line_events (page_slug, kind) VALUES ('x', 'added')";
+        "UPDATE memory.line_events SET kind = 'added'"; "DELETE FROM memory.line_events";
+        "SELECT memory.write_line('x', NULL, current_date, 'x', '{}', NULL, '{}', 'used', NULL, NULL)";
     }
 }
 
@@ -147,7 +147,7 @@ async fn deleting_a_source_message_deletes_its_lines_events() {
     seq! {
         add(&alpha, &p, SAIL, &[first]).await.unwrap();
         assert_eq!(events(&o).await.len(), 1);
-        run(&o, "DELETE FROM memory.messages WHERE message_id = $1", &[&first]).await;
+        run(&o, "DELETE FROM talk.messages WHERE message_id = $1", &[&first]).await;
         assert_eq!(events(&o).await, []);
     }
 }

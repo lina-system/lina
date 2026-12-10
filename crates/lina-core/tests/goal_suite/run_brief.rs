@@ -88,7 +88,7 @@ async fn reject_and_wake(
     let given = r.take_exit(res).await;
     assert_eq!(reaches(&s, tasks[0], given.run, "unverified").await, cause);
     if keep {
-        let rsql = "SELECT result FROM work.runs WHERE run_id = $1";
+        let rsql = "SELECT result FROM goals.runs WHERE run_id = $1";
         assert_eq!(q1::<String>(&s, rsql, &[&given.run.0]).await, res);
     } else {
         assert_eq!(task_state(&s, tasks[0]).await, "planned");
@@ -274,11 +274,11 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
     );
     let got_c = reaches(&s, task, first.run, "unverified").await;
     assert_eq!(got_c, "exit: the run says it is blocked");
-    let rsql = "SELECT result FROM work.runs WHERE run_id = $1";
+    let rsql = "SELECT result FROM goals.runs WHERE run_id = $1";
     assert_eq!(q1::<String>(&s, rsql, &[&first.run.0]).await, prop);
     assert_eq!(task_state(&s, task).await, "planned");
 
-    let tsql = "SELECT todo_id FROM work.todos WHERE goal_id = $1 AND state = 'open'";
+    let tsql = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND state = 'open'";
     let todo = wait_id(&s, "the session opened no to-do", tsql, goal.0).await;
     answered(&m, &s, conv, 2).await;
     assert!(digest(&m, 0).contains("Proposal: send the drafts"));
@@ -323,15 +323,15 @@ async fn a_run_keeps_the_line_it_said_after_it_ends() {
     );
 
     let first = r.take().await;
-    assert!(shared(&s, async |tx| work::line_set(tx, task.0, said).await).await);
+    assert!(shared(&s, async |tx| goals::line_set(tx, task.0, said).await).await);
     assert_eq!(item(&core, task.0).await["line"], said);
 
     r.exit(&first, "result: blocked\nstands: 초안만 있습니다.\nnext: 나머지를 읽습니다.\n\n사이트가 멈췄습니다.").await;
     reaches(&s, task, first.run, "unverified").await;
     let a = alpha();
-    let v = work::Verdict::Rejected;
+    let v = goals::Verdict::Rejected;
     assert!(
-        shared(&s, async |tx| work::run_verdict(
+        shared(&s, async |tx| goals::run_verdict(
             tx,
             first.run,
             &a,
@@ -341,14 +341,14 @@ async fn a_run_keeps_the_line_it_said_after_it_ends() {
         .await)
         .await
     );
-    assert!(shared(&s, async |tx| work::line_set(tx, task.0, replaced).await).await);
+    assert!(shared(&s, async |tx| goals::line_set(tx, task.0, replaced).await).await);
     let nr = NewRun {
         brief: "Compare the prices.",
         started_by: StartedBy::Agent,
         tool: Some("claude"),
     };
     assert!(
-        shared(&s, async |tx| work::run_queue(tx, task, nr).await)
+        shared(&s, async |tx| goals::run_queue(tx, task, nr).await)
             .await
             .is_some()
     );

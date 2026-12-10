@@ -16,9 +16,9 @@ use lina_core::artifacts;
 use lina_core::forge::{
     self, Author, Change, Entry, Forge, ForgeError, Git, Hit, ListedKind, Version, Writes,
 };
+use lina_core::goals::verify;
+use lina_core::goals::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
-use lina_core::verify;
-use lina_core::work::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use magpie::Magpie;
 use server::{Core, TOKEN};
 use support::Database;
@@ -133,7 +133,7 @@ impl Ctx {
     }
     async fn set_area(&self, g: GoalId, a: &str) {
         assert!(
-            self.shared(async |tx| work::goal_area(tx, g, a).await)
+            self.shared(async |tx| goals::goal_area(tx, g, a).await)
                 .await
         );
     }
@@ -191,18 +191,18 @@ impl Ctx {
         let forge = Git::new(&forge_url(&forge_dir), &forge_dir);
         let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
         let owner = AgentId::new("alpha");
-        let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
         let conv: Uuid = store
             .scoped(&owner, async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
             .await
             .unwrap();
         let (goal, m) = store
             .shared(async |tx| {
-                let g = work::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
-                work::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
+                let g = goals::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
+                goals::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
                 Ok((
                     g,
-                    work::machine_join(tx, "box", "synthetic-token-box")
+                    goals::machine_join(tx, "box", "synthetic-token-box")
                         .await?
                         .unwrap(),
                 ))
@@ -235,14 +235,14 @@ impl Ctx {
                     needs: Default::default(),
                     secrets: vec![],
                 };
-                let task = work::plan_change(tx, goal, &[t], &[]).await?[0];
+                let task = goals::plan_change(tx, goal, &[t], &[]).await?[0];
                 let nr = NewRun {
                     brief: "write",
                     started_by: StartedBy::Plan,
                     tool: None,
                 };
-                let run = work::run_queue(tx, task, nr).await?.unwrap();
-                let cl = work::run_claim(tx, m, &["claude".into()], &[], Duration::from_secs(600))
+                let run = goals::run_queue(tx, task, nr).await?.unwrap();
+                let cl = goals::run_claim(tx, m, &["claude".into()], &[], Duration::from_secs(600))
                     .await?
                     .unwrap();
                 assert_eq!(cl.run, run);
@@ -263,7 +263,7 @@ impl Ctx {
             head: None,
         };
         assert!(
-            self.shared(async |tx| work::run_end(tx, cl.run, cl.claim, end).await)
+            self.shared(async |tx| goals::run_end(tx, cl.run, cl.claim, end).await)
                 .await
         );
         verify::one(&self.store, cl.run).await.unwrap();
@@ -271,7 +271,7 @@ impl Ctx {
             .shared(async |tx| {
                 Ok(tx
                     .query_one(
-                        "SELECT state FROM work.runs WHERE run_id = $1",
+                        "SELECT state FROM goals.runs WHERE run_id = $1",
                         &[&cl.run.0],
                     )
                     .await?
@@ -304,7 +304,7 @@ impl Ctx {
         h
     }
     async fn rows(&self, run: RunId) -> Vec<(String, String, Option<String>)> {
-        let q = "SELECT name, encode(sha256, 'hex'), commit FROM work.artifacts WHERE run_id = $1 ORDER BY name";
+        let q = "SELECT name, encode(sha256, 'hex'), commit FROM goals.artifacts WHERE run_id = $1 ORDER BY name";
         self.shared(async |tx| {
             Ok(tx
                 .query(q, &[&run.0])
@@ -319,7 +319,7 @@ impl Ctx {
         let mut out = Vec::new();
         for (n, _) in FILES {
             let c = self
-                .shared(async |tx| work::artifact(tx, run, n).await)
+                .shared(async |tx| goals::artifact(tx, run, n).await)
                 .await
                 .unwrap()
                 .commit
@@ -438,7 +438,7 @@ async fn a_proven_runs_files_are_committed_once_under_the_goals_folder_of_its_ar
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, b).unwrap();
     }
-    let q = "UPDATE work.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1";
+    let q = "UPDATE goals.artifacts SET repo = NULL, commit = NULL WHERE run_id = $1";
     c.shared(async |tx| {
         tx.execute(q, &[&r.0]).await?;
         Ok(())
@@ -680,7 +680,7 @@ async fn a_save_to_the_goals_inbox_folder_after_the_move_moves_on_the_next_pass(
 #[tokio::test]
 async fn a_goal_whose_newer_files_went_straight_to_the_area_keeps_both_versions() {
     let (c, g, r, inbox) = Ctx::given("move-newer").await;
-    let q = "SELECT machine_id FROM work.machines WHERE name = 'box'";
+    let q = "SELECT machine_id FROM goals.machines WHERE name = 'box'";
     let m: Uuid = c
         .shared(async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
         .await;

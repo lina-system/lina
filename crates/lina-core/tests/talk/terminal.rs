@@ -112,7 +112,7 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
         let out = result(&m, "call_env");
         has! { &out; "PATH=" };
         let rows: Vec<String> =
-            db_col(&db, "SELECT row_to_json(m)::text FROM memory.messages m").await;
+            db_col(&db, "SELECT row_to_json(m)::text FROM talk.messages m").await;
         let (logged, dsn) = (core.stderr().join("\n"), db.app_dsn());
         for txt in [
             out.as_str(),

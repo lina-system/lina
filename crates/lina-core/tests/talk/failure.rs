@@ -11,7 +11,7 @@ async fn failure_causes_and_error_isolation() {
         400,
         json!({"error": {"message": "model gpt-x is not allowed (HTTP 400)"}}).to_string(),
     );
-    let trig = "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no replies today'; END $$; CREATE TRIGGER refuse BEFORE INSERT ON memory.messages FOR EACH ROW WHEN (NEW.role = 'assistant') EXECUTE FUNCTION memory.refuse();";
+    let trig = "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no replies today'; END $$; CREATE TRIGGER refuse BEFORE INSERT ON talk.messages FOR EACH ROW WHEN (NEW.role = 'assistant') EXECUTE FUNCTION memory.refuse();";
     let cases = [
         (
             "talk_failure_refused",
@@ -163,12 +163,16 @@ async fn ended_results_cut_shutdown_and_model_calls() {
             rs! { rcall!("call_read", read {"path": "long.txt"}), says("Read it."), says("Second.") }, "Read long.txt.",
         ).await;
         let kept = cut(&carried(&requests(&m)[1])[0]);
-        let row = db_row(&db, "SELECT seq, line FROM memory.session_lines WHERE line LIKE '%\"role\":\"toolResult\"%'").await;
+        let row = db_row(
+            &db,
+            "SELECT seq, line FROM talk.session_lines WHERE line LIKE '%\"role\":\"toolResult\"%'",
+        )
+        .await;
         let (seq, mut line): (i64, Value) = (row.get(0), serde_json::from_str(row.get(1)).unwrap());
         line["message"]["content"] = json!([{"type": "text", "text": kept}]);
         db_exec(
             &db,
-            "UPDATE memory.session_lines SET line = $2 WHERE seq = $1",
+            "UPDATE talk.session_lines SET line = $2 WHERE seq = $1",
             &[&seq, &line.to_string()],
         )
         .await;
@@ -211,9 +215,9 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         };
         let r = rs! { ask_u("call_one", usage(90, 10)), ask_u("call_two", usage(200, 20)), Reply::Stream(vec!["찾아봤어요.".into()], Some(usage(300, 30))) };
         let (db, _m, _core, _) = ask("talk_calls_rounds", r, "찾아봐 주세요.").await;
-        let turn = db_row(&db, "SELECT turn_id, usage FROM memory.turns").await;
+        let turn = db_row(&db, "SELECT turn_id, usage FROM talk.turns").await;
         let (tid, stored_u): (uuid::Uuid, Value) = (turn.get(0), turn.get(1));
-        let rows = db_rows(&db, "SELECT purpose, agent_id, turn_id, run_id, usage, failed, model FROM memory.model_calls ORDER BY call_id").await;
+        let rows = db_rows(&db, "SELECT purpose, agent_id, turn_id, run_id, usage, failed, model FROM public.model_calls ORDER BY call_id").await;
         assert!(rows.len() == 3);
         for r in &rows {
             assert!(
@@ -244,7 +248,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         )
         .await;
         assert!(turns(&db).await == ["complete"]);
-        let rows = db_rows(&db, "SELECT failed, first_token_ms, usage, duration_ms >= coalesce(first_token_ms, 0) FROM memory.model_calls ORDER BY call_id").await;
+        let rows = db_rows(&db, "SELECT failed, first_token_ms, usage, duration_ms >= coalesce(first_token_ms, 0) FROM public.model_calls ORDER BY call_id").await;
         let shown: Vec<(bool, Option<i32>, Option<Value>, bool)> = rows
             .iter()
             .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))

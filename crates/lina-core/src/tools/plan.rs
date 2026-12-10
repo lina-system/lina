@@ -8,24 +8,23 @@ use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
     refuse,
 };
-use crate::goal;
-use crate::point;
-use crate::run_skills;
+use crate::goals::run_skills;
+use crate::goals::session;
+use crate::goals::{self, Content, NewTask, Origin, TaskKind};
+use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
-use crate::talk;
-use crate::work::secrets::{self, Secrets as _, SecretsError};
-use crate::work::{self, Content, NewTask, Notice, Origin, TaskKind};
+use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
-    FROM work.tasks t LEFT JOIN work.goals g ON g.task_id = t.task_id
+    FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
-const PROVEN: &str = "SELECT DISTINCT k FROM work.machines m,
+const PROVEN: &str = "SELECT DISTINCT k FROM goals.machines m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";
-const CITED: &str = "SELECT message_id FROM memory.messages
+const CITED: &str = "SELECT message_id FROM talk.messages
     WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
       AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
           ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
@@ -255,12 +254,12 @@ async fn change(
             .await?;
         cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
     }
-    let added = work::plan_change(tx, goal.id, add, &dropped).await?;
+    let added = goals::plan_change(tx, goal.id, add, &dropped).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((agent, row, chat)) = taker {
             store::scope(tx, agent).await?;
             let (t, b) = (&task.title, &task.brief);
-            let linked = goal::open(tx, agent, row, t, b, Some(*id), None, None).await?;
+            let linked = session::open(tx, agent, row, t, b, Some(*id), None, None).await?;
             let dec = decision(
                 Content::Sentence(&task.done_when),
                 Origin::Agent,
@@ -268,7 +267,7 @@ async fn change(
                 None,
                 None,
             );
-            work::decision_add(tx, linked, dec).await?;
+            goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
             point::card(tx, *chat, linked.0).await?;
         }
@@ -280,16 +279,16 @@ async fn change(
             Origin::Agent
         };
         if msg.is_none() && d.tier == 2 {
-            work::notice_add(tx, &goal.agent, Notice::Word(&d.said), Some(goal.id.0)).await?;
+            talk::notice_add(tx, &goal.agent, Notice::Word(&d.said), Some(goal.id.0)).await?;
         }
         let why = (msg.is_none() && d.tier == 3)
             .then_some(d.why.as_deref())
             .flatten();
         let dec = decision(Content::Sentence(&d.said), origin, Some(d.tier), msg, why);
-        work::decision_add(tx, goal.id, dec).await?;
+        goals::decision_add(tx, goal.id, dec).await?;
     }
     if let Some(line) = &args.line {
-        work::line_set(tx, goal.id.0, line).await?;
+        goals::line_set(tx, goal.id.0, line).await?;
     }
     let ids: Vec<Uuid> = added.iter().map(|t| t.0).collect();
     let rows = tx.query(ADDED, &[&ids]).await?;
@@ -323,7 +322,7 @@ async fn takers(
         let row = talk::agent(tx, agent).await?;
         store::scope(tx, own).await?;
         let Some(row) = row else {
-            let all = work::agents(tx).await?;
+            let all = goals::agents(tx).await?;
             let list = all
                 .into_iter()
                 .filter_map(|a| a.model.map(|_| a.id))
@@ -347,7 +346,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         ensure!(has_req, "every task needs a title, a purpose and a done_when");
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
         let needs = match &task.needs {
-            Value::Null => work::Needs::default(),
+            Value::Null => goals::Needs::default(),
             n => serde_json::from_value(n.clone()).map_err(|e| bad_n(e.to_string()))?,
         };
         if task.agent.is_some() {
@@ -365,7 +364,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             (AddKind::Code, None) => return Err(err(format!("the code task '{}' needs a repo", task.title))),
             (AddKind::Other, _) => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },
         };
-        let needs = work::TaskNeeds::planned(needs, task.tool.as_deref()).map_err(bad_n)?;
+        let needs = goals::TaskNeeds::planned(needs, task.tool.as_deref()).map_err(bad_n)?;
         Ok(NewTask {
             title: task.title.clone(), purpose: task.purpose.clone(), done_when: task.done_when.clone(),
             kind, brief: task.brief.clone(), skills: task.skills.clone(), tool: task.tool.clone(),

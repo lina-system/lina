@@ -1,0 +1,480 @@
+//! The rules that decide what a terminal command, a file read and a file write may do.
+//!
+//! No tool and no model live here: the tools ask, these rules answer. [`rule`] answers the engine's "may I" for its
+//! own tools on what the tool reports the call touches, and [`served`] answers it for an MCP server's tool by trust.
+
+pub(crate) mod command;
+#[cfg(test)]
+mod must_stop;
+pub(crate) mod read;
+pub(crate) mod write;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::Ipv4Addr;
+use std::path::Path;
+
+use serde_json::Value;
+use url::{Host, Url};
+
+use crate::permissions::ask::Question;
+use crate::permissions::redact;
+use crate::skills;
+use crate::wire::frame::{Ask, Tier};
+use crate::wire::landlock;
+use crate::wire::servers::{Access, Trust};
+
+pub enum Rule {
+    Allow,
+    /// Never runs; the text says why, and the model reads it.
+    Block(String),
+    Card(Question),
+}
+
+pub struct Roots<'a> {
+    pub workdir: &'a Path,
+    pub home: &'a Path,
+    pub scratch: Option<&'a Path>,
+    /// The role of the agent whose turn this is: a skill another role has is not its to read.
+    pub role: &'a str,
+}
+
+pub const SCRATCH_ONLY: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
+
+const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
+/// Prefix the engine puts before a folder a search reads recursively (`approvalTreeSearchKey`).
+const TREE: &str = "tree\0";
+const SHOWN_ARGUMENTS: usize = 1_200;
+
+fn card_of(target: String, summary: String) -> Rule {
+    Rule::Card(Question::Approval {
+        target,
+        summary,
+        code: None,
+        data: None,
+    })
+}
+
+/// Verdict on one call of the engine's own tools, based on tool-reported `tier` and `targets`.
+pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
+    if ask.tool == "bash" {
+        return match ask.arguments.get("command").and_then(Value::as_str) {
+            Some(text) => command_rule(text, roots.scratch, landlock::available()),
+            None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
+        };
+    }
+    if FREE.contains(&ask.tool.as_str()) {
+        return Rule::Allow;
+    }
+    let Some(targets) = &ask.targets else {
+        return Rule::Block(format!(
+            "The tool {} is not available here: it did not say which files this call touches.",
+            ask.tool
+        ));
+    };
+    match ask.tier {
+        Tier::Read => readable(&ask.tool, targets, roots),
+        Tier::Write => writable(&ask.tool, targets, roots),
+        // Engine tools reach Exec with targets only for reads that run something (e.g. `ssh://` or PDF image).
+        Tier::Exec => Rule::Block(format!(
+            "The tool {} is not available here for a call that runs a program on a file.",
+            ask.tool
+        )),
+    }
+}
+
+/// Verdict on an MCP tool call: untrusted servers always require approval regardless of tool tier.
+pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
+    let Some(access) = given.get(server) else {
+        return Rule::Block(format!(
+            "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
+            ask.tool
+        ));
+    };
+    if access.trust == Trust::Full {
+        return Rule::Allow;
+    }
+    let args = Value::Object(ask.arguments.clone()).to_string();
+    let masked = redact::card(&redact::url_credentials(&args), &access.secrets);
+    let mut shown: String = masked.chars().take(SHOWN_ARGUMENTS).collect();
+    if shown.len() < masked.len() {
+        shown.push_str("... [arguments truncated]");
+    }
+    card_of(
+        redact::card(&format!("MCP server '{server}'"), &access.secrets),
+        format!(
+            "{} on the untrusted MCP server '{server}' with {shown}",
+            ask.tool
+        ),
+    )
+}
+
+fn command_rule(text: &str, scratch: Option<&Path>, held: bool) -> Rule {
+    let verdict = if held && scratch.is_some() {
+        command::held_verdict(text, &[])
+    } else {
+        command::verdict(text, &[])
+    };
+    match verdict {
+        command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
+        command::Verdict::Asks(hit) => Rule::Card(command_card(text, hit, LASTING)),
+        command::Verdict::Runs => match scratch {
+            Some(s) if !held && command::leaves_scratch(text, s) => {
+                card_of(text.to_owned(), SCRATCH_ONLY.to_owned())
+            }
+            _ => Rule::Allow,
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the owner's switch to the narrower grant (lina#428): set LASTING to it")
+)]
+#[rustfmt::skip]
+pub(crate) enum Lasting { EveryRule, FileChanges }
+
+pub(crate) const LASTING: Lasting = Lasting::EveryRule;
+
+/// Card for a command the danger rules ask about; single-host `ssh` calls grant `codes` for the conversation.
+pub(crate) fn command_card(command: &str, hit: command::Hit, lasting: Lasting) -> Question {
+    let codes = command::asked_codes(command);
+    let host = command::ssh_host(command).filter(|_| match lasting {
+        Lasting::EveryRule => true,
+        Lasting::FileChanges => codes.iter().all(|c| command::changes_files(c)),
+    });
+    let (summary, data) = match host {
+        Some(host) => {
+            let whys: Vec<_> = codes.iter().map(|c| command::why(c).unwrap_or(c)).collect();
+            (
+                format!(
+                    "{} on {host}, until this conversation ends",
+                    whys.join(", ")
+                ),
+                Some(serde_json::json!({ "host": host, "lasts": "conversation", "codes": codes })),
+            )
+        }
+        None => (hit.why.to_owned(), None),
+    };
+    Question::Approval {
+        target: command.to_owned(),
+        summary,
+        code: Some(hit.code),
+        data,
+    }
+}
+
+pub(crate) fn lasting_keys(question: &Question) -> Vec<String> {
+    match question {
+        Question::Approval {
+            data: Some(data), ..
+        } => lasting_keys_of(data),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn lasting_keys_of(data: &Value) -> Vec<String> {
+    let host = data["host"]
+        .as_str()
+        .filter(|_| data["lasts"] == "conversation");
+    let codes = data["codes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    host.map(|h| codes.map(|c| format!("lasting:{c}@{h}")).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn write_card(
+    tool: &str,
+    raw: &str,
+    workdir: Option<&Path>,
+    bytes: Option<usize>,
+) -> Question {
+    let target = redact::file_content(raw, false);
+    let verb = match read::resolve(raw, workdir) {
+        Some(p) if p.exists() => "overwrite",
+        _ => "create",
+    };
+    let size = bytes.map(|b| format!(" ({b} bytes)")).unwrap_or_default();
+    Question::Approval {
+        summary: format!("{tool}: {verb} {target}{size}"),
+        target,
+        code: None,
+        data: None,
+    }
+}
+
+fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
+    if let Some(refusal) = targets.iter().find_map(|t| read_refusal(t, roots)) {
+        return Rule::Block(refusal);
+    }
+    targets
+        .iter()
+        .find(|t| private_address(t))
+        .map_or(Rule::Allow, |t| {
+            let target = redact::url_credentials(t);
+            card_of(
+                target.clone(),
+                format!("{tool}: {target} is on this machine or its private network"),
+            )
+        })
+}
+
+/// Whether a URL host as written is local/private without DNS lookup (matches engine `isApprovalPublicUrl`).
+#[rustfmt::skip]
+fn private_address(target: &str) -> bool {
+    fn v4(ip: Ipv4Addr) -> bool {
+        let [a, b, ..] = ip.octets();
+        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+            || (a == 100 && b & 0xc0 == 64) || a >= 224
+    }
+    let Ok(url) = Url::parse(target) else { return false; };
+    match url.host() {
+        // Single-label names and RFC 6761/6762/8375 suffixes resolve locally; parser leaves trailing dot.
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            !name.contains('.') || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|s| name.ends_with(s))
+        }
+        Some(Host::Ipv4(ip)) => v4(ip),
+        Some(Host::Ipv6(ip)) => {
+            let f = ip.segments()[0];
+            ip.is_loopback() || ip.is_unspecified() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || ip.to_ipv4_mapped().is_some_and(v4)
+        }
+        None => false,
+    }
+}
+
+fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
+    if target.starts_with("http://") || target.starts_with("https://") {
+        return Url::parse(target).is_err().then(|| unknown(target));
+    }
+    let raw = target.strip_prefix(TREE).unwrap_or(target);
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Some(unknown(target));
+    }
+    let display = redact::file_content(raw, false);
+    let written = read::normalize(path);
+    let led = fs::canonicalize(path).unwrap_or_else(|_| written.clone());
+    let led_home = fs::canonicalize(roots.home).ok();
+    for p in [&written, &led] {
+        if let Some(block) = read::blocked(p, roots.home) {
+            return Some(error(&block.refusal(&display)));
+        }
+        // Engine result redaction (`wire::session`) lacks file path context, so secret RC files are blocked here.
+        if read::is_secret_file(p) {
+            return Some(format!(
+                "Access denied: {display} holds secrets in its assignments, and their values are not shown here."
+            ));
+        }
+        if let Some(skill) = [Some(roots.home), led_home.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|h| skills::kept_from(h, p, roots.role))
+        {
+            return Some(format!(
+                "Access denied: {display} is part of the skill '{skill}', which is not a skill of this agent's role ({}).",
+                roots.role
+            ));
+        }
+    }
+    None
+}
+
+fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
+    let mut card = None;
+    for target in targets {
+        if !Path::new(target).is_absolute() {
+            return Rule::Block(unknown(target));
+        }
+        if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
+            return Rule::Block(error(&refusal));
+        }
+        if card.is_none() && write::asks(target, Some(roots.workdir)) {
+            card = Some(write_card(tool, target, Some(roots.workdir), None));
+        }
+    }
+    card.map_or(Rule::Allow, Rule::Card)
+}
+
+fn unknown(target: &str) -> String {
+    format!(
+        "This call was not run: {} is not a file path or web address the rules here can judge.",
+        redact::file_content(target, false)
+    )
+}
+
+fn error(refusal: &Value) -> String {
+    refusal["error"]
+        .as_str()
+        .map_or_else(|| refusal.to_string(), str::to_owned)
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::*;
+
+    struct Place { root: PathBuf, workdir: PathBuf, home: PathBuf }
+
+    impl Place {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("lina-core-rule-{name}-{}", uuid::Uuid::new_v4().simple()));
+            let (workdir, home) = (root.join("work"), root.join("home"));
+            fs::create_dir_all(&workdir).unwrap(); fs::create_dir_all(&home).unwrap();
+            Self { workdir: fs::canonicalize(workdir).unwrap(), home: fs::canonicalize(home).unwrap(), root }
+        }
+        fn ruled(&self, ask: &Ask) -> Rule {
+            rule(ask, &Roots { workdir: &self.workdir, home: &self.home, scratch: None, role: "planner" })
+        }
+        fn rd(&self, t: &[String]) -> Rule { self.ruled(&asked("read", json!({}), Tier::Read, Some(t))) }
+        fn wr(&self, tool: &str, t: &[String]) -> Rule { self.ruled(&asked(tool, json!({}), Tier::Write, Some(t))) }
+    }
+    impl Drop for Place { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
+
+    fn asked(tool: &str, args: Value, tier: Tier, targets: Option<&[String]>) -> Ask {
+        Ask {
+            id: "a1".into(), call: "call_1".into(), tool: tool.into(),
+            arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None,
+        }
+    }
+    fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Block(w) => panic!("blocked: {w}") } }
+
+    #[test]
+    fn mcp_trust_redaction_and_truncation() {
+        let given = |trust, secrets: &[&str]| Access { trust, secrets: secrets.iter().map(|s| (*s).into()).collect() };
+        let servers = BTreeMap::from([("open".into(), given(Trust::Full, &[])), ("shut".into(), given(Trust::Untrusted, &["plum-orchard-42"]))]);
+        let ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
+        assert!(matches!(served(&ask, "open", &servers), Rule::Allow));
+        let Rule::Card(Question::Approval { target, summary, .. }) = served(&ask, "shut", &servers) else { panic!("card"); };
+        assert_eq!(target, "MCP server 'shut'");
+        assert!(summary.starts_with("task on the untrusted MCP server 'shut' with {\"text\":\"x") && summary.ends_with("x... [arguments truncated]") && summary.chars().count() < 1_300);
+        assert!(blocked(served(&ask, "other", &servers)).contains("MCP server 'other'"));
+        let arguments = json!({"a": "https://someone:hunter2@example.test/x", "b": format!("{}plum-orchard-42", "x".repeat(1_135))});
+        assert!((1_180..1_199).contains(&arguments.to_string().find("plum").unwrap()));
+        let masked = card(served(&asked("mcp__shut_send", arguments, Tier::Write, None), "shut", &servers));
+        assert!(!masked.contains("plum") && !masked.contains("hunter2"), "{masked}");
+    }
+
+    #[test]
+    fn bash_rules_and_scratch_boundary() {
+        let p = Place::new("bash");
+        let cmd = |t: &str| p.ruled(&asked("bash", json!({"command": t}), Tier::Exec, None));
+        let command::Verdict::Refused(expected) = command::verdict("rm -rf /", &[]) else { panic!("refuses"); };
+        assert_eq!(blocked(cmd("rm -rf /")), expected);
+        let command::Verdict::Asks(hit) = command::verdict("git push --force origin main", &[]) else { panic!("asks"); };
+        assert_eq!(card(cmd("git push --force origin main")), hit.why);
+        assert!(matches!(cmd("ls -la"), Rule::Allow));
+        blocked(p.ruled(&asked("bash", json!({"cmd": "ls"}), Tier::Exec, None)));
+        let outside = "echo x > /srv/elsewhere/note";
+        let under_home = std::env::home_dir().unwrap().join(".lina/scratch/c1");
+        for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
+            let inside = format!("echo x > {}/note", scratch.display());
+            assert_eq!(card(command_rule(outside, Some(scratch), false)), SCRATCH_ONLY);
+            assert!(matches!(command_rule(&inside, Some(scratch), false), Rule::Allow));
+            assert!(matches!(command_rule(outside, Some(scratch), true), Rule::Allow));
+        }
+        assert!(matches!(command_rule(outside, None, false), Rule::Allow));
+    }
+
+    #[test]
+    fn read_write_and_untargeted_rules() {
+        let p = Place::new("rw");
+        let (store, src) = (p.home.join("vault"), p.workdir.join("src"));
+        fs::create_dir_all(&store).unwrap(); fs::create_dir_all(&src).unwrap();
+        let (t_src, t_store) = (format!("{TREE}{}/", src.display()), format!("{TREE}{}/", store.display()));
+        for tool in ["grep", "glob"] {
+            assert!(blocked(p.ruled(&asked(tool, json!({}), Tier::Read, Some(&[t_src.clone(), t_store.clone()])))).contains("credential store"));
+        }
+        assert!(matches!(p.rd(&[t_src]), Rule::Allow));
+        let (env, rc, notes) = (p.home.join(".env"), p.workdir.join(".bashrc"), p.workdir.join("notes.md"));
+        fs::write(&env, "TOKEN=x\n").unwrap(); fs::write(&rc, "export TOKEN=x\n").unwrap(); fs::write(&notes, "hello\n").unwrap();
+        let (s_env, s_rc, s_notes): (String, String, String) = (env.to_str().unwrap().into(), rc.to_str().unwrap().into(), notes.to_str().unwrap().into());
+        assert!(blocked(p.rd(std::slice::from_ref(&s_env))).contains("environment file"));
+        assert!(blocked(p.rd(&[s_rc])).contains("values are not shown here"));
+        assert!(matches!(p.rd(std::slice::from_ref(&s_notes)), Rule::Allow));
+        assert!(matches!(p.rd(&["https://example.com/a".into()]), Rule::Allow));
+        for t in ["skill://notes", "notes.md", "ssh://host/etc/passwd", "www.example.com/a", "mcp://notes/today"] {
+            assert!(blocked(p.rd(&[t.into()])).contains("rules here can judge"), "{t}");
+        }
+        let Err(refusal) = write::authorize(&s_env, Some(&p.workdir), &p.home) else { panic!("refuses"); };
+        assert_eq!(blocked(p.wr("write", &[s_env])), error(&refusal));
+        let agents = p.workdir.join("AGENTS.md").to_str().unwrap().to_owned();
+        assert_eq!(card(p.wr("write", std::slice::from_ref(&agents))), format!("write: create {agents}"));
+        assert_eq!(card(p.wr("edit", &[s_notes.clone(), agents.clone()])), format!("edit: create {agents}"));
+        assert!(matches!(p.wr("write", &[s_notes]), Rule::Allow));
+        assert!(blocked(p.wr("write", &["AGENTS.md".into()])).contains("rules here can judge"));
+        for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow), "{tool}"); }
+        assert_eq!(blocked(p.ruled(&asked("edit", json!({"input": "PUT 1:\n+x"}), Tier::Write, None))), "The tool edit is not available here: it did not say which files this call touches.");
+        blocked(p.ruled(&asked("read", json!({}), Tier::Exec, Some(&[p.workdir.to_str().unwrap().into()]))));
+    }
+
+    #[test]
+    fn private_and_public_web_addresses() {
+        let p = Place::new("private");
+        let rd = |addr: &str| p.rd(&[addr.into()]);
+        for addr in [
+            "http://localhost:8080/x", "http://LOCALHOST./x", "http://api.localhost/x", "http://127.0.0.1:8080/x",
+            "http://127.1/x", "http://2130706433/x", "https://10.1.2.3/x", "http://172.16.0.1/x",
+            "http://172.31.255.255/x", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0/x", "http://[::1]/x", "http://[::]/x", "http://[fe80::1]/x", "http://[fd00::1]/x",
+            "http://[::ffff:127.0.0.1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
+            "http://224.0.0.1/x", "http://255.255.255.255/x", "http://nas.local/", "http://printer.home.arpa/", "http://router/",
+        ] { assert!(card(rd(addr)).contains("private network"), "{addr}"); }
+        for addr in [
+            "https://example.com/a", "http://172.32.0.1/x", "http://8.8.8.8/x", "http://[2001:db8::1]/x",
+            "http://localhost.example.com/x", "http://100.63.0.1/x", "http://100.128.0.1/x",
+        ] { assert!(matches!(rd(addr), Rule::Allow), "{addr}"); }
+        assert!(!card(rd("http://user:pw@127.0.0.1/x")).contains("pw"));
+    }
+
+    #[test]
+    fn ssh_lasting_grants_and_card() {
+        let lasting = |text: &str, mode: Lasting| {
+            let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("{text}"); };
+            let keys = lasting_keys(&command_card(text, hit, mode));
+            (!keys.is_empty()).then(|| keys.join(" "))
+        };
+        assert_eq!(lasting("ssh build-host 'rm -rf ~/work/tmp/x'", Lasting::EveryRule).as_deref(), Some("lasting:recursive_delete@build-host"));
+        assert_eq!(
+            lasting("timeout --kill-after=5 -s9 30 ssh -o BatchMode=yes -i ~/.ssh/key me@build-host 'rm -rf /srv/tmp/x'", Lasting::EveryRule).as_deref(),
+            Some("lasting:delete_in_root@me@build-host lasting:recursive_delete@me@build-host")
+        );
+        for cmd in [
+            "rm -rf ~/work/tmp/x", "git push --force origin main", "ssh build-host 'ls' && rm -rf ~/work/tmp/x",
+            "rm -rf ~/work/tmp/x; ssh build-host true", "ssh build-host 'rm -rf ~/work/tmp/x'; systemctl restart web",
+            "ssh build-host cat backup > ~/.bashrc", "ssh build-host \"echo $(systemctl restart web)\"",
+            "ssh build-host \"rm -rf ~/work/tmp/x\"", "ssh build-host rm -rf ~/work/tmp/x",
+            "ssh -o ProxyCommand=$(cmd) build-host 'rm -rf ~/x'", "ssh -o ProxyCommand=evil build-host 'rm -rf ~/x'",
+            "ssh -F ./made-up-config build-host 'rm -rf ~/x'", "ssh -p 2201 build-host 'rm -rf ~/x'",
+            "ssh -o Port=2202 build-host 'rm -rf ~/x'", "ssh -l other build-host 'rm -rf ~/x'",
+            "ssh -J hop build-host 'rm -rf ~/x'", "timeout -k1>~/.bashrc 30 ssh build-host 'rm -rf ~/x'",
+            "timeout -k$(rm -rf ~/y) 30 ssh build-host 'rm -rf ~/x'", "ssh\neval 'rm -rf ~/work/tmp/x'",
+            "ssh build-host echo `rm -rf ~/work/tmp/x`", "for h in a b; do ssh $h 'rm -rf ~/work/tmp/x'; done",
+            "ssh one 'rm -rf ~/x' && ssh two 'rm -rf ~/x'",
+        ] { assert_eq!(lasting(cmd, Lasting::EveryRule), None, "{cmd}"); }
+        let restart = "ssh build-host 'systemctl restart web'";
+        assert_eq!(lasting(restart, Lasting::EveryRule).as_deref(), Some("lasting:system_service@build-host"));
+        assert_eq!(lasting(restart, Lasting::FileChanges), None);
+        assert!(lasting("ssh build-host 'rm -rf ~/x'", Lasting::FileChanges).is_some());
+        let both = "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'";
+        let command::Verdict::Asks(hit) = command::verdict(both, &[]) else { panic!("asks"); };
+        let what = command_card(both, hit, Lasting::EveryRule).asked().what;
+        assert!(what.contains("recursive delete") && what.contains("stop/restart system service"), "{what}");
+        assert_eq!(lasting(both, Lasting::EveryRule).as_deref(), Some("lasting:recursive_delete@build-host lasting:system_service@build-host"));
+        let text = "ssh build-host 'rm -rf ~/work/tmp/x'";
+        let command::Verdict::Asks(hit) = command::verdict(text, &[]) else { panic!("asks"); };
+        let asked = command_card(text, hit, LASTING).asked();
+        assert_eq!(asked.code, Some("recursive_delete"));
+        assert_eq!(asked.data, Some(json!({"host": "build-host", "lasts": "conversation", "codes": ["recursive_delete"]})));
+        assert!(asked.what.contains("on build-host") && asked.what.contains("until this conversation ends"));
+    }
+}

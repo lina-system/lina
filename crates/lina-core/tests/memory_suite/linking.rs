@@ -5,7 +5,7 @@ use tokio_postgres::Client;
 
 use crate::{EXPORT, cli_err, db_init, lina_cli, owner, support, tmp_dir};
 
-const PAIRS: &str = "SELECT p.n, a.channel || ':' || a.key, b.channel || ':' || b.key, p.evidence FROM roster.proposals p JOIN channel.accounts a ON a.account_id = p.account_a JOIN channel.accounts b ON b.account_id = p.account_b ORDER BY p.n";
+const PAIRS: &str = "SELECT p.n, a.channel || ':' || a.key, b.channel || ':' || b.key, p.evidence FROM memory.link_proposals p JOIN memory.channel_accounts a ON a.account_id = p.account_a JOIN memory.channel_accounts b ON b.account_id = p.account_b ORDER BY p.n";
 type Pair = (i32, String, String, Value);
 
 async fn setup(name: &str) -> (support::Database, Client) {
@@ -24,7 +24,7 @@ async fn pairs(c: &Client) -> Vec<Pair> {
     rows! { c, PAIRS => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) }
 }
 async fn todos(c: &Client) -> Vec<(String, String)> {
-    rows! { c, "SELECT state, material FROM work.todos WHERE once_key = 'linking' ORDER BY created_at" => |r| (r.get(0), r.get(1)) }
+    rows! { c, "SELECT state, material FROM goals.todos WHERE once_key = 'linking' ORDER BY created_at" => |r| (r.get(0), r.get(1)) }
 }
 fn mira(n: i32) -> Pair {
     (
@@ -48,7 +48,7 @@ async fn an_intake_links_nothing_and_proposes_only_the_pairs_it_has_evidence_for
     let (db, c) = setup("linking_proposed").await;
     let lines = fs::read_to_string(EXPORT).unwrap().lines().count();
     eq! { keep(&db, EXPORT).trim(), format!("lina-core: read {lines} messages, wrote {lines} rows") };
-    let links: i64 = cnt! { c, "roster.links" };
+    let links: i64 = cnt! { c, "memory.person_links" };
     eq! { (links, pairs(&c).await), (0, vec![mira(1), tavi(2)]) };
     let ts = todos(&c).await;
     eq! { (ts.len(), ts[0].0.as_str()), (1, "open") };
@@ -60,11 +60,11 @@ async fn the_same_person_links_the_pair_and_a_split_leaves_no_trace_of_the_merge
     let (db, c) = setup("linking_same_split").await;
     keep(&db, EXPORT);
     eq! { ans(&db, "1", "same"), "lina-core: pair 1: the same person" };
-    let linked: Vec<(String, i64)> = rows! { c, "SELECT a.channel || ':' || a.key, l.person_id FROM roster.links l JOIN channel.accounts a USING (account_id) ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    let linked: Vec<(String, i64)> = rows! { c, "SELECT a.channel || ':' || a.key, l.person_id FROM memory.person_links l JOIN memory.channel_accounts a USING (account_id) ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     let p = linked[0].1;
     eq! { linked, vec![("sms:+15550111".into(), p), ("talk:t-mira".into(), p)] };
     eq! { db.lina_core(&["roster", "split", "talk", "t-mira"]).trim(), "lina-core: split the account from its person" };
-    let r = c.query_one("SELECT (SELECT count(*) FROM roster.links), (SELECT array_agg(owner) FROM roster.people)", &[]).await.unwrap();
+    let r = c.query_one("SELECT (SELECT count(*) FROM memory.person_links), (SELECT array_agg(owner) FROM memory.people)", &[]).await.unwrap();
     eq! { (r.get::<_, i64>(0), r.get::<_, Vec<bool>>(1)), (0, vec![true]) };
     eq! { pairs(&c).await, vec![tavi(2)] };
     ans(&db, "2", "later");
@@ -77,7 +77,7 @@ async fn different_people_is_kept_and_the_pair_is_not_proposed_again() {
     let (db, c) = setup("linking_different").await;
     keep(&db, EXPORT);
     eq! { ans(&db, "1", "different"), "lina-core: pair 1: different people" };
-    let got: Vec<(String, String, String)> = rows! { c, "SELECT a.channel || ':' || a.key, b.channel || ':' || b.key, r.answer FROM roster.answers r JOIN channel.accounts a ON a.account_id = r.account_a JOIN channel.accounts b ON b.account_id = r.account_b" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let got: Vec<(String, String, String)> = rows! { c, "SELECT a.channel || ':' || a.key, b.channel || ':' || b.key, r.answer FROM memory.link_answers r JOIN memory.channel_accounts a ON a.account_id = r.account_a JOIN memory.channel_accounts b ON b.account_id = r.account_b" => |r| (r.get(0), r.get(1), r.get(2)) };
     eq! { got, vec![("talk:t-mira".into(), "sms:+15550111".into(), "different".into())] };
     eq! { ans(&db, "2", "later"), "lina-core: pair 2: not now" };
     eq! { todos(&c).await[0].0, "done" };
@@ -157,7 +157,7 @@ async fn the_answers_to_three_pairs_of_one_person_never_contradict_the_roster() 
     fs::write(&export, accounts(&rows)).unwrap();
     let export = export.to_str().unwrap();
     let people = async |c: &Client| {
-        rows! { c, "SELECT count(*) FROM roster.links GROUP BY person_id ORDER BY 1" => |r| r.get::<_, i64>(0) }
+        rows! { c, "SELECT count(*) FROM memory.person_links GROUP BY person_id ORDER BY 1" => |r| r.get::<_, i64>(0) }
     };
 
     let (db, c) = setup("linking_three_same").await;
@@ -196,21 +196,21 @@ async fn a_page_of_a_person_joined_into_another_names_the_kept_person() {
     ans(&db, "1", "same");
     ans(&db, "3", "same");
     let people: Vec<i64> =
-        rows! { c, "SELECT person_id FROM roster.people WHERE NOT owner ORDER BY 1" };
+        rows! { c, "SELECT person_id FROM memory.people WHERE NOT owner ORDER BY 1" };
     let [kept, joined] = people[..] else {
         panic!("two people before the join, got {people:?}")
     };
     let page = json!([{"slug": "ana-voss", "path": "people/Ana Voss.md", "type": "person", "title": "Ana Voss", "compiled": "A friend from the climbing gym.\n", "sha256": "a1", "person": format!("roster:{joined}"), "lines": []}]);
     let index = async || -> Option<i64> {
-        ex! { c, "SELECT brain.index('head', $1)", page };
-        q1! { c, "SELECT roster_person FROM brain.pages WHERE slug = 'ana-voss'" }
+        ex! { c, "SELECT memory.index('head', $1)", page };
+        q1! { c, "SELECT roster_person FROM memory.pages WHERE slug = 'ana-voss'" }
     };
     eq! { index().await, Some(joined) };
     ans(&db, "2", "same");
-    let distinct: Vec<i64> = rows! { c, "SELECT DISTINCT person_id FROM roster.links" };
+    let distinct: Vec<i64> = rows! { c, "SELECT DISTINCT person_id FROM memory.person_links" };
     let after_join: Option<i64> =
-        q1! { c, "SELECT roster_person FROM brain.pages WHERE slug = 'ana-voss'" };
+        q1! { c, "SELECT roster_person FROM memory.pages WHERE slug = 'ana-voss'" };
     eq! { (distinct, after_join), (vec![kept], Some(kept)) };
-    ex! { c, "UPDATE brain.pages SET marked_person = NULL WHERE slug = 'ana-voss'" };
+    ex! { c, "UPDATE memory.pages SET marked_person = NULL WHERE slug = 'ana-voss'" };
     eq! { index().await, Some(kept) };
 }

@@ -10,10 +10,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Completion, Embed, MAX_TEXT, Message, ModelError, Purpose, Request, WIDTH, stream};
-use crate::failure::Cause;
 use crate::store::{Store, StoreError, Transaction};
+use crate::talk::failure::Cause;
 
-const RECORD: &str = "INSERT INTO memory.model_calls
+const RECORD: &str = "INSERT INTO public.model_calls
         (agent_id, purpose, turn_id, run_id, model, usage, started_at, duration_ms, first_token_ms, failed)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
@@ -186,8 +186,8 @@ impl Magpie {
                     );
                 }
             }
-            Ok(Err(error)) if crate::refine::embed::unknown_model(&error) => {
-                crate::refine::embed::report_unknown(&embedding, error)
+            Ok(Err(error)) if crate::memory::refine::embed::unknown_model(&error) => {
+                crate::memory::refine::embed::report_unknown(&embedding, error)
             }
             Ok(Err(error)) => eprintln!(
                 "lina-core: the embedding model {} was not checked at start: {}",

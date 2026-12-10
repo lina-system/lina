@@ -1,6 +1,6 @@
 # Memory: subjects, views, briefing, and writes
 
-Memory is keyed by **(subject, view)**: `subject` (`brain.pages.person`) is a participant mark (`owner`, `roster:<n>`, `agent:<id>`), `agent_id` scopes agent visibility (`*` shared or single agent), and `holder` scopes person/group visibility (`owner`, `roster:<n>`, `group:<n>`).
+Memory is keyed by **(subject, view)**: `subject` (`memory.pages.person`) is a participant mark (`owner`, `roster:<n>`, `agent:<id>`), `agent_id` scopes agent visibility (`*` shared or single agent), and `holder` scopes person/group visibility (`owner`, `roster:<n>`, `group:<n>`).
 
 | Subject | Person's view | Agent's view |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ Memory is keyed by **(subject, view)**: `subject` (`brain.pages.person`) is a pa
 ## Who reads each cell
 
 - **Agent rule (`lina_agent_rows`)**: rows belong to `<agent>` or `*` (`Store::scoped` sets `SET LOCAL lina.agent_id`).
-- **Person rule (`public.lina_current_holders()`)**: restrictive policy on `holder` (`owner` fallback active until multi-person chat opens); `memory.search`, `brain.add_line`, `brain.person_page`, `vec.put`, `brain.index`, and `memory.recover_turns` enforce both rules under owner rights.
+- **Person rule (`public.lina_current_holders()`)**: restrictive policy on `holder` (`owner` fallback active until multi-person chat opens); `memory.search`, `memory.add_line`, `memory.person_page`, `memory.put_vector`, `memory.index`, and `talk.recover_turns` enforce both rules under owner rights.
 - **Boundary**: private between people by default; line promotion into groups requires `brain.share_line` (not yet wired); writes inside `remember` and refiners inherit `holder` from the conversation and refuse cross-holder sources.
 
 ## The briefing
@@ -24,7 +24,7 @@ Every conversation and goal session renders:
    - Person card (`person:owner`, compiled from marked Desk `person` file + newest lines, <= 6,000 chars; duplicate marked files reported as data)
    - Relationship card (`person:owner@<agent>`, <= 2,000 chars)
    - Self card (`agent:<agent>`, planned `#1465`, <= 2,000 chars)
-   - Agent identity + other agents list (`work.agents`) + persona + summary block (if compacted)
+   - Agent identity + other agents list (`world.agent_list`) + persona + summary block (if compacted)
 - Card-to-card handoffs (`plan`) attach a <= 2,000-char card of the handing/taking agent dynamically without invalidating the frozen prompt.
 - Goals, todos, decisions, search hits, and timestamps stay out of the frozen briefing (`search` / `open` / `work_list` read them live).
 

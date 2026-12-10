@@ -4,10 +4,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{Ctx, Needs, Step, Tools, conv_goal, goal_task, parse_args, refuse};
-use crate::work::{self, Noted, RunId};
+use crate::goals::{self, Noted, RunId};
 
 const BUDGET: usize = 1_000;
-const RUNNING: &str = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'running'";
+const RUNNING: &str = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'running'";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -34,7 +34,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let goal = conv_goal(tx, ctx.conv).await?;
                 let task = goal_task(tx, goal.id, n).await?;
                 let noted = match tx.query_opt(RUNNING, &[&task.0]).await? {
-                    Some(row) => work::run_note(tx, RunId(row.get(0)), &arguments.words).await?,
+                    Some(row) => goals::run_note(tx, RunId(row.get(0)), &arguments.words).await?,
                     None => Noted::NotRunning,
                 };
                 match noted {

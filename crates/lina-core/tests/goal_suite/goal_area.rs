@@ -1,5 +1,5 @@
 use crate::common::*;
-use lina_core::work::Marked;
+use lina_core::goals::Marked;
 
 const TITLE: &str = "Buy chairs";
 const PURPOSE: &str = "A chair to sit on";
@@ -18,18 +18,18 @@ fn open_with(area: Option<&str>) -> Value {
 async fn done_area(s: &Store, area: &str) {
     let (agent, conv) = (alpha(), goal_conv(s, "alpha").await);
     shared(s, async |tx| {
-        let g = work::goal_open(tx, &agent, conv, area, "do it", Some(area), None).await?;
-        assert_eq!(work::goal_done_by_person(tx, g).await?, Marked::Done);
+        let g = goals::goal_open(tx, &agent, conv, area, "do it", Some(area), None).await?;
+        assert_eq!(goals::goal_done_by_person(tx, g).await?, Marked::Done);
         Ok(())
     })
     .await;
 }
 async fn areas(s: &Store) -> Vec<String> {
-    shared(s, async |tx| work::areas(tx).await).await
+    shared(s, async |tx| goals::areas(tx).await).await
 }
 async fn standing(s: &Store, title: &str) -> (Uuid, Option<String>, String) {
     shared(s, async |tx| {
-        let sql = "SELECT goal_id, area, state FROM work.goals WHERE title = $1";
+        let sql = "SELECT goal_id, area, state FROM goals.goals WHERE title = $1";
         let r = tx.query_one(sql, &[&title]).await?;
         Ok((r.get(0), r.get(1), r.get(2)))
     })
@@ -37,7 +37,7 @@ async fn standing(s: &Store, title: &str) -> (Uuid, Option<String>, String) {
 }
 async fn work_events(s: &Store, goal: Uuid) -> i64 {
     let sql =
-        "SELECT count(*) FROM memory.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
+        "SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
     q1(s, sql, &[&goal.to_string()]).await
 }
 async fn assert_standing(
@@ -114,7 +114,7 @@ async fn an_open_goal_can_change_its_area_and_one_that_is_not_open_cannot() {
     let (goal, _, _) = open_goal(&s, "alpha", TITLE, DIRECTION, &[]).await;
     let opened = work_events(&s, goal.0).await;
     let area =
-        async |name: &str| shared(&s, async |tx| work::goal_area(tx, goal, name).await).await;
+        async |name: &str| shared(&s, async |tx| goals::goal_area(tx, goal, name).await).await;
 
     assert!(area("album").await);
     assert_eq!(standing(&s, TITLE).await.0, goal.0);
@@ -124,11 +124,11 @@ async fn an_open_goal_can_change_its_area_and_one_that_is_not_open_cannot() {
     assert!(area("shelf").await);
     assert_standing(&s, goal.0, Some("shelf"), None, opened + 2).await;
     assert_eq!(
-        shared(&s, async |tx| work::area_repos(tx).await).await,
+        shared(&s, async |tx| goals::area_repos(tx).await).await,
         ["album", "shelf"]
     );
 
-    assert!(shared(&s, async |tx| work::goal_stop(tx, goal, "waiting").await).await);
+    assert!(shared(&s, async |tx| goals::goal_stop(tx, goal, "waiting").await).await);
     let after = work_events(&s, goal.0).await;
     assert!(!area("album").await);
     assert_standing(&s, goal.0, Some("shelf"), Some("stopped"), after).await;
@@ -195,10 +195,10 @@ async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox
         "{none} {blank_res}"
     );
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.goals", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.goals", &[]).await,
         2
     );
-    let csql = "SELECT count(*) FROM memory.conversations WHERE kind = 'goal'";
+    let csql = "SELECT count(*) FROM talk.conversations WHERE kind = 'goal'";
     assert_eq!(sq1::<i64>(&s, "alpha", csql, &[]).await, 2);
     assert!(areas(&s).await.is_empty());
     for title in [TITLE, "Blank area"] {
@@ -212,7 +212,7 @@ async fn goal_open_refuses_an_unknown_area_and_none_leaves_the_goal_in_the_inbox
 async fn the_refusal_names_the_areas() {
     let (db, s) = store("goal_area_list").await;
     let mut names: Vec<String> = (0..21).map(|n| format!("area-{n:02}")).collect();
-    let isql = "INSERT INTO work.area_repos (area) VALUES ($1)";
+    let isql = "INSERT INTO goals.area_repos (area) VALUES ($1)";
     for name in names.iter().rev() {
         exec(&s, isql, &[name]).await;
     }
@@ -230,7 +230,7 @@ async fn the_refusal_names_the_areas() {
         expected
     );
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.goals", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.goals", &[]).await,
         0
     );
     assert!(areas(&s).await.is_empty());
@@ -355,7 +355,7 @@ async fn the_person_names_an_area_and_a_repeat_or_a_refusal_writes_nothing() {
     }
     assert_standing(&s, goal.0, Some("studio"), None, written).await;
 
-    assert!(shared(&s, async |tx| work::goal_stop(tx, goal, "waiting").await).await);
+    assert!(shared(&s, async |tx| goals::goal_stop(tx, goal, "waiting").await).await);
     let held = work_events(&s, goal.0).await;
     post_err(&core, &path, json!({"area": "album"}), 409, "not_open").await;
     assert_standing(&s, goal.0, Some("studio"), None, held).await;

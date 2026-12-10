@@ -23,11 +23,11 @@ use super::large_files::{
 use super::runner::TICK;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::artifacts::{self, Unread};
-use crate::brain;
 use crate::forge::{self, Author, Change, Forge as _, ForgeError, Git, Listed, ListedKind};
+use crate::goals::{self, GoalFolder, RunId};
 use crate::large_files::{Bucket, For, Pointer};
+use crate::memory::pages;
 use crate::store;
-use crate::work::{self, GoalFolder, RunId};
 
 const MAX_HITS: usize = 200;
 
@@ -138,12 +138,12 @@ fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
 }
 
 async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
-    app.shared(async |tx| work::area_repos(tx).await).await
+    app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
 async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
-    if repo == forge::INBOX || (work::valid_area(&repo) && areas(app).await?.contains(&repo)) {
+    if repo == forge::INBOX || (goals::valid_area(&repo) && areas(app).await?.contains(&repo)) {
         return Ok(repo);
     }
     if repo == forge::BRAIN && brain_present(app).await? {
@@ -252,7 +252,7 @@ fn listed(repo: &str, mut entries: Vec<Listed>, goals: &HashMap<Uuid, GoalFolder
 async fn tree(State(app): AppState) -> JsonRes {
     let forge = forge(&app)?;
     let goals: HashMap<Uuid, GoalFolder> = app
-        .shared(async |tx| work::goal_folders(tx).await)
+        .shared(async |tx| goals::goal_folders(tx).await)
         .await?
         .into_iter()
         .map(|f| (f.goal, f))
@@ -435,7 +435,7 @@ async fn accept(State(app): AppState, _device: Device, body: Bytes) -> JsonRes {
     let path = file_path(Some(accept.path))?;
     let repo = desk_repo(&app, Some(accept.repo)).await?;
     if let Some((goal, name)) = run_file(&path) {
-        app.shared(async |tx| work::artifact_accept(tx, &repo, goal, name).await)
+        app.shared(async |tx| goals::artifact_accept(tx, &repo, goal, name).await)
             .await?;
     }
     looked_up(&app, repo, path).await
@@ -444,7 +444,7 @@ async fn accept(State(app): AppState, _device: Device, body: Bytes) -> JsonRes {
 async fn looked_up(app: &App, repo: String, path: String) -> JsonRes {
     let touches = match run_file(&path) {
         Some((goal, name)) => {
-            app.shared(async |tx| work::artifact_lookup(tx, &repo, goal, name).await)
+            app.shared(async |tx| goals::artifact_lookup(tx, &repo, goal, name).await)
                 .await?
         }
         None => Vec::new(),
@@ -501,7 +501,7 @@ async fn search(State(app): AppState, uri: Uri) -> JsonRes {
 async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>) -> Res {
     let run = RunId(run);
     let artifact = app
-        .shared(async |tx| work::artifact(tx, run, &name).await)
+        .shared(async |tx| goals::artifact(tx, run, &name).await)
         .await?
         .ok_or_else(unknown_artifact)?;
     if artifact.large {
@@ -555,7 +555,7 @@ pub(super) async fn indexing(app: Arc<App>) {
     let mut failed = None;
     loop {
         interval.tick().await;
-        let failure = brain::sync(&app.services.store, forge)
+        let failure = pages::sync(&app.services.store, forge)
             .await
             .err()
             .map(|e| store::detail(&e));

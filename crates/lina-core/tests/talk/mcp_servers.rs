@@ -124,7 +124,7 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
         say(&core, "Echo it.").await;
         assert!(answer_one(&core, json!({"option": "approve"})).await.0 == 200);
         until("2 complete turns", || async {
-            (db_cnt(&db, "memory.turns WHERE state = 'complete'").await == 2).then_some(())
+            (db_cnt(&db, "talk.turns WHERE state = 'complete'").await == 2).then_some(())
         })
         .await;
         assert!(

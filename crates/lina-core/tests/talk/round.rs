@@ -105,7 +105,7 @@ async fn round_offered_tools_ordering_markers_and_repeated_ids() {
                 && res[1].1.contains("the text of the file")
                 && !res[1].1.contains("[package]")
         );
-        let rows: Vec<(String, Option<i32>, Option<String>)> = db_rows(&db, "SELECT role, jsonb_array_length(tool_calls), tool_call_id FROM memory.messages ORDER BY message_id").await.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+        let rows: Vec<(String, Option<i32>, Option<String>)> = db_rows(&db, "SELECT role, jsonb_array_length(tool_calls), tool_call_id FROM talk.messages ORDER BY message_id").await.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
         assert!(
             rows == [
                 ("user".into(), None, None),
@@ -164,7 +164,7 @@ async fn round_offered_tools_ordering_markers_and_repeated_ids() {
         assert!(
             db_col::<String>(
                 &db,
-                "SELECT tool_call_id FROM memory.messages WHERE role = 'tool' ORDER BY message_id"
+                "SELECT tool_call_id FROM talk.messages WHERE role = 'tool' ORDER BY message_id"
             )
             .await
                 == ["call_a", "call_b"]

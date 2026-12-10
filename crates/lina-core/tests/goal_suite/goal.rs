@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::common::*;
 use crate::opening;
+use lina_core::goals::{Answer, Check};
 use lina_core::store::OwnerStore;
-use lina_core::work::{Answer, Check};
 use reqwest::StatusCode;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -20,18 +20,18 @@ const VENDORS_DONE: &str = "Five chair vendors are listed.";
 const QUEUED_VENDORS: &str = "queued: Collect vendors";
 
 async fn turns(s: &Store, conv: Uuid) -> Vec<(String, String)> {
-    let q = "SELECT turn_id::text, state FROM memory.turns WHERE conversation_id = $1 ORDER BY seq";
+    let q = "SELECT turn_id::text, state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq";
     srows2(s, "alpha", q, &[&conv]).await
 }
 async fn turn_states(s: &Store, conv: Uuid) -> Vec<String> {
     turns(s, conv).await.into_iter().map(|(_, st)| st).collect()
 }
 async fn persons(s: &Store) -> Vec<(String, Value)> {
-    let q = "SELECT conversation_id, coalesce(native, '{}') FROM memory.messages WHERE role = 'user' AND speaker = 'owner' ORDER BY message_id";
+    let q = "SELECT conversation_id, coalesce(native, '{}') FROM talk.messages WHERE role = 'user' AND speaker = 'owner' ORDER BY message_id";
     srows2(s, "alpha", q, &[]).await
 }
 async fn said_id(s: &Store, w: &str) -> i64 {
-    let q = "SELECT message_id FROM memory.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
+    let q = "SELECT message_id FROM talk.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
     sq1(s, "alpha", q, &[&w]).await
 }
 async fn live(s: &Store, goal: GoalId) -> usize {
@@ -132,7 +132,7 @@ async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
     let (db, s) = store(name).await;
     let (goal, conv, _) = one_task(&s).await;
     assert!(
-        shared(&s, async |tx| work::goal_stop(
+        shared(&s, async |tx| goals::goal_stop(
             tx,
             goal,
             "it used its 40 runs"
@@ -171,7 +171,7 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
     let rest = sys
         .strip_prefix(&base)
         .unwrap_or_else(|| panic!("{head:?}"));
-    let goal_md = include_str!("../../src/goal.md").trim();
+    let goal_md = include_str!("../../src/goals/session.md").trim();
     assert_eq!(
         rest,
         format!("\n\nYou are alpha, a LINA agent.\n\n{goal_md}")
@@ -199,7 +199,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     let (_db, s, m, core) = boot("goal_w1", replies).await;
     let frames = talk(&core, "Find me five office chair vendors with prices.").await;
 
-    let gsql = "SELECT g.goal_id, g.conversation_id, c.kind FROM work.goals g JOIN memory.conversations c USING (conversation_id) WHERE g.agent = 'alpha'";
+    let gsql = "SELECT g.goal_id, g.conversation_id, c.kind FROM goals.goals g JOIN talk.conversations c USING (conversation_id) WHERE g.agent = 'alpha'";
     let goals = squery(&s, "alpha", gsql, &[]).await;
     assert_eq!(goals.len(), 1);
     let (goal, conv, kind): (GoalId, Uuid, String) =
@@ -230,7 +230,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     wait_settled(&s, conv).await;
     assert_eq!(asked(&m, "goal").len(), 2);
 
-    let tsql = "SELECT task_id, done_when FROM work.tasks WHERE goal_id = $1 ORDER BY n";
+    let tsql = "SELECT task_id, done_when FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
     let tasks: Vec<(Uuid, String)> = rows2(&s, tsql, &[&goal.0]).await;
     let got_dw: Vec<_> = tasks.iter().map(|(_, d)| d.as_str()).collect();
     assert_eq!(got_dw, [dw_v, dw_p]);
@@ -239,7 +239,7 @@ async fn a_line_in_the_conversation_becomes_a_goal_with_tasks() {
     expected.extend(tasks.iter().map(|(t, _)| ("task".to_owned(), *t, 1)));
     expected.extend(runs.iter().map(|r| ("run".to_owned(), r.id.0, 1)));
     expected.sort();
-    let esql = "SELECT kind, id::uuid, count(*) FROM memory.events WHERE source = 'work' GROUP BY kind, id";
+    let esql = "SELECT kind, id::uuid, count(*) FROM public.events WHERE source = 'work' GROUP BY kind, id";
     let mut events: Vec<(String, Uuid, i64)> = query(&s, esql, &[])
         .await
         .into_iter()
@@ -338,7 +338,7 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
     assert_eq!(asked(&g.magpie, "goal").len(), 3);
     assert!(wake_msg(&g.magpie, 0).contains("Why you are woken: decide what is next"));
 
-    let sql = "SELECT count(*) FROM memory.messages WHERE content LIKE ANY (ARRAY['%Done:%', '%Goal done%', '%## Artifacts%'])";
+    let sql = "SELECT count(*) FROM talk.messages WHERE content LIKE ANY (ARRAY['%Done:%', '%Goal done%', '%## Artifacts%'])";
     assert_eq!(sq1::<i64>(&s, "alpha", sql, &[]).await, 0);
     let app = history(&core, "/agents/alpha/talk").await;
     assert!(
@@ -432,7 +432,7 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
         ("rejected", NOT_UPLOADED)
     );
     assert!(wake_msg(&g.magpie, 0).contains("Why you are woken: decide what is next"));
-    let tsql = "SELECT todo_id FROM work.todos WHERE goal_id = $1 AND state = 'open'";
+    let tsql = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND state = 'open'";
     let todo: Uuid = q1(&g.store, tsql, &[&g.goal.0]).await;
     let app = history(&g.core, "/agents/alpha/talk").await;
     let ref_todo = json!({"kind": "item", "id": todo.to_string()});
@@ -494,7 +494,7 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let checking = reads(&s, goal, Reading::Waiting, &["checks: Ship it"]).await;
 
     let chk = Check::Rejected("required check red: ci");
-    assert!(shared(&s, async |tx| work::run_check(tx, first.run, chk).await).await);
+    assert!(shared(&s, async |tx| goals::run_check(tx, first.run, chk).await).await);
     wait_runs(&s, tasks[0], 2).await;
     let both = runs(&s, tasks[0]).await;
     assert_eq!(both[0].verified_by.as_deref(), Some("core"));
@@ -659,7 +659,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     assert!(content(&refusal).contains(msg), "{refusal}");
     assert_eq!(goal_state(&g.store, g.goal).await, "open");
 
-    let q = "SELECT count(*) FROM memory.turns WHERE conversation_id = $1 AND state = 'failed'";
+    let q = "SELECT count(*) FROM talk.turns WHERE conversation_id = $1 AND state = 'failed'";
     until("the second wake did not fail", async || {
         sq1::<i64>(&g.store, "alpha", q, &[&g.conv]).await == 1
     })
@@ -670,7 +670,7 @@ async fn a_goal_is_done_only_when_every_run_has_a_verdict() {
     wait_asked(&g.magpie, "goal", 6).await;
     assert_eq!(stand(&g.store, g.goal).await.reading, Reading::Stuck);
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let tsql = "SELECT coalesce(string_agg(what, '; '), '') FROM work.todos WHERE goal_id = $1";
+    let tsql = "SELECT coalesce(string_agg(what, '; '), '') FROM goals.todos WHERE goal_id = $1";
     assert_eq!(
         sq1::<String>(&g.store, "alpha", tsql, &[&g.goal.0]).await,
         ""
@@ -753,19 +753,19 @@ async fn an_answer_recorded_in_the_chat_wakes_a_stopped_goal_once() {
     assert_eq!(
         q1::<String>(
             &s,
-            "SELECT ended_by FROM work.todos WHERE todo_id = $1",
+            "SELECT ended_by FROM goals.todos WHERE todo_id = $1",
             &[&b.0]
         )
         .await,
         "agent"
     );
-    let csql = "SELECT d.origin || ': ' || m.content FROM work.decisions d JOIN memory.messages m USING (message_id) WHERE d.todo_id = $1 AND m.speaker = 'owner'";
+    let csql = "SELECT d.origin || ': ' || m.content FROM goals.decisions d JOIN talk.messages m USING (message_id) WHERE d.todo_id = $1 AND m.speaker = 'owner'";
     let cited: String = sq1(&s, "alpha", csql, &[&a.0]).await;
     assert!(
         cited.starts_with("person: ") && cited.ends_with("The budget is 500 euros."),
         "{cited}"
     );
-    let osql = "SELECT concat_ws(' ', origin, message_id) FROM work.decisions WHERE todo_id = $1";
+    let osql = "SELECT concat_ws(' ', origin, message_id) FROM goals.decisions WHERE todo_id = $1";
     assert_eq!(sq1::<String>(&s, "alpha", osql, &[&b.0]).await, "agent");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(asked(&m, "goal").len(), 2);
@@ -796,7 +796,7 @@ async fn a_choice_the_session_records_through_plan_is_the_agents_and_needs_a_tie
     let reqs = asked(&m, "goal");
     let refusal = content(messages(&reqs[1]).last().unwrap());
     assert!(refusal.contains("decided/0/tier: is required"), "{refusal}");
-    let dsql = "SELECT string_agg(concat_ws(' ', origin, tier, sentence), '; ' ORDER BY decision_id) FROM work.decisions WHERE goal_id = $1";
+    let dsql = "SELECT string_agg(concat_ws(' ', origin, tier, sentence), '; ' ORDER BY decision_id) FROM goals.decisions WHERE goal_id = $1";
     assert_eq!(
         q1::<String>(&s, dsql, &[&goal.0]).await,
         "agent 2 Prices are in euros"
@@ -1026,7 +1026,7 @@ async fn a_goal_opened_at_the_ceiling_is_not_woken_until_a_judgement_is_answered
     .await;
 
     talk(&core, "Paint the hall door.").await;
-    let psql = "SELECT goal_id FROM work.goals WHERE title = 'Paint the door'";
+    let psql = "SELECT goal_id FROM goals.goals WHERE title = 'Paint the door'";
     let paint = GoalId(q1(&s, psql, &[]).await);
     let read = item(&core, paint.0).await;
     assert_eq!(read["state"], "not_started");
@@ -1036,9 +1036,9 @@ async fn a_goal_opened_at_the_ceiling_is_not_woken_until_a_judgement_is_answered
     );
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(asked(&m, "goal").is_empty());
-    let csql = "SELECT conversation_id FROM work.goals WHERE goal_id = $1";
+    let csql = "SELECT conversation_id FROM goals.goals WHERE goal_id = $1";
     let conv: Uuid = q1(&s, csql, &[&paint.0]).await;
-    let tsql = "SELECT count(*) FROM memory.turns WHERE conversation_id = $1";
+    let tsql = "SELECT count(*) FROM talk.turns WHERE conversation_id = $1";
     assert_eq!(sq1::<i64>(&s, "alpha", tsql, &[&conv]).await, 0);
 
     answer_item(&core, judgement.0, "Oak.").await;
@@ -1060,7 +1060,7 @@ async fn start_driver(
         .await
         .unwrap();
     tokio::spawn(conn);
-    let rsql = "UPDATE work.routines SET next_due = now() + interval '1 hour' WHERE state = 'on'";
+    let rsql = "UPDATE goals.routines SET next_due = now() + interval '1 hour' WHERE state = 'on'";
     owner.execute(rsql, &[]).await.unwrap();
     let cs = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let notify = cs.clone();
@@ -1105,8 +1105,8 @@ async fn start_driver(
 }
 
 async fn release_lock_update(owner: &Client, cs: &Store, sql: &str, goal: GoalId) {
-    let lk = "SELECT pg_advisory_lock(hashtextextended('memory.events', 0))";
-    let un = "SELECT pg_advisory_unlock(hashtextextended('memory.events', 0))";
+    let lk = "SELECT pg_advisory_lock(hashtextextended('public.events', 0))";
+    let un = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
     owner.execute(lk, &[]).await.unwrap();
     cs.notify();
     let q = "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted)";
@@ -1124,7 +1124,7 @@ async fn open_sentinel_and_lock(s: &Store, owner: &Client, cs: &Store, sql: &str
     until(msg, async || !goal_runs(s, sentinel).await.is_empty()).await;
 }
 
-const REOPEN_SQL: &str = "UPDATE work.goals SET state = 'open', state_why = '', wakes = 0, wake_tries = 0, state_at = now(), changed_at = now() WHERE goal_id = $1";
+const REOPEN_SQL: &str = "UPDATE goals.goals SET state = 'open', state_why = '', wakes = 0, wake_tries = 0, state_at = now(), changed_at = now() WHERE goal_id = $1";
 
 #[tokio::test]
 async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
@@ -1135,11 +1135,11 @@ async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
             why: "need owner ok",
             ..new_todo(Some(goal_a), "Confirm finish")
         };
-        let todo = work::todo_open(tx, &alpha(), nt).await?.unwrap();
-        work::todo_answer(tx, todo, Answer::Text("Yes.")).await
+        let todo = goals::todo_open(tx, &alpha(), nt).await?.unwrap();
+        goals::todo_answer(tx, todo, Answer::Text("Yes.")).await
     })
     .await;
-    let sql = "UPDATE work.goals SET state = 'done', state_why = 'person', state_at = now(), changed_at = now() WHERE goal_id = $1";
+    let sql = "UPDATE goals.goals SET state = 'done', state_why = 'person', state_at = now(), changed_at = now() WHERE goal_id = $1";
     open_sentinel_and_lock(&s, &owner, &cs, sql, goal_a).await;
     assert!(turns(&s, conv_a).await.is_empty() && goal_state(&s, goal_a).await == "done");
     server.abort();
@@ -1154,12 +1154,12 @@ async fn a_resumed_goal_uses_fresh_wakes_inside_drive_lock() {
         started_by: StartedBy::Plan,
         tool: None,
     };
-    shared(&s, async |tx| work::run_queue(tx, task_a, nr).await)
+    shared(&s, async |tx| goals::run_queue(tx, task_a, nr).await)
         .await
         .unwrap();
     owner
         .execute(
-            "UPDATE work.goals SET wakes = 60 WHERE goal_id = $1",
+            "UPDATE goals.goals SET wakes = 60 WHERE goal_id = $1",
             &[&goal_a.0],
         )
         .await
@@ -1175,19 +1175,18 @@ async fn goal_end_skips_goal_no_longer_done_or_stopped() {
         start_driver("goal_end_stale_state", vec![("app", text("Noted."))]).await;
     let (goal_a, _, _) = open_goal(&s, "alpha", "Resumed goal", "do it well", &[]).await;
     let (sentinel, _, _) = open_goal(&s, "alpha", "Ended sentinel", "do it well", &[]).await;
-    let d1 =
-        "UPDATE work.goals SET state = 'done', state_why = '', state_at = now() WHERE goal_id = $1";
-    let d2 = "UPDATE work.goals SET state = 'done', state_why = '', state_at = now() + interval '1 second' WHERE goal_id = $1";
+    let d1 = "UPDATE goals.goals SET state = 'done', state_why = '', state_at = now() WHERE goal_id = $1";
+    let d2 = "UPDATE goals.goals SET state = 'done', state_why = '', state_at = now() + interval '1 second' WHERE goal_id = $1";
     owner.execute(d1, &[&goal_a.0]).await.unwrap();
     owner.execute(d2, &[&sentinel.0]).await.unwrap();
     release_lock_update(&owner, &cs, REOPEN_SQL, goal_a).await;
-    let eq = "SELECT EXISTS (SELECT FROM memory.messages WHERE native #>> '{ended,goal}' = $1)";
+    let eq = "SELECT EXISTS (SELECT FROM talk.messages WHERE native #>> '{ended,goal}' = $1)";
     let gid = sentinel.0.to_string();
     until("sentinel goal end was not admitted", async || {
         sq1::<bool>(&s, "alpha", eq, &[&gid]).await
     })
     .await;
-    let lq = "SELECT native #>> '{ended,goal}' FROM memory.messages WHERE native ? 'ended' ORDER BY message_id";
+    let lq = "SELECT native #>> '{ended,goal}' FROM talk.messages WHERE native ? 'ended' ORDER BY message_id";
     let ended: Vec<String> = scol1(&s, "alpha", lq, &[]).await;
     assert_eq!(ended, [gid]);
     server.abort();

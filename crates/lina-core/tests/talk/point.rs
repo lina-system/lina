@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
-use lina_core::point;
+use lina_core::goals;
 use lina_core::store::StoreError;
-use lina_core::work;
+use lina_core::talk::point;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
@@ -201,9 +201,9 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
     let conv: Uuid = vs(&hist(&core).await, "session_id").parse().unwrap();
     let (st, own) = (store(&db).await, AgentId::new("alpha"));
     let goal = st.scoped(&own, async |tx| {
-        let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
         let place: Uuid = tx.query_one(q, &[]).await?.get(0);
-        work::goal_open(tx, &own, place, "Move the calendar", "do it", None, None).await
+        goals::goal_open(tx, &own, place, "Move the calendar", "do it", None, None).await
     }).await.unwrap();
     let card = async || {
         st.scoped(&own, async |tx| point::card(tx, conv, goal.0).await)
@@ -224,7 +224,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
     let uid = card().await.expect("first card");
     let src: String = q1(
         &db,
-        "SELECT source FROM memory.messages WHERE uid = $1",
+        "SELECT source FROM talk.messages WHERE uid = $1",
         &[&uid],
     )
     .await;
@@ -252,7 +252,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
             && item_json(&core, &goal.0.to_string()).await["state"] == "running"
     );
     assert!(
-        st.scoped(&own, async |tx| work::goal_stop(
+        st.scoped(&own, async |tx| goals::goal_stop(
             tx,
             goal,
             "person said stop"
@@ -265,7 +265,7 @@ async fn a_card_is_written_once_and_its_item_changes_without_it() {
         text().await == before && item_json(&core, &goal.0.to_string()).await["state"] == "stopped"
     );
     let refused = st.scoped(&own, async |tx| {
-        let sql = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, native) VALUES ('agent:alpha:second-card', 'agent', 'alpha', $1, $1, 'assistant', 'agent', '', '', jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text)))";
+        let sql = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, native) VALUES ('agent:alpha:second-card', 'agent', 'alpha', $1, $1, 'assistant', 'agent', '', '', jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text)))";
         tx.execute(sql, &[&conv.to_string(), &goal.0.to_string()]).await?;
         Ok(())
     }).await;

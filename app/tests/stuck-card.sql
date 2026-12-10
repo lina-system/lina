@@ -3,13 +3,13 @@
 -- to-do. The core wakes each a third time, and a goal reads stuck while that turn runs: the replies of
 -- tests/stuck-card.mock.json are slow.
 WITH c AS (
-  INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+  INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
   SELECT gen_random_uuid(), 'mock', 'goal', 'You are mock.' FROM generate_series(1, 3)
   RETURNING conversation_id
 ), n AS (
   SELECT conversation_id, row_number() OVER () AS i FROM c
 )
-INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, line, wake_tries)
+INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, line, wake_tries)
 SELECT gen_random_uuid(), 'mock', conversation_id,
   (ARRAY['가계부 자동 정리', '이름 짓기', '모임 날짜 정하기'])[i],
   (ARRAY['카드 내역이 매달 가계부에 들어감', '가게 이름이 정해짐', '모임 날짜가 정해짐'])[i],
@@ -17,6 +17,6 @@ SELECT gen_random_uuid(), 'mock', conversation_id,
   (ARRAY[2, 2, 0])[i]
 FROM n;
 
-INSERT INTO work.todos (todo_id, keeper, goal_id, what, why, recommend, material, options, judgement)
+INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, options, judgement)
 SELECT gen_random_uuid(), 'mock', goal_id, '언제가 좋아요?', '', '', '', '{}', false
-FROM work.goals WHERE title = '모임 날짜 정하기';
+FROM goals.goals WHERE title = '모임 날짜 정하기';

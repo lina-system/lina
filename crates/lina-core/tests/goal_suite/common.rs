@@ -13,11 +13,12 @@ use crate::opening;
 pub use crate::server::{Core, GOAL_DRIVER_ON, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support;
 pub use crate::support::Database;
-pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
-pub use lina_core::work::{
+pub use lina_core::goals::{
     self, Claim, Claimed, End, Facts, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy,
     Reading, RunId, Stand, StartedBy, TaskId, TaskKind, TodoId,
 };
+use lina_core::settings;
+pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use reqwest::StatusCode;
 pub use serde_json::{Value, json};
 use tokio_postgres::Row;
@@ -156,12 +157,12 @@ pub async fn set_ceiling(s: &Store, ceiling: u32) {
     let by = json!({"kind": "cli", "principal": "owner", "device": "local"});
     let patch = json!({"todos": {"ceiling": ceiling}});
     let w = shared(s, async |tx| {
-        let rev = work::settings_revision(tx, None).await?.unwrap();
-        let edit = work::SettingsEdit::Patch(&patch);
-        work::settings_write(tx, &rev.etag(), edit, &by, false).await
+        let rev = settings::settings_revision(tx, None).await?.unwrap();
+        let edit = settings::SettingsEdit::Patch(&patch);
+        settings::settings_write(tx, &rev.etag(), edit, &by, false).await
     })
     .await;
-    assert!(matches!(w, work::SettingsWrite::Written { .. }));
+    assert!(matches!(w, settings::SettingsWrite::Written { .. }));
 }
 pub fn assert_contains_all(haystack: &str, needles: &[&str]) {
     for needle in needles {
@@ -273,8 +274,8 @@ pub async fn invite_join(s: &Store, name: &str) -> (MachineId, String) {
     let tok = format!("synthetic-token-{name}");
     let id = shared(s, async |tx| {
         let ttl = Duration::from_secs(600);
-        work::machine_invite(tx, name, &alpha(), name, ttl).await?;
-        work::machine_join(tx, name, &tok).await
+        goals::machine_invite(tx, name, &alpha(), name, ttl).await?;
+        goals::machine_join(tx, name, &tok).await
     })
     .await
     .unwrap();
@@ -291,7 +292,7 @@ pub async fn join_machine(
     let f = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1, "steady": true, "fast_link": true, "unconfined": unconfined});
     let facts: Facts = serde_json::from_value(f).unwrap();
     shared(s, async |tx| {
-        work::machine_seen(tx, id, &owned, &facts).await
+        goals::machine_seen(tx, id, &owned, &facts).await
     })
     .await;
     (id, tok)
@@ -328,13 +329,13 @@ pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {
 }
 pub async fn open_todo(s: &Store, agent: &str, new: NewTodo<'_>) -> TodoId {
     let id = AgentId::new(agent);
-    shared(s, async |tx| work::todo_open(tx, &id, new).await)
+    shared(s, async |tx| goals::todo_open(tx, &id, new).await)
         .await
         .unwrap()
 }
 pub async fn goal_conv(s: &Store, agent: &str) -> Uuid {
     let prompt = format!("You drive one goal of {agent}.");
-    let sql = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', $2) RETURNING conversation_id";
+    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', $2) RETURNING conversation_id";
     sq1(s, agent, sql, &[&agent, &prompt]).await
 }
 pub async fn open_goal(
@@ -347,11 +348,11 @@ pub async fn open_goal(
     let conv = goal_conv(s, a).await;
     let id = AgentId::new(a);
     shared(s, async |tx| {
-        let g = work::goal_open(tx, &id, conv, title, dir, None, None).await?;
+        let g = goals::goal_open(tx, &id, conv, title, dir, None, None).await?;
         let ids = if tasks.is_empty() {
             Vec::new()
         } else {
-            work::plan_change(tx, g, tasks, &[]).await?
+            goals::plan_change(tx, g, tasks, &[]).await?
         };
         Ok((g, conv, ids))
     })
@@ -363,15 +364,15 @@ pub async fn one_task(s: &Store) -> (GoalId, Uuid, TaskId) {
     (g, c, t[0])
 }
 pub async fn task_state(s: &Store, task: TaskId) -> String {
-    let sql = "SELECT state FROM work.tasks WHERE task_id = $1";
+    let sql = "SELECT state FROM goals.tasks WHERE task_id = $1";
     q1(s, sql, &[&task.0]).await
 }
 pub async fn todo_state(s: &Store, todo: Uuid) -> String {
-    let sql = "SELECT state FROM work.todos WHERE todo_id = $1";
+    let sql = "SELECT state FROM goals.todos WHERE todo_id = $1";
     q1(s, sql, &[&todo]).await
 }
 pub async fn stand(s: &Store, goal: GoalId) -> Stand {
-    shared(s, async |tx| work::stand(tx, goal).await)
+    shared(s, async |tx| goals::stand(tx, goal).await)
         .await
         .unwrap()
 }
@@ -401,7 +402,7 @@ pub struct Run {
 }
 async fn runs_where(s: &Store, col: &str, id: Uuid) -> Vec<Run> {
     let sql = format!(
-        "SELECT r.run_id, r.attempt, r.state, r.started_by, r.verified_by, r.cause, r.brief, r.not_before, r.claim FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.{col} = $1 ORDER BY t.n, r.attempt"
+        "SELECT r.run_id, r.attempt, r.state, r.started_by, r.verified_by, r.cause, r.brief, r.not_before, r.claim FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.{col} = $1 ORDER BY t.n, r.attempt"
     );
     let to_run = |r: Row| Run {
         id: RunId(r.get(0)),
@@ -427,19 +428,19 @@ pub async fn goal_runs(s: &Store, goal: GoalId) -> Vec<Run> {
     runs_where(s, "goal_id", goal.0).await
 }
 pub async fn goal_state(s: &Store, goal: GoalId) -> String {
-    let sql = "SELECT state FROM work.goals WHERE goal_id = $1";
+    let sql = "SELECT state FROM goals.goals WHERE goal_id = $1";
     q1(s, sql, &[&goal.0]).await
 }
 pub async fn settled(s: &Store, conv: Uuid) -> bool {
-    let sql = "SELECT NOT EXISTS (SELECT FROM memory.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+    let sql = "SELECT NOT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
     sq1(s, "alpha", sql, &[&conv]).await
 }
 pub async fn app_turns(s: &Store) -> Vec<String> {
-    let sql = "SELECT t.state FROM memory.turns t JOIN memory.conversations c USING (conversation_id) WHERE c.kind <> 'goal' ORDER BY t.seq";
+    let sql = "SELECT t.state FROM talk.turns t JOIN talk.conversations c USING (conversation_id) WHERE c.kind <> 'goal' ORDER BY t.seq";
     scol1(s, "alpha", sql, &[]).await
 }
 pub async fn pointing(s: &Store, item: Uuid) -> i64 {
-    let sql = "SELECT count(*) FROM memory.messages WHERE native #>> '{ref,id}' = $1::uuid::text";
+    let sql = "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,id}' = $1::uuid::text";
     sq1(s, "alpha", sql, &[&item]).await
 }
 pub fn api(core: &Core) -> &str {
@@ -543,7 +544,7 @@ pub async fn end_run(s: &Store, run: RunId, claim: Claim, result: Option<&str>) 
         result,
         head: None,
     };
-    shared(s, async |tx| work::run_end(tx, run, claim, e).await).await
+    shared(s, async |tx| goals::run_end(tx, run, claim, e).await).await
 }
 pub struct GoalBox {
     pub db: Database,

@@ -18,14 +18,14 @@ const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD
 
 const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
             CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
-        FROM memory.messages AS m WHERE m.uid = ANY($1)
+        FROM talk.messages AS m WHERE m.uid = ANY($1)
     UNION ALL
     SELECT 'line:' || l.line_id, coalesce('line of page:' || l.page_slug, 'line about ' || l.who)
-        FROM brain.lines AS l WHERE l.line_id = ANY($2)";
+        FROM memory.lines AS l WHERE l.line_id = ANY($2)";
 
 const LINE_PAGES: &str = "SELECT l.line_id, 'page:' || l.page_slug,
         CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END
-    FROM brain.lines AS l
+    FROM memory.lines AS l
     WHERE l.line_id = ANY($1) AND l.page_slug IS NOT NULL";
 
 pub fn register(tools: &mut Tools, needs: &Needs) {

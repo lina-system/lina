@@ -197,7 +197,7 @@ async fn history(core: &Core) -> Value {
 async fn turns(owner: &Client) -> Vec<(Uuid, String)> {
     owner
         .query(
-            "SELECT turn_id, state FROM memory.turns WHERE agent_id = 'alpha' ORDER BY seq",
+            "SELECT turn_id, state FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq",
             &[],
         )
         .await
@@ -297,7 +297,7 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     assert_eq!(t[0].1, "complete");
     let rows: Vec<Option<Uuid>> = c
         .col(
-            "SELECT turn_id FROM memory.messages WHERE agent_id = 'alpha' AND role = 'assistant'",
+            "SELECT turn_id FROM talk.messages WHERE agent_id = 'alpha' AND role = 'assistant'",
             &[],
         )
         .await;
@@ -305,7 +305,7 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     let say = c.of("say").into_iter().next().unwrap();
     let opening: String = c
         .scalar(
-            "SELECT content FROM memory.messages WHERE turn_id = $1 AND role = 'user'",
+            "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
             &[&t[0].0],
         )
         .await;
@@ -488,7 +488,7 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     let t = c.settled(2).await;
     let answered: i64 = c
         .scalar(
-            "SELECT count(*) FROM memory.messages WHERE turn_id = $1 AND native ? 'answers'",
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND native ? 'answers'",
             &[&t[1].0],
         )
         .await;
@@ -586,7 +586,7 @@ async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lin
     c.settled(2).await;
 
     let stored: Vec<String> = c
-        .col("SELECT line FROM memory.session_lines ORDER BY seq", &[])
+        .col("SELECT line FROM talk.session_lines ORDER BY seq", &[])
         .await;
     let opened: Vec<String> =
         serde_json::from_str(&fs::read_to_string(&c.stand_in.record).unwrap()).unwrap();
@@ -734,7 +734,7 @@ async fn a_read_whose_result_line_comes_in_a_rewrite_is_a_source() {
     c.post(&sending(&frames)).await;
     assert_eq!(c.settled(1).await[0].1, "complete");
     let kept: Vec<(String, String, String)> = c.owner
-        .query("SELECT s.origin, s.body, m.tool_call_id FROM memory.sources s JOIN memory.messages m USING (message_id) WHERE s.agent_id = 'alpha' AND s.kind = 'file'", &[])
+        .query("SELECT s.origin, s.body, m.tool_call_id FROM memory.sources s JOIN talk.messages m USING (message_id) WHERE s.agent_id = 'alpha' AND s.kind = 'file'", &[])
         .await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
     assert_eq!(
         kept,
@@ -799,14 +799,14 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
     let t = c.settled(2).await;
     let noted: i64 = c
         .scalar(
-            "SELECT count(*) FROM memory.messages WHERE turn_id = $1 AND native ? 'skills'",
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND native ? 'skills'",
             &[&t[0].0],
         )
         .await;
     assert_eq!(noted, 1, "the note is a row of its turn");
     let stored: String = c
         .scalar(
-            "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'alpha'",
+            "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'alpha'",
             &[],
         )
         .await;
@@ -910,7 +910,7 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
     let t = c.settled(2).await;
     assert!(t.iter().all(|(_, s)| s == "complete"), "{t:?}");
     let users: Vec<String> = c
-        .col("SELECT content FROM memory.messages WHERE turn_id = $1 AND role = 'user' AND native IS NULL ORDER BY message_id", &[&t[0].0])
+        .col("SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native IS NULL ORDER BY message_id", &[&t[0].0])
         .await;
     assert_eq!(
         users.len(),
@@ -942,7 +942,7 @@ async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
         .await;
     let t = c.settled(1).await;
     let calls: Vec<(String, i64, bool, i32, Option<i32>, Value)> = c.owner
-        .query("SELECT purpose, (extract(epoch FROM started_at) * 1000)::bigint, failed, duration_ms, first_token_ms, usage FROM memory.model_calls WHERE turn_id = $1 AND agent_id = 'alpha' ORDER BY started_at", &[&t[0].0])
+        .query("SELECT purpose, (extract(epoch FROM started_at) * 1000)::bigint, failed, duration_ms, first_token_ms, usage FROM public.model_calls WHERE turn_id = $1 AND agent_id = 'alpha' ORDER BY started_at", &[&t[0].0])
         .await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))).collect();
     let last = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 0}});
     assert_eq!(
@@ -968,7 +968,7 @@ async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
     );
     let usage: Value = c
         .scalar(
-            "SELECT usage FROM memory.turns WHERE turn_id = $1",
+            "SELECT usage FROM talk.turns WHERE turn_id = $1",
             &[&t[0].0],
         )
         .await;
@@ -993,7 +993,7 @@ async fn an_answer_streams_in_bubbles_named_as_their_rows() {
         .await;
     let conv: Uuid = c
         .scalar(
-            "SELECT conversation_id FROM memory.conversations WHERE agent_id = 'alpha'",
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha'",
             &[],
         )
         .await;
@@ -1056,10 +1056,7 @@ async fn scripted(name: &str, turns_val: Value) -> (String, usize) {
     let (turn, state) = c.settled(1).await.remove(0);
     assert_eq!(state, "failed");
     let error = c
-        .scalar(
-            "SELECT error FROM memory.turns WHERE turn_id = $1",
-            &[&turn],
-        )
+        .scalar("SELECT error FROM talk.turns WHERE turn_id = $1", &[&turn])
         .await;
     (error, retries)
 }

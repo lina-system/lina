@@ -49,7 +49,7 @@ async fn channels_backlog_and_extract() {
         db.lina_core(&["keep", "channels", f.to_str().unwrap()]);
     };
     let msg_id = async |room: &str, id: &str| -> i64 {
-        q1(&db, "SELECT m.message_id FROM channel.messages AS m JOIN channel.rooms AS r USING (room_id) WHERE r.key = $1 AND m.key = $2", &[&room, &id]).await
+        q1(&db, "SELECT m.message_id FROM memory.channel_messages AS m JOIN memory.channel_rooms AS r USING (room_id) WHERE r.key = $1 AND m.key = $2", &[&room, &id]).await
     };
     let extracted_chan = async |msg: i64| {
         let q = "SELECT mark FROM memory.refine_marks WHERE refiner = 'extract' AND subject = 'channel'";
@@ -90,7 +90,7 @@ async fn channels_backlog_and_extract() {
         lacks! { block; &t };
     }
     lacks! { block; NOTICE };
-    let ls: Vec<(String, i64)> = q2(&db, "SELECT l.grade, s.message_id FROM brain.lines AS l JOIN brain.line_channel_sources AS s USING (line_id)", &[]).await;
+    let ls: Vec<(String, i64)> = q2(&db, "SELECT l.grade, s.message_id FROM memory.lines AS l JOIN memory.line_channel_sources AS s USING (line_id)", &[]).await;
     assert!(ls == [("external".into(), later)]);
 
     arrive(

@@ -8,8 +8,8 @@ use std::process::{self, Command};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use lina_core::goals;
 use lina_core::store::AgentId;
-use lina_core::work;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -108,15 +108,15 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
     let (db, store) = setup_store("contract_devices").await;
     let (alpha, lease) = (AgentId::new("alpha"), Duration::from_secs(60));
     let (box_m, gone) = sh! { store, |tx|
-        let kept = work::machine_invite(tx, "box", &alpha, "code-1", lease).await?;
-        let gone = work::machine_invite(tx, "gone", &alpha, "code-2", lease).await?;
-        seq! { work::machine_invite(tx, "quiet", &alpha, "code-3", lease).await?; work::machine_join(tx, "code-1", "token-1").await?; }
+        let kept = goals::machine_invite(tx, "box", &alpha, "code-1", lease).await?;
+        let gone = goals::machine_invite(tx, "gone", &alpha, "code-2", lease).await?;
+        seq! { goals::machine_invite(tx, "quiet", &alpha, "code-3", lease).await?; goals::machine_join(tx, "code-1", "token-1").await?; }
         Ok((kept, gone))
     };
     let (goal, _) = open_goal(&store, "alpha", "Ship it").await;
     let first = plan(&store, goal, &[task("Write it", None)]).await[0];
     seq! {
-        sh! { store, |tx| work::machine_remove(tx, gone).await?; let ts = ["codex".to_owned(), "claude".to_owned()]; work::machine_seen(tx, box_m, &ts, &facts_with(work::Os::Linux, &[], 2, 1, false, false)).await };
+        sh! { store, |tx| goals::machine_remove(tx, gone).await?; let ts = ["codex".to_owned(), "claude".to_owned()]; goals::machine_seen(tx, box_m, &ts, &facts_with(goals::Os::Linux, &[], 2, 1, false, false)).await };
         queue_run(&store, first, None).await; claim_run(&store, box_m, &["codex"], &[], lease).await.expect("the machine takes the run");
     }
     let (_m, core) = start_local(&db, &home("devices"), &[]);
@@ -190,14 +190,14 @@ async fn the_push_key_view_holds_the_public_key_of_the_key_in_the_environment_an
 async fn the_devices_read_shows_each_gpu_busy_while_a_batch_run_holds_it() {
     let (db, store) = setup_store("contract_devices_gpus").await;
     let gpus = &[(0, 24_000), (1, 8_000)];
-    let facts = facts_with(work::Os::Linux, gpus, 2, 1, true, true);
+    let facts = facts_with(goals::Os::Linux, gpus, 2, 1, true, true);
     let m = join_machine(&store, "box", "code-1", "token-1", &["codex"], facts).await;
     let (goal, _) = open_goal(&store, "alpha", "Transcribe it").await;
-    let needs = work::TaskNeeds::own(work::Needs {
+    let needs = goals::TaskNeeds::own(goals::Needs {
         gpu_memory: Some(16_000),
         ..Default::default()
     });
-    let t = work::NewTask {
+    let t = goals::NewTask {
         needs,
         ..task("Transcribe", None)
     };

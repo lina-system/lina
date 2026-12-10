@@ -11,7 +11,7 @@ const SAIL: &str = "the sailboat is red";
 const PIER: &str = "the pier closes at dusk";
 
 async fn msg(o: &Client, uid: &str, room: &str, content: &str) -> i64 {
-    let q = "INSERT INTO memory.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', $2, 'x', $3) RETURNING message_id, grade";
+    let q = "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', $2, 'x', $3) RETURNING message_id, grade";
     let (id, g): (i64, String) = r2(o, q, &[&uid, &content, &room]).await;
     assert_eq!(g, "external");
     id
@@ -20,18 +20,18 @@ async fn msg(o: &Client, uid: &str, room: &str, content: &str) -> i64 {
 async fn add(a: &Client, p: &str, at: &str, t: &str, s: i64) -> Option<i64> {
     one(
         a,
-        "SELECT brain.add_line($1, NULL, $2::text::date, $3, ARRAY[$4::bigint])",
+        "SELECT memory.add_line($1, NULL, $2::text::date, $3, ARRAY[$4::bigint])",
         &[&p, &at, &t, &s],
     )
     .await
 }
 
 async fn uids(o: &Client, l: i64) -> Vec<String> {
-    q1(o, "SELECT m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id) WHERE s.line_id = $1 ORDER BY m.message_id", &[&l]).await
+    q1(o, "SELECT m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id) WHERE s.line_id = $1 ORDER BY m.message_id", &[&l]).await
 }
 
 async fn seen(o: &Client, l: i64) -> Vec<(String, String)> {
-    q2(o, "SELECT m.uid, s.seen::text FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id) WHERE s.line_id = $1 ORDER BY s.seen, m.message_id", &[&l]).await
+    q2(o, "SELECT m.uid, s.seen::text FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id) WHERE s.line_id = $1 ORDER BY s.seen, m.message_id", &[&l]).await
 }
 
 #[tokio::test]
@@ -74,10 +74,10 @@ async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
     )
     .await;
     let alpha = agent(&db, "alpha").await;
-    let page: String = one(&alpha, "SELECT brain.person_page('soren', false)", &[]).await;
+    let page: String = one(&alpha, "SELECT memory.person_page('soren', false)", &[]).await;
 
     let line = add(&alpha, &page, "2026-01-02", SAIL, first).await.unwrap();
-    let sql = "SELECT count(*)::bigint, min(text), min(at)::text FROM brain.lines WHERE page_slug = $1 AND memory.fold(text) = memory.fold($2)";
+    let sql = "SELECT count(*)::bigint, min(text), min(at)::text FROM memory.lines WHERE page_slug = $1 AND memory.fold(text) = memory.fold($2)";
     let q_hit = "SELECT count(*) FROM memory.search(ARRAY['sailboat']::text[], NULL, NULL, 50) AS hit WHERE hit.kind = 'line'";
     let pier_line = add(&alpha, &page, "2026-01-02", PIER, pier).await.unwrap();
     let copy_line = add(
@@ -89,7 +89,7 @@ async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
     )
     .await
     .unwrap();
-    let q_conf = "SELECT confirmed_by FROM brain.lines WHERE text = $1";
+    let q_conf = "SELECT confirmed_by FROM memory.lines WHERE text = $1";
     check! {
         add(&alpha, &page, "2026-01-04", "The Sailboat Is Red", later).await => None;
         add(&alpha, &page, "2026-02-01", SAIL, later).await => None;
@@ -102,7 +102,7 @@ async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
         add(&alpha, &page, "2026-01-05", "The Red Hull Was Hauled Out", copy).await => None;
         uids(&owner, copy_line).await => ["messages:copied".to_owned(), "messages:copy".to_owned()];
     }
-    seq! { exec(&alpha, "SELECT brain.confirm_repeated()").await; exec(&alpha, "SELECT brain.confirm_repeated()").await; }
+    seq! { exec(&alpha, "SELECT memory.confirm_repeated()").await; exec(&alpha, "SELECT memory.confirm_repeated()").await; }
     check! {
         one::<Option<i64>>(&owner, q_conf, &[&SAIL]).await => Some(later);
         one::<Option<i64>>(&owner, q_conf, &[&PIER]).await => None;

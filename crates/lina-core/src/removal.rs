@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
 use crate::forge::{self, Git};
+use crate::goals;
 use crate::large_files::{Bucket, LargeFiles, Sha256};
 use crate::store::{Store, StoreError};
-use crate::work;
 
 pub const UNNAMED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SCRATCH_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -21,12 +21,12 @@ const SCRATCH: [&str; 2] = ["tool-results", "scratch"];
 
 const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancelled')),
         extract(epoch FROM max(r.state_at))::bigint
-    FROM work.artifacts a JOIN work.runs r USING (run_id)
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id)
     WHERE a.large AND a.commit IS NULL GROUP BY a.sha256";
 
 const STAGED_RUNS: &str = "SELECT u.run_id, r.state, extract(epoch FROM r.state_at)::bigint,
-        EXISTS (SELECT 1 FROM work.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
-    FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN work.runs r USING (run_id)";
+        EXISTS (SELECT 1 FROM goals.artifacts a WHERE a.run_id = u.run_id AND a.commit IS NULL)
+    FROM unnest($1::uuid[]) AS u(run_id) LEFT JOIN goals.runs r USING (run_id)";
 
 type StagedRun = (String, i64, bool);
 
@@ -119,7 +119,7 @@ async fn read_pointers(forge: &Git, repo: &str) -> Result<HashSet<Sha256>, (bool
 async fn read_forge(store: &Store, forge: &Git) -> Named {
     let files = async {
         let (current, repos) = store
-            .shared(async |tx| Ok((work::areas(tx).await?, work::area_repos(tx).await?)))
+            .shared(async |tx| Ok((goals::areas(tx).await?, goals::area_repos(tx).await?)))
             .await
             .map_err(store_err)?;
         let mut named = read_pointers(forge, forge::INBOX)

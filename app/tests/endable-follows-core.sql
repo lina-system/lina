@@ -3,13 +3,13 @@
 -- a finished goal left behind) and three ended ones: one the person ticked, two the agent ended on the person's word.
 -- The open goal's question keeps it waiting on the person, so the core never wakes it.
 WITH c AS (
-  INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+  INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
   VALUES (gen_random_uuid(), 'mock', 'goal', 'You are mock.'), (gen_random_uuid(), 'mock', 'goal', 'You are mock.')
   RETURNING conversation_id
 ), numbered AS (
   SELECT conversation_id, row_number() OVER () AS n FROM c
 )
-INSERT INTO work.goals (goal_id, agent, conversation_id, title, direction, line, wake_tries, state)
+INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, line, wake_tries, state)
 SELECT CASE n WHEN 1 THEN '50900000-0000-4000-8000-000000000001'::uuid ELSE '50900000-0000-4000-8000-000000000002'::uuid END,
        'mock', conversation_id,
        CASE n WHEN 1 THEN '저녁 모임 준비' ELSE '여름 사진 앨범' END,
@@ -18,7 +18,7 @@ SELECT CASE n WHEN 1 THEN '50900000-0000-4000-8000-000000000001'::uuid ELSE '509
        CASE n WHEN 1 THEN 'open' ELSE 'done' END
 FROM numbered;
 
-INSERT INTO work.todos (todo_id, keeper, goal_id, what, options, opened_by, state, ended_by, answer, answer_source, note, shown_at)
+INSERT INTO goals.todos (todo_id, keeper, goal_id, what, options, opened_by, state, ended_by, answer, answer_source, note, shown_at)
 VALUES
   ('50900000-0000-4000-8000-000000000011', 'mock', NULL, '우표 사기', '{}', 'person', 'open', NULL, NULL, NULL, NULL, now()),
   ('50900000-0000-4000-8000-000000000012', 'mock', NULL, '서명한 신청서 보내기', '{}', 'agent', 'open', NULL, NULL, NULL, NULL, now()),

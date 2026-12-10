@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::artifacts::{self, STAGING_LIMIT};
+use lina_core::goals::{self, End, RunId};
 use lina_core::store::Store;
-use lina_core::work::{self, End, RunId};
 use reqwest::StatusCode;
 use serde_json::Value;
 use uuid::Uuid;
@@ -79,7 +79,7 @@ async fn a_file_that_would_take_the_staging_over_its_limit_is_refused_until_ther
     assert_eq!(put().await.status(), StatusCode::NO_CONTENT);
 }
 
-async fn claimed_run(store: &Store) -> (RunId, lina_core::work::Claim) {
+async fn claimed_run(store: &Store) -> (RunId, lina_core::goals::Claim) {
     queue_one(
         store,
         "notes",
@@ -94,7 +94,7 @@ async fn claimed_run(store: &Store) -> (RunId, lina_core::work::Claim) {
     .await;
     let (id, _) = join_machine(store, "scripted").await;
     let cl = shared(store, async |tx| {
-        work::run_claim(tx, id, &["claude".into()], &[], Duration::from_secs(600)).await
+        goals::run_claim(tx, id, &["claude".into()], &[], Duration::from_secs(600)).await
     })
     .await
     .unwrap();
@@ -105,7 +105,7 @@ async fn run_rejected_upload_race(
     store: &Store,
     home: &Path,
     run: RunId,
-    claim: lina_core::work::Claim,
+    claim: lina_core::goals::Claim,
     bytes: &[u8],
     commit_first: Option<&str>,
 ) {
@@ -121,16 +121,16 @@ async fn run_rejected_upload_race(
             .shared(async move |tx| {
                 if let Some(name) = first_name {
                     assert!(
-                        work::artifact_add(tx, run, Some(claim), &name, &sha, bytes_len, false)
+                        goals::artifact_add(tx, run, Some(claim), &name, &sha, bytes_len, false)
                             .await?
                     );
                 } else {
-                    assert!(work::run_renew(tx, run, claim, Duration::from_secs(600)).await?);
+                    assert!(goals::run_renew(tx, run, claim, Duration::from_secs(600)).await?);
                 }
                 let _ = locked_tx.send(());
                 let _ = commit_rx.await;
                 assert!(
-                    work::run_end(
+                    goals::run_end(
                         tx,
                         run,
                         claim,
@@ -187,7 +187,7 @@ async fn rejected_upload_does_not_unstage_a_committed_identical_blob() {
     let bytes = b"identical artifact payload\n";
     let (_db, home, _, store, run) =
         race_case("staging_concurrent_blob", bytes, Some("a.txt")).await;
-    let artifact = shared(&store, async |tx| work::artifact(tx, run, "a.txt").await)
+    let artifact = shared(&store, async |tx| goals::artifact(tx, run, "a.txt").await)
         .await
         .expect("a.txt row exists");
     let read = artifacts::read(&home, None, run, "a.txt", &artifact).await;

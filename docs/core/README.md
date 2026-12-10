@@ -23,7 +23,7 @@
 ## Parts
 
 - [agents.md](agents.md): agent configuration and `lina-core agent set`
-- [brain.md](brain.md): brain wiki index, pages, lines, and person refiner
+- [pages.md](pages.md): memory pages: the wiki index, pages, lines, and person refiner
 - [channels.md](channels.md): `keep channels`, passes, and roster linking
 - [compress.md](compress.md): turn compaction triggers and summaries
 - [desk.md](desk.md): Desk forge APIs and draft/final workflows
@@ -35,18 +35,18 @@
 - [lock.md](lock.md): single-core advisory lock and crash recovery
 - [mcp.md](mcp.md): `LINA_HOME/mcp.json`, per-agent filters, and OAuth trust
 - [mock.md](mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
-- [notices.md](notices.md): one-line non-card agent notices (`work.notices`)
+- [notices.md](notices.md): one-line non-card agent notices (`talk.notices`)
 - [pairing.md](pairing.md): device pairing codes and token management
 - [point.md](point.md): card/report pointing messages in talk history
 - [push.md](push.md): Web Push subscriptions and VAPID delivery
 - [questions.md](questions.md): clarify, approval, and secret cards
 - [redact.md](redact.md): exact and pattern secret redaction rules
 - [refine.md](refine.md): summary, extract, promote, consolidate, and embed loops
-- [reports.md](reports.md): `work.reports` reads
+- [reports.md](reports.md): `goals.report_items` reads
 - [routines.md](routines.md): `lina-core routine set`, ticks, and nightly jobs
 - [runner.md](runner.md): `lina-runner` polling, GPU matching, leases, and secrets
 - [secrets.md](secrets.md): `op` vault backend and `lina-core secrets check`
-- [settings.md](settings.md): versioned `work.settings` and device checks
+- [settings.md](settings.md): versioned `public.settings` and device checks
 - [sources.md](sources.md): immutable external originals and line citations
 - [storage.md](storage.md): `storage backup` and `storage check`
 - [talk.md](talk.md): talk routes, turns, briefing, references, and stop path
@@ -54,4 +54,4 @@
 - [tools.md](tools.md): host tool table and contracts
 - [verify.md](verify.md): run verification, artifact storage, and plain subagent
 - [voice.md](voice.md): `lina-core voice check` persona evaluation
-- [work.md](work.md): `work.*` record tables, functions, and `work.items`
+- [goals.md](goals.md): the goals record: `goals.*` tables, functions, and `goals.items`

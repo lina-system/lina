@@ -13,9 +13,9 @@ use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::redact::Exact;
-use lina_core::run_result::RunResult;
-use lina_core::runner_tools::{Brief, Mode, Tool};
+use lina_core::goals::run_result::RunResult;
+use lina_core::goals::runner_tools::{Brief, Mode, Tool};
+use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
 use serde_json::{Value, json};

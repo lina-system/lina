@@ -1,6 +1,6 @@
 //! The states of a line (migration 0197): a line is replaced, ended or contested without being deleted, the person's
 //! own lines change only by the person's word, a text close to a shown line is answered rather than written, and a
-//! search shows only current and contested lines. Each change of state leaves its row in brain.line_events.
+//! search shows only current and contested lines. Each change of state leaves its row in memory.line_events.
 
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -25,14 +25,14 @@ fn shown(k: &str, s: Option<i64>, p: Option<i64>) -> (String, Option<i64>, Optio
 }
 
 async fn said(o: &Client, uid: &str) -> i64 {
-    let q = "INSERT INTO memory.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256) VALUES ($1, 'agent', 'alpha', 'agent', 'user', 'owner', 'said to alpha', 'x') RETURNING message_id, grade";
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256) VALUES ($1, 'agent', 'alpha', 'agent', 'user', 'owner', 'said to alpha', 'x') RETURNING message_id, grade";
     let (id, g): (i64, String) = r2(o, q, &[&uid]).await;
     assert_eq!(g, "owner");
     id
 }
 
 async fn outside(o: &Client, uid: &str) -> i64 {
-    let q = "INSERT INTO memory.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', 'said outside', 'x', 'messages:discord:room') RETURNING message_id, grade";
+    let q = "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id) VALUES ($1, 'messages', 'agents', 'user', 'said outside', 'x', 'messages:discord:room') RETURNING message_id, grade";
     let (id, g): (i64, String) = r2(o, q, &[&uid]).await;
     assert_eq!(g, "external");
     id
@@ -49,18 +49,18 @@ impl Ctx {
     async fn open(name: &str) -> Self {
         let (_db, o) = open_owner(name).await;
         let a = agent(&_db, "alpha").await;
-        let p = one(&a, "SELECT brain.person_page('owner', false)", &[]).await;
+        let p = one(&a, "SELECT memory.person_page('owner', false)", &[]).await;
         Self { _db, o, a, p }
     }
     async fn rem(&self, t: &str, s: i64, r: Option<i64>, k: Option<i64>) -> (String, i64) {
         let q =
-            "SELECT outcome, line_id FROM brain.remember_line($1, current_date, $2, $3, $4, $5)";
+            "SELECT outcome, line_id FROM memory.remember_line($1, current_date, $2, $3, $4, $5)";
         r2(&self.a, q, &[&self.p, &t, &s, &r, &k]).await
     }
     async fn add(&self, t: &str, s: i64) -> Option<i64> {
         one(
             &self.a,
-            "SELECT brain.add_line($1, NULL, current_date, $2, ARRAY[$3::bigint])",
+            "SELECT memory.add_line($1, NULL, current_date, $2, ARRAY[$3::bigint])",
             &[&self.p, &t, &s],
         )
         .await
@@ -68,7 +68,7 @@ impl Ctx {
     async fn end(&self, l: i64, r: &str, s: i64) -> bool {
         one(
             &self.a,
-            "SELECT brain.end_line($1, $2, ARRAY[$3::bigint])",
+            "SELECT memory.end_line($1, $2, ARRAY[$3::bigint])",
             &[&l, &r, &s],
         )
         .await
@@ -76,7 +76,7 @@ impl Ctx {
     async fn contest(&self, l: i64, o: i64, s: i64) {
         run(
             &self.a,
-            "SELECT brain.contest_lines($1, $2, ARRAY[$3::bigint])",
+            "SELECT memory.contest_lines($1, $2, ARRAY[$3::bigint])",
             &[&l, &o, &s],
         )
         .await;
@@ -84,13 +84,13 @@ impl Ctx {
     async fn state(&self, l: i64) -> (String, Option<i64>, Option<i64>) {
         r3(
             &self.o,
-            "SELECT state, replaced_by, contested_with FROM brain.lines WHERE line_id = $1",
+            "SELECT state, replaced_by, contested_with FROM memory.lines WHERE line_id = $1",
             &[&l],
         )
         .await
     }
     async fn hist(&self, l: i64) -> Vec<Event> {
-        let q = "SELECT kind, reason, before, after FROM brain.line_events WHERE line_id = $1 ORDER BY event_id";
+        let q = "SELECT kind, reason, before, after FROM memory.line_events WHERE line_id = $1 ORDER BY event_id";
         self.o
             .query(q, &[&l])
             .await
@@ -129,7 +129,7 @@ async fn only_the_persons_own_message_replaces_or_ends_an_owner_line_or_a_file_l
     let stranger = outside(&c.o, "messages:stranger").await;
     let person = said(&c.o, "alpha:person").await;
     let mut protected = Vec::new();
-    let sql = "INSERT INTO brain.lines (page_slug, at, grade, in_file, text) VALUES ($1, current_date, $2, $3, $4) RETURNING line_id";
+    let sql = "INSERT INTO memory.lines (page_slug, at, grade, in_file, text) VALUES ($1, current_date, $2, $3, $4) RETURNING line_id";
     table! { |(g, f, t)| { protected.push((one::<i64>(&c.o, sql, &[&c.p, &g, &f, &t]).await, t)); };
         ("owner", false, "the boat is called wren"); ("agent", true, "the mooring is at berth four");
     }
@@ -146,7 +146,7 @@ async fn only_the_persons_own_message_replaces_or_ends_an_owner_line_or_a_file_l
         }
     }
     let (wren, berth) = (protected[0].0, protected[1].0);
-    check! { count_of(&c.o, "SELECT count(*) FROM brain.lines", &[]).await => 2; }
+    check! { count_of(&c.o, "SELECT count(*) FROM memory.lines", &[]).await => 2; }
     let (kind, heron) = c
         .rem("the boat is now called heron", person, Some(wren), None)
         .await;
@@ -166,14 +166,14 @@ async fn replacing_or_ending_a_line_empties_the_compiled_truth_of_its_page_of_ro
         if let Some(t) = text {
             run(
                 &c.o,
-                "UPDATE brain.pages SET compiled_truth = $2 WHERE slug = $1",
+                "UPDATE memory.pages SET compiled_truth = $2 WHERE slug = $1",
                 &[&c.p, &t],
             )
             .await;
         }
         one(
             &c.o,
-            "SELECT compiled_truth FROM brain.pages WHERE slug = $1",
+            "SELECT compiled_truth FROM memory.pages WHERE slug = $1",
             &[&c.p],
         )
         .await
@@ -195,19 +195,19 @@ async fn replacing_or_ending_a_line_empties_the_compiled_truth_of_its_page_of_ro
 async fn the_persons_message_replaces_a_line_of_their_marked_file_from_the_shared_page_only() {
     let c = Ctx::open("line_states_marked_file").await;
     let person = said(&c.o, "alpha:person").await;
-    let own: String = one(&c.a, "SELECT brain.person_page('owner', true)", &[]).await;
-    let harbour: i64 = one(&c.o, "WITH file AS (INSERT INTO brain.pages (slug, page_id, path, type, title, compiled_truth, content_sha256, marked_person)
+    let own: String = one(&c.a, "SELECT memory.person_page('owner', true)", &[]).await;
+    let harbour: i64 = one(&c.o, "WITH file AS (INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256, marked_person)
                  VALUES ('people/keeper', 7, 'people/keeper.md', 'person', 'Keeper', '', 'x', 'owner') RETURNING slug)
-        INSERT INTO brain.lines (page_slug, at, grade, in_file, text) SELECT slug, current_date, 'owner', true, 'the boat lies in the north harbour' FROM file RETURNING line_id", &[]).await;
+        INSERT INTO memory.lines (page_slug, at, grade, in_file, text) SELECT slug, current_date, 'owner', true, 'the boat lies in the north harbour' FROM file RETURNING line_id", &[]).await;
     let txt = "the boat lies in the south harbour";
     let (kind, south) = c.rem(txt, person, Some(harbour), None).await;
     let q_rem =
-        "SELECT outcome, line_id FROM brain.remember_line($1, current_date, $2, $3, $4, NULL)";
+        "SELECT outcome, line_id FROM memory.remember_line($1, current_date, $2, $3, $4, NULL)";
     check! {
         r2::<String, i64>(&c.a, q_rem, &[&own, &txt, &person, &Some(harbour)]).await => out("missing", harbour);
         kind => "added";
         c.state(harbour).await => shown("replaced", Some(south), None);
-        one::<String>(&c.o, "SELECT page_slug FROM brain.lines WHERE line_id = $1", &[&south]).await => c.p;
+        one::<String>(&c.o, "SELECT page_slug FROM memory.lines WHERE line_id = $1", &[&south]).await => c.p;
     }
 }
 
@@ -217,7 +217,7 @@ async fn an_ended_line_keeps_its_time_and_reason_and_cannot_be_ended_again() {
     let person = said(&c.o, "alpha:person").await;
     let text = "the gym membership runs until june";
     let (_, line) = c.rem(text, person, None, None).await;
-    let q = "SELECT state, ended_at IS NOT NULL, end_reason FROM brain.lines WHERE line_id = $1";
+    let q = "SELECT state, ended_at IS NOT NULL, end_reason FROM memory.lines WHERE line_id = $1";
     check! {
         c.end(line, "cancelled", person).await => true;
         r3::<String, bool, String>(&c.o, q, &[&line]).await => ("ended".to_owned(), true, "cancelled".to_owned());
@@ -225,7 +225,7 @@ async fn an_ended_line_keeps_its_time_and_reason_and_cannot_be_ended_again() {
     }
     assert_refused(
         &c.a,
-        &format!("SELECT brain.end_line({line}, 'cancelled', ARRAY[{person}::bigint])"),
+        &format!("SELECT memory.end_line({line}, 'cancelled', ARRAY[{person}::bigint])"),
         SqlState::INSUFFICIENT_PRIVILEGE,
     )
     .await;
@@ -256,11 +256,11 @@ async fn contested_lines_point_at_each_other_until_one_is_replaced_or_deleted() 
     let d = c.add("someone heard it was cancelled", gone).await.unwrap();
     seq! {
         c.contest(b, d, person).await;
-        run(&c.o, "DELETE FROM memory.messages WHERE message_id = $1", &[&gone]).await;
+        run(&c.o, "DELETE FROM talk.messages WHERE message_id = $1", &[&gone]).await;
         assert_eq!(c.state(b).await, shown("current", None, None));
         c.contest(b, next, person).await;
-        run(&c.o, "DELETE FROM brain.pages WHERE slug = $1", &[&c.p]).await;
-        assert_eq!(count_of(&c.o, "SELECT count(*) FROM brain.lines", &[]).await, 0);
+        run(&c.o, "DELETE FROM memory.pages WHERE slug = $1", &[&c.p]).await;
+        assert_eq!(count_of(&c.o, "SELECT count(*) FROM memory.lines", &[]).await, 0);
     }
 }
 
@@ -321,7 +321,7 @@ async fn a_search_finds_the_new_line_and_not_the_replaced_or_ended_one_on_either
         .await;
     assert!(c.end(broken, "repaired", person).await);
     let put = format!(
-        "SELECT vec.put('line', $1, 'm', {VECTOR}, md5((SELECT text FROM brain.lines WHERE line_id = $1)))"
+        "SELECT memory.put_vector('line', $1, 'm', {VECTOR}, md5((SELECT text FROM memory.lines WHERE line_id = $1)))"
     );
     table! { |l| { run(&c.a, &put, &[&l]).await; }; old; new; broken; }
     table! { |(t, v)| { assert_eq!(query_strs(&c.a, &format!("SELECT ref FROM memory.search(ARRAY['{t}']::text[], {v}, 'm', 50) WHERE kind = 'line'")).await, [format!("line:{new}")], "{t}"); };
@@ -333,14 +333,14 @@ async fn a_search_finds_the_new_line_and_not_the_replaced_or_ended_one_on_either
 async fn fifty_ended_lines_nearer_in_meaning_do_not_hide_a_current_line() {
     let c = Ctx::open("line_states_search_nearest").await;
     let person = said(&c.o, "alpha:person").await;
-    let ins = "INSERT INTO brain.lines (page_slug, at, grade, text, state, ended_at, end_reason) SELECT $1, current_date, 'agent', 'the canoe was at mooring ' || n, 'ended', now(), 'moved' FROM generate_series(1, 50) AS n";
+    let ins = "INSERT INTO memory.lines (page_slug, at, grade, text, state, ended_at, end_reason) SELECT $1, current_date, 'agent', 'the canoe was at mooring ' || n, 'ended', now(), 'moved' FROM generate_series(1, 50) AS n";
     run(&c.o, ins, &[&c.p]).await;
     let (_, live) = c
         .rem("the canoe is on the trailer", person, None, None)
         .await;
     let further = "('[1,1' || repeat(',0', 1022) || ']')::vector";
     seq! {
-        exec(&c.a, &format!("SELECT vec.put('line', l.line_id, 'm', CASE WHEN l.line_id = {live} THEN {further} ELSE {VECTOR} END, md5(l.text)) FROM brain.lines AS l")).await;
+        exec(&c.a, &format!("SELECT memory.put_vector('line', l.line_id, 'm', CASE WHEN l.line_id = {live} THEN {further} ELSE {VECTOR} END, md5(l.text)) FROM memory.lines AS l")).await;
         assert_eq!(query_strs(&c.a, &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {VECTOR}, 'm', 50)")).await, [format!("line:{live}")]);
     }
 }
@@ -348,8 +348,8 @@ async fn fifty_ended_lines_nearer_in_meaning_do_not_hide_a_current_line() {
 #[tokio::test]
 async fn the_table_refuses_a_state_without_its_fields_and_fields_without_their_state() {
     let c = Ctx::open("line_states_checks").await;
-    let other: i64 = one(&c.o, "INSERT INTO brain.lines (who, at, grade, text) VALUES ('mina', current_date, 'agent', 'x') RETURNING line_id", &[]).await;
-    table! { |(cols, vals)| { assert_refused(&c.o, &format!("INSERT INTO brain.lines (who, at, grade, text, {cols}) VALUES ('mina', current_date, 'agent', 'y', {vals})"), SqlState::CHECK_VIOLATION).await; };
+    let other: i64 = one(&c.o, "INSERT INTO memory.lines (who, at, grade, text) VALUES ('mina', current_date, 'agent', 'x') RETURNING line_id", &[]).await;
+    table! { |(cols, vals)| { assert_refused(&c.o, &format!("INSERT INTO memory.lines (who, at, grade, text, {cols}) VALUES ('mina', current_date, 'agent', 'y', {vals})"), SqlState::CHECK_VIOLATION).await; };
         ("state", "'gone'".into()); ("state, replaced_by", format!("'current', {other}")); ("state, ended_at", "'ended', now()".into());
         ("state, end_reason", "'ended', 'moved'".into()); ("state, ended_at, end_reason", "'ended', now(), 'Moved Away'".into());
         ("state, ended_at, end_reason", "'current', now(), 'moved'".into()); ("state", "'contested'".into()); ("state, contested_with", format!("'current', {other}"));
@@ -360,6 +360,6 @@ async fn the_table_refuses_a_state_without_its_fields_and_fields_without_their_s
 async fn an_agent_cannot_call_the_rules_behind_write_line() {
     let c = Ctx::open("line_states_grants").await;
     refused! { &c.a, SqlState::INSUFFICIENT_PRIVILEGE =>
-        "SELECT brain.person_said('{}')"; "SELECT brain.similar_line('x', NULL, 'x', NULL)"; "SELECT brain.check_sources('{}')";
+        "SELECT memory.person_said('{}')"; "SELECT memory.similar_line('x', NULL, 'x', NULL)"; "SELECT memory.check_sources('{}')";
     }
 }

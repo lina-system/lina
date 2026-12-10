@@ -24,7 +24,7 @@ async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
         tool,
     };
     let run = shared(s, async |tx| {
-        Ok(work::run_queue(tx, tasks[0], nr).await?.unwrap())
+        Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
     })
     .await;
     (goal, tasks[0], run)
@@ -32,7 +32,7 @@ async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
 async fn try_claim(s: &Store, machine: MachineId, tool: &str) -> Option<Claimed> {
     let (tools, dur) = ([tool.into()], Duration::from_secs(600));
     shared(s, async |tx| {
-        work::run_claim(tx, machine, &tools, &[], dur).await
+        goals::run_claim(tx, machine, &tools, &[], dur).await
     })
     .await
 }
@@ -43,7 +43,7 @@ async fn end(s: &Store, claimed: &Claimed, result: &str) {
     assert!(end_run(s, claimed.run, claimed.claim, Some(result)).await);
 }
 async fn states(s: &Store, run: RunId) -> (String, String) {
-    let sql = "SELECT r.state, t.state FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1";
+    let sql = "SELECT r.state, t.state FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
     row2(s, sql, &[&run.0]).await
 }
 async fn wait_run_state(s: &Store, run: RunId, target: &str) {
@@ -116,13 +116,13 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     let (_, task, run) = queued_with(&s, None).await;
     end(&s, &claim(&s, machine).await, named).await;
     wait_run_state(&s, run, "rejected").await;
-    let csql = "SELECT cause FROM work.runs WHERE run_id = $1";
+    let csql = "SELECT cause FROM goals.runs WHERE run_id = $1";
     assert_eq!(
         q1::<String>(&s, csql, &[&run.0]).await,
         "exit: notes.md was not uploaded"
     );
 
-    let fsql = "SELECT run_id FROM work.runs WHERE task_id = $1 AND state = 'queued'";
+    let fsql = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'queued'";
     let run = RunId(wait_id(&s, "the rejected run has no follow-up", fsql, task.0).await);
     let claimed = claim(&s, machine).await;
     assert_eq!(claimed.run, run);
@@ -230,7 +230,7 @@ async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
     gate.send(()).unwrap();
     wait_run_state(&s, run, "proven").await;
     assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
-    let csql = "SELECT count(*) FROM work.runs WHERE task_id = $1";
+    let csql = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
     assert_eq!(q1::<i64>(&s, csql, &[&task.0]).await, 1);
 }
 
@@ -239,18 +239,18 @@ async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) ->
     let (machine, _) = invite_join(&s, "box").await;
     let (_, _, run) = queued_with(&s, None).await;
     let cl = claim(&s, machine).await;
-    let end = work::End {
+    let end = goals::End {
         cause,
         exit_code,
         result: Some(RUN_RESULT),
         head: None,
     };
     assert!(
-        shared(&s, async |tx| work::run_end(tx, cl.run, cl.claim, end)
+        shared(&s, async |tx| goals::run_end(tx, cl.run, cl.claim, end)
             .await)
         .await
     );
-    lina_core::verify::one(&s, run).await.unwrap();
+    lina_core::goals::verify::one(&s, run).await.unwrap();
     let st = states(&s, run).await;
     drop(db);
     st

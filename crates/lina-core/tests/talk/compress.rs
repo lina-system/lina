@@ -62,7 +62,7 @@ async fn small(db: &Database) {
     alpha(db);
     db_exec(
         db,
-        "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+        "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
         &[&WINDOW],
     )
     .await;
@@ -94,7 +94,7 @@ async fn compress_trigger_clipped_round_and_refusal() {
     {
         let db = support::database("talk_compress_trigger");
         let (ts, _, req) = crossed(&db, says(SUMMARY)).await;
-        let sid: i64 = db_one(&db, "SELECT summary_id FROM memory.summaries").await;
+        let sid: i64 = db_one(&db, "SELECT summary_id FROM talk.summaries").await;
         let reference = format!("sum:{sid}");
         let txt = text_of(&msgs(&req)[0]);
         let blk = &txt[txt.find(BLOCK).unwrap()..];
@@ -198,7 +198,7 @@ async fn compress_order_old_prompt_and_kill_recovery() {
     let conv_row = async |db: &Database| -> (String, Option<String>, Option<i64>, bool) {
         let r = db_row(
             db,
-            "SELECT system_prompt, summary, after_turn, stale FROM memory.conversations",
+            "SELECT system_prompt, summary, after_turn, stale FROM talk.conversations",
         )
         .await;
         (r.get(0), r.get(1), r.get(2), r.get(3))
@@ -274,7 +274,7 @@ async fn compress_order_old_prompt_and_kill_recovery() {
         say(&core, "turn 1").await;
         db_exec(
             &db,
-            "UPDATE memory.conversations SET system_prompt = $1",
+            "UPDATE talk.conversations SET system_prompt = $1",
             &[&OLD],
         )
         .await;
@@ -321,9 +321,9 @@ async fn compress_order_old_prompt_and_kill_recovery() {
         assert!(sys_p == before.0 && sum.contains("[sum:") && sum.contains("Summary."));
         let second: i64 = db_one(
             &db,
-            "SELECT seq FROM memory.turns ORDER BY seq OFFSET 1 LIMIT 1",
+            "SELECT seq FROM talk.turns ORDER BY seq OFFSET 1 LIMIT 1",
         )
         .await;
-        assert!(after_turn == Some(second) && !stale && db_cnt(&db, "memory.summaries").await == 1);
+        assert!(after_turn == Some(second) && !stale && db_cnt(&db, "talk.summaries").await == 1);
     }
 }

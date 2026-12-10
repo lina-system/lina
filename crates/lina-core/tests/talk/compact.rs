@@ -32,7 +32,7 @@ fn over_round() -> Reply {
 async fn set_window(db: &Database) {
     db_exec(
         db,
-        "UPDATE memory.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+        "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
         &[&WINDOW],
     )
     .await;
@@ -71,7 +71,7 @@ fn shortened(r: &Request, asked: &str) {
 }
 
 async fn one_chain(db: &Database) -> usize {
-    let raw: Vec<String> = db_col(db, "SELECT line FROM memory.session_lines ORDER BY seq").await;
+    let raw: Vec<String> = db_col(db, "SELECT line FROM talk.session_lines ORDER BY seq").await;
     let lines: Vec<Value> = raw
         .iter()
         .map(|s| serde_json::from_str(s).unwrap())
@@ -150,7 +150,7 @@ async fn compaction_triggers_and_refusals() {
         };
         assert!(sys(refine).starts_with(SUMMARISING) && !sent_text(before).contains(BLOCK));
         shortened(after, THIRD);
-        let prompt: String = db_one(&db, "SELECT system_prompt FROM memory.conversations").await;
+        let prompt: String = db_one(&db, "SELECT system_prompt FROM talk.conversations").await;
         assert!(sys(after) == prompt && sys(before) == sys(&sent[1]));
         let [.., said_now, call, result] = msgs(after) else {
             panic!()
@@ -206,8 +206,7 @@ async fn compaction_triggers_and_refusals() {
             shortened(again, THIRD);
             assert!(
                 sys(again)
-                    == db_one::<String>(&db, "SELECT system_prompt FROM memory.conversations")
-                        .await
+                    == db_one::<String>(&db, "SELECT system_prompt FROM talk.conversations").await
             );
             heard(
                 msgs(again).last().unwrap(),
@@ -232,11 +231,11 @@ async fn compaction_triggers_and_refusals() {
         let f = say(&core, "A first request.").await;
         ev_is(&f, "talk.started run.started error done");
         assert!(f0(&f, "error")["cause"] == "refused");
-        has! { &db_one::<String>(&db, "SELECT error FROM memory.turns").await; "maximum context length exceeded" };
+        has! { &db_one::<String>(&db, "SELECT error FROM talk.turns").await; "maximum context length exceeded" };
         assert!(m.requests().len() == 1 && stored(&db).await.0 == ["failed"]);
         let row = db_row(
             &db,
-            "SELECT summary, after_turn, stale FROM memory.conversations",
+            "SELECT summary, after_turn, stale FROM talk.conversations",
         )
         .await;
         assert!(
@@ -351,7 +350,7 @@ async fn compaction_steers_stops_and_image_refusal() {
         );
         until_requests(&m, 1).await;
         let own = owner(&db).await;
-        own.batch_execute("BEGIN; SELECT 1 FROM memory.conversations FOR NO KEY UPDATE")
+        own.batch_execute("BEGIN; SELECT 1 FROM talk.conversations FOR NO KEY UPDATE")
             .await
             .unwrap();
         release.send(()).unwrap();

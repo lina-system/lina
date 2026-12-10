@@ -16,9 +16,9 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
+use lina_core::goals::{self, GoalId, RunId, TaskId};
 use lina_core::large_files::{Address, Bucket, For, LARGEST, LargeFiles, Object, POINTER_LIMIT};
 use lina_core::store::Store;
-use lina_core::work::{self, GoalId, RunId, TaskId};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
@@ -397,7 +397,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     assert_eq!(fake.keys("files"), std::slice::from_ref(&big_hex));
     assert!(!sizes(&core.home.join("artifacts")).contains(&BIG_SIZE));
     let row = async |name: &str| {
-        shared(&store, async |tx| work::artifact(tx, run, name).await)
+        shared(&store, async |tx| goals::artifact(tx, run, name).await)
             .await
             .unwrap()
     };
@@ -871,9 +871,9 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
 async fn large_row(store: &Store, run: RunId, bytes: &[u8], state: &str, days: i64) {
     let sha = Sha256::digest(bytes).to_vec();
     shared(store, async |tx| {
-        tx.execute("INSERT INTO work.artifacts (run_id, name, sha256, bytes, large) VALUES ($1, 'film.mp4', $2, $3, true)", &[&run.0, &sha, &(bytes.len() as i64)]).await?;
+        tx.execute("INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large) VALUES ($1, 'film.mp4', $2, $3, true)", &[&run.0, &sha, &(bytes.len() as i64)]).await?;
         if state != "queued" {
-            let sql = format!("UPDATE work.runs SET state = $2, state_at = now() - interval '{days} days' WHERE run_id = $1");
+            let sql = format!("UPDATE goals.runs SET state = $2, state_at = now() - interval '{days} days' WHERE run_id = $1");
             tx.execute(&sql, &[&run.0, &state]).await?;
         }
         Ok(())
@@ -1018,7 +1018,7 @@ async fn the_removal_pass_removes_nothing_on_a_day_a_repository_cannot_be_read()
     large_row(&store, run, b"long ago", "cancelled", 8).await;
     shared(&store, async |tx| {
         tx.execute(
-            "UPDATE work.goals SET area = 'film' WHERE goal_id = $1",
+            "UPDATE goals.goals SET area = 'film' WHERE goal_id = $1",
             &[&goal.0],
         )
         .await?;

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::{Days, NaiveDate};
 
-use crate::briefing::Briefing;
+use crate::memory::briefing::Briefing;
 
 const BASE: [&str; 3] = [
     include_str!("../../../library/base/how-lina-works.md"),
@@ -16,7 +16,7 @@ const BASE: [&str; 3] = [
 #[cfg(test)]
 const BASE_CHARS: usize = 14_386;
 
-const GOAL: &str = include_str!("goal.md");
+const GOAL: &str = include_str!("goals/session.md");
 
 pub fn system(
     agent: &str,
@@ -89,7 +89,7 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{BASE, BASE_CHARS, calendar, goal_system, setup, system};
-    use crate::briefing::Briefing;
+    use crate::memory::briefing::Briefing;
 
     #[test]
     fn no_prompt_holds_a_placeholder_or_a_slot() {

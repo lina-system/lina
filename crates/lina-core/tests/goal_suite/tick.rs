@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::routine::{self, RoutineError};
-use lina_core::tick::tick;
-use lina_core::work::{RoutineChange, RoutineId};
+use lina_core::goals::cron::{self, RoutineError};
+use lina_core::goals::tick::tick;
+use lina_core::goals::{RoutineChange, RoutineId};
 
 const PROMPT: &str = "Write down what changed.";
 
@@ -15,7 +15,7 @@ fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
 }
 async fn set(s: &Store, name: &str, change: RoutineChange<'_>, now: DateTime<Utc>) -> RoutineId {
-    routine::set(s, &alpha(), name, change, now)
+    cron::set(s, &alpha(), name, change, now)
         .await
         .unwrap()
         .unwrap()
@@ -30,7 +30,7 @@ fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
 }
 async fn fires(s: &Store) -> BTreeMap<Uuid, Vec<(DateTime<Utc>, i32)>> {
     let mut out: BTreeMap<Uuid, Vec<_>> = BTreeMap::new();
-    let sql = "SELECT routine_id, slot, missed FROM work.fires ORDER BY slot";
+    let sql = "SELECT routine_id, slot, missed FROM goals.fires ORDER BY slot";
     for r in query(s, sql, &[]).await {
         out.entry(r.get(0))
             .or_default()
@@ -62,16 +62,16 @@ async fn due_routine(name: &str, prompt: &str) -> (Database, Store, Uuid) {
         ..new("0 0 1 1 *", "UTC")
     };
     let r = set(&s, "yearly", ch, set_at).await;
-    let csql = "SELECT conversation_id FROM work.routines WHERE routine_id = $1";
+    let csql = "SELECT conversation_id FROM goals.routines WHERE routine_id = $1";
     let c = q1(&s, csql, &[&r.0]).await;
     (db, s, c)
 }
 async fn turns(s: &Store, conv: Uuid) -> Vec<(Uuid, String)> {
-    let sql = "SELECT turn_id, state FROM memory.turns WHERE conversation_id = $1 ORDER BY seq";
+    let sql = "SELECT turn_id, state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq";
     srows2(s, "alpha", sql, &[&conv]).await
 }
 async fn fire_rows(s: &Store) -> Vec<(Uuid, i32)> {
-    rows2(s, "SELECT turn_id, missed FROM work.fires", &[]).await
+    rows2(s, "SELECT turn_id, missed FROM goals.fires", &[]).await
 }
 async fn wait_fire_complete(s: &Store, conv: Uuid) {
     let done = async || turns(s, conv).await.iter().any(|(_, st)| st == "complete");
@@ -126,7 +126,7 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
     assert_eq!(fired, expected);
     assert_eq!(race(&s, instant("2026-11-04T09:10:00Z")).await, 0);
 
-    let nd_sql = "SELECT routine_id, next_due FROM work.routines WHERE job IS NULL";
+    let nd_sql = "SELECT routine_id, next_due FROM goals.routines WHERE job IS NULL";
     let nd_rows = rows2::<Uuid, SystemTime>(&s, nd_sql, &[]).await;
     let next_due: BTreeMap<Uuid, DateTime<Utc>> =
         nd_rows.into_iter().map(|(id, t)| (id, t.into())).collect();
@@ -139,7 +139,7 @@ async fn racing_ticks_fire_each_slot_once_across_a_fold_and_catch_up_once() {
 
     let count: usize = fired.values().map(Vec::len).sum();
     assert_eq!(turns_count, count);
-    let sql = "SELECT count(*) FROM work.fires f JOIN work.routines s USING (routine_id) JOIN memory.turns t ON t.turn_id = f.turn_id WHERE t.conversation_id = s.conversation_id AND t.state = 'queued'";
+    let sql = "SELECT count(*) FROM goals.fires f JOIN goals.routines s USING (routine_id) JOIN talk.turns t ON t.turn_id = f.turn_id WHERE t.conversation_id = s.conversation_id AND t.state = 'queued'";
     assert_eq!(
         sq1::<i64>(&s, "alpha", sql, &[]).await,
         i64::try_from(count).unwrap()
@@ -190,7 +190,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
         "off",
     ];
     db.lina_core(&args);
-    let st_sql = "SELECT state FROM work.routines WHERE name = 'nightly' AND job IS NULL";
+    let st_sql = "SELECT state FROM goals.routines WHERE name = 'nightly' AND job IS NULL";
     let state = async || q1::<String>(&s, st_sql, &[]).await;
     assert_eq!(state().await, "off");
     let far = instant("2100-01-01T00:00:00Z");
@@ -227,7 +227,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
 async fn a_refused_set_leaves_no_conversation() {
     let (_db, s) = store("tick_refused").await;
     let at = instant("2030-01-01T00:00:00Z");
-    let refused = routine::set(&s, &alpha(), "nightly", new("0 0 * *", "UTC"), at)
+    let refused = cron::set(&s, &alpha(), "nightly", new("0 0 * *", "UTC"), at)
         .await
         .unwrap();
     assert!(
@@ -235,13 +235,7 @@ async fn a_refused_set_leaves_no_conversation() {
         "{refused:?}"
     );
     assert_eq!(
-        sq1::<i64>(
-            &s,
-            "alpha",
-            "SELECT count(*) FROM memory.conversations",
-            &[]
-        )
-        .await,
+        sq1::<i64>(&s, "alpha", "SELECT count(*) FROM talk.conversations", &[]).await,
         0
     );
 }
@@ -259,7 +253,7 @@ async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
     };
     assert!(missed >= 1, "missed {missed}");
     assert_eq!(turns(&s, conv).await, [(turn, "complete".into())]);
-    let msql = "SELECT turn_id, role, speaker, content FROM memory.messages JOIN memory.turns USING (turn_id) WHERE turns.conversation_id = $1 ORDER BY message_id";
+    let msql = "SELECT turn_id, role, speaker, content FROM talk.messages JOIN talk.turns USING (turn_id) WHERE turns.conversation_id = $1 ORDER BY message_id";
     let msgs: Vec<(Uuid, String, Option<String>, String)> = squery(&s, "alpha", msql, &[&conv])
         .await
         .into_iter()
@@ -295,7 +289,7 @@ async fn a_due_routine_runs_on_the_engine_with_serve_engine() {
     let [(turn, _)] = fire_rows(&s).await[..] else {
         panic!("not one fire")
     };
-    let sql = "SELECT content FROM memory.messages WHERE turn_id = $1 AND role = 'assistant'";
+    let sql = "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant'";
     assert_eq!(
         scol1::<String>(&s, "alpha", sql, &[&turn]).await,
         ["Nothing changed."]
@@ -328,7 +322,7 @@ async fn a_fire_cut_off_by_a_restart_is_not_fired_again() {
         .map(|(_, st)| st)
         .collect();
     assert_eq!(states, ["interrupted", "complete"]);
-    let sql = "SELECT state FROM work.routines WHERE job IS NULL";
+    let sql = "SELECT state FROM goals.routines WHERE job IS NULL";
     assert_eq!(q1::<String>(&s, sql, &[]).await, "on");
 }
 
@@ -342,7 +336,7 @@ async fn a_fire_that_completed_is_not_replayed_by_the_next_core() {
 
     let _core = Core::start(&db, &m);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let sql = "SELECT count(*) FROM memory.messages JOIN memory.turns USING (turn_id) WHERE turns.conversation_id = $1 AND role = 'assistant' AND content = 'Nothing changed.'";
+    let sql = "SELECT count(*) FROM talk.messages JOIN talk.turns USING (turn_id) WHERE turns.conversation_id = $1 AND role = 'assistant' AND content = 'Nothing changed.'";
     assert_eq!(sq1::<i64>(&s, "alpha", sql, &[&conv]).await, 1);
     assert_eq!(fire_rows(&s).await.len(), 1);
     assert_eq!(turns(&s, conv).await.len(), 1);
@@ -367,7 +361,7 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
     );
     drop(core);
 
-    let sql = "SELECT t.conversation_id, s.routine_id, s.next_due FROM memory.turns t, work.routines s WHERE s.name = 'morning' AND s.cron = '0 8 * * *' AND s.zone = 'Asia/Seoul' AND s.prompt = $1 AND s.state = 'on'";
+    let sql = "SELECT t.conversation_id, s.routine_id, s.next_due FROM talk.turns t, goals.routines s WHERE s.name = 'morning' AND s.cron = '0 8 * * *' AND s.zone = 'Asia/Seoul' AND s.prompt = $1 AND s.state = 'on'";
     let r = &squery(&s, "alpha", sql, &[&PROMPT]).await[0];
     let (talk_conv, routine, next_due) = (
         r.get::<_, Uuid>(0),

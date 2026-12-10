@@ -1,0 +1,12 @@
+//! Permissions domain: tool policy, owner questions, app-device pairings, redaction, and secrets.
+
+pub(crate) mod ask;
+mod pairing;
+pub(crate) mod policy;
+pub mod redact;
+pub mod secrets;
+
+pub use pairing::{
+    Pairing, PairingId, pairing_by_token, pairing_redeem, pairing_remove, pairing_start, pairings,
+};
+pub use secrets::{SecretAction, SecretBy, SecretUse, connection_read, secret_use};

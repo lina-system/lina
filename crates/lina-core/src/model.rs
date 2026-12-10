@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::failure::{Cause, Failure};
 use crate::store::AgentId;
+use crate::talk::failure::{Cause, Failure};
 
 /// One tool call of an assistant message, as the model sent it.
-/// Serialized in the OpenAI shape, the one the request body and `memory.messages.tool_calls` share.
+/// Serialized in the OpenAI shape, the one the request body and `talk.messages.tool_calls` share.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "WireCall", into = "WireCall")]
 pub struct Call {
@@ -95,7 +95,7 @@ pub enum Message {
 pub const CACHE_LIFE: Duration = Duration::from_secs(60 * 60);
 
 /// What a model call is for, and the ids the call has: each variant holds exactly its caller's, so a call that needs a
-/// turn id cannot be built without one. The call's row in `memory.model_calls` stores them.
+/// turn id cannot be built without one. The call's row in `public.model_calls` stores them.
 #[derive(Clone, Copy)]
 pub enum Purpose<'a> {
     /// A turn of the app chat.
@@ -137,7 +137,7 @@ pub enum Purpose<'a> {
 }
 
 impl Purpose<'_> {
-    /// The name `memory.model_calls.purpose` stores.
+    /// The name `public.model_calls.purpose` stores.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",

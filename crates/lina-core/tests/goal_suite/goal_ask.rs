@@ -71,11 +71,11 @@ fn core_words(s: &str) -> bool {
     BANNED.iter().any(|w| s.contains(w))
 }
 async fn set_counts(s: &Store, goal: GoalId, wake_tries: i32, wakes: i32) {
-    let sql = "UPDATE work.goals SET wake_tries = $2, wakes = $3 WHERE goal_id = $1";
+    let sql = "UPDATE goals.goals SET wake_tries = $2, wakes = $3 WHERE goal_id = $1";
     exec(s, sql, &[&goal.0, &wake_tries, &wakes]).await;
 }
 async fn fail_turn(s: &Store, conv: Uuid, err: &str) {
-    let sql = "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, error, ended_at) VALUES (gen_random_uuid(), 'alpha', $1, 'failed', 'test-model', 'medium', $2, now())";
+    let sql = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, error, ended_at) VALUES (gen_random_uuid(), 'alpha', $1, 'failed', 'test-model', 'medium', $2, now())";
     scoped(s, "alpha", async |tx| {
         tx.execute(sql, &[&conv, &err]).await?;
         Ok(())
@@ -83,7 +83,7 @@ async fn fail_turn(s: &Store, conv: Uuid, err: &str) {
     .await;
 }
 async fn cancel_runs(s: &Store, task: TaskId) {
-    let sql = "INSERT INTO work.runs (run_id, task_id, attempt, brief, started_by, state) VALUES (gen_random_uuid(), $1, $2, 'list the mills', 'plan', 'cancelled')";
+    let sql = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state) VALUES (gen_random_uuid(), $1, $2, 'list the mills', 'plan', 'cancelled')";
     shared(s, async |tx| {
         for a in 1..=40 {
             tx.execute(sql, &[&task.0, &a]).await?;
@@ -119,7 +119,7 @@ async fn prepare(s: &Store) -> Vec<(GoalId, usize)> {
     opened
 }
 async fn got(s: &Store, goal: GoalId) -> Option<tokio_postgres::Row> {
-    let sql = "SELECT t.what, t.why, t.recommend, t.line, t.once_key, t.options, t.state = 'open', g.state, g.state_why, g.wake_tries, (SELECT count(*) FROM memory.messages WHERE native #>> '{ref,id}' = t.todo_id::text), (SELECT coalesce(string_agg(content, chr(10)), '') FROM memory.messages WHERE native #>> '{ref,id}' = t.todo_id::text), i.on_person FROM work.todos t JOIN work.goals g USING (goal_id) JOIN work.items i ON i.item_id = t.todo_id WHERE t.goal_id = $1";
+    let sql = "SELECT t.what, t.why, t.recommend, t.line, t.once_key, t.options, t.state = 'open', g.state, g.state_why, g.wake_tries, (SELECT count(*) FROM talk.messages WHERE native #>> '{ref,id}' = t.todo_id::text), (SELECT coalesce(string_agg(content, chr(10)), '') FROM talk.messages WHERE native #>> '{ref,id}' = t.todo_id::text), i.on_person FROM goals.todos t JOIN goals.goals g USING (goal_id) JOIN goals.items i ON i.item_id = t.todo_id WHERE t.goal_id = $1";
     scoped(s, "alpha", async |tx| {
         Ok(tx.query_opt(sql, &[&goal.0]).await?)
     })
@@ -127,7 +127,7 @@ async fn got(s: &Store, goal: GoalId) -> Option<tokio_postgres::Row> {
 }
 async fn check(s: &Store, m: &Magpie, goals: &[(GoalId, usize)]) -> Result<(), String> {
     let reqs = m.requests();
-    let msql = "SELECT coalesce(string_agg(content, chr(10)), '') FROM memory.messages";
+    let msql = "SELECT coalesce(string_agg(content, chr(10)), '') FROM talk.messages";
     let msgs: String = sq1(s, "alpha", msql, &[]).await;
     if core_words(&msgs) {
         return Err(format!("core wrote into a message: {msgs}"));
@@ -275,7 +275,7 @@ async fn a_stalled_sentence_does_not_delay_another_goals_pass() {
     let (other_g, _, _) = open_goal(&s, "alpha", "Count the chairs", "do it well", &task).await;
     let opened = Instant::now();
     let sql =
-        "SELECT count(*) FROM work.runs r JOIN work.tasks t USING (task_id) WHERE t.goal_id = $1";
+        "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1";
     while q1::<i64>(&s, sql, &[&other_g.0]).await == 0 {
         let el = opened.elapsed();
         assert!(

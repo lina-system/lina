@@ -1,6 +1,6 @@
 # Context compression
 
-Conversation context tracking lives in `memory.conversations` (`0071_conversation_context.sql` columns: `cover`, `place`, `place_running`, token/turn counters).
+Conversation context tracking lives in `talk.conversations` (`0071_conversation_context.sql` columns: `cover`, `place`, `place_running`, token/turn counters).
 
 ## Triggers
 

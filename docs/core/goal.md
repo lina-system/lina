@@ -28,7 +28,7 @@ Rule 3/7 to-do sentences and notice texts run one voice-checked model call outsi
 
 ## A handed part
 
-`plan` with `agent` hands a non-`code` task to another agent by atomically opening a linked `work.goals` (`task_id`), posting its card in the taker's conversation, setting the handing goal `waiting`, propagating linked goal `done`/`stopped` transitions back on commit, and cascading parent stops.
+`plan` with `agent` hands a non-`code` task to another agent by atomically opening a linked `goals.goals` (`task_id`), posting its card in the taker's conversation, setting the handing goal `waiting`, propagating linked goal `done`/`stopped` transitions back on commit, and cascading parent stops.
 
 ## The tools
 
@@ -41,8 +41,8 @@ All run inside one agent transaction and return JSON (`{"error": ...}` on refusa
 - **`run_note`**: delivers a message into a `notes`-capable running tool via stdin (`runner.md`).
 - **`report`**: writes a finish report linked to the goal ([tools.md#report](tools.md#report)).
 - **`goal_set`**: rename (`title`), move `area`, `stopped`, `open`, or `done` (`line`, `worked`, `failed`; emits `decision:<id>` judgement to-dos for agent tier-3 decisions).
-- **`todo_open` / `todo_close` / `work_list` / `search` / `open` / `secrets` / `notice`**: [work.md](work.md) and [tools.md](tools.md).
+- **`todo_open` / `todo_close` / `work_list` / `search` / `open` / `secrets` / `notice`**: [goals.md](goals.md) and [tools.md](tools.md).
 
 ## Telling the end & what the person sees
 
-Goal completion (`done` or non-person `stopped` within 24h, except linked goals) queues one app conversation `[LINA goal]` summary turn pointing to verified files/reports. Every chat item renders live from `work.items` (`tasks_verified / tasks_planned`).
+Goal completion (`done` or non-person `stopped` within 24h, except linked goals) queues one app conversation `[LINA goal]` summary turn pointing to verified files/reports. Every chat item renders live from `goals.items` (`tasks_verified / tasks_planned`).

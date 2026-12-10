@@ -3,10 +3,10 @@
 use serde_json::json;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line};
-use crate::goal;
-use crate::point::{self, NewReport, Pointer, PointerKind};
+use crate::goals::session;
 use crate::store;
 use crate::talk;
+use crate::talk::point::{self, NewReport, Pointer, PointerKind};
 
 const TITLE_MAX: usize = 200;
 const SUMMARY_MAX: usize = 280;
@@ -36,7 +36,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(!body.is_empty(), "a report needs a body (markdown)");
             ensure!(!line.is_empty(), "a report needs a line: what the person must do with it");
             let saved = match ctx.store.scoped(&ctx.agent, async |tx| {
-                let item = goal::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
+                let item = session::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
                 point::report_save(tx, ctx.conv, &NewReport { title: &title, summary: &summary, body, line, item }).await
             }).await {
                 Ok(saved) => saved,

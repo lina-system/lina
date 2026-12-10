@@ -1,4 +1,4 @@
-//! The core's copy of a session's lines (docs/core/engine.md): one row of `memory.session_lines` for each line the
+//! The core's copy of a session's lines (docs/core/engine.md): one row of `talk.session_lines` for each line the
 //! engine sent, and the message rows the lines say, committed together in the caller's transaction.
 
 use serde_json::Value;
@@ -6,8 +6,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::model::Call;
-use crate::split::{self, Splitter};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::split::{self, Splitter};
 
 #[derive(Clone, Debug)]
 pub struct Conversation {
@@ -18,7 +18,7 @@ pub struct Conversation {
 #[derive(Clone, Copy, Debug)]
 pub struct Rows {
     pub turn: Uuid,
-    /// Blank lines between blocks end a bubble (crate::split), matching the live stream.
+    /// Blank lines between blocks end a bubble (crate::talk::split), matching the live stream.
     pub blank: bool,
     /// Fresh sessions do not persist lines, so row ids are scoped to `turn` to avoid collisions across turns.
     pub fresh: bool,
@@ -114,21 +114,21 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
 
 const COUNT: &str =
     "SELECT count(*), coalesce(sum(octet_length(line) + 1) FILTER (WHERE seq < $2), 0)::bigint
-    FROM memory.session_lines WHERE conversation_id = $1";
-const APPEND: &str = "INSERT INTO memory.session_lines (agent_id, conversation_id, seq, line)
-    VALUES ($1, $2, (SELECT coalesce(max(seq) + 1, 0) FROM memory.session_lines WHERE conversation_id = $2), $3)";
-const TRUNCATE: &str = "DELETE FROM memory.session_lines WHERE conversation_id = $1 AND seq >= $2";
-const INSERT: &str = "INSERT INTO memory.session_lines (agent_id, conversation_id, seq, line)
+    FROM talk.session_lines WHERE conversation_id = $1";
+const APPEND: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
+    VALUES ($1, $2, (SELECT coalesce(max(seq) + 1, 0) FROM talk.session_lines WHERE conversation_id = $2), $3)";
+const TRUNCATE: &str = "DELETE FROM talk.session_lines WHERE conversation_id = $1 AND seq >= $2";
+const INSERT: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, $3 + t.n - 1, t.line FROM unnest($4::text[]) WITH ORDINALITY AS t(line, n)";
-const SEED: &str = "INSERT INTO memory.session_lines (agent_id, conversation_id, seq, line)
+const SEED: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, t.n - 1, t.line FROM unnest($3::text[]) WITH ORDINALITY AS t(line, n)
-    WHERE NOT EXISTS (SELECT FROM memory.session_lines WHERE conversation_id = $2)";
-const READ: &str = "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq";
-const ASSISTANT: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+    WHERE NOT EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = $2)";
+const READ: &str = "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq";
+const ASSISTANT: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
         role, scope, content, content_sha256, ts, tool_calls)
     VALUES ($1, 'agent', $2, $3, $3, $6, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)
     ON CONFLICT (uid) DO NOTHING";
-const TOOL: &str = "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+const TOOL: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
         role, scope, content, content_sha256, ts, tool_call_id, tool_name)
     VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6)
     ON CONFLICT (uid) DO NOTHING";

@@ -7,14 +7,14 @@ use super::{Ctx, Needs, Step, Tools, arg_str, refuse};
 
 const BUDGET: usize = 4_000;
 const GOAL: &str =
-    "SELECT title FROM work.goals WHERE goal_id = $1 AND agent = $2 AND state <> 'done'";
-const GOALS: &str = "SELECT goal_id::text || ' ' || title FROM work.goals
+    "SELECT title FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state <> 'done'";
+const GOALS: &str = "SELECT goal_id::text || ' ' || title FROM goals.goals
     WHERE agent = $1 AND state <> 'done'
     ORDER BY created_at, goal_id";
-const POINT: &str = "UPDATE memory.messages
+const POINT: &str = "UPDATE talk.messages
     SET native = (coalesce(native, '{}') - 'told')
         || jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text))
-    WHERE message_id = (SELECT message_id FROM memory.messages
+    WHERE message_id = (SELECT message_id FROM talk.messages
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 

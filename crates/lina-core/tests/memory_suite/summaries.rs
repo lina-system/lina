@@ -19,9 +19,9 @@ async fn conv(name: &str) -> (support::Database, Client, Uuid) {
 }
 
 async fn turn(o: &Client, conv: Uuid, speaker: &str) -> i64 {
-    let row = o.query_one("INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES (gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium') RETURNING turn_id, seq", &[&conv]).await.unwrap();
+    let row = o.query_one("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES (gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium') RETURNING turn_id, seq", &[&conv]).await.unwrap();
     let tid: Uuid = row.get(0);
-    ex! { o, "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker) VALUES ($1::uuid::text, 'agent', 'a', 'user', 'agent', 'said', 'x', now(), $1, $2)", tid, speaker };
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker) VALUES ($1::uuid::text, 'agent', 'a', 'user', 'agent', 'said', 'x', now(), $1, $2)", tid, speaker };
     row.get(1)
 }
 
@@ -35,12 +35,12 @@ async fn turns(o: &Client, conv: Uuid, n: usize) -> Vec<i64> {
 
 async fn summarise(s: &Store, conv: Uuid, d: i32, from: i64, to: i64) -> Result<i64, StoreError> {
     s.scoped(&AgentId::new("a"), async |tx| {
-        Ok(tx.query_one("INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES (public.lina_current_agent(), $1, $2, $3, $4, 'summary') RETURNING summary_id", &[&conv, &d, &from, &to]).await?.get(0))
+        Ok(tx.query_one("INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES (public.lina_current_agent(), $1, $2, $3, $4, 'summary') RETURNING summary_id", &[&conv, &d, &from, &to]).await?.get(0))
     }).await
 }
 
 async fn sums(s: &Store) -> Vec<(i64, String)> {
-    sc! { s, "a", |tx| Ok(tx.query("SELECT summary_id, grade FROM memory.summaries ORDER BY summary_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect()) }
+    sc! { s, "a", |tx| Ok(tx.query("SELECT summary_id, grade FROM talk.summaries ORDER BY summary_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect()) }
 }
 
 #[tokio::test]
@@ -81,7 +81,7 @@ async fn a_deleted_message_takes_every_summary_over_its_turn_and_leaves_the_othe
     summarise(&s, c, 0, seqs[0], seqs[1]).await.unwrap();
     let beside = summarise(&s, c, 0, seqs[2], seqs[2]).await.unwrap();
     summarise(&s, c, 1, seqs[0], seqs[2]).await.unwrap();
-    ex! { o, "DELETE FROM memory.messages WHERE turn_id = (SELECT turn_id FROM memory.turns WHERE seq = $1)", seqs[1] };
+    ex! { o, "DELETE FROM talk.messages WHERE turn_id = (SELECT turn_id FROM talk.turns WHERE seq = $1)", seqs[1] };
     eq! { sums(&s).await, [(beside, "owner".into())] };
 }
 
@@ -89,17 +89,17 @@ async fn a_deleted_message_takes_every_summary_over_its_turn_and_leaves_the_othe
 async fn a_deleted_leaf_with_remaining_messages_breaks_node_runs_at_the_gap() {
     let (db, o, c) = conv("summaries_gap").await;
     let seqs = turns(&o, c, 12).await;
-    ex! { o, "INSERT INTO memory.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker) SELECT t.turn_id::text || '-2', 'agent', 'a', 'assistant', 'agent', 'reply', 'y', now(), t.turn_id, 'agent' FROM memory.turns AS t WHERE t.conversation_id = $1 AND t.seq = $2", c, seqs[2] };
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker) SELECT t.turn_id::text || '-2', 'agent', 'a', 'assistant', 'agent', 'reply', 'y', now(), t.turn_id, 'agent' FROM talk.turns AS t WHERE t.conversation_id = $1 AND t.seq = $2", c, seqs[2] };
     let s = store(&db, 1).await;
     for &[from, to] in seqs.as_chunks::<2>().0 {
         summarise(&s, c, 0, from, to).await.unwrap();
     }
-    ex! { o, "DELETE FROM memory.messages WHERE uid = (SELECT turn_id::text || '-2' FROM memory.turns WHERE conversation_id = $1 AND seq = $2)", c, seqs[2] };
+    ex! { o, "DELETE FROM talk.messages WHERE uid = (SELECT turn_id::text || '-2' FROM talk.turns WHERE conversation_id = $1 AND seq = $2)", c, seqs[2] };
     let magpie = Magpie::start(Vec::new());
     let _core = Core::start(&db, &magpie);
     let deadline = Instant::now() + Duration::from_secs(30);
     let higher = loop {
-        let rows: Vec<(i32, i64, i64)> = rows! { o, "SELECT depth, from_turn, to_turn FROM memory.summaries WHERE depth > 0 ORDER BY summary_id" => |r| (r.get(0), r.get(1), r.get(2)) };
+        let rows: Vec<(i32, i64, i64)> = rows! { o, "SELECT depth, from_turn, to_turn FROM talk.summaries WHERE depth > 0 ORDER BY summary_id" => |r| (r.get(0), r.get(1), r.get(2)) };
         if !rows.is_empty() {
             break rows;
         }
@@ -127,7 +127,7 @@ async fn a_nightly_batch_does_not_ask_a_stopped_embedding_model() {
     let core = Core::start(&db, &magpie);
     core.logged("does not know the embedding model").await;
     eq! { calls.load(Ordering::SeqCst), 1 };
-    ex! { o, "UPDATE work.routines SET next_due = now() WHERE job = 'nightly'" };
+    ex! { o, "UPDATE goals.routines SET next_due = now() WHERE job = 'nightly'" };
     core.logged("lina-core: the nightly batch ended: ").await;
     eq! { calls.load(Ordering::SeqCst), 1 };
 }

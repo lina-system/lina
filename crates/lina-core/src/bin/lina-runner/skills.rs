@@ -7,8 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lina_core::artifacts;
-use lina_core::run_skills::Skills;
-use lina_core::runner_tools::{TOOLS, Tool};
+use lina_core::goals::run_skills::Skills;
+use lina_core::goals::runner_tools::{TOOLS, Tool};
 
 use crate::folder::{self, Dir};
 use crate::seal;
@@ -149,7 +149,7 @@ fn renamed(content: &[u8], name: &str) -> Vec<u8> {
 mod tests {
     use std::os::unix::fs::symlink;
 
-    use lina_core::run_skills::{Skill, SkillFile};
+    use lina_core::goals::run_skills::{Skill, SkillFile};
 
     use super::*;
     use crate::test_support::{TempDir, git, git_init, write};

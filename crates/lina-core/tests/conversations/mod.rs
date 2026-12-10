@@ -43,7 +43,7 @@ impl Writer<'_> {
         let conversation = Uuid::new_v4();
         owner
             .execute(
-                "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt, created_at)
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, created_at)
                  VALUES ($1, $2, $3, 'You are the helper.', '2026-01-01T00:00:00Z')",
                 &[&conversation, &agent, &kind],
             )
@@ -63,7 +63,7 @@ impl Writer<'_> {
         let row = self
             .owner
             .query_one(
-                "INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, ended_at)
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, ended_at)
                  VALUES ($1, $2, $3, $4, 'model-a', 'medium', now()) RETURNING seq",
                 &[&id, &self.agent, &self.conversation, &state],
             )
@@ -87,7 +87,7 @@ impl Writer<'_> {
         self.minute += 1;
         self.owner
             .query_one(
-                "INSERT INTO memory.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
                                               scope, content, content_sha256, ts, tool_calls, tool_call_id, tool_name)
                  VALUES ($1, 'agent', $2, $3, $3, $4, $5, $6, 'agent', $7, encode(sha256(convert_to($7, 'UTF8')), 'hex'),
                          '2026-01-01T00:00:00Z'::timestamptz + make_interval(mins => $8::int), $9, $10, $11)
@@ -192,7 +192,7 @@ pub async fn seed(database: &Database) -> Seeded {
     }
     owner
         .execute(
-            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, grade, text, made_at)
+            "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, grade, text, made_at)
              VALUES ('long', $1, 0, 1, $2, 'agent', 'The person planned the spring release.', '2026-01-02T00:00:00Z')",
             &[&long.conversation, &cut],
         )
@@ -200,7 +200,7 @@ pub async fn seed(database: &Database) -> Seeded {
         .unwrap();
     owner
         .execute(
-            "UPDATE memory.conversations SET summary = $2, after_turn = $3 WHERE conversation_id = $1",
+            "UPDATE talk.conversations SET summary = $2, after_turn = $3 WHERE conversation_id = $1",
             &[&long.conversation, &BLOCK, &cut],
         )
         .await
@@ -275,7 +275,7 @@ pub async fn seed(database: &Database) -> Seeded {
     stale.answer(turn, "You parked at B2-14.").await;
     owner
         .execute(
-            "UPDATE memory.conversations SET summary = NULL, after_turn = $2, stale = true WHERE conversation_id = $1",
+            "UPDATE talk.conversations SET summary = NULL, after_turn = $2, stale = true WHERE conversation_id = $1",
             &[&stale.conversation, &seq],
         )
         .await
@@ -298,7 +298,7 @@ pub async fn seed(database: &Database) -> Seeded {
 pub async fn lines(owner: &Client, conversation: Uuid) -> Vec<String> {
     owner
         .query(
-            "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq",
+            "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq",
             &[&conversation],
         )
         .await

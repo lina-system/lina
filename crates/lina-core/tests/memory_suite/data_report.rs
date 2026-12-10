@@ -7,16 +7,16 @@ use serde_json::{Value, json};
 use crate::{cli_ok, connect_pg, db_init, lina_cli, read_json, support};
 
 const SEED: &str = "
-    INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
         SELECT gen_random_uuid(), agent, 'app', 'You are ' || agent || ', a LINA agent.' FROM unnest(ARRAY['ada', 'ben', 'cy']) AS agent;
-    INSERT INTO work.settings (rev, by, base, settings)
-        SELECT coalesce(max(rev), 0) + 1, '{\"agent\": \"ada\"}', coalesce(max(rev), 0), '{\"theme\": \"dark\"}' FROM work.settings;
-    INSERT INTO reports.report (report_id, agent_id, title, summary, card)
+    INSERT INTO public.settings (rev, by, base, settings)
+        SELECT coalesce(max(rev), 0) + 1, '{\"agent\": \"ada\"}', coalesce(max(rev), 0), '{\"theme\": \"dark\"}' FROM public.settings;
+    INSERT INTO goals.reports (report_id, agent_id, title, summary, card)
         VALUES ('rep_000000000001', 'ada', 'Weekly review', 'What moved this week.', 'card-1'), ('rep_000000000002', 'ben', 'Trip plan', 'Trains and a ferry.', NULL);
     CREATE SCHEMA sample;
     CREATE TABLE sample.metadata (agent_id text NOT NULL, key text NOT NULL, value text NOT NULL, PRIMARY KEY (agent_id, key));
     INSERT INTO sample.metadata (agent_id, key, value) VALUES ('ada', 'k1', 'one'), ('ben', 'k1', 'two'), ('cy', 'k1', 'three'), ('cy', 'k2', 'four');
-    INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ada', '{1,2}', 'We met at the station.'), ('messages', 'ben', '{3}', 'Lunch at noon.');
+    INSERT INTO memory.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ada', '{1,2}', 'We met at the station.'), ('messages', 'ben', '{3}', 'Lunch at noon.');
     CREATE TABLE sample.documents (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, agent_id text NOT NULL, content text NOT NULL, weight real NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     INSERT INTO sample.documents (agent_id, content, weight) VALUES ('ada', 'Likes tea.', 0.1), ('ben', 'Runs on Sundays.', 2.5), ('cy', 'Moved in May.', 1e-7);";
 
@@ -60,22 +60,52 @@ async fn new_tables_columns_and_rows_are_only_additions() {
         .unwrap();
     eq! { (&doc["rows"], &doc["columns"]), (&json!(3), &json!(["agent_id", "content", "created_at", "id", "weight"])) };
     let c = connect_pg(&db.owner_dsn()).await;
-    batch! { c, "CREATE TABLE work.extra (id int, note text); INSERT INTO work.extra VALUES (1, 'new'); ALTER TABLE reports.report ADD COLUMN note text;
+    batch! { c, "CREATE TABLE goals.extra (id int, note text); INSERT INTO goals.extra VALUES (1, 'new'); ALTER TABLE goals.reports ADD COLUMN note text;
     INSERT INTO sample.metadata (agent_id, key, value) VALUES ('ada', 'k2', 'five'), ('ben', 'k2', 'six'); INSERT INTO sample.documents (agent_id, content, weight) VALUES ('cy', 'Has a cat.', 3);" };
     let after = file("data_report_add_after");
     ok! { cli_ok(&report(&db.owner_dsn(), &after, Some(&before))).contains("verdict: only additions") };
     let cmp = &read_json(&after)["compared"];
-    eq! { (&cmp["verdict"], &cmp["missing"], &cmp["changed"], &cmp["added_tables"]), (&json!("only additions"), &json!([]), &json!([]), &json!(["work.extra"])) };
-    eq! { cmp["added_columns"], json!([{"table": "reports.report", "columns": ["note"]}]) };
+    eq! { (&cmp["verdict"], &cmp["missing"], &cmp["changed"], &cmp["added_tables"]), (&json!("only additions"), &json!([]), &json!([]), &json!(["goals.extra"])) };
+    eq! { cmp["added_columns"], json!([{"table": "goals.reports", "columns": ["note"]}]) };
     eq! { cmp["added_rows"], json!([{"table": "sample.documents", "rows": 1}, {"table": "sample.metadata", "rows": 2}]) };
+}
+
+#[tokio::test]
+async fn a_report_taken_before_the_tables_moved_compares_each_table_with_the_one_it_became() {
+    let (db, before) = seeded("data_report_moved").await;
+    // The report as a store wrote it before migration 0206: the same tables under their earlier names.
+    let mut report_before = read_json(&before);
+    for t in report_before["tables"].as_array_mut().unwrap() {
+        let was = match (t["schema"].as_str().unwrap(), t["table"].as_str().unwrap()) {
+            ("public", "settings") => ("work", "settings"),
+            ("goals", "reports") => ("reports", "report"),
+            ("memory", "chunks") => ("vec", "chunks"),
+            _ => continue,
+        };
+        (t["schema"], t["table"]) = (json!(was.0), json!(was.1));
+    }
+    let earlier = file("data_report_moved_earlier");
+    fs::write(&earlier, report_before.to_string()).unwrap();
+    let c = connect_pg(&db.owner_dsn()).await;
+    batch! { c, "INSERT INTO sample.metadata (agent_id, key, value) VALUES ('ada', 'k2', 'five')" };
+    let after = file("data_report_moved_after");
+    ok! { cli_ok(&report(&db.owner_dsn(), &after, Some(&earlier))).contains("verdict: only additions") };
+    let cmp = &read_json(&after)["compared"];
+    eq! { (&cmp["missing"], &cmp["changed"], &cmp["added_tables"]), (&json!([]), &json!([]), &json!([])) };
+
+    batch! { c, "UPDATE goals.reports SET title = 'Another title' WHERE report_id = 'rep_000000000001'" };
+    let changed = file("data_report_moved_changed");
+    let out = report(&db.owner_dsn(), &changed, Some(&earlier));
+    eq! { out.status.code(), Some(1), "{out:?}" };
+    eq! { read_json(&changed)["compared"]["changed"], json!([{"table": "goals.reports", "before_rows": 2, "rows": 2}]) };
 }
 
 #[rustfmt::skip]
 const LOSS: &[(&str, &str, &str, &str)] = &[
     ("update", "UPDATE sample.metadata SET value = 'ONE' WHERE agent_id = 'ada' AND key = 'k1'", "changed", r#"[{"table":"sample.metadata","before_rows":4,"rows":4}]"#),
-    ("swap", "DELETE FROM vec.chunks WHERE agent_id = 'ben'; INSERT INTO vec.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ben', '{4}', 'Dinner at eight.')", "changed", r#"[{"table":"vec.chunks","before_rows":2,"rows":2}]"#),
+    ("swap", "DELETE FROM memory.chunks WHERE agent_id = 'ben'; INSERT INTO memory.chunks (source, agent_id, message_ids, text) VALUES ('messages', 'ben', '{4}', 'Dinner at eight.')", "changed", r#"[{"table":"memory.chunks","before_rows":2,"rows":2}]"#),
     ("delete", "DELETE FROM sample.documents WHERE agent_id = 'cy'", "changed", r#"[{"table":"sample.documents","before_rows":3,"rows":2}]"#),
-    ("drop_column", "ALTER TABLE reports.report DROP COLUMN card", "missing", r#"[{"table":"reports.report","columns":["card"]}]"#),
+    ("drop_column", "ALTER TABLE goals.reports DROP COLUMN card", "missing", r#"[{"table":"goals.reports","columns":["card"]}]"#),
     ("drop_table", "DROP TABLE sample.documents", "missing", r#"[{"table":"sample.documents","columns":[]}]"#),
 ];
 

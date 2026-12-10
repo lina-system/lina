@@ -19,10 +19,10 @@ async fn open(name: &str) -> (Database, Store, Core, Magpie, GoalId) {
 }
 
 async fn kept(s: &Store, goal: GoalId) -> (String, Vec<String>, i64) {
-    let t_sql = "SELECT title FROM work.goals WHERE goal_id = $1";
-    let h_sql = "SELECT title FROM work.goal_titles WHERE goal_id = $1 ORDER BY n";
+    let t_sql = "SELECT title FROM goals.goals WHERE goal_id = $1";
+    let h_sql = "SELECT title FROM goals.goal_titles WHERE goal_id = $1 ORDER BY n";
     let e_sql =
-        "SELECT count(*) FROM memory.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
+        "SELECT count(*) FROM public.events WHERE source = 'work' AND kind = 'goal' AND id = $1";
     (
         q1(s, t_sql, &[&goal.0]).await,
         col1(s, h_sql, &[&goal.0]).await,
@@ -79,7 +79,7 @@ async fn an_unknown_goal_is_refused_and_nothing_is_written() {
         post_err(&core, &p, title.clone(), 404, "unknown_item").await;
     }
     assert_eq!(kept(&s, goal).await, before);
-    let wsql = "SELECT what FROM work.todos WHERE todo_id = $1";
+    let wsql = "SELECT what FROM goals.todos WHERE todo_id = $1";
     assert_eq!(q1::<String>(&s, wsql, &[&todo.0]).await, "Buy stamps");
 }
 
@@ -104,7 +104,7 @@ async fn a_new_title_renames_the_goal_and_keeps_the_earlier_one() {
 
     let goal: Uuid = q1(
         &s,
-        "SELECT goal_id FROM work.goals WHERE agent = 'alpha'",
+        "SELECT goal_id FROM goals.goals WHERE agent = 'alpha'",
         &[],
     )
     .await;
@@ -121,7 +121,7 @@ async fn a_new_title_renames_the_goal_and_keeps_the_earlier_one() {
     assert_eq!(
         q1::<String>(
             &s,
-            "SELECT title FROM work.goals WHERE goal_id = $1",
+            "SELECT title FROM goals.goals WHERE goal_id = $1",
             &[&goal]
         )
         .await,
@@ -130,7 +130,7 @@ async fn a_new_title_renames_the_goal_and_keeps_the_earlier_one() {
     assert_eq!(
         col1::<String>(
             &s,
-            "SELECT title FROM work.goal_titles WHERE goal_id = $1 ORDER BY n",
+            "SELECT title FROM goals.goal_titles WHERE goal_id = $1 ORDER BY n",
             &[&goal]
         )
         .await,
@@ -165,7 +165,7 @@ async fn a_goal_keeps_why_the_person_wants_it_apart_from_its_direction() {
 
     let id: Uuid = q1(
         &s,
-        "SELECT goal_id FROM work.goals WHERE title = 'Buy chairs'",
+        "SELECT goal_id FROM goals.goals WHERE title = 'Buy chairs'",
         &[],
     )
     .await;
@@ -199,7 +199,7 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
     );
     drop(core);
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.goals", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.goals", &[]).await,
         0
     );
 }

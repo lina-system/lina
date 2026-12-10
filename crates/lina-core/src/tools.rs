@@ -48,13 +48,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-use crate::ask::Question;
-use crate::frames::{Frame, Step};
-use crate::goal::{self, Goal};
+use crate::goals::session::{self, Goal};
+use crate::goals::{Content, Decision, GoalId, Origin, TaskId};
+use crate::permissions::ask::Question;
 use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::talk::frames::{Frame, Step};
 use crate::talk::{Kind, Turn};
-use crate::work::{Content, Decision, GoalId, Origin, TaskId};
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -146,7 +146,7 @@ pub(super) async fn scoped_tx(
 }
 
 pub(super) async fn conv_goal(tx: &Transaction<'_>, conversation: Uuid) -> Result<Goal, ToolErr> {
-    goal::of_conversation(tx, conversation)
+    session::of_conversation(tx, conversation)
         .await?
         .ok_or_else(|| err("this conversation holds no goal").into())
 }
@@ -156,15 +156,15 @@ pub(super) async fn goal_task(
     goal: GoalId,
     n: i32,
 ) -> Result<TaskId, ToolErr> {
-    goal::task(tx, goal, n)
+    session::task(tx, goal, n)
         .await?
         .ok_or_else(|| err(format!("the goal has no task {n}")).into())
 }
 
 pub(super) async fn goal_chat(tx: &Transaction<'_>, agent: &AgentId) -> Result<Uuid, ToolErr> {
-    goal::chat(tx, agent)
+    session::chat(tx, agent)
         .await?
-        .ok_or_else(|| err(goal::UNSERVED).into())
+        .ok_or_else(|| err(session::UNSERVED).into())
 }
 
 pub(super) fn decision<'a>(
@@ -367,7 +367,7 @@ mod tests {
     use std::future;
 
     use super::*;
-    use crate::shells::Shells;
+    use crate::talk::shells::Shells;
 
     const LIMIT: Duration = Duration::from_secs(60);
 

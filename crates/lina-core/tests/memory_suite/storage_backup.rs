@@ -4,8 +4,8 @@ use std::process::{Command, Output};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
+use lina_core::goals::{self, GoalId};
 use lina_core::store::AgentId;
-use lina_core::work::{self, GoalId};
 use uuid::Uuid;
 
 use crate::{cli_ok, git_cfg, owner_cli, set_agents, store, support, tmp_dir};
@@ -29,9 +29,9 @@ fn repo(forge: &Path, name: &str) -> String {
 async fn open_album(db: &support::Database) -> lina_core::store::Store {
     set_agents(db, &["alpha"]);
     let s = store(db, 2).await;
-    let conv: Uuid = sc! { &s, "alpha", |tx| Ok(tx.query_one("INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id", &[]).await?.get(0)) };
+    let conv: Uuid = sc! { &s, "alpha", |tx| Ok(tx.query_one("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id", &[]).await?.get(0)) };
     let owner = AgentId::new("alpha");
-    sh! { &s, |tx| work::goal_open(tx, &owner, conv, "write", "do it", Some("album"), None).await };
+    sh! { &s, |tx| goals::goal_open(tx, &owner, conv, "write", "do it", Some("album"), None).await };
     s
 }
 
@@ -99,7 +99,7 @@ async fn a_backup_holds_the_dump_and_the_bundles_and_removes_what_is_past_its_ti
         .unwrap();
     assert!(
         listed.status.success()
-            && String::from_utf8_lossy(&listed.stdout).contains("TABLE DATA work goals")
+            && String::from_utf8_lossy(&listed.stdout).contains("TABLE DATA goals goals")
     );
     assert_bundles(&day, &[("album.bundle", album), ("inbox.bundle", inbox)]);
 }
@@ -109,7 +109,7 @@ async fn a_backup_keeps_a_repository_after_the_last_goal_leaves_it() {
     let db = support::database("storage_backup_left");
     let s = open_album(&db).await;
     assert!(
-        sh! { &s, |tx| { let id: Uuid = tx.query_one("SELECT goal_id FROM work.goals", &[]).await?.get(0); work::goal_area(tx, GoalId(id), "shelf").await } }
+        sh! { &s, |tx| { let id: Uuid = tx.query_one("SELECT goal_id FROM goals.goals", &[]).await?.get(0); goals::goal_area(tx, GoalId(id), "shelf").await } }
     );
     let (forge, backups) = (
         tmp_dir("storage_backup_left_forge"),

@@ -30,7 +30,7 @@ fn handing(agent: &str) -> Value {
     json!({"add": [{"title": PART, "purpose": "Find five chair vendors", "done_when": "vendors.md lists five vendors", "kind": "other", "brief": "Find five chair vendors.", "agent": agent}]})
 }
 async fn settled_agent(s: &Store, agent: &str) -> bool {
-    let q = "SELECT NOT EXISTS (SELECT FROM memory.turns WHERE state IN ('queued', 'running'))";
+    let q = "SELECT NOT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
     sq1(s, agent, q, &[]).await
 }
 fn count_cards(history: &[Value], item: Uuid) -> usize {
@@ -90,20 +90,20 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let goal: Uuid = sq1(
         &s,
         "alpha",
-        "SELECT goal_id FROM work.goals WHERE agent = 'alpha'",
+        "SELECT goal_id FROM goals.goals WHERE agent = 'alpha'",
         &[],
     )
     .await;
     let task: Uuid = sq1(
         &s,
         "alpha",
-        "SELECT task_id FROM work.tasks WHERE doer = 'beta'",
+        "SELECT task_id FROM goals.tasks WHERE doer = 'beta'",
         &[],
     )
     .await;
-    let l_sql = "SELECT goal_id FROM work.goals WHERE agent = 'beta' AND state = 'open'";
+    let l_sql = "SELECT goal_id FROM goals.goals WHERE agent = 'beta' AND state = 'open'";
     let linked: Uuid = sq1(&s, "beta", l_sql, &[]).await;
-    let c_sql = "SELECT task_id FROM work.goals WHERE agent = 'beta'";
+    let c_sql = "SELECT task_id FROM goals.goals WHERE agent = 'beta'";
     assert_eq!(sq1::<Uuid>(&s, "beta", c_sql, &[]).await, task);
     let exp_r = [json!({"tasks": [{"n": 1, "title": PART, "goal": linked}]})];
     assert_eq!(tool_results(&asked_of(&m, "alpha")[1]), exp_r);
@@ -122,7 +122,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     assert!(talked.iter().any(|x| content(x) == handed), "{talked:?}");
 
     gate.send(()).unwrap();
-    let s_sql = "SELECT state FROM work.goals WHERE agent = 'alpha'";
+    let s_sql = "SELECT state FROM goals.goals WHERE agent = 'alpha'";
     until("alpha did not end its goal", async || {
         sq1::<String>(&s, "alpha", s_sql, &[]).await == "done"
             && asked_of(&m, "alpha").len() == 4
@@ -130,12 +130,12 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
             && settled_agent(&s, "beta").await
     })
     .await;
-    let hsql = "SELECT unnest(ARRAY[t.state, t.line, (SELECT count(*) FROM work.runs r WHERE r.task_id = t.task_id)::text]) FROM work.tasks t WHERE t.doer = 'beta'";
+    let hsql = "SELECT unnest(ARRAY[t.state, t.line, (SELECT count(*) FROM goals.runs r WHERE r.task_id = t.task_id)::text]) FROM goals.tasks t WHERE t.doer = 'beta'";
     assert_eq!(
         scol1::<String>(&s, "alpha", hsql, &[]).await,
         ["done", line, "0"]
     );
-    let rsql = "SELECT concat_ws(' ', r.tool, r.state, r.verified_by) FROM work.runs r JOIN work.tasks t USING (task_id) JOIN work.goals g USING (goal_id) WHERE g.agent = 'beta'";
+    let rsql = "SELECT concat_ws(' ', r.tool, r.state, r.verified_by) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.agent = 'beta'";
     assert_eq!(
         scol1::<String>(&s, "beta", rsql, &[]).await,
         ["subagent proven core"]
@@ -144,12 +144,12 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let w0 = format!("[done] done when: vendors.md lists five vendors; handed to beta: {line}");
     assert_contains_all(&d_alpha, &[&w0, "Why you are woken: decide what is next"]);
 
-    let conv_sql = "SELECT conversation_id::text FROM memory.turns UNION SELECT conversation_id FROM memory.messages ORDER BY 1";
-    let own_sql = "SELECT conversation_id::text FROM memory.conversations ORDER BY 1";
+    let conv_sql = "SELECT conversation_id::text FROM talk.turns UNION SELECT conversation_id FROM talk.messages ORDER BY 1";
+    let own_sql = "SELECT conversation_id::text FROM talk.conversations ORDER BY 1";
     let own: Vec<String> = scol1(&s, "alpha", own_sql, &[]).await;
     assert_eq!(own.len(), 2);
     assert_eq!(scol1::<String>(&s, "alpha", conv_sql, &[]).await, own);
-    let b_sql = "SELECT conversation_id::text FROM work.goals WHERE agent = 'beta'";
+    let b_sql = "SELECT conversation_id::text FROM goals.goals WHERE agent = 'beta'";
     let part: Vec<String> = scol1(&s, "beta", b_sql, &[]).await;
     assert_eq!(scol1::<String>(&s, "beta", conv_sql, &[]).await, part);
     let app = history(&core, "/agents/alpha/talk").await;
@@ -191,11 +191,11 @@ async fn a_part_goes_only_to_another_served_agent_and_dropping_it_stops_the_link
     assert_eq!(handed["tasks"][0]["n"], 1);
     assert!(retried["error"].is_string(), "{retried}");
     assert_eq!(
-        sq1::<i64>(&s, "alpha", "SELECT count(*) FROM work.runs", &[]).await,
+        sq1::<i64>(&s, "alpha", "SELECT count(*) FROM goals.runs", &[]).await,
         0
     );
     let lsql =
-        "SELECT concat_ws(' | ', goal_id, state, state_why) FROM work.goals WHERE agent = 'beta'";
+        "SELECT concat_ws(' | ', goal_id, state, state_why) FROM goals.goals WHERE agent = 'beta'";
     let linked: Vec<String> = scol1(&s, "beta", lsql, &[]).await;
     let goal = handed["tasks"][0]["goal"].as_str().unwrap();
     assert_eq!(linked, [format!("{goal} | stopped | {why}")]);
@@ -238,10 +238,10 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
 
     let ended = async || asked_of(&m, "alpha").len() == 2 && settled_agent(&s, "alpha").await;
     until("alpha's plan turn did not end", ended).await;
-    let asql = "SELECT goal_id FROM work.goals WHERE agent = 'alpha' AND task_id IS NULL";
+    let asql = "SELECT goal_id FROM goals.goals WHERE agent = 'alpha' AND task_id IS NULL";
     let goal: Uuid = sq1(&s, "alpha", asql, &[]).await;
     gate.send(()).unwrap();
-    let rsql = "SELECT state FROM work.runs";
+    let rsql = "SELECT state FROM goals.runs";
     until("beta's own task was not queued", async || {
         asked_of(&m, "beta").len() == 2
             && settled_agent(&s, "beta").await
@@ -251,12 +251,12 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
 
     let why = "The person cancelled the order.";
     let ok = scoped(&s, "alpha", async |tx| {
-        work::goal_stop(tx, GoalId(goal), why).await
+        goals::goal_stop(tx, GoalId(goal), why).await
     })
     .await;
     assert!(ok);
     let gsql =
-        "SELECT concat_ws(' | ', agent, state, state_why) FROM work.goals ORDER BY created_at";
+        "SELECT concat_ws(' | ', agent, state, state_why) FROM goals.goals ORDER BY created_at";
     let goals: Vec<String> = scol1(&s, "alpha", gsql, &[]).await;
     let exp = ["alpha", "beta", "alpha"].map(|a| format!("{a} | stopped | {why}"));
     assert_eq!(goals, exp);

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use lina_core::goals::{self, RunId, TaskId, TaskKind};
+use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::store::Store;
-use lina_core::work::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
-use lina_core::work::{self, RunId, TaskId, TaskKind};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -162,7 +162,7 @@ async fn a_run_is_handed_its_variable_and_its_file_and_leaves_no_value_behind() 
     c.start().await;
     c.reaches(run, "proven").await;
     let stored = shared(&c.store, async |tx| {
-        work::artifact(tx, run, "notes.md").await
+        goals::artifact(tx, run, "notes.md").await
     })
     .await
     .unwrap();
@@ -231,7 +231,7 @@ async fn a_value_in_what_a_run_sends_ends_it_unverified_and_nothing_of_it_leaves
     let count: i64 = shared(&c.store, async |tx| {
         Ok(tx
             .query_one(
-                "SELECT count(*) FROM work.artifacts WHERE run_id = $1",
+                "SELECT count(*) FROM goals.artifacts WHERE run_id = $1",
                 &[&in_artifact.0],
             )
             .await?

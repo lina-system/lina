@@ -27,7 +27,7 @@ fn search(query: &str) -> Reply {
 }
 
 async fn embedded(db: &Database, messages: i64) {
-    let q = "SELECT count(*) FROM memory.messages AS m JOIN vec.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id WHERE m.role IN ('user', 'assistant') AND e.agent_id = 'alpha' AND e.model = $1 AND e.dim = 1024";
+    let q = "SELECT count(*) FROM talk.messages AS m JOIN memory.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id WHERE m.role IN ('user', 'assistant') AND e.agent_id = 'alpha' AND e.model = $1 AND e.dim = 1024";
     until("embedded messages", || async {
         (q1::<i64>(db, q, &[&MODEL]).await == messages).then_some(())
     })
@@ -41,14 +41,14 @@ fn found(m: &Magpie, req: usize) -> Value {
 async fn fact_uid(db: &Database) -> String {
     q1(
         db,
-        "SELECT uid::text FROM memory.messages WHERE role = 'user' AND strpos(content, $1) > 0",
+        "SELECT uid::text FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
         &[&FACT],
     )
     .await
 }
 
 async fn page_vector(db: &Database, wanted: impl Fn(f32) -> bool) {
-    let q = "SELECT (embedding::real[])[1] FROM vec.embeddings WHERE kind = 'page' AND item_id = 7 AND model = $1";
+    let q = "SELECT (embedding::real[])[1] FROM memory.embeddings WHERE kind = 'page' AND item_id = 7 AND model = $1";
     until("page 7 vector", || async {
         let first: Option<f32> = owner(db)
             .await
@@ -125,9 +125,9 @@ async fn vectors_semantic_search_fallback_and_page_reembedding() {
         }
     }
     // 2. Edited page gets new vector, including race during embedding.
-    let insert_page = "INSERT INTO brain.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('나비', 7, 'concepts/나비.md', 'concept', '나비', '봄에 나는 곤충.', 'x')";
+    let insert_page = "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('나비', 7, 'concepts/나비.md', 'concept', '나비', '봄에 나는 곤충.', 'x')";
     let update_page =
-        "UPDATE brain.pages SET compiled_truth = '우리 고양이 이름.' WHERE page_id = 7";
+        "UPDATE memory.pages SET compiled_truth = '우리 고양이 이름.' WHERE page_id = 7";
     {
         let db = alpha_db("talk_vectors_page_edit");
         let m = Magpie::start(rs! { says("네."), says("네.") });
@@ -180,7 +180,7 @@ async fn vectors_errors_too_long_and_model_checks() {
         });
         let core = Core::start(&db, &m);
         say(&core, "POISON 우리 고양이 이름은 나비야").await;
-        let q = "SELECT m.content, e.item_id IS NOT NULL FROM memory.messages AS m LEFT JOIN vec.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1 WHERE m.role IN ('user', 'assistant') ORDER BY m.message_id";
+        let q = "SELECT m.content, e.item_id IS NOT NULL FROM talk.messages AS m LEFT JOIN memory.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1 WHERE m.role IN ('user', 'assistant') ORDER BY m.message_id";
         until("other embedded", || async {
             let rows: Vec<(String, bool)> = qrows(&db, q, &[&MODEL])
                 .await

@@ -3,7 +3,7 @@ use super::*;
 const FACT: &str = "제가 제일 좋아하는 간식은 복숭아통조림이에요.";
 
 async fn msg(db: &Database, role: &str, text: &str) -> (String, String, String, String) {
-    let r = qrow(db, "SELECT uid::text, to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), grade, content FROM memory.messages WHERE role = $1 AND strpos(content, $2) > 0", &[&role, &text]).await;
+    let r = qrow(db, "SELECT uid::text, to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), grade, content FROM talk.messages WHERE role = $1 AND strpos(content, $2) > 0", &[&role, &text]).await;
     (r.get(0), r.get(1), r.get(2), r.get(3))
 }
 

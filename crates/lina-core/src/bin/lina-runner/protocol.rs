@@ -9,8 +9,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
+use lina_core::goals::{Facts, Failure};
 use lina_core::large_files::{POINTER_LIMIT, Sha256};
-use lina_core::work::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Body, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -65,9 +65,9 @@ pub struct Given {
     pub repo: Option<String>,
     pub base: Option<String>,
     #[serde(default)]
-    pub skills: Option<lina_core::run_skills::Skills>,
+    pub skills: Option<lina_core::goals::run_skills::Skills>,
     #[serde(default)]
-    pub after: Vec<lina_core::run_after::AfterFile>,
+    pub after: Vec<lina_core::goals::run_after::AfterFile>,
     #[serde(default)]
     pub secrets: Vec<Handed>,
     #[serde(default)]

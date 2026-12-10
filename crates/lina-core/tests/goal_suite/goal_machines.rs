@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::common::*;
-use lina_core::work::{FailingTool, Failure, FailureKind};
+use lina_core::goals::{FailingTool, Failure, FailureKind};
 
 const NO_MACHINE: &str = "   run 1: queued; no machine can take it";
 const QUEUED: &str = "   run 1: queued";
@@ -76,7 +76,8 @@ async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
     let (goal, _, _) = one_task(&s).await;
     shared(&s, async |tx| {
         let machine =
-            work::machine_invite(tx, "box", &alpha(), "box-code", Duration::from_secs(600)).await?;
+            goals::machine_invite(tx, "box", &alpha(), "box-code", Duration::from_secs(600))
+                .await?;
         let f = |tool: &str, kind: FailureKind, tail: &str| FailingTool {
             tool: tool.into(),
             failure: Failure {
@@ -89,7 +90,7 @@ async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
             f("claude", FailureKind::NoToken, ""),
             f("codex", FailureKind::Version, ""),
         ];
-        work::machine_tools(tx, machine, &list).await
+        goals::machine_tools(tx, machine, &list).await
     })
     .await;
     let replies = vec![
@@ -128,7 +129,7 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
         failure,
     }];
     shared(&s, async |tx| {
-        work::machine_tools(tx, machine, &failing).await
+        goals::machine_tools(tx, machine, &failing).await
     })
     .await;
     let (goal, _, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
@@ -149,7 +150,7 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
         json!({"error": REFUSED}),
     ];
     assert_eq!(tool_results(&asked(&m, "goal")[3]), exp);
-    let tsql = "SELECT n, tool, state FROM work.tasks WHERE goal_id = $1 ORDER BY n";
+    let tsql = "SELECT n, tool, state FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
     let tasks: Vec<(i32, Option<String>, String)> = query(&s, tsql, &[&goal.0])
         .await
         .iter()

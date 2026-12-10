@@ -7,8 +7,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{AGENT, CONVERSATION};
-use crate::point::Pointer;
 use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::talk::point::Pointer;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
 /// user rows but the core's notes and digests, what complete and interrupted turns said with text, and every row of no
@@ -18,8 +18,8 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 /// one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while the
 /// owner's message of a waiting turn is stored early and does not count. A turn's notes, its skills note
 /// (crate::skills::note) and what the core's former hooks told the model (a `hook` row), are for the model only and
-/// stay out, as does the material that opens the turn of a goal's end (crate::goal_end).
-/// The messages the history shows, and each question a call put to the person (`memory.tool_calls`), after the message that
+/// stay out, as does the material that opens the turn of a goal's end (crate::goals::end).
+/// The messages the history shows, and each question a call put to the person (`talk.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
@@ -39,8 +39,8 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
-            FROM memory.messages LEFT JOIN memory.turns ON turns.turn_id = messages.turn_id
-                LEFT JOIN memory.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
+            FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
+                LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.native ?| array['skills', 'machines', 'hook', 'ended']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
@@ -59,8 +59,8 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
             NULL, NULL
-        FROM memory.tool_calls AS calls JOIN memory.turns ON turns.turn_id = calls.turn_id
-            CROSS JOIN LATERAL (SELECT message_id FROM memory.messages
+        FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
+            CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
                     AND messages.tool_calls @> jsonb_build_array(jsonb_build_object('id', calls.call_id))
                 ORDER BY message_id LIMIT 1) AS carrier
@@ -69,8 +69,8 @@ const HISTORY: &str = "SELECT uid, role, content, ts, pointer, question, state, 
 
 /// Assistant text of the conversation's running turn. [`HISTORY`] hides it until the turn ends.
 const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
-    FROM memory.messages
-    JOIN memory.turns ON turns.turn_id = messages.turn_id
+    FROM talk.messages
+    JOIN talk.turns ON turns.turn_id = messages.turn_id
     WHERE messages.session_id = $1
         AND messages.role = 'assistant'
         AND messages.content <> ''
@@ -81,7 +81,7 @@ const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
 /// Whether that conversation's turn is still running. The history reads again when the messages say it is and this
 /// finds none.
 const STILL_RUNNING: &str =
-    "SELECT 1 FROM memory.turns WHERE conversation_id = $1 AND state = 'running' LIMIT 1";
+    "SELECT 1 FROM talk.turns WHERE conversation_id = $1 AND state = 'running' LIMIT 1";
 
 /// One assistant message a running turn has said that [`History`]'s `messages` do not show yet.
 #[derive(Serialize)]

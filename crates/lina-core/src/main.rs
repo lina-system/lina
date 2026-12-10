@@ -1,7 +1,5 @@
 mod data_report;
-mod keep;
 mod read_back;
-mod roster;
 mod storage_backup;
 mod storage_check;
 
@@ -13,17 +11,19 @@ use std::time::{Duration, SystemTime};
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
-use lina_core::agent;
 use lina_core::forge::Git;
+use lina_core::goals::cron::{self as routine, RoutineError};
+use lina_core::goals::{self, RoutineChange};
 use lina_core::large_files::{Address, LargeFiles};
+use lina_core::memory::keep::{self, KeepError};
+use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
-use lina_core::routine::{self, RoutineError};
+use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
-use lina_core::voice::{self, VoiceError};
 use lina_core::wire::{before, lines};
-use lina_core::work::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
-use lina_core::work::{self, RoutineChange};
+use lina_core::world::agent;
+use lina_core::world::voice::{self, VoiceError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -93,28 +93,12 @@ enum Error {
     MigrationBelow(&'static str, String),
     #[error("{0}")]
     Storage(String),
-    #[error("the spool line at byte {offset} breaks a rule: {rule}")]
-    Spool { offset: u64, rule: &'static str },
-    #[error("line {line} of the export breaks a rule: {rule}")]
-    Export { line: usize, rule: &'static str },
-    #[error("no stored room {room} is read through the account {account} of channel {channel}")]
-    NoRoom {
-        channel: String,
-        account: String,
-        room: String,
-    },
-    #[error("{0}")]
-    Pass(String),
-    #[error("no open linking to-do holds the pair {0}")]
-    NoPair(i32),
-    #[error(
-        "the pair {0} would put two accounts answered as different people under one person; answer it different or later"
-    )]
-    Apart(i32),
-    #[error("the account {account} of channel {channel} is linked to no person")]
-    NoLink { channel: String, account: String },
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
+    #[error(transparent)]
+    Keep(#[from] KeepError),
+    #[error(transparent)]
+    People(#[from] PeopleError),
     #[error(transparent)]
     Agent(#[from] agent::SetError),
     #[error(transparent)]
@@ -169,12 +153,12 @@ async fn query_strings(client: &Client, sql: &str) -> Result<Vec<String>, Error>
 async fn area_repos(client: &Client) -> Result<(Vec<String>, Vec<String>), Error> {
     let current = query_strings(
         client,
-        "SELECT DISTINCT area FROM work.goals WHERE area IS NOT NULL",
+        "SELECT DISTINCT area FROM goals.goals WHERE area IS NOT NULL",
     )
     .await?;
     Ok((
         current,
-        query_strings(client, lina_core::work::AREA_REPOS).await?,
+        query_strings(client, lina_core::goals::AREA_REPOS).await?,
     ))
 }
 
@@ -288,7 +272,7 @@ fn op(account: Account) -> Op {
 fn vault(name: Option<&str>) -> Result<Option<Vault>, Error> {
     #[cfg(feature = "test-tools")]
     if let (Some(name), Some(path)) = (name, env::var_os("LINA_CORE_STAND_IN")) {
-        let items = lina_core::work::secrets::StandIn::read(&PathBuf::from(path))?;
+        let items = lina_core::permissions::secrets::StandIn::read(&PathBuf::from(path))?;
         return Ok(Some(Vault::StandIn {
             name: name.to_owned(),
             items,
@@ -468,9 +452,16 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
 }
 
 async fn migrate_run(client: &mut Client) -> Result<(), Error> {
-    let ledger = "CREATE TABLE IF NOT EXISTS memory.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());";
+    // The ledger lived in schema memory until the store took the domain names. Each migration is recorded in its own
+    // transaction, so no migration can move the table it is recorded in: it moves here, before it is read.
+    let ledger = "DO $$ BEGIN
+            IF to_regclass('public.schema_migrations') IS NULL AND to_regclass('memory.schema_migrations') IS NOT NULL THEN
+                ALTER TABLE memory.schema_migrations SET SCHEMA public;
+            END IF;
+        END $$;
+        CREATE TABLE IF NOT EXISTS public.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());";
     client.batch_execute(ledger).await?;
-    let applied = query_strings(client, "SELECT version FROM memory.schema_migrations").await?;
+    let applied = query_strings(client, "SELECT version FROM public.schema_migrations").await?;
     let pending = MIGRATIONS
         .iter()
         .filter(|(v, ..)| !applied.iter().any(|d| d == v));
@@ -489,7 +480,7 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
         let tx = client.transaction().await?;
         tx.batch_execute(sql).await?;
         tx.execute(
-            "INSERT INTO memory.schema_migrations (version, name) VALUES ($1, $2)",
+            "INSERT INTO public.schema_migrations (version, name) VALUES ($1, $2)",
             &[&version, &name],
         )
         .await?;
@@ -520,12 +511,13 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     })?;
     let tx = client.transaction().await?;
     for id in [lina_agent, watch_agent].into_iter().flatten() {
-        let sql = "SELECT EXISTS (SELECT FROM work.agents WHERE id = $1 AND model IS NOT NULL)";
+        let sql =
+            "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
         if !tx.query_one(sql, &[&id]).await?.get::<_, bool>(0) {
             return Err(Error::NoAgent(id.to_owned()));
         }
     }
-    let sql = "INSERT INTO work.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
+    let sql = "INSERT INTO world.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
         ON CONFLICT (singleton) DO UPDATE SET lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent), \
         watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent), name = coalesce(EXCLUDED.name, p.name)";
     tx.execute(sql, &[&lina_agent, &watch_agent, &name]).await?;
@@ -534,8 +526,8 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
 }
 
 async fn data_lines(owner: &mut ClientWrapper) -> Result<(), Error> {
-    let sql = "SELECT c.agent_id, c.conversation_id FROM memory.conversations AS c \
-        WHERE NOT EXISTS (SELECT FROM memory.session_lines AS l WHERE l.conversation_id = c.conversation_id) \
+    let sql = "SELECT c.agent_id, c.conversation_id FROM talk.conversations AS c \
+        WHERE NOT EXISTS (SELECT FROM talk.session_lines AS l WHERE l.conversation_id = c.conversation_id) \
         ORDER BY c.agent_id, c.created_at, c.conversation_id";
     let (mut written, mut stale) = (0, 0);
     for row in &owner.query(sql, &[]).await? {
@@ -596,7 +588,7 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     );
     store
         .shared(async |tx| {
-            work::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
+            goals::machine_invite(tx, name, &keeper, &code, Duration::from_secs(600)).await
         })
         .await?;
     println!("lina-runner join {core} {code}");
@@ -646,7 +638,7 @@ async fn secrets_check(flags: &[&str]) -> Result<(), Error> {
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
-    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM memory.turns WHERE turn_id = $1 AND state = 'failed'";
+    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM talk.turns WHERE turn_id = $1 AND state = 'failed'";
     let row = client.query_opt(sql, &[&turn]).await?.ok_or_else(missing)?;
     println!("{}: {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
     Ok(())
@@ -682,37 +674,33 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["keep", "channels", "pass", c, m, at, n] => {
-            keep::passes::good(&owner_client().await?, c, m, at, n).await
+            Ok(keep::passes::good(&owner_client().await?, c, m, at, n).await?)
         }
         ["keep", "channels", "failed", c, m, at, code] => {
-            keep::passes::failed(&owner_client().await?, c, m, at, code).await
+            Ok(keep::passes::failed(&owner_client().await?, c, m, at, code).await?)
         }
         ["keep", "channels", "held", c, m] => {
-            keep::passes::held(&owner_client().await?, c, m).await
+            Ok(keep::passes::held(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "lift", c, m] => {
-            keep::passes::lift(&owner_client().await?, c, m).await
+            Ok(keep::passes::lift(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "leave-out", c, a, r] => {
-            keep::channels::leave_out(&mut owner_client().await?, c, a, r).await
+            Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
         }
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
             keep::channels::keep(&mut owner, export).await?;
-            roster::propose(&mut owner).await
+            Ok(people::propose(&mut owner).await?)
         }
-        ["keep", spool] => keep::keep(&mut owner_client().await?, spool).await,
+        ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;
-            roster::answer(
-                &mut owner_store().await?,
-                pair,
-                roster::Answer::parse(answer)?,
-            )
-            .await
+            let answer = people::Answer::parse(answer).ok_or(Error::Usage)?;
+            Ok(people::answer(&mut owner_store().await?, pair, answer).await?)
         }
-        ["roster", "split", c, a] => roster::split(&mut owner_store().await?, c, a).await,
+        ["roster", "split", c, a] => Ok(people::split(&mut owner_store().await?, c, a).await?),
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,
         ["serve", flags @ ..] => serve(flags).await,

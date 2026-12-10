@@ -28,10 +28,10 @@ struct Opened {
 }
 async fn seed(name: &str) -> Opened {
     let (db, store) = store(name).await;
-    let conv_sql = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', 'You drive one goal of alpha.') RETURNING conversation_id";
+    let conv_sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', 'You drive one goal of alpha.') RETURNING conversation_id";
     let app: Uuid = sq1(&store, "alpha", conv_sql, &[]).await;
     let (goal, conv, _) = open_goal(&store, "alpha", "Make the desk", "do it well", &[]).await;
-    let sql = "INSERT INTO memory.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, native, ts) VALUES ($1, 'agent', 'alpha', $2, $3, $4, 'agent', $5, 'x', $6, now()) RETURNING message_id";
+    let sql = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, native, ts) VALUES ($1, 'agent', 'alpha', $2, $3, $4, 'agent', $5, 'x', $6, now()) RETURNING message_id";
     let (said, assistant): (i64, i64) = scoped(&store, "alpha", async |tx| {
         let p = json!({"ref": {"kind": "item", "id": goal.0.to_string()}});
         let (a_app, a_conv) = (app.to_string(), conv.to_string());
@@ -61,7 +61,7 @@ async fn seed(name: &str) -> Opened {
     }
 }
 async fn decisions(s: &Store, goal: GoalId) -> Vec<(String, String, Option<i64>)> {
-    let sql = "SELECT sentence, origin, message_id FROM work.decisions WHERE goal_id = $1 ORDER BY decision_id";
+    let sql = "SELECT sentence, origin, message_id FROM goals.decisions WHERE goal_id = $1 ORDER BY decision_id";
     query(s, sql, &[&goal.0])
         .await
         .into_iter()
@@ -100,7 +100,7 @@ async fn a_person_s_entry_cites_their_message_and_opens_no_to_do() {
         (LACQUER.into(), "agent".into(), None),
     ];
     assert_eq!(decisions(&o.store, o.goal).await, exp);
-    let tsql = "SELECT what FROM work.todos ORDER BY created_at";
+    let tsql = "SELECT what FROM goals.todos ORDER BY created_at";
     assert_eq!(col1::<String>(&o.store, tsql, &[]).await, [LACQUER]);
 }
 
@@ -128,7 +128,7 @@ async fn an_agent_s_tier_2_entry_writes_one_notice_and_a_tier_1_none() {
     let o = seed("goal_owner_notice").await;
     let dec = json!([{"said": HANDLE, "tier": 1}, {"said": DRAWER, "tier": 2}]);
     run_until_told(&o, vec![("goal", planned(dec))]).await;
-    let nsql = "SELECT kind, sentence, item_id FROM work.notices ORDER BY at";
+    let nsql = "SELECT kind, sentence, item_id FROM talk.notices ORDER BY at";
     let notices: Vec<(String, Option<String>, Option<Uuid>)> = query(&o.store, nsql, &[])
         .await
         .into_iter()
@@ -173,7 +173,7 @@ async fn a_judgement_is_not_closed_on_earlier_talk_or_evidence() {
     for req in &asked(&m, "goal")[1..3] {
         assert!(joined(req).contains(JUDGEMENT), "{}", joined(req));
     }
-    let tsql = "SELECT state, answer FROM work.todos WHERE todo_id = $1";
+    let tsql = "SELECT state, answer FROM goals.todos WHERE todo_id = $1";
     let (state, answer): (String, Option<String>) = row2(&o.store, tsql, &[&todo.0]).await;
     assert_eq!((state.as_str(), answer), ("open", None));
 }
@@ -223,7 +223,7 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
     })
     .await;
 
-    let msql = "SELECT message_id FROM memory.messages WHERE role = 'user' AND speaker = 'owner'";
+    let msql = "SELECT message_id FROM talk.messages WHERE role = 'user' AND speaker = 'owner'";
     let said: i64 = sq1(&s, "alpha", msql, &[]).await;
     for (title, dir, sentence) in goals {
         let d = asked(&m, "goal")
@@ -235,7 +235,7 @@ async fn two_goals_opened_from_one_message_each_cite_it() {
         assert!(d.contains(&line), "{d}");
         let goal: Uuid = q1(
             &s,
-            "SELECT goal_id FROM work.goals WHERE title = $1",
+            "SELECT goal_id FROM goals.goals WHERE title = $1",
             &[&title],
         )
         .await;

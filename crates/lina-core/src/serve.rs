@@ -47,13 +47,13 @@ use crate::{
     events,
     forge::Git,
     large_files::LargeFiles,
+    memory::refine,
     model::Magpie,
-    refine, removal,
+    permissions::{self, PairingId, secrets::Vault},
+    removal,
     services::{AppTools, Services},
-    shells::Shells,
     store::{self, AgentId, OwnerStore, Store, StoreError, Transaction},
-    talk::{run::Engine, steer::Steers},
-    work::{self, PairingId, secrets::Vault},
+    talk::{run::Engine, shells::Shells, steer::Steers},
 };
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
@@ -325,7 +325,7 @@ async fn admits(app: &App, token: Option<&[u8]>) -> Result<Option<Caller>, Store
     Ok(app
         .services
         .store
-        .shared(async |tx| work::pairing_by_token(tx, token).await)
+        .shared(async |tx| permissions::pairing_by_token(tx, token).await)
         .await?
         .map(Caller::Paired))
 }

@@ -54,7 +54,7 @@ test.describe("decision-choice", () => {
 test.describe("endable-follows-core", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
   const [GOAL, LEFT] = ["50900000-0000-4000-8000-000000000001", "50900000-0000-4000-8000-000000000014"];
-  test.beforeEach(async ({ page }) => { seedSql(store!, "endable-follows-core.sql", import.meta.url, `SELECT count(*) FROM work.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
+  test.beforeEach(async ({ page }) => { seedSql(store!, "endable-follows-core.sql", import.meta.url, `SELECT count(*) FROM goals.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
   const row = (page: Page, title: string) => page.getByTestId("todo-row").filter({ hasText: title });
 
   test("each row's mark follows endable, and 완료 counts the ones the agent ended on the person's word", async ({ page }, info) => {
@@ -97,11 +97,11 @@ test.describe("endable-follows-core", () => {
 test.describe("goal-held", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
   const GOAL = "51100000-0000-4000-8000-000000000511";
-  test.beforeEach(async ({ page }) => { seedSql(store!, "goal-held.sql", import.meta.url, `SELECT count(*) FROM work.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
+  test.beforeEach(async ({ page }) => { seedSql(store!, "goal-held.sql", import.meta.url, `SELECT count(*) FROM goals.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
 
   test("a goal held at the judgement ceiling reads 결정 대기 on its row and in its detail, and leads to the to-dos", async ({ page }, info) => {
     const width = page.viewportSize()?.width;
-    console.log(`CORE ${info.project.name}: ${runSql(store!, `SELECT state || ' ' || detail::text FROM work.items WHERE item_id = '${GOAL}'`)}`);
+    console.log(`CORE ${info.project.name}: ${runSql(store!, `SELECT state || ' ' || detail::text FROM goals.items WHERE item_id = '${GOAL}'`)}`);
     await page.goto("/app/#/todos");
     const row = page.getByTestId("goal-row").filter({ hasText: "환불 문의 답장 정리" });
     await expect(row.locator(".goal-status")).toHaveText("결정 대기", { timeout: 30_000 });
@@ -174,7 +174,7 @@ test.describe("goal-limit", () => {
 test.describe("goal-rename-origin", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
   const GOAL = "50500000-0000-4000-8000-000000000505";
-  test.beforeEach(async ({ page }) => { seedSql(store!, "goal-rename-origin.sql", import.meta.url, `SELECT count(*) FROM work.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
+  test.beforeEach(async ({ page }) => { seedSql(store!, "goal-rename-origin.sql", import.meta.url, `SELECT count(*) FROM goals.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
   const settled = async (page: Page) => { await expect(page.locator('[data-origin="agent"] .mark')).toHaveText(/^m$/i, { timeout: 30_000 }); await expect(page.getByText("불러오는 중")).toHaveCount(0, { timeout: 30_000 }); };
 
   test("a goal's 결정 box reads one decision of each origin", async ({ page }, info) => {
@@ -195,7 +195,7 @@ test.describe("goal-rename-origin", () => {
     await page.getByRole("button", { name: "저녁 모임 준비 이름 바꾸기" }).click();
     const field = page.getByRole("textbox", { name: "목표 이름" });
     await field.fill("송년 모임 준비");
-    runSql(store!, `DELETE FROM work.todos WHERE goal_id = '${GOAL}'; DELETE FROM work.decisions WHERE goal_id = '${GOAL}'; DELETE FROM work.goals WHERE goal_id = '${GOAL}'`);
+    runSql(store!, `DELETE FROM goals.todos WHERE goal_id = '${GOAL}'; DELETE FROM goals.decisions WHERE goal_id = '${GOAL}'; DELETE FROM goals.goals WHERE goal_id = '${GOAL}'`);
     const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/work/items/${GOAL}/title`));
     await field.press("Enter");
     const refusal = await answered;
@@ -238,7 +238,7 @@ test.describe("reopen-todo", () => {
 
 test.describe("state-word-once", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
-  test.beforeAll(() => seedSql(store!, "state-word-once.sql", import.meta.url, "SELECT count(*) FROM work.goals WHERE agent = 'mock'"));
+  test.beforeAll(() => seedSql(store!, "state-word-once.sql", import.meta.url, "SELECT count(*) FROM goals.goals WHERE agent = 'mock'"));
 
   test("a goal and a to-do waiting on the person say 결정 필요 once in their detail, before and after a reload", async ({ page, request }, info) => {
     const { items } = (await (await request.get("/api/lina/work/items", { headers })).json()) as { items: { id: string; kind: string; title: string }[] };
@@ -291,7 +291,7 @@ test.describe("stored-title", () => {
 
 test.describe("stuck-card", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
-  test.beforeAll(() => seedSql(store!, "stuck-card.sql", import.meta.url, "SELECT count(*) FROM work.goals WHERE agent = 'mock'"));
+  test.beforeAll(() => seedSql(store!, "stuck-card.sql", import.meta.url, "SELECT count(*) FROM goals.goals WHERE agent = 'mock'"));
 
   test("a stuck goal's row reads the agent's line after the stuck word, or the stuck word alone", async ({ page }, info) => {
     await withToken(page, token, "/app/#/todos");

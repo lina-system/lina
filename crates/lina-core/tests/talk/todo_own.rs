@@ -1,4 +1,4 @@
-use lina_core::work::{self, EndedBy, NewTodo, OpenedBy, Source};
+use lina_core::goals::{self, EndedBy, NewTodo, OpenedBy, Source};
 
 use super::*;
 
@@ -178,7 +178,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
                     held: false,
                     opened_by: OpenedBy::Person,
                 };
-                work::todo_open(tx, &agent, new).await
+                goals::todo_open(tx, &agent, new).await
             })
             .await
             .unwrap()
@@ -202,7 +202,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
                 && closed["todo"]["answer_source"] == "this_turn"
         );
         st.shared(async |tx| {
-            work::todo_close(
+            goals::todo_close(
                 tx,
                 own,
                 None,
@@ -293,7 +293,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
                     .iter()
                     .flatten()
                     .all(|m| !m.to_string().contains("incomplete todo"))
-                && db_cnt(&db, "memory.model_calls").await == 2
+                && db_cnt(&db, "public.model_calls").await == 2
         );
         assert!(
             frames

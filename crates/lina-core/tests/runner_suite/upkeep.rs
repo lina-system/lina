@@ -3,8 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use lina_core::goals::{self, MachineId, RunId};
 use lina_core::store::Store;
-use lina_core::work::{self, MachineId, RunId};
 use serde_json::{Value, json};
 
 use super::lina_runner::{self, Runner};
@@ -66,7 +66,7 @@ async fn tools_map(store: &Store, machine: MachineId) -> Value {
     shared(store, async |tx| {
         let t: String = tx
             .query_one(
-                "SELECT tools::text FROM work.machines WHERE machine_id = $1",
+                "SELECT tools::text FROM goals.machines WHERE machine_id = $1",
                 &[&machine.0],
             )
             .await?
@@ -80,7 +80,7 @@ async fn tool_todos(store: &Store) -> i64 {
     shared(store, async |tx| {
         Ok(tx
             .query_one(
-                "SELECT count(*) FROM work.todos WHERE starts_with(once_key, 'tool:')",
+                "SELECT count(*) FROM goals.todos WHERE starts_with(once_key, 'tool:')",
                 &[],
             )
             .await?
@@ -90,7 +90,7 @@ async fn tool_todos(store: &Store) -> i64 {
 }
 
 async fn runner_entry(store: &Store, name: &str) -> Option<Value> {
-    let machines = shared(store, async |tx| work::machines(tx).await).await;
+    let machines = shared(store, async |tx| goals::machines(tx).await).await;
     let runners = serde_json::to_value(&machines[0]).unwrap()["runners"].clone();
     runners
         .as_array()
@@ -105,7 +105,7 @@ async fn facts_of(store: &Store, machine: MachineId) -> Value {
         let f: Value = shared(store, async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT facts FROM work.machines WHERE machine_id = $1",
+                    "SELECT facts FROM goals.machines WHERE machine_id = $1",
                     &[&machine.0],
                 )
                 .await?
@@ -119,7 +119,7 @@ async fn facts_of(store: &Store, machine: MachineId) -> Value {
 
 async fn shown_unconfined(store: &Store, name: &str) -> Vec<String> {
     shared(store, async |tx| {
-        Ok(work::machines(tx)
+        Ok(goals::machines(tx)
             .await?
             .into_iter()
             .find(|m| m.name == name)
@@ -238,13 +238,13 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
         .shared(async |tx| {
             let f: String = tx
                 .query_one(
-                    "SELECT failing::text FROM work.machines WHERE machine_id = $1",
+                    "SELECT failing::text FROM goals.machines WHERE machine_id = $1",
                     &[&machine.0],
                 )
                 .await?
                 .get(0);
             let r: i64 = tx
-                .query_one("SELECT count(*) FROM work.todos", &[])
+                .query_one("SELECT count(*) FROM goals.todos", &[])
                 .await?
                 .get(0);
             Ok((f, r))
@@ -256,7 +256,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
     );
     let runners = h
         .shared(async |tx| {
-            Ok(serde_json::to_value(&work::machines(tx).await?[0]).unwrap()["runners"].clone())
+            Ok(serde_json::to_value(&goals::machines(tx).await?[0]).unwrap()["runners"].clone())
         })
         .await;
     assert!(

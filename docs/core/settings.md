@@ -1,9 +1,9 @@
 # Settings
 
-`work.settings` stores server settings (`rev` + JSON blob, with an `ETag` computed from the revision and person state). Mutating endpoints require `If-Match` (`428` missing, `412` stale, `422` invalid JSON or `work/settings_check.rs` failure).
+`public.settings` stores server settings (`rev` + JSON blob, with an `ETag` computed from the revision and person state). Mutating endpoints require `If-Match` (`428` missing, `412` stale, `422` invalid JSON or `work/settings_check.rs` failure).
 
 - `GET /api/lina/work/settings`: returns settings, person fields, `writable`, and the current ETag.
-- `PATCH /api/lina/work/settings`: shallow-merges keys into `work.settings` and writes a new revision.
+- `PATCH /api/lina/work/settings`: shallow-merges keys into `public.settings` and writes a new revision.
 - `POST /api/lina/work/settings/rollback`: restores a prior revision snapshot.
 - `GET /api/lina/work/settings/history` and `GET /api/lina/work/settings/history/{rev}`: list or read stored revisions.
 - `POST /api/lina/work/settings/route`: previews which agent routes a label and size pair.
@@ -16,7 +16,7 @@
 
 `channels` config maps inbound and outbound adapters and schedules.
 
-`work.person` stores `lina_agent`, `watch_agent`, `person_name`, and `person/avatar`, managed via `lina-core person set` and HTTP person endpoints.
+`world.person` stores `lina_agent`, `watch_agent`, `person_name`, and `person/avatar`, managed via `lina-core person set` and HTTP person endpoints.
 
 ## Who writes
 

@@ -17,9 +17,9 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::artifacts;
+use crate::goals::RunId;
 use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, Store, StoreError};
-use crate::work::RunId;
 
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";
@@ -825,28 +825,28 @@ impl Forge for Git {
 const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
         array_agg(a.name ORDER BY a.name), array_agg(a.sha256 ORDER BY a.name),
         array_agg(CASE WHEN a.large THEN a.bytes END ORDER BY a.name)
-    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-    JOIN work.goals g USING (goal_id)
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g USING (goal_id)
     WHERE a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'
     GROUP BY r.run_id, g.goal_id, g.area, t.title, r.state_at ORDER BY r.state_at";
 
 const COMMITTED: &str =
-    "UPDATE work.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
+    "UPDATE goals.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
 
-const MOVING: &str = "SELECT goal_id, area FROM work.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
+const MOVING: &str = "SELECT goal_id, area FROM goals.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
 
 /// Goals whose area is set and whose rows still name a non-inbox repository other than that area.
 const EARLIER: &str = "SELECT DISTINCT g.goal_id, g.area, a.repo
-    FROM work.artifacts a JOIN work.runs r USING (run_id) JOIN work.tasks t USING (task_id)
-    JOIN work.goals g ON g.goal_id = t.goal_id
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g ON g.goal_id = t.goal_id
     WHERE g.area IS NOT NULL AND a.repo <> $1 AND a.repo <> g.area ORDER BY 1, 3";
 
-const MOVED: &str = "UPDATE work.artifacts a SET repo = $3, commit = $4
-    FROM work.runs r JOIN work.tasks t USING (task_id)
+const MOVED: &str = "UPDATE goals.artifacts a SET repo = $3, commit = $4
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE a.run_id = r.run_id AND t.goal_id = $1 AND a.repo = $2
       AND (a.name, a.sha256) IN (SELECT * FROM unnest($5::text[], $6::bytea[]))";
 
-const PLACED: &str = "SELECT goal_id, area FROM work.goals WHERE area IS NOT NULL";
+const PLACED: &str = "SELECT goal_id, area FROM goals.goals WHERE area IS NOT NULL";
 
 pub fn repo(area: Option<&str>) -> &str {
     area.unwrap_or(INBOX)
@@ -940,7 +940,7 @@ async fn move_from_previous_area(store: &Store, forge: &impl Forge) {
         move_goal(store, forge, goal, &src, &area).await;
     }
     // Folders saved via Desk have no artifact rows, so check area repository trees directly.
-    let area_repos = store.shared(async |tx| crate::work::area_repos(tx).await);
+    let area_repos = store.shared(async |tx| crate::goals::area_repos(tx).await);
     let Some(repos) = report_store(area_repos.await) else {
         return;
     };

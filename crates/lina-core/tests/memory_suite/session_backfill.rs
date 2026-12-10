@@ -7,17 +7,17 @@ use crate::{conversations, read_json, store, support, tmp_dir};
 async fn rows(owner: &Client) -> Vec<String> {
     let mut all = Vec::new();
     for (t, k) in [
-        ("memory.messages", "message_id"),
-        ("memory.turns", "turn_id"),
-        ("memory.conversations", "conversation_id"),
-        ("memory.summaries", "summary_id"),
+        ("talk.messages", "message_id"),
+        ("talk.turns", "turn_id"),
+        ("talk.conversations", "conversation_id"),
+        ("talk.summaries", "summary_id"),
     ] {
         all.extend(rows! { owner, &format!("SELECT row_to_json(t)::text FROM {t} AS t ORDER BY {k}") => |r| r.get::<_, String>(0) });
     }
     all
 }
 async fn slines(o: &Client) -> Vec<String> {
-    rows! { o, "SELECT conversation_id::text || ' ' || seq || ' ' || line FROM memory.session_lines ORDER BY conversation_id, seq" }
+    rows! { o, "SELECT conversation_id::text || ' ' || seq || ' ' || line FROM talk.session_lines ORDER BY conversation_id, seq" }
 }
 fn parsed(line: &str) -> Value {
     serde_json::from_str(line).unwrap()
@@ -94,7 +94,7 @@ async fn search_finds_each_agents_oldest_and_newest_message() {
     let db = support::database("backfill_search");
     let seeded = conversations::seed(&db).await;
     let s = store(&db, 2).await;
-    let sql = "SELECT m.uid, m.content FROM memory.messages AS m JOIN memory.turns AS t USING (turn_id) WHERE t.conversation_id = $1 AND m.content <> '' AND (m.role = 'user' OR (m.role = 'assistant' AND t.state IN ('complete', 'interrupted'))) ORDER BY t.seq, m.message_id";
+    let sql = "SELECT m.uid, m.content FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id) WHERE t.conversation_id = $1 AND m.content <> '' AND (m.role = 'user' OR (m.role = 'assistant' AND t.state IN ('complete', 'interrupted'))) ORDER BY t.seq, m.message_id";
     for (agent, conv) in [
         ("ko", seeded.short),
         ("long", seeded.long),
@@ -129,7 +129,7 @@ async fn a_report_around_the_backfill_shows_only_added_session_lines() {
         .iter()
         .map(|r| r["table"].as_str().unwrap())
         .collect();
-    eq! { grown, ["memory.session_lines"], "{printed}" };
+    eq! { grown, ["talk.session_lines"], "{printed}" };
     for list in ["missing", "changed", "added_tables", "added_columns"] {
         eq! { cmp[list].as_array().unwrap().len(), 0, "{printed}" };
     }

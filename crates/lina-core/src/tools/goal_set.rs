@@ -6,23 +6,23 @@ use uuid::Uuid;
 
 use super::goal_open::unknown_area;
 use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, parse_args, refuse};
-use crate::ask::todo::{CHANGE, KEEP};
-use crate::goal::{self, Goal};
-use crate::point;
+use crate::goals;
+use crate::goals::session::{self, Goal};
+use crate::permissions::ask::todo::{CHANGE, KEEP};
 use crate::store::Transaction;
-use crate::work;
+use crate::talk::point;
 
 const BUDGET: usize = 4_000;
-const NOW: &str = "SELECT area FROM work.goals WHERE goal_id = $1";
-const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM work.decisions
+const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
+const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'agent' AND tier = 3 AND sentence IS NOT NULL
     ORDER BY decision_id";
 const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
-    FROM work.tasks WHERE goal_id = $1 AND state = 'planned'
+    FROM goals.tasks WHERE goal_id = $1 AND state = 'planned'
     UNION ALL
     SELECT t.n, r.attempt, 'run ' || r.attempt || ' of task ' || t.n || ' (' || t.title || ') is ' || r.state
         || ' and has no verdict'
-    FROM work.runs r JOIN work.tasks t USING (task_id)
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
     ORDER BY 1, 2";
 
@@ -109,7 +109,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
     // Validate area and state transitions before any write so a partial title update does not stick on refusal.
     let area_changed = match args.area.as_deref() {
         Some(area) => {
-            let known = work::area_repos(tx).await?;
+            let known = goals::area_repos(tx).await?;
             ensure!(known.iter().any(|o| o == area), unknown_area(area, &known));
             let cur: Option<String> = tx.query_one(NOW, &[&goal.id.0]).await?.get(0);
             cur.as_deref() != Some(area)
@@ -127,7 +127,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
     }
     let mut answer = json!({});
     if let Some(area) = args.area.as_deref() {
-        if area_changed && !work::goal_area(tx, goal.id, area).await? {
+        if area_changed && !goals::goal_area(tx, goal.id, area).await? {
             return state_refusal(&goal);
         }
         answer["area"] = json!(area);
@@ -135,31 +135,31 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
     match &args.state {
         Some(State::Stopped) => {
             let why = args.why.as_deref().unwrap_or_default().trim();
-            if !work::goal_stop(tx, goal.id, why).await? {
+            if !goals::goal_stop(tx, goal.id, why).await? {
                 return state_refusal(&goal);
             }
             answer["goal"] = json!("stopped");
         }
         Some(State::Open) => {
-            if !work::goal_resume(tx, goal.id).await? {
+            if !goals::goal_resume(tx, goal.id).await? {
                 return state_refusal(&goal);
             }
             answer["goal"] = json!("open");
         }
         Some(State::Done) => {
             check_end(tx, &goal).await?;
-            let line = goal::one_line(args.line.as_deref().unwrap_or_default());
+            let line = session::one_line(args.line.as_deref().unwrap_or_default());
             let (w, f) = (&args.worked, &args.failed);
-            if !work::goal_done(tx, goal.id, Some(&line), w, f).await? {
+            if !goals::goal_done(tx, goal.id, Some(&line), w, f).await? {
                 check_end(tx, &goal).await?;
                 return state_refusal(&goal);
             }
-            let chat = goal::chat(tx, &goal.agent).await?;
+            let chat = session::chat(tx, &goal.agent).await?;
             let options = [KEEP.to_owned(), CHANGE.to_owned()];
             for row in tx.query(GROUND, &[&goal.id.0]).await? {
                 let (id, what, why): (i64, String, String) = (row.get(0), row.get(1), row.get(2));
                 let once = format!("decision:{id}");
-                let new = work::NewTodo {
+                let new = goals::NewTodo {
                     goal: Some(goal.id),
                     task: None,
                     what: &what,
@@ -171,9 +171,9 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
                     due: None,
                     judgement: true,
                     held: false,
-                    opened_by: work::OpenedBy::Agent,
+                    opened_by: goals::OpenedBy::Agent,
                 };
-                if let Some(todo) = work::todo_open(tx, &goal.agent, new).await?
+                if let Some(todo) = goals::todo_open(tx, &goal.agent, new).await?
                     && let Some(c) = chat
                 {
                     point::card(tx, c, todo.0).await?;
@@ -184,7 +184,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
         None => {}
     }
     if let Some(title) = args.title.as_deref() {
-        work::goal_rename(tx, goal.id, title).await?;
+        goals::goal_rename(tx, goal.id, title).await?;
         answer["title"] = json!(title);
     }
     Ok(answer)

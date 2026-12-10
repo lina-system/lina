@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::common::*;
 use crate::opening;
-use lina_core::work::{Content, Decision, Origin};
+use lina_core::goals::{Content, Decision, Origin};
 
 const FINISH: &str = "Finish report: The work stands.";
 const TOLD: &str = "It is done.";
@@ -28,9 +28,10 @@ async fn seed_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static s
             message: None,
             why: None,
         };
-        shared(&s, async |tx| work::decision_add(tx, goal, dec).await).await;
+        shared(&s, async |tx| goals::decision_add(tx, goal, dec).await).await;
         if tier == 3 {
-            let sql = "SELECT decision_id FROM work.decisions WHERE goal_id = $1 AND sentence = $2";
+            let sql =
+                "SELECT decision_id FROM goals.decisions WHERE goal_id = $1 AND sentence = $2";
             let id: i64 = q1(&s, sql, &[&goal.0, &st]).await;
             ids.push((id, st));
         }
@@ -80,7 +81,7 @@ async fn a_tier_3_decision_becomes_one_to_do_when_the_goal_ends() {
     assert_eq!(calls, 2);
     assert_eq!(goal_state(&s, goal).await, "done");
 
-    let sql = "SELECT todo_id, what, why, recommend, once_key, options, judgement, state FROM work.todos ORDER BY created_at, todo_id";
+    let sql = "SELECT todo_id, what, why, recommend, once_key, options, judgement, state FROM goals.todos ORDER BY created_at, todo_id";
     let rows = query(&s, sql, &[]).await;
     assert_eq!(rows.len(), 3);
     let by_what: HashMap<String, _> = rows
@@ -104,7 +105,7 @@ async fn a_tier_3_decision_becomes_one_to_do_when_the_goal_ends() {
     let core = driver(&db, &m);
     passes().await;
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.todos", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.todos", &[]).await,
         3
     );
     assert_eq!(app_turns(&s).await, ["complete"]);
@@ -126,7 +127,7 @@ async fn a_tier_3_decision_becomes_one_to_do_when_the_goal_ends() {
     assert_eq!(asked(&m, "goal").len(), 3);
 
     let pdec = async || -> Vec<(String, i16, String, Uuid)> {
-        let q = "SELECT origin, tier, sentence, todo_id FROM work.decisions WHERE goal_id = $1 AND origin = 'person' ORDER BY decision_id";
+        let q = "SELECT origin, tier, sentence, todo_id FROM goals.decisions WHERE goal_id = $1 AND origin = 'person' ORDER BY decision_id";
         query(&s, q, &[&goal.0])
             .await
             .into_iter()
@@ -167,7 +168,7 @@ async fn a_tier_3_decision_becomes_one_to_do_when_the_goal_ends() {
     passes().await;
     assert_eq!(asked(&m, "goal").len(), 3);
     assert_eq!(
-        q1::<i64>(&s, "SELECT count(*) FROM work.todos", &[]).await,
+        q1::<i64>(&s, "SELECT count(*) FROM goals.todos", &[]).await,
         3
     );
 }
@@ -192,13 +193,13 @@ async fn a_tier_3_decision_rests_on_its_why_and_its_to_do_names_it() {
         refused.contains("a tier-3 decided entry needs why"),
         "{refused}"
     );
-    let dsql = "SELECT sentence FROM work.decisions WHERE goal_id = $1 AND origin = 'agent' ORDER BY decision_id";
+    let dsql = "SELECT sentence FROM goals.decisions WHERE goal_id = $1 AND origin = 'agent' ORDER BY decision_id";
     assert_eq!(
         col1::<String>(&s, dsql, &[&goal.0]).await,
         [SHED, PAINT, DOOR, ROOF, GATE]
     );
 
-    let tsql = "SELECT todo_id, what, why, once_key FROM work.todos ORDER BY created_at, todo_id";
+    let tsql = "SELECT todo_id, what, why, once_key FROM goals.todos ORDER BY created_at, todo_id";
     let rows = query(&s, tsql, &[]).await;
     let gate = rows.iter().find(|r| r.get::<_, String>(1) == GATE).unwrap();
     let shed = rows.iter().find(|r| r.get::<_, String>(1) == SHED).unwrap();

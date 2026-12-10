@@ -14,9 +14,10 @@ use serde_json::{Map, Value, json};
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
-use crate::agent::{self, Apply, Fault, Levels, SetError, Settings};
+use crate::goals;
+use crate::settings::{self, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
-use crate::work::{self, SettingsEdit, SettingsRevision, SettingsWrite};
+use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
@@ -62,7 +63,7 @@ fn revision(r: &SettingsRevision) -> Value {
 
 async fn newest(app: &App) -> Result<SettingsRevision, Refusal> {
     Ok(app
-        .shared(async |tx| work::settings_revision(tx, None).await)
+        .shared(async |tx| settings::settings_revision(tx, None).await)
         .await?
         .expect("the newest revision always exists: no row is r0"))
 }
@@ -76,7 +77,7 @@ async fn has_picture(app: &App) -> bool {
 
 async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMap) -> Res {
     let newest = newest(&app).await?;
-    let person = app.shared(async |tx| work::person(tx).await).await?;
+    let person = app.shared(async |tx| goals::person(tx).await).await?;
     let picture = has_picture(&app).await;
     let tag = newest.etag_with(&person, picture);
     // Unadmitted callers get a distinct tag so a subsequent admitted read (after a transient whois failure)
@@ -147,7 +148,7 @@ async fn rollback(State(app): AppState, device: Device, headers: HeaderMap) -> R
 async fn write(app: &App, expect: &str, edit: SettingsEdit<'_>, device: &Device) -> Res {
     let (by, picture) = (device.by(), has_picture(app).await);
     match app
-        .shared(async |tx| work::settings_write(tx, expect, edit, &by, picture).await)
+        .shared(async |tx| settings::settings_write(tx, expect, edit, &by, picture).await)
         .await?
     {
         SettingsWrite::Written {
@@ -185,7 +186,7 @@ async fn history(State(app): AppState, uri: Uri) -> JsonRes {
         },
     };
     let revisions = app
-        .shared(async |tx| work::settings_history(tx, limit).await)
+        .shared(async |tx| settings::settings_history(tx, limit).await)
         .await?;
     Ok(Json(stamped(json!({"revisions": revisions}))))
 }
@@ -197,7 +198,7 @@ async fn one(State(app): AppState, Path(rev): Path<String>) -> JsonRes {
         .flatten()
         .ok_or_else(unknown_revision)?;
     let found = app
-        .shared(async |tx| work::settings_revision(tx, Some(number)).await)
+        .shared(async |tx| settings::settings_revision(tx, Some(number)).await)
         .await?
         .ok_or_else(unknown_revision)?;
     Ok(Json(stamped(
@@ -355,7 +356,7 @@ async fn change_agent(
     }
     let id = AgentId::new(agent);
     let written = app
-        .shared(async |tx| work::agents(tx).await)
+        .shared(async |tx| goals::agents(tx).await)
         .await?
         .into_iter()
         .find(|w| w.id == id.as_str())

@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use lina_core::work::{self, Answer, Answered, NewTodo, OpenedBy, TodoId};
+use lina_core::goals::{self, Answer, Answered, NewTodo, OpenedBy, TodoId};
 use uuid::Uuid;
 
 use super::*;
@@ -26,19 +26,19 @@ fn lines(v: &Value, key: &str) -> Vec<String> {
 
 async fn goal(st: &Store, agent: &str, title: &str) -> Uuid {
     let id = AgentId::new(agent);
-    let q = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.') RETURNING conversation_id";
+    let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.') RETURNING conversation_id";
     let conv: Uuid = st
         .scoped(&id, async |tx| Ok(tx.query_one(q, &[&agent]).await?.get(0)))
         .await
         .unwrap();
-    st.shared(async |tx| work::goal_open(tx, &id, conv, title, "do it", None, None).await)
+    st.shared(async |tx| goals::goal_open(tx, &id, conv, title, "do it", None, None).await)
         .await
         .unwrap()
         .0
 }
 
 async fn view_line(st: &Store, id: Uuid) -> String {
-    let q = "SELECT title, state, detail, line FROM work.items WHERE item_id = $1";
+    let q = "SELECT title, state, detail, line FROM goals.items WHERE item_id = $1";
     let (t, s, det, l): (String, String, Vec<String>, String) = st
         .shared(async |tx| {
             let r = tx.query_one(q, &[&id]).await?;
@@ -87,12 +87,12 @@ async fn add_todo(
         opened_by: OpenedBy::Agent,
     };
     let id = st
-        .shared(async |tx| work::todo_open(tx, agent, new).await)
+        .shared(async |tx| goals::todo_open(tx, agent, new).await)
         .await
         .unwrap()
         .unwrap()
         .0;
-    let q = "UPDATE work.todos SET created_at = timestamptz '2026-01-01' + make_interval(mins => $2) WHERE todo_id = $1";
+    let q = "UPDATE goals.todos SET created_at = timestamptz '2026-01-01' + make_interval(mins => $2) WHERE todo_id = $1";
     st.shared(async |tx| {
         tx.execute(q, &[&id, &min]).await?;
         Ok(())
@@ -117,7 +117,7 @@ fn todo_line(
 
 async fn close_todo(st: &Store, id: Uuid) {
     let ans = st
-        .shared(async |tx| work::todo_answer(tx, TodoId(id), Answer::Text("sent")).await)
+        .shared(async |tx| goals::todo_answer(tx, TodoId(id), Answer::Text("sent")).await)
         .await
         .unwrap();
     assert!(matches!(ans, Answered::Ended(_)));
@@ -144,15 +144,15 @@ async fn work_list_spans_truncation_held_and_watcher() {
         close_todo(&st, closed_td).await;
         let open_g = goal(&st, "alpha", "Plan the trip").await;
         assert!(
-            st.shared(async |tx| work::line_set(tx, open_g, "The train is booked.").await)
+            st.shared(async |tx| goals::line_set(tx, open_g, "The train is booked.").await)
                 .await
                 .unwrap()
         );
         let done_g = goal(&st, "alpha", "File the taxes").await;
         assert!(
-            st.shared(async |tx| work::goal_done(
+            st.shared(async |tx| goals::goal_done(
                 tx,
-                lina_core::work::GoalId(done_g),
+                lina_core::goals::GoalId(done_g),
                 Some("Filed."),
                 &[],
                 &[]
@@ -222,7 +222,7 @@ async fn work_list_spans_truncation_held_and_watcher() {
         for n in 0..19 {
             let id = goal(&st, "alpha", &format!("g{n:02}")).await;
             assert!(
-                st.shared(async |tx| work::line_set(tx, id, &long).await)
+                st.shared(async |tx| goals::line_set(tx, id, &long).await)
                     .await
                     .unwrap()
             );
@@ -346,7 +346,7 @@ async fn work_search_from_another_agent_finds_the_goal_the_todo_and_the_decision
         vs(&opened, "goal").to_owned(),
         vs(&asked, "todo").to_owned(),
     );
-    let q = "INSERT INTO work.decisions (goal_id, agent, sentence, origin) VALUES ($1, 'alpha', $2, 'agent') RETURNING decision_id";
+    let q = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin) VALUES ($1, 'alpha', $2, 'agent') RETURNING decision_id";
     let dec: i64 = q1(&db, q, &[&Uuid::parse_str(&g).unwrap(), &TOK]).await;
     drop(c1);
 

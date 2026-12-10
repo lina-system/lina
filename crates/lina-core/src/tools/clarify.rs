@@ -5,7 +5,7 @@ use std::future;
 use serde_json::Value;
 
 use super::{Entry, Step, Tools, arg_str, err};
-use crate::ask::Question;
+use crate::permissions::ask::Question;
 
 const MAX_CHOICES: usize = 4;
 const MAX_CHOICE_CHARS: usize = 8000;
@@ -47,7 +47,7 @@ fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>, bool), St
     if question.is_empty() {
         return Err("question must be non-empty text.".into());
     }
-    if !crate::voice::checks::sole_sentence(question) {
+    if !crate::world::voice::checks::sole_sentence(question) {
         return Err("question must be one sentence, the question alone. Put the recommendation in `recommend`, and leave out which question of how many it is, answering the rest as recommended, or claiming silence picks an option.".into());
     }
     let choices = if args["choices"].is_null() {

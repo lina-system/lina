@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use lina_core::goals::{self, Check, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind};
 use lina_core::store::Store;
-use lina_core::work::{self, Check, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind};
 use reqwest::StatusCode;
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
@@ -18,16 +18,16 @@ use super::server::Core;
 use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
 
 const TABLES: [&str; 10] = [
-    "work.machines",
-    "work.goals",
-    "work.tasks",
-    "work.runs",
-    "work.artifacts",
-    "work.todos",
-    "work.retros",
-    "work.routines",
-    "work.fires",
-    "memory.events",
+    "goals.machines",
+    "goals.goals",
+    "goals.tasks",
+    "goals.runs",
+    "goals.artifacts",
+    "goals.todos",
+    "goals.retros",
+    "goals.routines",
+    "goals.fires",
+    "public.events",
 ];
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
 const CLAUDE_SAID: &str = "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --input-format stream-json --output-format stream-json --verbose";
@@ -36,7 +36,7 @@ async fn queued_task(
     h: &Harness,
     kind: TaskKind,
     brief: &str,
-) -> (lina_core::work::GoalId, TaskId, RunId) {
+) -> (lina_core::goals::GoalId, TaskId, RunId) {
     h.queue_one(
         "ship",
         TaskOpts {
@@ -70,7 +70,7 @@ async fn second_attempt(store: &Store, task: TaskId) -> Option<Uuid> {
     shared(store, async |tx| {
         Ok(tx
             .query_opt(
-                "SELECT run_id FROM work.runs WHERE task_id = $1 AND attempt = 2",
+                "SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2",
                 &[&task.0],
             )
             .await?
@@ -87,11 +87,11 @@ async fn pid_from(path: &Path) -> Pid {
     Pid::from_raw(s.trim().parse().unwrap()).unwrap()
 }
 
-async fn stored_facts(h: &Harness, id: lina_core::work::MachineId) -> Value {
+async fn stored_facts(h: &Harness, id: lina_core::goals::MachineId) -> Value {
     h.shared(async |tx| {
         Ok(tx
             .query_one(
-                "SELECT facts FROM work.machines WHERE machine_id = $1",
+                "SELECT facts FROM goals.machines WHERE machine_id = $1",
                 &[&id.0],
             )
             .await?
@@ -161,7 +161,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
     let (second_machine, second_token) = h.join("second").await;
     h.shared(async |tx| {
         tx.execute(
-            "UPDATE work.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
+            "UPDATE goals.routines SET next_due = now() + interval '1 day' WHERE job IS NOT NULL",
             &[],
         )
         .await?;
@@ -366,13 +366,13 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     let continued = "test -f left.txt; test ! -f RESULT.md; printf continued > RESULT.md";
     let next = h
         .shared(async |tx| {
-            assert!(work::run_check(tx, failing_run, Check::Rejected("it exited with 3")).await?);
+            assert!(goals::run_check(tx, failing_run, Check::Rejected("it exited with 3")).await?);
             let nr = NewRun {
                 brief: continued,
                 started_by: StartedBy::Agent,
                 tool: None,
             };
-            Ok(work::run_queue(tx, failing_task, nr).await?.unwrap())
+            Ok(goals::run_queue(tx, failing_task, nr).await?.unwrap())
         })
         .await;
     let (cause, exit_code, run_result, _) = h.reaches(next, "checking").await;
@@ -407,7 +407,7 @@ async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     let _runner = h.runner("stopped", &stopped_token, 1, &[]);
     let tool = pid_from(&h.task_dir("stopped", stopped_task).join("tool.pid")).await;
     assert!(
-        h.shared(async |tx| work::goal_stop(tx, goal, "no").await)
+        h.shared(async |tx| goals::goal_stop(tx, goal, "no").await)
             .await
     );
     let stopping = Instant::now();
@@ -448,7 +448,7 @@ async fn a_push_that_stalls_does_not_hold_back_the_stop() {
     let hook = pid_from(&folder.join("hook.pid")).await;
 
     assert!(
-        h.shared(async |tx| work::goal_stop(tx, goal, "no").await)
+        h.shared(async |tx| goals::goal_stop(tx, goal, "no").await)
             .await
     );
     let stopping = Instant::now();
@@ -505,7 +505,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
         h.shared(async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT claim FROM work.runs WHERE run_id = $1",
+                    "SELECT claim FROM goals.runs WHERE run_id = $1",
                     &[&run_id.0],
                 )
                 .await?
@@ -516,7 +516,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
     let held = claim().await;
     assert!(held.is_some());
     assert_eq!(
-        h.shared(async |tx| work::run_note(tx, run_id, "Use the new list.").await)
+        h.shared(async |tx| goals::run_note(tx, run_id, "Use the new list.").await)
             .await,
         Noted::Left
     );
@@ -544,7 +544,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
         .shared(async |tx| {
             let r = tx
                 .query_one(
-                    "SELECT count(*), count(handed_at) FROM work.run_notes WHERE run_id = $1",
+                    "SELECT count(*), count(handed_at) FROM goals.run_notes WHERE run_id = $1",
                     &[&run_id.0],
                 )
                 .await?;
@@ -567,7 +567,7 @@ async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report()
     for name in ["notes.md", "out/data.csv"] {
         let bytes = fs::read(work.join(name)).unwrap();
         let stored = h
-            .shared(async |tx| work::artifact(tx, run_id, name).await)
+            .shared(async |tx| goals::artifact(tx, run_id, name).await)
             .await
             .unwrap();
         assert_eq!(
@@ -598,7 +598,7 @@ async fn resumed(
         .shared(async |tx| {
             Ok(tx
                 .query_one(
-                    "SELECT attempt FROM work.runs WHERE run_id = $1",
+                    "SELECT attempt FROM goals.runs WHERE run_id = $1",
                     &[&run_id.0],
                 )
                 .await?
@@ -640,7 +640,7 @@ async fn a_run_resumed_after_a_usage_limit_is_verified_on_the_files_it_uploads()
         )
     );
     let stored = h
-        .shared(async |tx| work::artifact(tx, run_id, "notes.md").await)
+        .shared(async |tx| goals::artifact(tx, run_id, "notes.md").await)
         .await
         .unwrap();
     let fresh = b"fresh\n";
@@ -696,8 +696,8 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let (_, there_token) = h.join("there").await;
     let again = async |run: RunId| {
         h.shared(async |tx| {
-            assert!(work::run_check(tx, run, Check::Rejected("once more")).await?);
-            Ok(work::run_queue(
+            assert!(goals::run_check(tx, run, Check::Rejected("once more")).await?);
+            Ok(goals::run_queue(
                 tx,
                 task,
                 NewRun {
@@ -778,7 +778,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     let (_, _, run) = queued_task(&h, other(), "printf done > RESULT.md").await;
     h.shared(async |tx| {
         tx.execute(
-            "UPDATE work.runs SET tool = 'claude' WHERE run_id = $1",
+            "UPDATE goals.runs SET tool = 'claude' WHERE run_id = $1",
             &[&run.0],
         )
         .await?;
@@ -805,7 +805,7 @@ async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_
     let named = eventually("codex is not named in the machine's facts", async || {
         let setup = h
             .shared(async |tx| {
-                Ok(work::machines(tx)
+                Ok(goals::machines(tx)
                     .await?
                     .into_iter()
                     .find(|m| m.name == "only")
@@ -888,7 +888,7 @@ async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_na
     h.reaches(run_id, "proven").await;
     for (name, kept) in [("notes.md", true), ("RESULT.md", false)] {
         let stored = h
-            .shared(async |tx| work::artifact(tx, run_id, name).await)
+            .shared(async |tx| goals::artifact(tx, run_id, name).await)
             .await;
         assert_eq!(stored.is_some(), kept, "{name}");
     }

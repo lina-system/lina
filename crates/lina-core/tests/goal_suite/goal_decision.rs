@@ -6,14 +6,14 @@ const WOOD: &str = "Which wood for the desk?";
 const OAK: &str = "Use oak for the desk.";
 
 async fn leave_unverified(s: &Store, goal: GoalId) {
-    let sql = "UPDATE work.runs r SET state = 'unverified' FROM work.tasks t WHERE r.task_id = t.task_id AND t.goal_id = $1 AND r.state = 'queued'";
+    let sql = "UPDATE goals.runs r SET state = 'unverified' FROM goals.tasks t WHERE r.task_id = t.task_id AND t.goal_id = $1 AND r.state = 'queued'";
     let n = exec(s, sql, &[&goal.0]).await;
     assert_eq!(n, 1, "the queued run was not left unverified");
 }
 async fn todos(s: &Store) -> Vec<(Uuid, String)> {
     rows2(
         s,
-        "SELECT todo_id, what FROM work.todos ORDER BY created_at, todo_id",
+        "SELECT todo_id, what FROM goals.todos ORDER BY created_at, todo_id",
         &[],
     )
     .await
@@ -42,7 +42,7 @@ async fn a_goals_decision_asked_by_its_keeper_is_one_todo_and_no_question_card()
     talk_no_clarify(&core, "The desk needs a wood.").await;
     let [(todo, what)] = <[_; 1]>::try_from(todos(&s).await).unwrap();
     assert_eq!(what, WOOD);
-    let gsql = "SELECT goal_id FROM work.todos WHERE todo_id = $1";
+    let gsql = "SELECT goal_id FROM goals.todos WHERE todo_id = $1";
     assert_eq!(q1::<Option<Uuid>>(&s, gsql, &[&todo]).await, Some(goal.0));
     assert_eq!(pointing(&s, todo).await, 1);
 
@@ -63,7 +63,7 @@ async fn a_goals_decision_asked_by_its_keeper_is_one_todo_and_no_question_card()
 async fn a_goal_the_keeper_does_not_keep_or_a_done_goal_is_refused() {
     let (db, s) = store("goal_decision_refused").await;
     let (goal, _, _) = one_task(&s).await;
-    let dsql = "UPDATE work.goals SET state = 'done', state_why = 'person' WHERE goal_id = $1";
+    let dsql = "UPDATE goals.goals SET state = 'done', state_why = 'person' WHERE goal_id = $1";
     exec(&s, dsql, &[&goal.0]).await;
     let open_for = |id: String| {
         call(
@@ -110,7 +110,7 @@ async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
 
     talk_no_clarify(&core, OAK).await;
     wait_asked(&m, "goal", 2).await;
-    let q = "SELECT message_id FROM memory.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
+    let q = "SELECT message_id FROM talk.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
     let said_id: i64 = sq1(&s, "alpha", q, &[&OAK]).await;
     let d = wake_msg(&m, 0);
     let exp = format!("The person said about this goal:\n- message {said_id}: {OAK}");
@@ -119,7 +119,7 @@ async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(asked(&m, "goal").len(), 2);
     assert!(todos(&s).await.is_empty());
-    let dsql = "SELECT sentence FROM work.decisions WHERE goal_id = $1 ORDER BY decision_id";
+    let dsql = "SELECT sentence FROM goals.decisions WHERE goal_id = $1 ORDER BY decision_id";
     assert_eq!(col1::<String>(&s, dsql, &[&goal.0]).await, [OAK]);
 }
 

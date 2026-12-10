@@ -1,6 +1,6 @@
 # Pairing
 
-Each app device pairs to get its own token (`work.pairings`, `0169_pairings.sql`, `crates/lina-core/src/work/machine.rs`). Store holds only sha256 digests of codes and tokens; states are pending, paired, or removed.
+Each app device pairs to get its own token (`permissions.pairings`, `0169_pairings.sql`, `crates/lina-core/src/permissions/pairing.rs`). Store holds only sha256 digests of codes and tokens; states are pending, paired, or removed.
 
 ## Endpoints
 

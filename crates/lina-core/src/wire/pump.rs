@@ -23,8 +23,8 @@ use tokio::time::{self, Instant};
 use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use super::session::{Act, End, Event, Session, Timer};
+use crate::permissions::redact;
 use crate::process::kill_trees;
-use crate::redact;
 
 /// Cap drain after engine exit because orphaned descendants may keep stdout/stderr pipes open indefinitely.
 const DRAIN: Duration = Duration::from_secs(1);

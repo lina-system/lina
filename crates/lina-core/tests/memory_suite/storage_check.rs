@@ -8,8 +8,8 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use lina_core::artifacts;
+use lina_core::goals::{self, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_core::store::AgentId;
-use lina_core::work::{self, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio_postgres::Client;
@@ -95,7 +95,7 @@ impl Scratch {
             i64::try_from(bytes.len()).unwrap(),
             c.map(|_| "films"),
         );
-        ex! { self.o, "INSERT INTO work.artifacts (run_id, name, sha256, bytes, repo, commit, large) VALUES ($1, $2, $3, $4, $5, $6, $7)", run.0, name, sha, size, repo, c, large };
+        ex! { self.o, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, repo, commit, large) VALUES ($1, $2, $3, $4, $5, $6, $7)", run.0, name, sha, size, repo, c, large };
     }
     async fn check(&self, url: &str) -> Output {
         let forge = format!("file://{}/{{repo}}.git", self.dir.display());
@@ -169,9 +169,9 @@ async fn run_in_films(db: &support::Database, o: &Client) -> RunId {
         secrets: vec![],
     };
     sh! { &s, |tx| {
-        let g = work::goal_open(tx, &id, conv, "film", "do it", Some("films"), None).await?;
-        let tid = work::plan_change(tx, g, &[task], &[]).await?[0];
-        Ok(work::run_queue(tx, tid, NewRun { brief: "film", started_by: StartedBy::Plan, tool: None }).await?.unwrap())
+        let g = goals::goal_open(tx, &id, conv, "film", "do it", Some("films"), None).await?;
+        let tid = goals::plan_change(tx, g, &[task], &[]).await?[0];
+        Ok(goals::run_queue(tx, tid, NewRun { brief: "film", started_by: StartedBy::Plan, tool: None }).await?.unwrap())
     } }
 }
 
@@ -185,7 +185,7 @@ async fn a_whole_restore_exits_0_and_prints_the_three_points() {
         commit(&films, "film.mp4", Some(&film_ptr)),
     );
     s.row(run, "film.mp4", b"a film", Some(&fh), true).await;
-    ex! { s.o, "INSERT INTO work.area_repos (area) VALUES ('unused')" };
+    ex! { s.o, "INSERT INTO goals.area_repos (area) VALUES ('unused')" };
     let out = s
         .check(&fake_store(vec![("files", film, 6), ("files-brain", voice, 12)]).await)
         .await;
@@ -241,7 +241,7 @@ async fn a_file_the_removal_pass_removed_is_not_lost() {
         (cancelled, "cancelled"),
         (proven, "proven"),
     ] {
-        ex! { s.o, "UPDATE work.runs SET state = $2, verified_by = CASE WHEN $2 IN ('proven', 'accepted', 'rejected') THEN 'alpha' END WHERE run_id = $1", r.0, st };
+        ex! { s.o, "UPDATE goals.runs SET state = $2, verified_by = CASE WHEN $2 IN ('proven', 'accepted', 'rejected') THEN 'alpha' END WHERE run_id = $1", r.0, st };
     }
     for (r, n, b, l) in [
         (rejected, "draft.md", &b"draft"[..], false),

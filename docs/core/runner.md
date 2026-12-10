@@ -8,16 +8,16 @@ Work machines (**LINA Worker** / `lina-worker`, currently driven via `lina-runne
 2. On the work machine: `lina-runner join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]` writes `state.json` (`0600`) under `~/.lina-runner` and runs `lina-runner run` polling every third of the lease (5m timeout for poll, 30s otherwise). Edit `state.json` + restart to change flags without re-joining.
 
 Every `POST /poll` reports:
-- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` queried from helper driver on macOS), `gpus` (`nvidia-smi` / Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`. Changes update `work.machines.facts` and emit a `machine` event.
+- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` queried from helper driver on macOS), `gpus` (`nvidia-smi` / Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`. Changes update `goals.machines.facts` and emit a `machine` event.
 - `free_gpus`: indexes with no active batch run or lingering tool process group.
 - `failing`: tools failing proof (`kind`, `exit_code`, `tail`, `since`). Exit `126`/`127` or missing binary omits the tool from both `tools` and `failing`. Newly broken tools notify the keeper (`notices.md`).
 
 ## Claims, needs, skills & secrets
 
-- `machine_can_take` (`crates/lina-core/src/work/run.rs`) matches task joined needs (`work.machine_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` batch runs, starting on >= 1 free slot and deducting `gpu_slots`). Missing skills / changed `LINA_HOME/skills` version re-join queued tasks on poll; role eligibility (`roles`, `disable-model-invocation: true`) refuses disallowed skills as `unverified` (`skills: ...`).
+- `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task joined needs (`goals.machine_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` batch runs, starting on >= 1 free slot and deducting `gpu_slots`). Missing skills / changed `LINA_HOME/skills` version re-join queued tasks on poll; role eligibility (`roles`, `disable-model-invocation: true`) refuses disallowed skills as `unverified` (`skills: ...`).
 - Approved skills render cleanly under `.lina-runner`-marked `lina-<name>` folders in the tool's skills dir; conflicts with tracked dirs abort setup.
 - `after` task files mount read-only under `work/after/<task>/<name>`.
-- `secrets` resolve at claim (20s timeout outside DB lock), write `work.secret_uses`, pass via base64 `Given.secrets`, inject as env vars / `0600` files in `tasks/<id>/secrets/` (cleaned on startup/exit), mask `log.txt` as `[secret <ENV>]`, and scan every `git rev-list` push commit/tree/blob (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged upload — any match aborts as `unverified` (`cause: secrets: ...`) and emits `leak` with zero data sent.
+- `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, pass via base64 `Given.secrets`, inject as env vars / `0600` files in `tasks/<id>/secrets/` (cleaned on startup/exit), mask `log.txt` as `[secret <ENV>]`, and scan every `git rev-list` push commit/tree/blob (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged upload — any match aborts as `unverified` (`cause: secrets: ...`) and emits `leak` with zero data sent.
 
 ## Execution, leases, holds & files
 

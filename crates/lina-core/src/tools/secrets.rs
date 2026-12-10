@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Ctx, Entry, Needs, Step, Tools, arg_str, decision, err};
-use crate::ask::Question;
-use crate::goal;
-use crate::work::secrets::{Field, Secret, Secrets as _, SecretsError, Vault};
-use crate::work::{self, Content, Notice, Origin, SecretAction, SecretBy, SecretUse};
+use crate::goals::session;
+use crate::goals::{self, Content, Origin};
+use crate::permissions::ask::Question;
+use crate::permissions::secrets::{Field, Secret, Secrets as _, SecretsError, Vault};
+use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
+use crate::talk::{self, Notice};
 
 const BUDGET: usize = 8_000;
 const GENERATED: usize = 32;
@@ -251,15 +253,15 @@ async fn run(
                     vault: vault.name(),
                     by,
                 };
-                work::secret_use(tx, u).await?;
+                permissions::secret_use(tx, u).await?;
             }
             if !matches!(action, "delete" | "share")
-                && let Some(g) = goal::of_conversation(tx, ctx.conv).await?
+                && let Some(g) = session::of_conversation(tx, ctx.conv).await?
             {
                 let dec = decision(Content::Data(&out), Origin::Agent, Some(2), None, None);
-                work::decision_add(tx, g.id, dec).await?;
+                goals::decision_add(tx, g.id, dec).await?;
                 let n = Notice::SecretWrite(&out);
-                work::notice_add(tx, &ctx.agent, n, Some(g.id.0)).await?;
+                talk::notice_add(tx, &ctx.agent, n, Some(g.id.0)).await?;
             }
             Ok(out)
         })

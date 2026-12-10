@@ -10,17 +10,17 @@ use crate::store::{AgentId, Transaction};
 const LINES: i64 = 20;
 const BUDGET: usize = 16_000;
 const LINE: usize = 180;
-const WATCHES: &str = "SELECT EXISTS (SELECT FROM work.person WHERE watch_agent = $1)";
+const WATCHES: &str = "SELECT EXISTS (SELECT FROM world.person WHERE watch_agent = $1)";
 
 const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
         CASE WHEN g.goal_id IS NULL THEN 'your conversation'
              ELSE 'goal \"' || g.title || '\" (' || g.goal_id::text || ')'
                   || coalesce(', task ' || t.n::text, '') END,
         to_char(i.due, 'YYYY-MM-DD'), w.opened_by, w.state = 'open', count(*) OVER ()
-    FROM work.items i
-    JOIN work.todos w ON w.todo_id = i.item_id
-    LEFT JOIN work.goals g ON g.goal_id = i.goal_id
-    LEFT JOIN work.tasks t ON t.task_id = i.task_id
+    FROM goals.items i
+    JOIN goals.todos w ON w.todo_id = i.item_id
+    LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
+    LEFT JOIN goals.tasks t ON t.task_id = i.task_id
     WHERE i.kind = 'todo' AND i.agent = $1
       AND (w.state = 'open'
            OR ($2::int IS NOT NULL AND i.since >= now() - make_interval(days => $2::int)))
@@ -32,8 +32,8 @@ const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
 
 const GOALS: &str = "SELECT i.item_id::text, i.title, i.state, i.detail, i.line,
         coalesce(a.name, i.agent), count(*) OVER ()
-    FROM work.items i
-    LEFT JOIN work.agents a ON a.id = i.agent
+    FROM goals.items i
+    LEFT JOIN world.agent_list a ON a.id = i.agent
     WHERE i.kind = 'goal' AND ($2::bool OR i.agent = $1)
       AND (i.state <> 'done'
            OR ($3::int IS NOT NULL AND i.state = 'done'

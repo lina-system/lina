@@ -30,9 +30,9 @@ async fn world(name: &str) -> World {
     let db = support::database(name);
     table! { |w| { db.lina_core(&["agent", "set", w, "--model", "test-model"]); }; "a"; "b"; }
     let o = connect(&db.owner_dsn()).await;
-    let sql = "WITH c AS (INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'app', 'x') RETURNING conversation_id),
-                    t AS (INSERT INTO memory.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) SELECT gen_random_uuid(), $1, conversation_id, 'complete', 'm', 'medium' FROM c RETURNING turn_id)
-               INSERT INTO memory.messages (uid, source, agent_id, role, content, content_sha256, turn_id) SELECT 'agent:' || $1 || ':tool', 'agent', $1, 'tool', 'result', 'x', turn_id FROM t RETURNING turn_id::text, message_id";
+    let sql = "WITH c AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'app', 'x') RETURNING conversation_id),
+                    t AS (INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) SELECT gen_random_uuid(), $1, conversation_id, 'complete', 'm', 'medium' FROM c RETURNING turn_id)
+               INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id) SELECT 'agent:' || $1 || ':tool', 'agent', $1, 'tool', 'result', 'x', turn_id FROM t RETURNING turn_id::text, message_id";
     let (a_turn, a_msg): (String, i64) = r2(&o, sql, &[&"a"]).await;
     let _b = o.query_one(sql, &[&"b"]).await.unwrap();
     World {
@@ -150,11 +150,11 @@ async fn forgetting_a_source_removes_its_spans_and_the_lines_that_cite_them() {
     let w = world("sources_forget").await;
     let src = keep_a(&w).await;
     let span = add_span(&w.a, src, 0, 5).await.unwrap();
-    let page: String = one(&w.a, "SELECT brain.person_page('soren', false)", &[]).await;
+    let page: String = one(&w.a, "SELECT memory.person_page('soren', false)", &[]).await;
     let line = async |t: &str, srcs: &[i64], sp: &[i64]| {
         one::<i64>(
             &w.a,
-            "SELECT brain.add_line($1, NULL, '2026-01-02'::date, $2, $3, $4)",
+            "SELECT memory.add_line($1, NULL, '2026-01-02'::date, $2, $3, $4)",
             &[&page, &t, &srcs, &sp],
         )
         .await
@@ -164,9 +164,9 @@ async fn forgetting_a_source_removes_its_spans_and_the_lines_that_cite_them() {
     check! {
         run(&w.a, "DELETE FROM memory.sources", &[]).await => 1;
         cnt(&w.o, "SELECT count(*) FROM memory.spans WHERE span_id = $1", span).await => 0;
-        cnt(&w.o, "SELECT count(*) FROM brain.lines WHERE line_id = $1", cites_span).await => 0;
-        cnt(&w.o, "SELECT count(*) FROM brain.lines WHERE line_id = $1", cites_msg).await => 1;
-        cnt(&w.o, "SELECT count(*) FROM brain.line_sources WHERE line_id = $1", cites_msg).await => 1;
+        cnt(&w.o, "SELECT count(*) FROM memory.lines WHERE line_id = $1", cites_span).await => 0;
+        cnt(&w.o, "SELECT count(*) FROM memory.lines WHERE line_id = $1", cites_msg).await => 1;
+        cnt(&w.o, "SELECT count(*) FROM memory.line_sources WHERE line_id = $1", cites_msg).await => 1;
     }
 }
 
@@ -177,17 +177,17 @@ async fn a_line_cites_a_span_is_external_and_its_use_state_only_rises() {
     let span = add_span(&w.a, src, 0, 5).await.unwrap();
     let (b_turn, b_msg): (String, i64) = r2(
         &w.o,
-        "SELECT turn_id::text, message_id FROM memory.messages WHERE agent_id = 'b'",
+        "SELECT turn_id::text, message_id FROM talk.messages WHERE agent_id = 'b'",
         &[],
     )
     .await;
     let other = keep(&w.b, "b", &b_turn, b_msg, "https://example.com/menu", BODY).await;
     let other_span = add_span(&w.b, other, 0, 5).await.unwrap();
-    let page: String = one(&w.a, "SELECT brain.person_page('soren', false)", &[]).await;
+    let page: String = one(&w.a, "SELECT memory.person_page('soren', false)", &[]).await;
     let add = async |t: &str, s: &str, sp: &[i64]| {
         one::<Option<i64>>(
             &w.a,
-            "SELECT brain.add_line($1, NULL, '2026-01-02'::date, $2, ARRAY[$3::bigint], $4, $5)",
+            "SELECT memory.add_line($1, NULL, '2026-01-02'::date, $2, ARRAY[$3::bigint], $4, $5)",
             &[&page, &t, &w.a_msg, &sp, &s],
         )
         .await
@@ -195,35 +195,35 @@ async fn a_line_cites_a_span_is_external_and_its_use_state_only_rises() {
     let st = async |line: i64| {
         r2::<String, String>(
             &w.o,
-            "SELECT use_state, grade FROM brain.lines WHERE line_id = $1",
+            "SELECT use_state, grade FROM memory.lines WHERE line_id = $1",
             &[&line],
         )
         .await
     };
     let line = add("the cafe opens early", "read", &[span]).await.unwrap();
-    let rows: Vec<(i64, Option<i64>)> = q2(&w.o, "SELECT message_id, span_id FROM brain.line_sources WHERE line_id = $1 ORDER BY span_id NULLS FIRST", &[&line]).await;
+    let rows: Vec<(i64, Option<i64>)> = q2(&w.o, "SELECT message_id, span_id FROM memory.line_sources WHERE line_id = $1 ORDER BY span_id NULLS FIRST", &[&line]).await;
     check! { rows => [(w.a_msg, None), (w.a_msg, Some(span))]; st(line).await => ("read".into(), "external".into()); }
     table! { |(t, s, exp)| { check! { add(t, s, &[span]).await => None; st(line).await.0 => exp; } };
         ("the cafe opens early", "read", "read"); ("The cafe opens early", "used", "used"); ("the cafe opens early", "read", "used");
     }
-    let plain: i64 = one(&w.a, "SELECT brain.add_line($1, NULL, '2026-01-02'::date, 'the till was empty', ARRAY[$2::bigint])", &[&page, &w.a_msg]).await;
+    let plain: i64 = one(&w.a, "SELECT memory.add_line($1, NULL, '2026-01-02'::date, 'the till was empty', ARRAY[$2::bigint])", &[&page, &w.a_msg]).await;
     let read = add("the kitchen closes at ten", "read", &[span])
         .await
         .unwrap();
     seq! {
         assert_eq!(st(plain).await.0, "used"); assert_eq!(st(read).await.0, "read");
-        run(&w.a, "SELECT brain.use_line($1)", &[&read]).await; assert_eq!(st(read).await.0, "used");
-        run(&w.a, "SELECT brain.use_line($1)", &[&read]).await; assert_eq!(st(read).await.0, "used");
+        run(&w.a, "SELECT memory.use_line($1)", &[&read]).await; assert_eq!(st(read).await.0, "used");
+        run(&w.a, "SELECT memory.use_line($1)", &[&read]).await; assert_eq!(st(read).await.0, "used");
     }
-    let priv_page: String = one(&w.a, "SELECT brain.person_page('soren', true)", &[]).await;
-    let own: i64 = one(&w.a, "SELECT brain.add_line($1, NULL, '2026-01-02'::date, 'a private note', '{}', ARRAY[$2::bigint], 'read')", &[&priv_page, &span]).await;
+    let priv_page: String = one(&w.a, "SELECT memory.person_page('soren', true)", &[]).await;
+    let own: i64 = one(&w.a, "SELECT memory.add_line($1, NULL, '2026-01-02'::date, 'a private note', '{}', ARRAY[$2::bigint], 'read')", &[&priv_page, &span]).await;
     let borrow =
-        "SELECT brain.add_line($1, NULL, '2026-01-02'::date, 'borrowed', '{}', ARRAY[$2::bigint])";
+        "SELECT memory.add_line($1, NULL, '2026-01-02'::date, 'borrowed', '{}', ARRAY[$2::bigint])";
     check! {
-        err_code(w.b.execute("SELECT brain.use_line($1)", &[&own]).await) => SqlState::INSUFFICIENT_PRIVILEGE;
+        err_code(w.b.execute("SELECT memory.use_line($1)", &[&own]).await) => SqlState::INSUFFICIENT_PRIVILEGE;
         st(own).await.0 => "read";
         err_code(w.a.query_one(borrow, &[&page, &other_span]).await) => SqlState::INSUFFICIENT_PRIVILEGE;
-        count_of(&w.o, "SELECT count(*) FROM brain.lines WHERE text = 'borrowed'", &[]).await => 0;
+        count_of(&w.o, "SELECT count(*) FROM memory.lines WHERE text = 'borrowed'", &[]).await => 0;
     }
 }
 
@@ -256,6 +256,6 @@ async fn a_source_has_its_body_unless_it_is_above_the_limit_and_goes_with_its_me
     let dup = format!(
         "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body) SELECT agent_id, turn_id, message_id, kind, origin, sha256, bytes, body FROM memory.sources WHERE source_id = {held}"
     );
-    seq! { assert_refused(&w.a, &dup, SqlState::UNIQUE_VIOLATION).await; run(&w.a, "DELETE FROM memory.messages WHERE message_id = $1", &[&w.a_msg]).await; }
+    seq! { assert_refused(&w.a, &dup, SqlState::UNIQUE_VIOLATION).await; run(&w.a, "DELETE FROM talk.messages WHERE message_id = $1", &[&w.a_msg]).await; }
     table! { |s| { assert_eq!(cnt(&w.o, "SELECT count(*) FROM memory.sources WHERE source_id = $1", s).await, 0); }; held; reference; }
 }

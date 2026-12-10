@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use lina_core::artifacts;
-use lina_core::run_after::{self, AfterFile};
-use lina_core::runner_tools::Tool;
+use lina_core::goals::run_after::{self, AfterFile};
+use lina_core::goals::runner_tools::Tool;
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};

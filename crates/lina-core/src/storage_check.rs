@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use chrono::{DateTime, SecondsFormat, Utc};
 use lina_core::artifacts;
 use lina_core::forge::{self, ForgeError};
+use lina_core::goals::RunId;
 use lina_core::large_files::{Address, Bucket, Object, Pointer};
-use lina_core::work::RunId;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio_postgres::Config;
@@ -20,9 +20,9 @@ use crate::{
 
 const POINTER_BELOW: usize = 200;
 const NEWEST: &str =
-    "SELECT greatest((SELECT max(at) FROM memory.events), (SELECT max(state_at) FROM work.runs))";
+    "SELECT greatest((SELECT max(at) FROM public.events), (SELECT max(state_at) FROM goals.runs))";
 const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes, a.large, \
-    r.state IN ('rejected', 'cancelled') FROM work.artifacts a JOIN work.runs r USING (run_id) ORDER BY a.run_id, a.name";
+    r.state IN ('rejected', 'cancelled') FROM goals.artifacts a JOIN goals.runs r USING (run_id) ORDER BY a.run_id, a.name";
 
 struct Row {
     run: Uuid,

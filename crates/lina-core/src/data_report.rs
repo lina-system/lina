@@ -125,6 +125,22 @@ const TABLES: &str = "SELECT n.nspname::text, c.relname::text, \
     AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp\\_%' \
     GROUP BY n.nspname, c.relname ORDER BY n.nspname, c.relname";
 
+/// Where each table went when the store took the domain names (`services/store/renames.tsv`: kind, old name, new
+/// name). A report taken before that move compares a table with the one it became.
+fn moved() -> HashMap<&'static str, &'static str> {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../services/store/renames.tsv"
+    ))
+    .lines()
+    .filter_map(|line| {
+        let mut fields = line.split('\t');
+        (fields.next()? == "table").then_some(())?;
+        Some((fields.next()?, fields.next()?))
+    })
+    .collect()
+}
+
 fn quote(id: &str) -> String {
     format!("\"{}\"", id.replace('"', "\"\""))
 }
@@ -197,15 +213,22 @@ async fn compare(
             .cloned()
             .collect::<Vec<_>>()
     };
+    let moved = moved();
     for had in &before.tables {
-        let name = format!("{}.{}", had.schema, had.table);
-        let Some((t, split)) = now.get(&(&*had.schema, &*had.table)) else {
+        let was = format!("{}.{}", had.schema, had.table);
+        let kept = now.get(&(&*had.schema, &*had.table)).map(|t| (&*was, t));
+        let found = kept.or_else(|| {
+            let is = *moved.get(&*was)?;
+            Some((is, now.get(&is.split_once('.')?)?))
+        });
+        let Some((name, (t, split))) = found else {
             cmp.missing.push(TableColumns {
-                table: name,
+                table: was,
                 columns: Vec::new(),
             });
             continue;
         };
+        let name = name.to_owned();
         let (gone, added) = (
             diff(&had.columns, &t.columns),
             diff(&t.columns, &had.columns),
@@ -226,7 +249,7 @@ async fn compare(
         let (old, new) = if t.columns == had.columns {
             *split
         } else {
-            scan(tx, &had.schema, &had.table, &had.columns, &before.boundary).await?
+            scan(tx, &t.schema, &t.table, &had.columns, &before.boundary).await?
         };
         let (prev, total) = ((had.rows, had.hash), (old.0 + new.0, old.1 + new.1));
         if old == prev {
@@ -249,15 +272,19 @@ async fn compare(
             });
         }
     }
-    let had: HashSet<_> = before
+    let had: HashSet<String> = before
         .tables
         .iter()
-        .map(|t| (&*t.schema, &*t.table))
+        .flat_map(|t| {
+            let was = format!("{}.{}", t.schema, t.table);
+            [moved.get(&*was).map(|is| (*is).to_owned()), Some(was)]
+        })
+        .flatten()
         .collect();
     cmp.added_tables = scanned
         .iter()
-        .filter(|(t, _)| !had.contains(&(&*t.schema, &*t.table)))
         .map(|(t, _)| format!("{}.{}", t.schema, t.table))
+        .filter(|name| !had.contains(name))
         .collect();
     if !cmp.missing.is_empty() || !cmp.changed.is_empty() {
         cmp.verdict = Verdict::Changed;

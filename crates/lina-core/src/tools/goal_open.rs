@@ -3,16 +3,16 @@
 use serde_json::{Value, json};
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
-use crate::goal;
-use crate::point::{self, Pointer, PointerKind};
+use crate::goals;
+use crate::goals::session;
 use crate::talk;
-use crate::work;
+use crate::talk::point::{self, Pointer, PointerKind};
 
 const BUDGET: usize = 1_000;
 
-const OPENED: &str = "UPDATE memory.messages SET native = coalesce(native, '{}')
+const OPENED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
         || jsonb_build_object('opened', coalesce(native -> 'opened', '[]') || to_jsonb($2::text))
-    WHERE message_id = (SELECT message_id FROM memory.messages
+    WHERE message_id = (SELECT message_id FROM talk.messages
                         WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
                         ORDER BY message_id DESC LIMIT 1)";
 
@@ -58,12 +58,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(!title.is_empty(), "goal_open needs a title");
             let area = args["area"].as_str().map(str::trim).filter(|a| !a.is_empty());
             let mut res = ctx.tx(async |tx| {
-                let Some(row) = talk::agent(tx, &ctx.agent).await? else { return refuse(goal::UNSERVED); };
+                let Some(row) = talk::agent(tx, &ctx.agent).await? else { return refuse(session::UNSERVED); };
                 if let Some(area) = area {
-                    let known = work::area_repos(tx).await?;
+                    let known = goals::area_repos(tx).await?;
                     ensure!(known.iter().any(|one| one == area), unknown_area(area, &known));
                 }
-                let id = goal::open(tx, &ctx.agent, &row, title, direction, None, Some(purpose), area).await?;
+                let id = session::open(tx, &ctx.agent, &row, title, direction, None, Some(purpose), area).await?;
                 tx.execute(OPENED, &[&ctx.turn, &id.0.to_string()]).await?;
                 let card = point::card(tx, ctx.conv, id.0).await?;
                 let next = "The goal's own session plans it now; its card in this conversation shows where it stands.";

@@ -1,7 +1,7 @@
 //! A run of the plain subagent on the engine (lina#106).
 
+use lina_core::goals::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use lina_core::store::{AgentId, Store};
-use lina_core::work::{self, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ async fn started(name: &str, brief: &str) -> Run {
         .scoped(&owner, async |tx| {
             Ok(tx
                 .query_one(
-                    "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt)
+                    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
                      VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id",
                     &[],
                 )
@@ -40,7 +40,7 @@ async fn started(name: &str, brief: &str) -> Run {
     let run = store
         .shared(async |tx| {
             let goal: GoalId =
-                work::goal_open(tx, &owner, conv, "ship", "do it", None, None).await?;
+                goals::goal_open(tx, &owner, conv, "ship", "do it", None, None).await?;
             let task = NewTask {
                 title: "Look it up".into(),
                 purpose: "Look it up".into(),
@@ -53,8 +53,8 @@ async fn started(name: &str, brief: &str) -> Run {
                 needs: Default::default(),
                 secrets: Vec::new(),
             };
-            let task = work::plan_change(tx, goal, &[task], &[]).await?[0];
-            Ok(work::run_queue(
+            let task = goals::plan_change(tx, goal, &[task], &[]).await?[0];
+            Ok(goals::run_queue(
                 tx,
                 task,
                 NewRun {
@@ -84,7 +84,7 @@ impl Run {
         wait_until("the run stayed active", async || {
             let row = owner
                 .query_one(
-                    "SELECT state, exit_code, result FROM work.runs WHERE run_id = $1",
+                    "SELECT state, exit_code, result FROM goals.runs WHERE run_id = $1",
                     &[&self.run.0],
                 )
                 .await
@@ -99,13 +99,13 @@ impl Run {
     async fn rows(&self) -> (Vec<(String, Option<Uuid>)>, i64) {
         let owner = owner_client(&self.database).await;
         let calls = owner
-            .query("SELECT purpose, run_id FROM memory.model_calls", &[])
+            .query("SELECT purpose, run_id FROM public.model_calls", &[])
             .await
             .unwrap()
             .iter()
             .map(|r| (r.get(0), r.get(1)))
             .collect();
-        let kept = owner.query_one("SELECT (SELECT count(*) FROM memory.messages) + (SELECT count(*) FROM memory.session_lines)", &[]).await.unwrap().get(0);
+        let kept = owner.query_one("SELECT (SELECT count(*) FROM talk.messages) + (SELECT count(*) FROM talk.session_lines)", &[]).await.unwrap().get(0);
         (calls, kept)
     }
 
@@ -187,7 +187,7 @@ async fn a_tool_call_of_the_last_reply_runs_and_the_run_stops_with_no_result() {
     let owner = owner_client(&run.database).await;
     let kept: i64 = scalar(
         &owner,
-        "SELECT count(*) FROM work.artifacts WHERE run_id = $1 AND name = 'last.md'",
+        "SELECT count(*) FROM goals.artifacts WHERE run_id = $1 AND name = 'last.md'",
         &[&run.run.0],
     )
     .await;

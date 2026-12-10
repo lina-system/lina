@@ -41,7 +41,7 @@ fn uid(native_id: &str) -> String {
 }
 
 pub(super) async fn person_page(db: &Database, title: &str) {
-    db_exec(db, "INSERT INTO brain.pages (slug, agent_id, person, type, title, compiled_truth) VALUES ('person:owner', '*', 'owner', 'person', $1, '')", &[&title]).await;
+    db_exec(db, "INSERT INTO memory.pages (slug, agent_id, person, type, title, compiled_truth) VALUES ('person:owner', '*', 'owner', 'person', $1, '')", &[&title]).await;
 }
 
 pub(super) fn item(u: &str, who: &str, when: &str, what: &str) -> Reply {
@@ -52,7 +52,7 @@ pub(super) fn item(u: &str, who: &str, when: &str, what: &str) -> Reply {
 }
 
 pub(super) async fn extracted(db: &Database) {
-    let q = "SELECT (SELECT mark FROM memory.refine_marks WHERE refiner = 'extract' AND subject = '*') IS NOT DISTINCT FROM (SELECT max(message_id)::text FROM memory.messages WHERE source = 'messages')";
+    let q = "SELECT (SELECT mark FROM memory.refine_marks WHERE refiner = 'extract' AND subject = '*') IS NOT DISTINCT FROM (SELECT max(message_id)::text FROM talk.messages WHERE source = 'messages')";
     until("extract mark", || async {
         db_one::<bool>(db, q).await.then_some(())
     })
@@ -62,7 +62,7 @@ pub(super) async fn extracted(db: &Database) {
 async fn rows(db: &Database) -> Vec<(String, String)> {
     q2(
         db,
-        "SELECT uid, content FROM memory.messages WHERE source = 'messages' ORDER BY message_id",
+        "SELECT uid, content FROM talk.messages WHERE source = 'messages' ORDER BY message_id",
         &[],
     )
     .await
@@ -71,7 +71,7 @@ async fn rows(db: &Database) -> Vec<(String, String)> {
 type Line = (Option<String>, Option<String>, String, String, Vec<String>);
 
 async fn lines(db: &Database) -> Vec<Line> {
-    let q = "SELECT l.page_slug, l.who, l.grade, l.text, ARRAY(SELECT m.uid FROM brain.line_sources AS s JOIN memory.messages AS m USING (message_id) WHERE s.line_id = l.line_id ORDER BY m.message_id) FROM brain.lines AS l ORDER BY l.line_id";
+    let q = "SELECT l.page_slug, l.who, l.grade, l.text, ARRAY(SELECT m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id) WHERE s.line_id = l.line_id ORDER BY m.message_id) FROM memory.lines AS l ORDER BY l.line_id";
     db_rows(db, q)
         .await
         .iter()
@@ -152,7 +152,7 @@ async fn keep_masks_secrets_keys_and_urls_and_grades_external() {
         let (db, _) = keep_msgs(db_name, &[msg]);
         let r = db_row(
             &db,
-            "SELECT content, native::text FROM memory.messages WHERE source = 'messages'",
+            "SELECT content, native::text FROM talk.messages WHERE source = 'messages'",
         )
         .await;
         let (c, nat): (String, String) = (r.get(0), r.get(1));
@@ -163,7 +163,7 @@ async fn keep_masks_secrets_keys_and_urls_and_grades_external() {
                 lacks! { &nat; &fake_tok };
             }
             "key" => {
-                let mask = lina_core::redact::KEY_MASK;
+                let mask = lina_core::permissions::redact::KEY_MASK;
                 assert!(
                     c == format!(
                         "before the block\n{}after the block",
@@ -189,7 +189,7 @@ async fn keep_masks_secrets_keys_and_urls_and_grades_external() {
     let (db, _) = keep_msgs("external_grade", &[message(json!({}))]);
     let r = db_row(
         &db,
-        "SELECT speaker, grade, scope, agent_id FROM memory.messages WHERE source = 'messages'",
+        "SELECT speaker, grade, scope, agent_id FROM talk.messages WHERE source = 'messages'",
     )
     .await;
     assert!(
@@ -313,12 +313,12 @@ async fn keep_versions_head_precedence_quoting_and_isolation() {
         assert!(
             db_one::<String>(
                 &db,
-                "SELECT persona FROM memory.agents WHERE agent_id = 'alpha'"
+                "SELECT persona FROM world.agents WHERE agent_id = 'alpha'"
             )
             .await
                 == "Alpha answers warmly."
                 && db_cnt(&db, "memory.standing_rules").await == 0
-                && db_cnt(&db, "brain.lines WHERE agent_id <> '*'").await == 0
+                && db_cnt(&db, "memory.lines WHERE agent_id <> '*'").await == 0
         );
         lacks! { sys(&m.requests()[1]); "Captain Saffron", "Lisbon" };
     }
@@ -350,7 +350,7 @@ async fn extract_page_matching_ties_and_python_marks() {
         assert!(
             db_col::<String>(
                 &db,
-                "SELECT grade FROM memory.messages WHERE source = 'messages' ORDER BY message_id"
+                "SELECT grade FROM talk.messages WHERE source = 'messages' ORDER BY message_id"
             )
             .await
                 == ["external", "external"]
@@ -376,14 +376,14 @@ async fn extract_page_matching_ties_and_python_marks() {
         ];
         let (db, _) = keep_msgs("external_tie", &msgs);
         alpha(&db);
-        let qp = "INSERT INTO brain.pages (slug, path, type, title, compiled_truth) VALUES ($1, $2, 'person', $3, '')";
+        let qp = "INSERT INTO memory.pages (slug, path, type, title, compiled_truth) VALUES ($1, $2, 'person', $3, '')";
         for (slug, path, title) in [
             ("tide-a", "a.md", "Tide Keeper"),
             ("tide-b", "b.md", "tide  KEEPER"),
         ] {
             db_exec(&db, qp, &[&slug, &path, &title]).await;
         }
-        db_batch(&db, "INSERT INTO brain.aliases (alias_key, slug, alias, origin) VALUES ('tidewarden', 'tide-a', 'Tidewarden', 'frontmatter')").await;
+        db_batch(&db, "INSERT INTO memory.aliases (alias_key, slug, alias, origin) VALUES ('tidewarden', 'tide-a', 'Tidewarden', 'frontmatter')").await;
         let (_m, _core) = run(
             &db,
             rs! { item(&first, "Tide keeper", "2026-01-09", TIDE), item(&second, "TIDEWARDEN", "2026-01-09", FLAGS) },
@@ -395,11 +395,11 @@ async fn extract_page_matching_ties_and_python_marks() {
                     ext_line(None, Some("Tide keeper"), TIDE, &first),
                     ext_line(Some("tide-a"), None, FLAGS, &second)
                 ]
-                && db_cnt(&db, "brain.pages").await == 2
+                && db_cnt(&db, "memory.pages").await == 2
         );
     }
     // 3. Python-extracted message skipped; edit kept after python mark is asked.
-    let q_py = "INSERT INTO brain.extracted (source_ref, outcome, page_slug) VALUES ($1, 'written', 'inbox')";
+    let q_py = "INSERT INTO memory.extracted (source_ref, outcome, page_slug) VALUES ($1, 'written', 'inbox')";
     {
         let (first, second) = (uid("1"), uid("2"));
         let msgs = [
@@ -472,7 +472,7 @@ async fn extract_validation_too_long_unreadable_and_rate_limits() {
                 && (ls.len(), ls[0].3.as_str(), &ls[0].4)
                     == (1, BOAT, &vec![format!("messages:{kept}")])
         );
-        assert!(db_one::<String>(&db, "SELECT at::text FROM brain.lines").await == "2026-01-02");
+        assert!(db_one::<String>(&db, "SELECT at::text FROM memory.lines").await == "2026-01-02");
     }
     // 2. Too-long passed, very long cut to first part, unreadable retried 3x and passed.
     let (first, second) = (uid("1"), uid("2"));

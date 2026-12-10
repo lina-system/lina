@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::magpie::{MAX_ERROR_BYTES, error_message, failure, transport};
 use super::{Completion, ModelError};
-use crate::failure::{Cause, Failure};
+use crate::talk::failure::{Cause, Failure};
 
 const THINK_TAGS: [(&str, &str); 9] = [
     ("<think>", "</think>"),

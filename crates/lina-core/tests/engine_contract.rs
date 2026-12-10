@@ -226,7 +226,7 @@ impl Served {
         assert_eq!(self.say(msg).await.last().unwrap().0, "done");
     }
     async fn ended(&self, count: usize) -> Vec<(Uuid, String)> {
-        let sql = "SELECT turn_id, state FROM memory.turns WHERE agent_id = 'alpha' ORDER BY seq";
+        let sql = "SELECT turn_id, state FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq";
         let mut turns = Vec::new();
         let check = async || {
             let rows = self.owner.query(sql, &[]).await.unwrap();
@@ -237,7 +237,7 @@ impl Served {
         turns
     }
     async fn said(&self, turn: Uuid, role: &str) -> Vec<(String, String)> {
-        let sql = "SELECT uid, content FROM memory.messages WHERE turn_id = $1 AND role = $2 \
+        let sql = "SELECT uid, content FROM talk.messages WHERE turn_id = $1 AND role = $2 \
             AND (native ?| array['skills', 'note']) IS NOT TRUE AND content <> '' ORDER BY message_id";
         let rows = self.owner.query(sql, &[&turn, &role]).await.unwrap();
         rows.iter().map(|r| (r.get(0), r.get(1))).collect()
@@ -365,7 +365,7 @@ async fn an_engine_killed_mid_turn_keeps_every_line_and_reopened_session_continu
     db.lina_core(&["agent", "set", "a", "--model", "test-model"]);
     let owner = owner_of(&db).await;
     let id = Uuid::new_v4();
-    let ins = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'a', 'app', '')";
+    let ins = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'a', 'app', '')";
     owner.execute(ins, &[&id]).await.unwrap();
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
 
@@ -390,7 +390,7 @@ async fn an_engine_killed_mid_turn_keeps_every_line_and_reopened_session_continu
             told.extend(lines.iter().cloned());
         }
     }
-    let sql = "SELECT line FROM memory.session_lines WHERE conversation_id = $1 ORDER BY seq";
+    let sql = "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq";
     let sl = async || -> Vec<String> {
         let rows = owner.query(sql, &[&id]).await.unwrap();
         rows.iter().map(|r| r.get(0)).collect()
@@ -480,7 +480,7 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
     let db = support::database("contract_backfilled_turn");
     let seeded = conversations::seed(&db).await;
     let owner = &seeded.owner;
-    let q_last = "SELECT max(message_id) FROM memory.messages";
+    let q_last = "SELECT max(message_id) FROM talk.messages";
     let last: i64 = owner.query_one(q_last, &[]).await.unwrap().get(0);
     db.lina_core(&["data", "lines"]);
     let seeded_lines = conversations::lines(owner, seeded.long).await;
@@ -505,7 +505,7 @@ async fn a_backfilled_long_conversation_takes_a_whole_turn() {
             derived.push(lines::uid(&AgentId::new("long"), seeded.long, &id, idx));
         }
     }
-    let sql = "SELECT uid FROM memory.messages WHERE message_id > $1 ORDER BY message_id";
+    let sql = "SELECT uid FROM talk.messages WHERE message_id > $1 ORDER BY message_id";
     let q = owner.query(sql, &[&last]).await.unwrap();
     let added: Vec<String> = q.iter().map(|r| r.get(0)).collect();
     assert!(added == derived && added.len() == 1);
@@ -529,7 +529,7 @@ async fn three_turns_keep_the_prompt_bytes_and_each_turns_notes_stay_in_its_mess
     assert!(turns.iter().all(|(_, st)| st == "complete"));
     let reqs = s.m.requests();
     assert_eq!(reqs.len(), 3);
-    let q_sys = "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'alpha'";
+    let q_sys = "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'alpha'";
     let stored: String = s.one(q_sys).await;
     for (req, (turn, _)) in reqs.iter().zip(&turns) {
         let ms = msgs(req);
@@ -565,7 +565,7 @@ async fn a_steer_joins_the_running_turn_and_a_message_after_this_waits_for_its_e
     let called = async || !s.m.requests().is_empty();
     until("the turn never called the model", called).await;
     let after = spawn_talk("Then tidy up.", true);
-    let q_sql = "SELECT count(*) FROM memory.turns WHERE agent_id = 'alpha'";
+    let q_sql = "SELECT count(*) FROM talk.turns WHERE agent_id = 'alpha'";
     let queued = async || s.one::<i64>(q_sql).await == 2;
     until("the message after this was not queued", queued).await;
 
@@ -610,14 +610,14 @@ async fn an_answer_streams_in_bubbles_named_as_their_rows_and_its_call_is_a_usag
     let pos = |k| stream.iter().position(|(e, _)| e == k);
     assert!(pos("assistant.delta") < pos("assistant.completed"));
 
-    let sql = "SELECT purpose, failed, usage FROM memory.model_calls WHERE turn_id = $1";
+    let sql = "SELECT purpose, failed, usage FROM public.model_calls WHERE turn_id = $1";
     let c = &s.owner.query(sql, &[&turns[0].0]).await.unwrap();
     assert_eq!(c.len(), 1);
     let (p, f, u): (String, bool, Value) = (c[0].get(0), c[0].get(1), c[0].get(2));
     assert!(p == "turn" && !f);
     assert!(u["prompt_tokens"] == 11 && u["completion_tokens"] == 3 && u["total_tokens"] == 14);
     let tid = turns[0].0;
-    let t_sql = format!("SELECT usage FROM memory.turns WHERE turn_id = '{tid}'");
+    let t_sql = format!("SELECT usage FROM talk.turns WHERE turn_id = '{tid}'");
     assert_eq!(s.one::<Value>(&t_sql).await, u);
 }
 
@@ -706,7 +706,7 @@ async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
     let r3 = Reply::Stream(vec![SUMMARY.into()], None);
     let r4 = ans("Third answer.", 500);
     let s = Served::start("contract_compact", Magpie::start(vec![r1, r2, r3, r4]), &[]).await;
-    let upd = "UPDATE memory.agents SET context_window = 4000 WHERE agent_id = 'alpha'";
+    let upd = "UPDATE world.agents SET context_window = 4000 WHERE agent_id = 'alpha'";
     s.owner.execute(upd, &[]).await.unwrap();
     let m1 = format!("Please remember the {OLDEST}.");
     for msg in [m1.as_str(), "A second request.", "A third request."] {
@@ -724,7 +724,7 @@ async fn the_core_compacts_a_long_conversation_before_the_engine_opens_it() {
     let last_msg = text_of(msgs(last).last().unwrap());
     assert!(!body.contains(OLDEST) && last_msg.ends_with("A third request."));
     assert_eq!(body.matches("A third request.").count(), 1);
-    let q_sys = "SELECT system_prompt FROM memory.conversations WHERE agent_id = 'alpha'";
+    let q_sys = "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'alpha'";
     let stored: String = s.one(q_sys).await;
     for req in &reqs {
         let sys = text_of(&msgs(req)[0]);
@@ -746,13 +746,13 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
             }
         });
         let s = Served::start(db, m, server::GOAL_DRIVER_ON).await;
-        let ins = "INSERT INTO memory.conversations (conversation_id, agent_id, kind, system_prompt) \
+        let ins = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) \
             VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id";
         let conv: Uuid = s.one(ins).await;
         let store = Store::connect(&s.db.app_dsn(), 2).await.unwrap();
         let ag = AgentId::new("alpha");
         let (t, p) = tp;
-        use lina_core::work::goal_open;
+        use lina_core::goals::goal_open;
         let r =
             store.shared(async |tx| goal_open(tx, &ag, conv, t, p, None, None).await.map(|_| ()));
         r.await.unwrap();
@@ -764,7 +764,7 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
         "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", "tool": "claude", "needs": {"cpus": 8}}]});
     let p1 = ("Find vendors", "Five vendors.");
     let s1 = goal_run("contract_goal_plan", p1, a1, "Planned.").await;
-    let q = "SELECT count(*) FROM work.tasks WHERE title = 'Collect vendors'";
+    let q = "SELECT count(*) FROM goals.tasks WHERE title = 'Collect vendors'";
     let ok = async || s1.one::<i64>(q).await == 1;
     until("the goal did not plan", ok).await;
     let first = s1.m.requests().remove(0).body.to_string();
@@ -778,7 +778,7 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
     let tr = || s2.m.requests().iter().flat_map(tool_results).next();
     until("the goal did not fail", async || tr().is_some()).await;
     assert!(tr().unwrap().contains("cpus"));
-    assert!(s2.one::<i64>("SELECT count(*) FROM work.tasks").await == 0);
+    assert!(s2.one::<i64>("SELECT count(*) FROM goals.tasks").await == 0);
 }
 
 #[tokio::test]
@@ -803,7 +803,7 @@ async fn gateway_retries_and_failures_follow_contract() {
         let s = Served::start(db, Magpie::start(rep), &[]).await;
         s.say_done("Hello.").await;
         let (turn, state) = s.ended(1).await.remove(0);
-        let sql = "SELECT failed FROM memory.model_calls WHERE turn_id = $1 ORDER BY started_at";
+        let sql = "SELECT failed FROM public.model_calls WHERE turn_id = $1 ORDER BY started_at";
         let q = s.owner.query(sql, &[&turn]).await.unwrap();
         let failed: Vec<bool> = q.iter().map(|r| r.get(0)).collect();
         let reqs = s.m.requests();
@@ -817,7 +817,8 @@ async fn gateway_retries_and_failures_follow_contract() {
             assert!(msgs(&reqs[1]) == msgs(&reqs[0]));
         }
         if check == 2 {
-            let m_sql = "SELECT role, content FROM memory.messages WHERE role <> 'user' ORDER BY message_id";
+            let m_sql =
+                "SELECT role, content FROM talk.messages WHERE role <> 'user' ORDER BY message_id";
             let rows = s.owner.query(m_sql, &[]).await.unwrap();
             let (r, c): (String, String) = (rows[0].get(0), rows[0].get(1));
             assert!(rows.len() == 1 && r == "assistant" && c == "Hi.");
