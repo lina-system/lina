@@ -49,7 +49,7 @@ const ROWS: &str = "
 
 /// The tables and views migrations 0204 and 0205 drop outside schema ctx, which goes whole.
 #[rustfmt::skip]
-const DROPPED: &[&str] = &[
+pub(crate) const DROPPED: &[&str] = &[
     "brain.atoms", "brain.dream_inputs", "brain.dream_pages_seen", "brain.edges", "brain.merges", "brain.search_docs", "brain.search_terms",
     "memory.identity_links", "memory.personal_job_events", "memory.personal_job_sessions", "memory.personal_marks", "memory.taste_consumed", "memory.taste_voice_claims",
     "reports.desk_alias", "reports.desk_image", "vec.reembed_progress",
@@ -116,6 +116,14 @@ fn migrations() -> Vec<(String, String)> {
         .collect()
 }
 
+/// How many migrations a store of v0.0.1-alpha.1 still has to run.
+pub(crate) fn after_alpha_1() -> usize {
+    migrations()
+        .iter()
+        .filter(|(name, _)| &name[..4] > ALPHA_1)
+        .count()
+}
+
 /// Applies the migrations below `next`, as the `lina-core migrate` of that time did.
 async fn migrate_below(c: &Client, next: &str) {
     batch! { c, "CREATE TABLE memory.schema_migrations (version text PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())" };
@@ -129,6 +137,16 @@ async fn migrate_below(c: &Client, next: &str) {
 /// Applies the migrations v0.0.1-alpha.1 shipped, as its `lina-core migrate` did: 0204 is the first after them.
 async fn migrate_as_alpha_1(c: &Client) {
     migrate_below(c, "0204").await;
+}
+
+/// A store as v0.0.1-alpha.1 left it, holding rows.
+pub(crate) async fn alpha_1_store() -> (support::Unmigrated, Client) {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_as_alpha_1(&c).await;
+    batch! { c, ROWS };
+    (store, c)
 }
 
 /// A store that stopped just below migration `next` and holds `rows`, migrated to the end. With `again`, migration

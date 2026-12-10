@@ -640,7 +640,7 @@ impl Runner {
     pub fn new(core: &Core, token: &str) -> Self {
         Self {
             client: http(),
-            base: format!("{}/runner", api(core)),
+            base: format!("{}/node", api(core)),
             token: token.to_owned(),
         }
     }

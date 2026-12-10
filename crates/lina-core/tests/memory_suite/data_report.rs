@@ -143,6 +143,56 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
     ]) };
 }
 
+#[tokio::test]
+async fn a_report_of_an_alpha_1_store_compares_after_the_upgrade_with_only_the_dropped_tables_missing()
+ {
+    let (store, c) = crate::migrate::alpha_1_store().await;
+    let dsn = store.owner_dsn("lina");
+    let before = file("data_report_upgrade_before");
+    cli_ok(&report(&dsn, &before, None));
+    let dropped: Vec<String> = read_json(&before)["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            format!(
+                "{}.{}",
+                t["schema"].as_str().unwrap(),
+                t["table"].as_str().unwrap()
+            )
+        })
+        .filter(|t| t.starts_with("ctx.") || crate::migrate::DROPPED.contains(&t.as_str()))
+        .collect();
+    ok! { dropped.len() > 20, "{dropped:?}" };
+    drop(c);
+    store.migrate("lina");
+
+    let after = file("data_report_upgrade_after");
+    let out = report(&dsn, &after, Some(&before));
+    // A table that is gone makes the verdict "changed": the person reads the list against the reviewed drops.
+    eq! { out.status.code(), Some(1), "{out:?}" };
+    let cmp = &read_json(&after)["compared"];
+    // Gone: the tables migrations 0204 and 0205 drop, and the one column 0205 drops from a table that stays.
+    let mut missing: Vec<(String, Value)> = cmp["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["table"].as_str().unwrap().to_owned(),
+                m["columns"].clone(),
+            )
+        })
+        .collect();
+    let mut gone: Vec<(String, Value)> = dropped.into_iter().map(|t| (t, json!([]))).collect();
+    gone.push(("memory.pages".to_owned(), json!(["root_id"])));
+    missing.sort_by(|a, b| a.0.cmp(&b.0));
+    gone.sort_by(|a, b| a.0.cmp(&b.0));
+    eq! { missing, gone };
+    eq! { (&cmp["changed"], &cmp["rewritten"]), (&json!([]), &json!([{"table": "public.settings", "rows": 2}])) };
+    eq! { cmp["added_rows"], json!([{"table": "public.schema_migrations", "rows": crate::migrate::after_alpha_1()}]) };
+}
+
 #[rustfmt::skip]
 const LOSS: &[(&str, &str, &str, &str)] = &[
     ("update", "UPDATE sample.metadata SET value = 'ONE' WHERE agent_id = 'ada' AND key = 'k1'", "changed", r#"[{"table":"sample.metadata","before_rows":4,"rows":4}]"#),

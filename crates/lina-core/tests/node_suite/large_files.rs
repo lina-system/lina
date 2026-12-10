@@ -1,4 +1,4 @@
-//! Large-file S3 store, Desk/runner presigned uploads, bucket listing, removal pass, and CORS probe (lina#1588, #1591, #1592, #1594).
+//! Large-file S3 store, Desk/node presigned uploads, bucket listing, removal pass, and CORS probe (lina#1588, #1591, #1592, #1594).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;

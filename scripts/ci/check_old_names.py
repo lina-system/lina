@@ -39,7 +39,7 @@ RULES = [
     Rule("worker", re.compile(r"lina-worker|lina_worker|LINA_WORKER|LINA Worker(?= \(| machines?\b| programs?\b| /)"),
          "a machine and its program are a node, lina-node; a LINA worker is a run in one of a node's slots"),
     Rule("header", re.compile(r"(?i)x-hermes-session-token"), "the header is X-Lina-Token"),
-    Rule("route", re.compile(r"/api/lina/runner\b|/work/items\b|/work/settings\b|/api/lina/devices\b"),
+    Rule("route", re.compile(r"/api/lina/runner\b|/runner/(join|poll|runs|large-files)\b|/work/items\b|/work/settings\b|/api/lina/devices\b"),
          "the routes are /api/lina/node, /goals/items, /settings and /api/lina/nodes"),
     Rule("field", re.compile(r"\b(no_machine|MachinesView|RecordMachine|byMachine)\b"),
          "the API names a node: no_node, NodesView, RecordNode, byNode"),
@@ -74,8 +74,8 @@ ALLOWED = {
     "crates/lina-core/src/main.rs": {"store"},
     "crates/lina-core/tests/memory_suite/migrate.rs": {"store", "settings key"},
     "crates/lina-core/tests/memory_suite/data_report.rs": {"store"},
-    # The upgrade notes name what an installed server still holds.
-    "README.md": {"program"},
+    # The upgrade notes name what an installed server still holds and what its clients still send.
+    "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route"},
 }
 
 

@@ -103,7 +103,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     let (machine, tok) = invite_join(&s, "box").await;
     let (core, home) = start(&db, "artifacts");
     let put = async |run: RunId, name: &str, cl: &str, sha: &str, body: &'static [u8]| {
-        let u = format!("{}/runner/runs/{}/artifacts/{name}", api(&core), run.0);
+        let u = format!("{}/node/runs/{}/artifacts/{name}", api(&core), run.0);
         let q = http().put(u).bearer_auth(&tok).header("x-lina-claim", cl);
         q.header("x-lina-sha256", sha)
             .body(body)

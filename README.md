@@ -204,6 +204,13 @@ upgrade command with automated rollback is tracked in #554.
    ([docs/store.md](docs/store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
    node.
 
+### Upgrading from `v0.0.1-alpha.1`
+
+The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the names of
+[ARCHITECTURE.md](ARCHITECTURE.md), and nothing answers an old name: the server and its nodes are upgraded together.
+[docs/upgrade-domain-names.md](docs/upgrade-domain-names.md) lists what to do once with the steps above: stop the
+nodes, back up the store, compare every table's row count before and after, check a live chat, then upgrade each node.
+
 ### Moving an older install (`~/lina` and `lina-db`)
 
 Earlier installs (such as `v0.0.1-alpha.1`) used `~/lina` (with `LINA_HOME=~/lina/home` and `~/lina/forge`) and a
