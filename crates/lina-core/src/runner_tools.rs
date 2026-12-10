@@ -226,16 +226,6 @@ pub const TOOLS: &[Tool] = &[
             &[".gemini"],
         ),
     ),
-    // No aside install was present to inspect; proof marks reads_user until checked.
-    coding(
-        "aside",
-        "aside",
-        &["exec"],
-        false,
-        Brief::After("exec"),
-        None,
-        None,
-    ),
     gpu(
         "transcribe",
         "transcribe",
