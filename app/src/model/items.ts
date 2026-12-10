@@ -26,7 +26,7 @@ const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attem
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
   if (item.kind === "task" && item.state === "running") {
     const latest = latestRun(item);
-    if (latest?.state === "queued") return { state: "planned", reason: latest.no_machine ? "no_machine" : "queued" };
+    if (latest?.state === "queued") return { state: "planned", reason: latest.no_node ? "no_node" : "queued" };
     if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
   }
   if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: "ceiling" };
@@ -36,7 +36,7 @@ export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state:
     if (queued) {
       const task = tasks.find((e) => e.goal_id === item.id && e.title === queued.task);
       const latest = task && latestRun(task);
-      return { state: "waiting", reason: latest?.no_machine ? "no_machine" : "queued" };
+      return { state: "waiting", reason: latest?.no_node ? "no_node" : "queued" };
     }
   }
   if (item.state === "waiting" && (item.on_person || waits.some((w) => w.kind === "todo"))) return { state: "waiting", reason: "decision" };

@@ -75,7 +75,7 @@ export class HttpSource implements Source {
     const token = this.token();
     if (!token) return headers;
     if (!headerToken(token)) return null;
-    headers["X-Hermes-Session-Token"] = token;
+    headers["X-Lina-Token"] = token;
     return headers;
   }
   private async loadImage(path: string, signal?: AbortSignal): Promise<ReportImage> {
@@ -137,7 +137,7 @@ export class HttpSource implements Source {
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
   itemTalkHistory = (id: string) => this.freshGet<AgentTalkHistory>(talkPath(id));
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
-  signInDevice = (name: string, runner: string) => this.post<DeviceAsk>(`${BOARD_BASE}/devices/${encodeURIComponent(name)}/sign-in`, { runner });
+  signInDevice = (name: string, runner: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { runner });
   private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
 
   async stopAgentTalk(agent: string): Promise<WriteResult<null>> {

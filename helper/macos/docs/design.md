@@ -76,7 +76,7 @@ Transport: Unix domain stream socket, one request per connection.
 Request:
 
 ```json
-{"v":1,"id":"<uuid>","action":"screenshot","args":{"display":"main"},"caller":"lina-worker:agent-a"}
+{"v":1,"id":"<uuid>","action":"screenshot","args":{"display":"main"},"caller":"worker:agent-a"}
 ```
 
 Response:
@@ -124,7 +124,7 @@ Screenshots and file copies go to `~/Library/Application Support/LINA Helper/out
 Every request, accepted or refused, appends one JSON line to `~/Library/Logs/LINA Helper/audit-YYYYMMDD.jsonl` (`0600`) and a summary to the unified log (subsystem `app.lina-os.helper`):
 
 ```json
-{"t":"2026-10-26T06:10:00.123+09:00","id":"…","action":"cua.call:type_text","caller":"lina-worker:agent-a","peer":{"uid":501,"pid":4242,"exe":"/usr/local/bin/lina-helperctl","team":"<TEAMID>","ssh":"100.x.y.z"},"args":{"text_len":12,"text_sha256":"…"},"ok":true,"ms":41}
+{"t":"2026-10-26T06:10:00.123+09:00","id":"…","action":"cua.call:type_text","caller":"worker:agent-a","peer":{"uid":501,"pid":4242,"exe":"/usr/local/bin/lina-helperctl","team":"<TEAMID>","ssh":"100.x.y.z"},"args":{"text_len":12,"text_sha256":"…"},"ok":true,"ms":41}
 ```
 
 Typed text, file contents and screenshot pixels are never logged; only their length and SHA-256. Files older than 30 days are deleted by the helper at start and daily.

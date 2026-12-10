@@ -147,9 +147,7 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 async fn authed_req(m: Method, url: String, body: Option<&Value>) -> reqwest::Response {
-    let mut b = client()
-        .request(m, url)
-        .header("x-hermes-session-token", TOKEN);
+    let mut b = client().request(m, url).header("x-lina-token", TOKEN);
     if let Some(v) = body {
         b = b.json(v);
     }
@@ -168,15 +166,15 @@ async fn post_app(core: &Core, msg: &str) {
     post_talk(format!("{}/alpha/talk", core.agents), msg).await;
 }
 async fn post_goal(core: &Core, goal: GoalId, msg: &str) {
-    post_talk(format!("{}/work/items/{}/talk", api(core), goal.0), msg).await;
+    post_talk(format!("{}/goals/items/{}/talk", api(core), goal.0), msg).await;
 }
 async fn read_item(core: &Core, id: Uuid) -> Value {
-    let r = authed_req(Method::GET, format!("{}/work/items/{id}", api(core)), None).await;
+    let r = authed_req(Method::GET, format!("{}/goals/items/{id}", api(core)), None).await;
     assert!(r.status() == StatusCode::OK);
     r.json().await.unwrap()
 }
 async fn answer_item(core: &Core, id: Uuid, body: &Value) -> (StatusCode, Value) {
-    let u = format!("{}/work/items/{id}/answer", api(core));
+    let u = format!("{}/goals/items/{id}/answer", api(core));
     let r = authed_req(Method::POST, u, Some(body)).await;
     let st = r.status();
     let txt = r.text().await.unwrap();
@@ -1109,7 +1107,7 @@ async fn poll(core: &str, token: &str) -> Value {
     let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [],
         "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
     let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
-    let u = format!("{core}/api/lina/runner/poll");
+    let u = format!("{core}/api/lina/node/poll");
     let r = client().post(u).bearer_auth(token);
     let r = r.json(&body).send().await.unwrap();
     assert!(r.status() == 200);

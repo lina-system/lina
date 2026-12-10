@@ -3,7 +3,7 @@ import type { components as Desk, paths as DeskPaths } from "./desk.generated";
 import type { components as Push } from "./push.generated";
 import type { components as SettingsApi, paths as SettingsPaths } from "./settings.generated";
 import type { components as Talk, paths as TalkPaths } from "./talk.generated";
-import type { components as Work, paths as WorkPaths } from "./work.generated";
+import type { components as Work, paths as WorkPaths } from "./goals.generated";
 
 export type WorkState = "planned" | "in_progress" | "waiting" | "done" | "stopped";
 export type SourceError = Board["schemas"]["SourceError"];
@@ -28,22 +28,22 @@ export type SettingsModel = SettingsApi["schemas"]["Model"]; export type Setting
 export type SettingsWritten = SettingsApi["schemas"]["WriteResult"]; export type SettingsChangeEvent = SettingsApi["schemas"]["SettingsChangeEvent"];
 export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Desk["schemas"]["DeskTree"]; export type DeskRepo = Desk["schemas"]["DeskRepo"];
-export type MachinesView = Board["schemas"]["MachinesView"];
-export type MachineRunner = Board["schemas"]["RecordMachine"]["runners"][number];
+export type NodesView = Board["schemas"]["NodesView"];
+export type MachineRunner = Board["schemas"]["RecordNode"]["runners"][number];
 export type DeviceAsk = Board["schemas"]["DeviceAsk"];
 
 export type Routes = {
-  items: Json<WorkPaths["/work/items"]["get"]>; item: Json<WorkPaths["/work/items/{id}"]["get"]>;
-  agents: Json<BoardPaths["/agents"]["get"]>; settings: Json<SettingsPaths["/work/settings"]["get"]>;
-  settingsHistory: Json<SettingsPaths["/work/settings/history"]["get"]>; settingsModels: Json<SettingsPaths["/work/settings/models"]["get"]>;
-  devices: Json<BoardPaths["/devices"]["get"]>; status: Json<BoardPaths["/status/checks"]["get"]>;
+  items: Json<WorkPaths["/goals/items"]["get"]>; item: Json<WorkPaths["/goals/items/{id}"]["get"]>;
+  agents: Json<BoardPaths["/agents"]["get"]>; settings: Json<SettingsPaths["/settings"]["get"]>;
+  settingsHistory: Json<SettingsPaths["/settings/history"]["get"]>; settingsModels: Json<SettingsPaths["/settings/models"]["get"]>;
+  devices: Json<BoardPaths["/nodes"]["get"]>; status: Json<BoardPaths["/status/checks"]["get"]>;
   reports: Json<WorkPaths["/reports"]["get"]>; report: Json<WorkPaths["/reports/{id}"]["get"]>;
   desk: Json<DeskPaths["/desk/tree"]["get"]>; notices: Json<WorkPaths["/notices"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
-export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/work/items`;
-export const SETTINGS_PATH = `${BOARD_BASE}/work/settings`, SETTINGS_ROLLBACK_PATH = `${SETTINGS_PATH}/rollback`;
+export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`;
+export const SETTINGS_PATH = `${BOARD_BASE}/settings`, SETTINGS_ROLLBACK_PATH = `${SETTINGS_PATH}/rollback`;
 export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
 export const EVENTS_PATH = `${BOARD_BASE}/events`, EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;
 export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
@@ -53,13 +53,13 @@ export const finalItems = (limit: number = FINAL_LIMIT) => `final:${limit}`, con
 export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`, noticesBefore = (id: string) => `before:${id}`;
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
-export type TalkRequest = JsonBody<TalkPaths["/work/items/{item_id}/talk"]["post"]>;
+export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"];
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type PushKey = Push["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Push["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Push["schemas"]["SubscriptionResult"];
 export type PushRemoveRequest = Push["schemas"]["RemoveRequest"]; export type PushRemoveResult = Push["schemas"]["RemoveResult"];
 export type PushMessage = Push["schemas"]["PushMessage"]; export type PushShowMessage = Push["schemas"]["ShowMessage"];
-export const talkPath = (itemId: string) => `${BOARD_BASE}/work/items/${encodeURIComponent(itemId)}/talk`;
+export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
 export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
@@ -81,7 +81,7 @@ export function routePath(name: RouteName, id?: string): string {
   return {
     item: `${ITEMS_PATH}/${enc}`, agents: `${BOARD_BASE}/agents`, settings: SETTINGS_PATH,
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
-    settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/devices`, status: `${BOARD_BASE}/status/checks`,
+    settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
     reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
   }[name];
 }

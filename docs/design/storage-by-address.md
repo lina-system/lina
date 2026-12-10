@@ -5,7 +5,7 @@ Storage splits across three addresses: Postgres (`LINA_STORE_DSN`), Git forge (`
 ## The pointer & direct transfer
 
 - **Size threshold**: `8 MiB` with `--large-files` (`64 MiB` git blobs without; `5 GiB` max PUT). Files `> 8 MiB` store directly to `<bucket>` (runs/areas/inbox) or `<bucket>-brain` (brain) under raw SHA-256 keys; git stores a 3-line pointer (`lina-large-file 1` / `sha256 <hex>` / `size <bytes>`). Core rejects user/runner small uploads forged as pointers (`422 pointer_as_file`).
-- **Two-step verified upload** (`POST /runner/runs/{run}/large-artifacts/{name}`, `POST /desk/large-file`): core returns `202` with a 1-hour presigned `PUT` including `x-amz-checksum-sha256`; on retry, core `HEAD`s the object's checksum & size before recording `goals.artifacts` (`large = true`) or committing the pointer. Downloads issue 1-hour presigned `GET` URLs (`--large-files-app` origin when set).
+- **Two-step verified upload** (`POST /node/runs/{run}/large-artifacts/{name}`, `POST /desk/large-file`): core returns `202` with a 1-hour presigned `PUT` including `x-amz-checksum-sha256`; on retry, core `HEAD`s the object's checksum & size before recording `goals.artifacts` (`large = true`) or committing the pointer. Downloads issue 1-hour presigned `GET` URLs (`--large-files-app` origin when set).
 - **Daily GC**: removes unreferenced S3 objects & unverified run staging after 7 days (failing closed if forge/bucket enumeration fails); `LINA_HOME/artifacts` caps at `4 GiB` (`507 staging_full`).
 
 ## Away from the core (claims & holds)

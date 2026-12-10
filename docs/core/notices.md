@@ -13,7 +13,7 @@ One-line informational entries in `talk.notices` (`0153_work_notices.sql`, `crat
 
 After each driver pass (`--goal-driver off` skips), `notices_owed` claims owed notices (`sentence IS NULL`), sets `sentence = ''`, and runs one off-lock request in the target language/script (goal title or newest owner message; falling back to template wording on empty/failed replies; no retries).
 
-## HTTP API & Events (`docs/api/work-client.yaml`)
+## HTTP API & Events (`docs/api/goals-client.yaml`)
 
 - `GET /api/lina/notices[?before=<uuid>]`: newest 100 notices plus total `unread` count (with localized fallback strings when `sentence` is empty).
 - `POST /api/lina/notices/{id}/read` & `POST /api/lina/notices/read` (`{"through": "<uuid>"}`): marks read and emits `{source: "work", kind: "notice", id}` once per update.

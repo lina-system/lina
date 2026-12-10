@@ -1,4 +1,4 @@
-//! The reads of magpie (lina#1102): `/models/state`, `/quota`, `/usage` and `/work/settings/models` answer what the
+//! The reads of magpie (lina#1102): `/models/state`, `/quota`, `/usage` and `/settings/models` answer what the
 //! mock magpie says, an unchanged read is 304, and a magpie that cannot be read is 200 with the values unknown.
 
 use std::net::TcpListener;
@@ -103,7 +103,7 @@ async fn the_models_quota_usage_and_model_check_are_what_magpie_says_and_an_unch
     let (acct, wins) = (&claude["accounts"][0], &claude["accounts"][0]["windows"]);
     let usage = read_twice(&core, "GET /usage", "/usage?range=7d").await;
     let accts = col(&usage["byAccount"], "account");
-    let view = read_twice(&core, "GET /work/settings/models", "/work/settings/models").await;
+    let view = read_twice(&core, "GET /settings/models", "/settings/models").await;
     let (models, runners) = (&view["models"], &view["runners"]);
     let reqs = magpie.requests();
     let (paths, auth) = (mapv(&reqs, |r| r.path.as_str()), format!("Bearer {KEY}"));
@@ -115,7 +115,7 @@ async fn the_models_quota_usage_and_model_check_are_what_magpie_says_and_an_unch
         check!(claude; "percent" => 40.0, "ratePerHour" => Value::Null); check!(acct; "plan" => "max", "mainWindow" => "weekly");
         check!(wins[0]; "percent" => 40.0, "left" => 60.0, "resetAt" => 1_794_700_800.0, "ratePerHour" => Value::Null, "warn" => false);
         check!(usage; "errors" => json!([]), "range" => "7d", "requests" => 7, "costUsd" => 0.42);
-        eq! { usage["tokens"] => json!({"total": 6600, "input": 1200, "output": 300, "cacheRead": 5000}); row(&usage["byProvider"], "provider", "claude")["requests"] => 5; row(&usage["byProvider"], "provider", "claude")["tokens"]["input"] => 1100; row(&usage["byProvider"], "provider", "codex")["costUsd"] => json!(null); arr(&usage["byModel"]).len() => 3; accts.len() => 2; accts[0].starts_with('#') && !accts[0].contains('@') => true; accts[1] => "work"; col(&usage["byMachine"], "machine") => ["desktop", "laptop"]; }
+        eq! { usage["tokens"] => json!({"total": 6600, "input": 1200, "output": 300, "cacheRead": 5000}); row(&usage["byProvider"], "provider", "claude")["requests"] => 5; row(&usage["byProvider"], "provider", "claude")["tokens"]["input"] => 1100; row(&usage["byProvider"], "provider", "codex")["costUsd"] => json!(null); arr(&usage["byModel"]).len() => 3; accts.len() => 2; accts[0].starts_with('#') && !accts[0].contains('@') => true; accts[1] => "work"; col(&usage["byNode"], "node") => ["desktop", "laptop"]; }
         eq! { view["errors"] => json!([]); arr(models).len() => 5; arr(&view["warnings"]).len() => 3; row(models, "id", "grok-9")["state"] => "unknown"; row(models, "id", "m-out")["state"] => "out_of_quota"; row(runners, "name", "dsh")["warning"] => "dsh 모델의 쿼터가 다 찼습니다 · 다음 실행은 claude/claude-opus-5-5로 갑니다"; row(&view["modes"], "mode", "ulw")["warning"] => "ulw 기본 모델을 쓸 계정이 없습니다 · 다음 실행은 codex/gpt-6-astra로 갑니다"; }
         check!(row(models, "id", "claude-opus-5-5"); "state" => "ok", "left" => 60.0, "resetAt" => 1_794_700_800.0, "accounts" => 1);
         check!(row(models, "id", "gpt-6-astra"); "state" => "ok", "left" => 70.0);
@@ -150,11 +150,11 @@ async fn a_magpie_that_cannot_be_read_leaves_the_models_quota_and_usage_unknown_
         unread_view(&core, "GET /models/state", "/models/state").await,
         unread_view(&core, "GET /quota", "/quota").await,
         unread_view(&core, "GET /usage", "/usage").await,
-        unread_view(&core, "GET /work/settings/models", "/work/settings/models").await,
+        unread_view(&core, "GET /settings/models", "/settings/models").await,
     );
     seq! {
         all_null(&state, &["enabled", "disabled", "enabledModels"]); check!(quota; "quota" => Value::Null, "missing" => Value::Null);
-        all_null(&usage, &["requests", "costUsd", "byModel", "byProvider", "byAccount", "byMachine"]);
+        all_null(&usage, &["requests", "costUsd", "byModel", "byProvider", "byAccount", "byNode"]);
         eq! { usage["range"] => "today"; usage["tokens"] => json!({"total": null, "input": null, "output": null, "cacheRead": null}); view["models"] => json!([]); }
         for c in arr(&view["runners"]).iter().chain(arr(&view["modes"])).chain([&view["fallback"]]) { check!(c; "state" => "unknown", "usable" => true, "warning" => Value::Null); }
     }

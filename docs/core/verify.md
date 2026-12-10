@@ -1,6 +1,6 @@
 # Verifying a run
 
-`verify::drive` (at startup, on `POST /runner/runs/{run}/end`, and every 10s) verifies `checking` runs via guarded `run_check` transitions (`crates/lina-core/src/goals/verify.rs`).
+`verify::drive` (at startup, on `POST /node/runs/{run}/end`, and every 10s) verifies `checking` runs via guarded `run_check` transitions (`crates/lina-core/src/goals/verify.rs`).
 
 ## Result contract (`RESULT.md`)
 

@@ -103,7 +103,7 @@ async fn req_raw(
 ) -> (u16, String) {
     let mut b = client().request(m, url);
     if let Some(t) = tok {
-        b = b.header("x-hermes-session-token", t);
+        b = b.header("x-lina-token", t);
     }
     if let Some(a) = from {
         b = b.header("x-forwarded-for", a);
@@ -174,7 +174,7 @@ async fn handshake(url: String, token: Option<&str>) -> Result<Socket, WsError> 
     let mut req = url.into_client_request().unwrap();
     if let Some(t) = token {
         req.headers_mut()
-            .insert("x-hermes-session-token", HeaderValue::from_str(t).unwrap());
+            .insert("x-lina-token", HeaderValue::from_str(t).unwrap());
     }
     let (socket, _) = timeout(WAIT, connect_async(req))
         .await
@@ -237,13 +237,13 @@ async fn db_completed(db: &Database, count: usize) {
 }
 async fn api_talk_stream(api: &str, msg: &str) -> reqwest::Response {
     let u = format!("{api}/agents/alpha/talk");
-    let b = client().post(u).header("x-hermes-session-token", TOKEN);
+    let b = client().post(u).header("x-lina-token", TOKEN);
     let r = b.json(&json!({"message": msg})).send().await.unwrap();
     assert!(r.status() == 200 && r.headers()["content-type"] == "text/event-stream");
     r
 }
 async fn api_card(api: &str) -> Value {
-    let u = format!("{api}/work/items?on_person=true");
+    let u = format!("{api}/goals/items?on_person=true");
     let items = req_json(Method::GET, &u, None, None).await.1["items"]
         .as_array()
         .unwrap()
@@ -252,7 +252,7 @@ async fn api_card(api: &str) -> Value {
     items.into_iter().next().unwrap()
 }
 async fn api_answer(api: &str, card: &Value, body: Value) -> u16 {
-    let u = format!("{api}/work/items/{}/answer", card["id"].as_str().unwrap());
+    let u = format!("{api}/goals/items/{}/answer", card["id"].as_str().unwrap());
     req_json(Method::POST, &u, None, Some(&body)).await.0
 }
 
@@ -322,7 +322,7 @@ impl Env {
     }
     async fn talk_raw(&self, msg: &str) -> String {
         let u = format!("{}/agents/alpha/talk", self.api());
-        let b = client().post(u).header("x-hermes-session-token", TOKEN);
+        let b = client().post(u).header("x-lina-token", TOKEN);
         let r = b.json(&json!({"message": msg})).send().await.unwrap();
         assert_eq!(r.status(), 200);
         r.text().await.unwrap()
@@ -344,7 +344,7 @@ impl Env {
     }
     async fn item(&self, card: &Value) -> Value {
         let id = card["id"].as_str().unwrap();
-        self.get(&format!("/work/items/{id}")).await
+        self.get(&format!("/goals/items/{id}")).await
     }
     async fn autos(&self, a: &str) -> Vec<Value> {
         let v = self.get(&format!("/agents/{a}/automations")).await;
@@ -806,8 +806,8 @@ async fn approval_gate_approves_or_rejects_and_rechecks_next_call() {
             assert_carded(&e.m.requests()[1], "call_run");
         } else {
             let id = waiting["id"].as_str().unwrap();
-            let u1 = format!("{}/work/items?on_person=true", e.api());
-            let u2 = format!("{}/work/items/{id}/answer", e.api());
+            let u1 = format!("{}/goals/items?on_person=true", e.api());
+            let u2 = format!("{}/goals/items/{id}/answer", e.api());
             let body = json!({"option": "approve"});
             assert!(req_raw(Method::GET, &u1, None, None, None).await.0 == 401);
             assert!(req_raw(Method::POST, &u2, None, None, Some(&body)).await.0 == 401);
@@ -934,7 +934,7 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
         let sent = e.m.requests();
         let last_u = text_of(last(&sent[2], "user"));
         assert!(sent.len() == 3 && last_u.ends_with(&answered_words(&q, said)));
-        assert!(e.get("/work/items?on_person=true").await["items"] == json!([]));
+        assert!(e.get("/goals/items?on_person=true").await["items"] == json!([]));
     }
 }
 
@@ -1070,7 +1070,7 @@ async fn a_secret_in_an_approval_is_masked_on_the_stream_and_in_the_list() {
     let mut body = String::new();
     read_frames(&mut stream, &mut body, None).await;
 
-    let u = format!("{api}/work/items?on_person=true");
+    let u = format!("{api}/goals/items?on_person=true");
     let listed = req_raw(Method::GET, &u, Some(TOKEN), None, None).await.1;
     let hu = format!("{api}/agents/alpha/talk");
     let hist = req_json(Method::GET, &hu, None, None).await.1.to_string();

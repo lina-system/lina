@@ -50,7 +50,7 @@ async fn poll(c: &Core, tools: &[&str], failing: Value) {
     let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 1, "memory": 1, "slots": 1, "steady": true, "fast_link": true});
     let body = json!({"room": 0, "tools": tools, "claims": [], "facts": facts, "failing": failing});
     let res = client()
-        .post(url(c, "/runner/poll"))
+        .post(url(c, "/node/poll"))
         .bearer_auth("box-token")
         .json(&body)
         .send()

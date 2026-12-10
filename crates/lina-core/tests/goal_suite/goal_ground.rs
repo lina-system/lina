@@ -42,7 +42,7 @@ async fn seed_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static s
 async fn answer(core: &Core, todo: Uuid, body: Value) -> (u16, Value) {
     post_json(
         core,
-        &format!("/work/items/{todo}/answer"),
+        &format!("/goals/items/{todo}/answer"),
         Some(&body),
         false,
     )
@@ -218,6 +218,6 @@ async fn a_tier_3_decision_rests_on_its_why_and_its_to_do_names_it() {
     );
 
     let body = json!({"agent": "alpha", "text": "Buy milk"});
-    let (_, added) = post_json(&core, "/work/items", Some(&body), false).await;
+    let (_, added) = post_json(&core, "/goals/items", Some(&body), false).await;
     assert!(added["todo"].get("decision").is_none(), "{added}");
 }

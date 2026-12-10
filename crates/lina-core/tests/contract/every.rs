@@ -116,14 +116,14 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
         let Some(call) = call else { continue };
         let mut req = call.req(core, method);
         seq! {
-            if !call.open { let refused = send(call.req(core, method)).await; assert_eq!(refused.status, 401, "{} {}", row.operation, call.path); answers.push(refused); req = req.header("x-hermes-session-token", TOKEN); }
-            if call.on_newest { let r = send(to("/work/settings").req(core, "GET").header("x-hermes-session-token", TOKEN)).await; req = req.header("if-match", etag_of(&r)); }
+            if !call.open { let refused = send(call.req(core, method)).await; assert_eq!(refused.status, 401, "{} {}", row.operation, call.path); answers.push(refused); req = req.header("x-lina-token", TOKEN); }
+            if call.on_newest { let r = send(to("/settings").req(core, "GET").header("x-lina-token", TOKEN)).await; req = req.header("if-match", etag_of(&r)); }
         }
         let ans = send(req).await;
         seq! {
             ans.conforms(row.file, row.operation);
             let range = if ok { 200..300 } else { 400..500 }; assert!(range.contains(&ans.status), "{} {}: {} {}", row.operation, call.path, ans.status, ans.body);
-            if row.operation == "GET /work/items" && ok { let ks: BTreeSet<_> = mapv(arr(&ans.json()["items"]), |i| i["kind"].as_str().unwrap().to_owned()).into_iter().collect(); assert_eq!(ks, BTreeSet::from(["goal", "task", "todo"].map(String::from))); }
+            if row.operation == "GET /goals/items" && ok { let ks: BTreeSet<_> = mapv(arr(&ans.json()["items"]), |i| i["kind"].as_str().unwrap().to_owned()).into_iter().collect(); assert_eq!(ks, BTreeSet::from(["goal", "task", "todo"].map(String::from))); }
             answers.push(ans);
         }
     }
@@ -210,23 +210,23 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "board" "GET /agents" => to("/agents");
         "board" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
         "board" "GET /usage/agents" => to("/usage/agents");
-        "board" "GET /devices" => to("/devices");
+        "board" "GET /nodes" => to("/nodes");
         "board" "GET /status/checks" => to("/status/checks");
         "board" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
         "board" "GET /person/avatar" => to("/person/avatar");
         "push" "GET /push/key" => to("/push/key");
         "talk" "POST /agents/{agent}/talk" => with("/agents/alpha/talk", hi.clone()), with("/agents/nobody/talk", hi.clone());
         "talk" "GET /agents/{agent}/talk" => to("/agents/alpha/talk"), to("/agents/nobody/talk");
-        "talk" "POST /work/items/{item_id}/talk" => with(format!("/work/items/{g}/talk"), hi.clone()), with(format!("/work/items/{z}/talk"), hi);
-        "talk" "GET /work/items/{item_id}/talk" => to(format!("/work/items/{g}/talk")), to(format!("/work/items/{z}/talk"));
+        "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);
+        "talk" "GET /goals/items/{item_id}/talk" => to(format!("/goals/items/{g}/talk")), to(format!("/goals/items/{z}/talk"));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
-        "work" "GET /work/items" => to(format!("/work/items?conversation={conv}")), to("/work/items?conversation=not-a-uuid");
-        "work" "GET /work/items/{id}" => to(format!("/work/items/{g}")), to(format!("/work/items/{z}"));
-        "work" "POST /work/items" => with("/work/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/work/items", json!({"agent": "nobody", "text": "Buy milk"}));
-        "work" "POST /work/items/{id}/answer" => with(format!("/work/items/{t}/answer"), tue.clone()), with(format!("/work/items/{z}/answer"), tue);
-        "work" "POST /work/items/{id}/done" => to(format!("/work/items/{p}/done")), to(format!("/work/items/{g}/done"));
-        "work" "POST /work/items/{id}/title" => with(format!("/work/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/work/items/{z}/title"), json!({"title": "A title"}));
-        "work" "POST /work/items/{id}/reopen" => to(format!("/work/items/{ro}/reopen")), to(format!("/work/items/{z}/reopen"));
+        "work" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
+        "work" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
+        "work" "POST /goals/items" => with("/goals/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/goals/items", json!({"agent": "nobody", "text": "Buy milk"}));
+        "work" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
+        "work" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
+        "work" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
+        "work" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
         "work" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
         "work" "GET /notices" => to("/notices"), to(format!("/notices?before={z}"));
         "work" "POST /notices/{id}/read" => to(format!("/notices/{n}/read")), to(format!("/notices/{z}/read"));
@@ -234,16 +234,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "work" "GET /reports" => to(format!("/reports?item={g}"));
         "work" "GET /reports/{id}" => to("/reports/rep_000000000001"), to("/reports/rep_0000000000ff");
         "work" "GET /runs/{run}/artifacts/{name}" => to(format!("/runs/{r}/artifacts/notes.md")), to(format!("/runs/{r}/artifacts/none.md"));
-        "settings" "GET /work/settings" => to("/work/settings");
-        "settings" "GET /work/settings/history" => to("/work/settings/history?limit=5"), to("/work/settings/history?limit=0");
-        "settings" "GET /work/settings/history/{rev}" => to("/work/settings/history/r1"), to("/work/settings/history/r9");
-        "settings" "POST /work/settings/route" => with("/work/settings/route", json!({"labels": ["docs"], "size": "S"})), with("/work/settings/route", json!({"labels": "docs"}));
+        "settings" "GET /settings" => to("/settings");
+        "settings" "GET /settings/history" => to("/settings/history?limit=5"), to("/settings/history?limit=0");
+        "settings" "GET /settings/history/{rev}" => to("/settings/history/r1"), to("/settings/history/r9");
+        "settings" "POST /settings/route" => with("/settings/route", json!({"labels": ["docs"], "size": "S"})), with("/settings/route", json!({"labels": "docs"}));
         "board" "GET /quota" => to("/quota");
         "board" "GET /usage" => to("/usage?range=30d"), to("/usage?range=year");
         "board" "GET /models/state" => to("/models/state");
-        "settings" "GET /work/settings/models" => to("/work/settings/models");
-        "settings" "PATCH /work/settings" => with("/work/settings", runner.clone()).on_newest(), with("/work/settings", runner);
-        "settings" "POST /work/settings/rollback" => to("/work/settings/rollback").on_newest(), to("/work/settings/rollback");
+        "settings" "GET /settings/models" => to("/settings/models");
+        "settings" "PATCH /settings" => with("/settings", runner.clone()).on_newest(), with("/settings", runner);
+        "settings" "POST /settings/rollback" => to("/settings/rollback").on_newest(), to("/settings/rollback");
         "settings" "GET /pairings" => to("/pairings");
         "settings" "GET /connections" => to("/connections");
         "settings" "POST /pairings" => with("/pairings", json!({"name": "laptop"})), with("/pairings", json!({"name": " "}));
@@ -251,8 +251,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "settings" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));
         "push" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "push" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
-        "board" "POST /devices/{name}/restart" => with("/devices/box/restart", json!({"service": "worker"})), with("/devices/nowhere/restart", json!({"service": "worker"}));
-        "board" "POST /devices/{name}/sign-in" => with("/devices/box/sign-in", json!({"runner": "claude"})), with("/devices/box/sign-in", json!({"runner": "nothing"}));
+        "board" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
+        "board" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"runner": "claude"})), with("/nodes/box/sign-in", json!({"runner": "nothing"}));
         "desk" "GET /desk/tree" => to("/desk/tree");
         "desk" "GET /desk/file" => to(format!("/desk/file?repo=inbox&path={dp}&commit={f1}")), to("/desk/file?repo=inbox&path=none.md");
         "desk" "GET /desk/history" => to(format!("/desk/history?repo=inbox&path={dp}")), to("/desk/history?repo=inbox&path=none.md");
@@ -263,7 +263,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "desk" "PUT /desk/file" => bytes(format!("/desk/file?repo=inbox&path={dp}"), bus), bytes("/desk/file?repo=nowhere&path=notes.md", bus);
         "desk" "POST /desk/large-file" => with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9_000_000})), with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9}));
         "desk" "POST /desk/restore" => with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})), with("/desk/restore", json!({}));
-        "work" "POST /work/items/{id}/area" => with(format!("/work/items/{g}/area"), area.clone()), with(format!("/work/items/{z}/area"), area);
+        "work" "POST /goals/items/{id}/area" => with(format!("/goals/items/{g}/area"), area.clone()), with(format!("/goals/items/{z}/area"), area);
         "work" "GET /agents/{agent}/automations" => to("/agents/alpha/automations"), to("/agents/nobody/automations");
         "work" "POST /agents/{agent}/automations/{id}/pause" => to(format!("/agents/alpha/automations/{y}/pause")), to(format!("/agents/beta/automations/{y}/pause"));
         "work" "POST /agents/{agent}/automations/{id}/resume" => to(format!("/agents/alpha/automations/{y}/resume")), to(format!("/agents/alpha/automations/{z}/resume"));

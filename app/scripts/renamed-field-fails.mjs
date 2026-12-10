@@ -3,11 +3,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-// Renaming a field the app reads (GoalItem.title in work-client.yaml) must
+// Renaming a field the app reads (GoalItem.title in goals-client.yaml) must
 // fail the app build, so a schema change in the core cannot slip past the screens.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const schemaPath = path.join(root, "..", "docs", "api", "work-client.yaml");
-const generatedPath = path.join(root, "src", "api", "work.generated.ts");
+const schemaPath = path.join(root, "..", "docs", "api", "goals-client.yaml");
+const generatedPath = path.join(root, "src", "api", "goals.generated.ts");
 
 const originalSchema = readFileSync(schemaPath, "utf8");
 const originalGenerated = readFileSync(generatedPath, "utf8");

@@ -1,4 +1,4 @@
-import type { AgentCard, MachineRunner, MachinesView, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { AgentCard, MachineRunner, NodesView, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
@@ -43,8 +43,8 @@ export const runnerOn = (runner: SettingsRunner | undefined) => runner?.on !== f
 export type DeviceRole = "work" | "files" | "person";
 export interface DeviceRow { readonly name: string; readonly device: SettingsDevice; readonly role: DeviceRole; readonly connected: boolean | null; readonly runners: readonly MachineRunner[]; }
 
-export function devicesOf(settings: Settings, machines: MachinesView | undefined): DeviceRow[] {
-  const listed = settings.devices?.nodes ?? {}, read = machines?.machines ?? [], at = machines?.at ?? 0;
+export function devicesOf(settings: Settings, machines: NodesView | undefined): DeviceRow[] {
+  const listed = settings.devices?.nodes ?? {}, read = machines?.nodes ?? [], at = machines?.at ?? 0;
   const seen = (name: string): Pick<DeviceRow, "connected" | "runners"> => {
     const m = read.find((e) => e.name === name);
     return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, runners: m.runners } : { connected: null, runners: [] };

@@ -287,7 +287,7 @@ impl ScriptedRunner {
     fn of(core: &Core, token: impl Into<String>) -> Self {
         Self {
             client: reqwest::Client::new(),
-            base: format!("{}/api/lina/runner", lina_node::base(core)),
+            base: format!("{}/api/lina/node", lina_node::base(core)),
             token: token.into(),
         }
     }

@@ -59,7 +59,7 @@ const FILES: [(&str, &str); 6] = [
         include_str!("../../../docs/api/settings-client.yaml"),
     ),
     ("talk", include_str!("../../../docs/api/talk-client.yaml")),
-    ("work", include_str!("../../../docs/api/work-client.yaml")),
+    ("work", include_str!("../../../docs/api/goals-client.yaml")),
 ];
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
 const WAIT: Duration = Duration::from_secs(10);
@@ -214,9 +214,7 @@ async fn send(req: RequestBuilder) -> Answer {
 }
 #[allow(dead_code)]
 fn req_get(c: &Core, p: &str) -> RequestBuilder {
-    client()
-        .get(url(c, p))
-        .header("x-hermes-session-token", TOKEN)
+    client().get(url(c, p)).header("x-lina-token", TOKEN)
 }
 async fn call_c(
     m: Method,
@@ -226,9 +224,7 @@ async fn call_c(
     body: Option<&Value>,
     etag: Option<&str>,
 ) -> Answer {
-    let mut r = client()
-        .request(m, url(c, p))
-        .header("x-hermes-session-token", TOKEN);
+    let mut r = client().request(m, url(c, p)).header("x-lina-token", TOKEN);
     if let Some(b) = body {
         r = r.json(b);
     }
@@ -403,10 +399,10 @@ async fn claim_run(
     sh! { s, |tx| goals::run_claim(tx, m, &tools, gpus, lease).await }
 }
 async fn items(c: &Core, q: &str) -> Vec<Value> {
-    arr(&get_ok(c, "GET /work/items", &format!("/work/items{q}")).await["items"]).to_vec()
+    arr(&get_ok(c, "GET /goals/items", &format!("/goals/items{q}")).await["items"]).to_vec()
 }
 async fn item(c: &Core, id: Uuid) -> Value {
-    get_ok(c, "GET /work/items/{id}", &format!("/work/items/{id}")).await
+    get_ok(c, "GET /goals/items/{id}", &format!("/goals/items/{id}")).await
 }
 async fn talk_msgs(c: &Core, agent: &str) -> Vec<Value> {
     let p = format!("/agents/{agent}/talk");
@@ -433,12 +429,12 @@ async fn stand(s: &Store, g: GoalId) -> Value {
 }
 async fn add(c: &Core, text: &str) -> Value {
     let b = json!({"agent": "alpha", "text": text});
-    let a = post(c, "POST /work/items", "/work/items", b).await;
+    let a = post(c, "POST /goals/items", "/goals/items", b).await;
     seq! { assert_eq!(a.status, 201, "{}", a.body); a.json() }
 }
 async fn answer(c: &Core, id: impl std::fmt::Display, body: Value) -> Answer {
-    let p = format!("/work/items/{id}/answer");
-    post(c, "POST /work/items/{id}/answer", &p, body).await
+    let p = format!("/goals/items/{id}/answer");
+    post(c, "POST /goals/items/{id}/answer", &p, body).await
 }
 async fn ans_ok(c: &Core, id: impl std::fmt::Display, body: Value) -> Vec<String> {
     let a = answer(c, id, body).await;
@@ -452,7 +448,7 @@ async fn connect(c: &Core, since: Option<&str>) -> Socket {
     );
     let base = rest.strip_prefix("http").unwrap();
     let mut req = format!("ws{base}/events{q}").into_client_request().unwrap();
-    seq! { req.headers_mut().insert("x-hermes-session-token", HeaderValue::from_static(TOKEN)); timeout(WAIT, connect_async(req)).await.expect("no handshake answer").unwrap().0 }
+    seq! { req.headers_mut().insert("x-lina-token", HeaderValue::from_static(TOKEN)); timeout(WAIT, connect_async(req)).await.expect("no handshake answer").unwrap().0 }
 }
 async fn next(s: &mut Socket) -> Value {
     loop {
@@ -502,8 +498,8 @@ fn dec(s: &str, tier: Option<i32>) -> Value {
 async fn a_goal_and_its_tasks_read_as_items_and_an_unchanged_read_is_304() {
     let (_db, store, _m, core, goal, conv) = trip("contract_goal_items").await;
     let tasks = plan_t(&store, goal, &["Book the train", "Book the hotel"]).await;
-    let path = format!("/work/items?conversation={conv}");
-    let read = get(&core, "GET /work/items", &path).await;
+    let path = format!("/goals/items?conversation={conv}");
+    let read = get(&core, "GET /goals/items", &path).await;
     let items = arr(&read.json()["items"]).to_vec();
     let mut exp = vec![goal.0.to_string()];
     exp.extend(mapv(&tasks, |t| t.0.to_string()));
@@ -511,14 +507,14 @@ async fn a_goal_and_its_tasks_read_as_items_and_an_unchanged_read_is_304() {
     seq! {
         eq! { read.status => 200; mapv(&items, id_s) => exp; json!({"state": g0["state"], "detail": g0["detail"], "since": g0["since"]}) => stand(&store, goal).await; }
         for (it, t) in items[1..].iter().zip(["Book the train", "Book the hotel"]) { assert_eq!(it["task"]["done_when"], format!("{t} is done")); }
-        again_is_304(&core, "GET /work/items", &path, etag_of(&read)).await;
+        again_is_304(&core, "GET /goals/items", &path, etag_of(&read)).await;
     }
 }
 
 fn goal_missing_the_counts_fails(item: &Value) {
     let mut broken = item.clone();
     let g = broken.get_mut("goal").unwrap().as_object_mut().unwrap();
-    let resp = declared("work", "GET /work/items/{id}", 200).unwrap();
+    let resp = declared("work", "GET /goals/items/{id}", 200).unwrap();
     let mut s = resp["content"]["application/json"]["schema"]
         .as_object()
         .unwrap()
@@ -850,8 +846,8 @@ async fn a_to_do_added_with_no_agent_is_kept_by_lina_agent() {
     let (db, store, _m, core) = setup_core("contract_lina_agent", vec![]).await;
     let before = count_sql(&store, "SELECT count(*)::bigint FROM goals.todos").await;
     let body = json!({"text": "Buy milk"});
-    seq! { assert_err(&post(&core, "POST /work/items", "/work/items", body.clone()).await, 400, "no_agent"); assert_eq!(count_sql(&store, "SELECT count(*)::bigint FROM goals.todos").await, before); db.lina_core(&["person", "set", "--lina-agent", "beta"]); }
-    let kept = post(&core, "POST /work/items", "/work/items", body).await;
+    seq! { assert_err(&post(&core, "POST /goals/items", "/goals/items", body.clone()).await, 400, "no_agent"); assert_eq!(count_sql(&store, "SELECT count(*)::bigint FROM goals.todos").await, before); db.lina_core(&["person", "set", "--lina-agent", "beta"]); }
+    let kept = post(&core, "POST /goals/items", "/goals/items", body).await;
     seq! { assert_eq!(kept.status, 201, "{}", kept.body); check!(kept.json(); "kind" => "todo", "agent" => "beta"); }
 }
 

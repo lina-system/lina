@@ -16,7 +16,7 @@
 ## `lina-core serve`
 
 `lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,work,board,push,settings,desk}-client.yaml`, `nodes.yaml`):
-- **Required env**: `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Hermes-Session-Token` or paired device token), `MAGPIE_API_KEY`.
+- **Required env**: `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.
 - **Model and embedding env**: `MAGPIE_BASE_URL` (default `http://127.0.0.1:3425/v1`), `LINA_EMBEDDING_MODEL` (default `qwen3-embedding-8b`, probed on start and disabled cleanly on 404 or short vector), `LINA_HOME`, and optional `LINA_PUSH_VAPID_PRIVATE_KEY`.
 - **Flags**: `--owner-agents`, `--owner-devices`, `--owner-login`, `--tailscale`, `--cors-origin`, `--forge`, `--large-files*`, `--hold` (`1800s`), `--spool` (`keep` every 5m via owner DSN), `--secrets` + `LINA_SECRETS_TOKEN` (`op` vault, `StandIn` when `LINA_CORE_STAND_IN` is set under `test-tools`), `--goal-driver off`.
 

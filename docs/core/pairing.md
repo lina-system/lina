@@ -10,4 +10,4 @@ See [`docs/api/settings-client.yaml`](../api/settings-client.yaml):
 - `GET /api/lina/pairings`: lists paired unremoved devices oldest first with ETag.
 - `POST /api/lina/pairings/{id}/remove` (owner-device gated): revokes pending/paired row (`removed: false` if missing/already removed).
 
-Requests pass `X-Hermes-Session-Token` matching `LINA_APP_TOKEN` or an active paired token (`401 unauthorized` on revoke; open event WebSockets remain until closed). Codes and tokens never appear in URLs or logs.
+Requests pass `X-Lina-Token` matching `LINA_APP_TOKEN` or an active paired token (`401 unauthorized` on revoke; open event WebSockets remain until closed). Codes and tokens never appear in URLs or logs.

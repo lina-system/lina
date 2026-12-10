@@ -275,8 +275,8 @@ async fn each_goal_tool_answers_a_goal_turn_does_no_work_itself_and_the_persons_
     f.stand_in
         .next(&[answered("a2", 1_767_225_700_000, "Noted.")]);
     let resp = client()
-        .post(format!("{}/work/items/{todo}/talk", api(&core)))
-        .header("x-hermes-session-token", TOKEN)
+        .post(format!("{}/goals/items/{todo}/talk", api(&core)))
+        .header("x-lina-token", TOKEN)
         .json(&json!({"message": "Under two hundred."}))
         .send()
         .await

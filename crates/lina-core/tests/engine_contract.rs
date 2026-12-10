@@ -28,7 +28,7 @@ use uuid::Uuid;
 const PROMPT: &str = "Be brief.  \n\tIndented ünï ✓ line   \nNo final newline";
 const OLDEST: &str = "plum dumpling";
 const SUMMARY: &str = "The person asked the agent to remember a snack, and it agreed.";
-const HDR: (&str, &str) = ("x-hermes-session-token", server::TOKEN);
+const HDR: (&str, &str) = ("x-lina-token", server::TOKEN);
 
 type Sess = (Handle, UnboundedReceiver<Report>);
 
@@ -214,7 +214,7 @@ impl Served {
         self.core.agents.strip_suffix("/agents").unwrap()
     }
     async fn items_on(&self) -> Vec<Value> {
-        let u = format!("{}/work/items?on_person=true", self.api());
+        let u = format!("{}/goals/items?on_person=true", self.api());
         let r = auth(self.http.get(u)).send().await.unwrap();
         let v: Value = r.json().await.unwrap();
         v["items"].as_array().unwrap().clone()
@@ -643,7 +643,7 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
     let items = s.items_on().await;
     assert!(items.len() == 1);
     let id = items[0]["id"].as_str().unwrap();
-    let u = format!("{}/work/items/{id}/answer", s.api());
+    let u = format!("{}/goals/items/{id}/answer", s.api());
     let body = json!({"option": "approve"});
     let r = auth(s.http.post(u)).json(&body);
     assert_eq!(r.send().await.unwrap().status(), 200);

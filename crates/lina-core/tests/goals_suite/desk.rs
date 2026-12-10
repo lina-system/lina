@@ -455,10 +455,10 @@ async fn the_person_marking_a_goal_done_accepts_its_files_and_a_goal_its_agent_e
     let (t2, r2) = d.ran(by_person, "album", &written).await;
     d.verified(t2, r2).await;
     let item = d
-        .post(&format!("/work/items/{}/done", by_person.0), Vec::new())
+        .post(&format!("/goals/items/{}/done", by_person.0), Vec::new())
         .await;
     eq! { (&item["state"], d.kind("album", by_person).await, d.kind("album", by_agent).await), (&json!("done"), json!("final"), json!("draft")) };
-    eq! { d.get("/work/items?on_person=true").await["items"], json!([]) };
+    eq! { d.get("/goals/items?on_person=true").await["items"], json!([]) };
 }
 
 #[tokio::test]

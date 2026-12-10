@@ -117,6 +117,9 @@ jobs:
       - name: Coding skills stay in library/skills once
         run: python3 scripts/ci/check_skill_homes.py
 
+      - name: No old name comes back
+        run: python3 scripts/ci/check_old_names.py
+
       - name: Outside actions are pinned to a commit SHA
         run: bash scripts/ci/check_action_pins.sh
 

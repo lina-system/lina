@@ -52,7 +52,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/devices": {
+    "/models/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getModelsState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes": {
         parameters: {
             query?: never;
             header?: never;
@@ -68,7 +84,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/devices/{name}/restart": {
+    "/nodes/{name}/restart": {
         parameters: {
             query?: never;
             header?: never;
@@ -84,7 +100,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/devices/{name}/sign-in": {
+    "/nodes/{name}/sign-in": {
         parameters: {
             query?: never;
             header?: never;
@@ -94,22 +110,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["startDeviceSignIn"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/models/state": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getModelsState"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -268,8 +268,8 @@ export interface components {
         CoreUsageView: {
             at: number;
             byAccount: components["schemas"]["UsageRow"][] | null;
-            byMachine: components["schemas"]["UsageRow"][] | null;
             byModel: components["schemas"]["UsageRow"][] | null;
+            byNode: components["schemas"]["UsageRow"][] | null;
             byProvider: components["schemas"]["UsageRow"][] | null;
             costUsd: number | null;
             errors: components["schemas"]["Errors"];
@@ -295,9 +295,9 @@ export interface components {
             };
         };
         Errors: components["schemas"]["SourceError"][];
-        MachinesView: {
+        NodesView: {
             at: number;
-            machines: components["schemas"]["RecordMachine"][];
+            nodes: components["schemas"]["RecordNode"][];
             /** @enum {integer} */
             version: 1;
         };
@@ -339,7 +339,7 @@ export interface components {
             resetAt: number | null;
             warn: boolean;
         };
-        RecordMachine: {
+        RecordNode: {
             arch: string | null;
             cap: number;
             cpus: number | null;
@@ -401,8 +401,8 @@ export interface components {
         UsageRow: {
             account?: string | null;
             costUsd: number | null;
-            machine?: string;
             model?: string | null;
+            node?: string;
             provider?: string | null;
             requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
@@ -536,6 +536,35 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    getModelsState: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreModelsState"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+        };
+    };
     getDevices: {
         parameters: {
             query?: never;
@@ -553,7 +582,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MachinesView"];
+                    "application/json": components["schemas"]["NodesView"];
                 };
             };
             304: {
@@ -631,35 +660,6 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
-        };
-    };
-    getModelsState: {
-        parameters: {
-            query?: never;
-            header?: {
-                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    ETag: components["headers"]["ETag"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CoreModelsState"];
-                };
-            };
-            304: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["ErrorResponse"];
         };
     };
     getPersonAvatar: {

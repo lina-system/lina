@@ -35,7 +35,7 @@ async fn the_person_renames_a_goal_and_the_earlier_title_stays() {
     let (_db, s, core, _m, goal) = open("goal_title_rename").await;
     let before = kept(&s, goal).await;
     let body = json!({"title": format!("  {LATER}  ")});
-    let path = format!("/work/items/{}/title", goal.0);
+    let path = format!("/goals/items/{}/title", goal.0);
     let (status, resp) = post_json(&core, &path, Some(&body), true).await;
     assert_eq!(status, 200, "{resp}");
     assert_eq!(
@@ -52,7 +52,7 @@ async fn the_person_renames_a_goal_and_the_earlier_title_stays() {
 async fn an_empty_title_is_refused_and_nothing_is_written() {
     let (_db, s, core, _m, goal) = open("goal_title_empty").await;
     let before = kept(&s, goal).await;
-    let path = format!("/work/items/{}/title", goal.0);
+    let path = format!("/goals/items/{}/title", goal.0);
     for body in [json!({"title": ""}), json!({"title": "   "}), json!({})] {
         post_err(&core, &path, body, 400, "empty_title").await;
     }
@@ -72,9 +72,9 @@ async fn an_unknown_goal_is_refused_and_nothing_is_written() {
     let title = json!({"title": "A title"});
     let missing = "00000000-0000-4000-8000-000000000000";
     for p in [
-        format!("/work/items/{missing}/title"),
-        format!("/work/items/{}/title", todo.0),
-        "/work/items/not-a-uuid/title".into(),
+        format!("/goals/items/{missing}/title"),
+        format!("/goals/items/{}/title", todo.0),
+        "/goals/items/not-a-uuid/title".into(),
     ] {
         post_err(&core, &p, title.clone(), 404, "unknown_item").await;
     }
@@ -241,7 +241,7 @@ async fn a_goal_the_person_marks_done_is_not_told() {
     let m = keyed(vec![("goal", text("Waiting."))]);
     let core = owner_core(&db, &m, "goal-end-owner", true);
     wait_asked(&m, "goal", 1).await;
-    let (status, _) = post_json(&core, &format!("/work/items/{}/done", goal.0), None, true).await;
+    let (status, _) = post_json(&core, &format!("/goals/items/{}/done", goal.0), None, true).await;
     assert_eq!(status, 200);
     passes().await;
     assert!(app_turns(&s).await.is_empty() && asked(&m, "app").is_empty());

@@ -13,7 +13,7 @@ Joined machines send `facts` on every `poll` (`state.json` holds join flags `--r
 
 `goals.tasks.needs` stores `own` (agent `plan` `needs`: `os`, `memory`, `gpu_memory`, `permissions`, `steady`, `fast_link`) and `joined` (strictest merge of tool row + task skills + `own`; conflicting `os` or unknown needs refuse). `subagent` tasks disallow `needs` and skills.
 - `run_claim` & `run_take` match queued runs strictly against `facts` + free GPU fit (smallest fitting GPU; batch GPU runs start on >= 1 free slot while accounting `gpu_slots`, defaulting `1`).
-- Tasks no joined machine can ever satisfy surface `no_machine: true` (waiting only on a busy GPU stays `queued`).
+- Tasks no joined machine can ever satisfy surface `no_node: true` (waiting only on a busy GPU stays `queued`).
 
 ## Long runs & proof for a GPU tool
 

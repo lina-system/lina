@@ -351,7 +351,7 @@ async fn stop_during_stalled_reader_fetch_steer_and_db_locks() {
         let posted = tokio::spawn(async move {
             let r = client()
                 .post(format!("{agents}/alpha/talk"))
-                .header("x-hermes-session-token", TOKEN)
+                .header("x-lina-token", TOKEN)
                 .json(&json!({"message": msg}))
                 .send()
                 .await

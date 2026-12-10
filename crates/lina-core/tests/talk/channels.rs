@@ -332,7 +332,7 @@ async fn desk_inbox_file_is_read_at_named_folder() {
             "{}/desk/file?repo=inbox&path=notes/from-person.md",
             api(&core)
         ))
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
         .body("Bring the umbrella on Friday.\n")
         .send()

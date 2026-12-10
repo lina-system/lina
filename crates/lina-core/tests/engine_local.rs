@@ -291,7 +291,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let body = r#"{"message":"Run even if I leave.","after_this":true}"#;
     let req = format!(
-        "POST /api/lina/agents/alpha/talk HTTP/1.1\r\nHost: {addr}\r\nx-hermes-session-token: {TOKEN}\r\n\
+        "POST /api/lina/agents/alpha/talk HTTP/1.1\r\nHost: {addr}\r\nx-lina-token: {TOKEN}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );

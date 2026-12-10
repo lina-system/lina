@@ -103,7 +103,7 @@ impl TurnCtx {
         }
         let stopped = client()
             .post(format!("{}/alpha/talk/stop", self.core.agents))
-            .header("x-hermes-session-token", TOKEN)
+            .header("x-lina-token", TOKEN)
             .send()
             .await
             .unwrap();
@@ -139,7 +139,7 @@ async fn post(core: &Core, message: &str) -> Vec<(String, Value)> {
 async fn post_body(agents: String, body: Value) -> Vec<(String, Value)> {
     let r = client()
         .post(format!("{agents}/alpha/talk"))
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .json(&body)
         .send()
         .await
@@ -173,17 +173,13 @@ fn sending(frames: &[Value]) -> String {
 }
 
 async fn exchange(req: reqwest::RequestBuilder) -> (u16, Value) {
-    let r = req
-        .header("x-hermes-session-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
+    let r = req.header("x-lina-token", TOKEN).send().await.unwrap();
     (r.status().as_u16(), r.json().await.unwrap())
 }
 
 async fn on_person(core: &Core) -> Vec<Value> {
     let (status, listed) =
-        exchange(client().get(format!("{}/work/items?on_person=true", api(core)))).await;
+        exchange(client().get(format!("{}/goals/items?on_person=true", api(core)))).await;
     assert_eq!(status, 200);
     listed["items"].as_array().unwrap().clone()
 }
@@ -479,7 +475,7 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     assert_eq!(cards[0]["ref"]["id"], todos[0]["id"]);
 
     let url = format!(
-        "{}/work/items/{}/answer",
+        "{}/goals/items/{}/answer",
         api(&c.core),
         todos[0]["id"].as_str().unwrap()
     );
@@ -577,7 +573,7 @@ async fn no_line_of_an_engine_reaches_the_store_after_the_next_turn_read_the_lin
     .await;
     let stopped = client()
         .post(format!("{}/alpha/talk/stop", c.core.agents))
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .send()
         .await
         .unwrap();

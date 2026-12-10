@@ -218,6 +218,25 @@ impl Store {
             Postgres::Container { name } => docker(&["exec", name, tool, "--username", "lina"]),
         }
     }
+
+    /// Runs a shell line where this store's client tools are, connecting as the superuser lina; it must succeed.
+    fn sh(&self, line: &str) {
+        let mut command = match &self.postgres {
+            Postgres::Local { bin } => {
+                let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
+                let mut command = Command::new("/bin/sh");
+                command
+                    .args(["-c", line])
+                    .envs([("PATH", path.as_str()), ("PGPORT", self.port.as_str())])
+                    .envs([("PGHOST", "127.0.0.1"), ("PGUSER", "lina")]);
+                command
+            }
+            Postgres::Container { name } => {
+                docker(&["exec", "--env", "PGUSER=lina", name, "sh", "-c", line])
+            }
+        };
+        run(&mut command);
+    }
 }
 
 /// The folder that holds the test clusters: `LINA_TEST_PG_ROOT` when it is set, otherwise cargo's temporary folder
@@ -399,21 +418,7 @@ impl Unmigrated {
 
     /// Runs a shell line where this store's client tools are, connecting as the superuser lina; it must succeed.
     pub fn sh(&self, line: &str) {
-        let mut command = match &self.0.postgres {
-            Postgres::Local { bin } => {
-                let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
-                let mut command = Command::new("/bin/sh");
-                command
-                    .args(["-c", line])
-                    .envs([("PATH", path.as_str()), ("PGPORT", self.0.port.as_str())])
-                    .envs([("PGHOST", "127.0.0.1"), ("PGUSER", "lina")]);
-                command
-            }
-            Postgres::Container { name } => {
-                docker(&["exec", "--env", "PGUSER=lina", name, "sh", "-c", line])
-            }
-        };
-        run(&mut command);
+        self.0.sh(line);
     }
 }
 
@@ -452,6 +457,13 @@ impl Database {
 
     pub fn owner_dsn(&self) -> String {
         owner_dsn(&self.store.port, &self.name)
+    }
+
+    /// Runs a shell line where the client tools of this database's store are, connecting as the superuser lina; it
+    /// must succeed.
+    #[allow(dead_code)]
+    pub fn sh(&self, line: &str) {
+        self.store.sh(line);
     }
 
     /// Runs the lina-core binary with the owner's and the app's connection strings of this database; it must succeed.

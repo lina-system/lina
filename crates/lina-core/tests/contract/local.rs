@@ -120,9 +120,9 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
         queue_run(&store, first, None).await; claim_run(&store, box_m, &["codex"], &[], lease).await.expect("the machine takes the run");
     }
     let (_m, core) = start_local(&db, &home("devices"), &[]);
-    let read = get(&core, "GET /devices", "/devices").await;
+    let read = get(&core, "GET /nodes", "/nodes").await;
     let body = read.json();
-    let listed = arr(&body["machines"]);
+    let listed = arr(&body["nodes"]);
     let by_name = |n: &str| listed.iter().find(|r| r["name"] == n).unwrap();
     let (machine, quiet) = (by_name("box"), by_name("quiet"));
     let runners = json!([{"name": "claude", "state": "passing", "failure": null, "signIn": null, "signingIn": false}, {"name": "codex", "state": "passing", "failure": null, "signIn": null, "signingIn": false}]);
@@ -132,7 +132,7 @@ async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_a
         check!(quiet; "joined" => false, "cap" => 0);
         for f in ["os", "arch", "cpus", "memory", "steady", "fastLink"] { assert_eq!(quiet[f], Value::Null, "{f}"); }
         eq! { machine["runners"] => runners; machine["seenAt"].is_u64() => true; }
-        again_is_304(&core, "GET /devices", "/devices", etag_of(&read)).await;
+        again_is_304(&core, "GET /nodes", "/nodes", etag_of(&read)).await;
     }
 }
 
@@ -209,5 +209,5 @@ async fn the_devices_read_shows_each_gpu_busy_while_a_batch_run_holds_it() {
     }
     let (_m, core) = start_local(&db, &home("devices-gpus"), &[]);
     let exp = json!([{"index": 0, "memory": 24_000, "busy": true}, {"index": 1, "memory": 8_000, "busy": false}]);
-    eq! { get_ok(&core, "GET /devices", "/devices").await["machines"][0]["gpus"] => exp; }
+    eq! { get_ok(&core, "GET /nodes", "/nodes").await["nodes"][0]["gpus"] => exp; }
 }

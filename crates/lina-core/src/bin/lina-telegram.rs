@@ -170,7 +170,7 @@ impl Client {
         let resp = self
             .http
             .post(url)
-            .header("x-hermes-session-token", &self.app_token)
+            .header("x-lina-token", &self.app_token)
             .json(&json!({"message": text}))
             .send()
             .await

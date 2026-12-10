@@ -1,4 +1,4 @@
-//! Large-file S3 store, Desk/runner presigned uploads, bucket listing, removal pass, and CORS probe (lina#1588, #1591, #1592, #1594).
+//! Large-file S3 store, Desk/node presigned uploads, bucket listing, removal pass, and CORS probe (lina#1588, #1591, #1592, #1594).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -302,14 +302,14 @@ fn sizes(folder: &Path) -> Vec<u64> {
 fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
     reqwest::Client::new()
         .request(method, format!("{}/api/lina{path}", lina_node::base(core)))
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
 }
 
 async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
     let r = reqwest::Client::new()
         .get(format!("{}/api/lina{path}", lina_node::base(core)))
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .send()
         .await
         .unwrap();
@@ -432,7 +432,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
             lina_node::base(&core),
             run.0
         ))
-        .header("x-hermes-session-token", TOKEN)
+        .header("x-lina-token", TOKEN)
         .send()
         .await
         .unwrap();

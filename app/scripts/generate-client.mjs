@@ -8,7 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const API_DIR = path.resolve(root, "..", "docs", "api");
 export const SCHEMAS = [
   { source: path.join(API_DIR, "board-client.yaml"), output: path.join(root, "src", "api", "board.generated.ts") },
-  { source: path.join(API_DIR, "work-client.yaml"), output: path.join(root, "src", "api", "work.generated.ts") },
+  { source: path.join(API_DIR, "goals-client.yaml"), output: path.join(root, "src", "api", "goals.generated.ts") },
   { source: path.join(API_DIR, "talk-client.yaml"), output: path.join(root, "src", "api", "talk.generated.ts") },
   { source: path.join(API_DIR, "push-client.yaml"), output: path.join(root, "src", "api", "push.generated.ts") },
   { source: path.join(API_DIR, "settings-client.yaml"), output: path.join(root, "src", "api", "settings.generated.ts") },

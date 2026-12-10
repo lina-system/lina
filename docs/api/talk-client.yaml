@@ -2,7 +2,7 @@ openapi: 3.0.3
 info: {title: LINA talk API, version: 0.1.0, description: LINA talk API}
 servers: [{url: /api/lina}]
 paths:
-  /work/items/{item_id}/talk:
+  /goals/items/{item_id}/talk:
     parameters: [{name: item_id, in: path, required: true, schema: {type: string}}]
     post:
       operationId: talkWithItemAgent

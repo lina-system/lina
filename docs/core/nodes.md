@@ -1,6 +1,6 @@
 # The node protocol
 
-Nodes (work machines, each running `lina-node`) pull tasks from `lina-server` via [`docs/api/nodes.yaml`](../api/nodes.yaml) under `/api/lina/runner`, authenticating with `Authorization: Bearer <token>` (machine SHA-256 tokens; revoked/unknown returns `401 unauthorized`).
+Nodes (work machines, each running `lina-node`) pull tasks from `lina-server` via [`docs/api/nodes.yaml`](../api/nodes.yaml) under `/api/lina/node`, authenticating with `Authorization: Bearer <token>` (machine SHA-256 tokens; revoked/unknown returns `401 unauthorized`).
 
 ## Joining & polling
 

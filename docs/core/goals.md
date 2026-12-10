@@ -16,12 +16,12 @@ Shared across all agents (`goals.*` tables carry no agent RLS; `crates/lina-core
 | `permissions.secret_uses`, `permissions.connections` | Audit trail of vault item reads/writes (no values/hashes) and last vault check per item |
 | `goals.routines`, `goals.fires`, `talk.notices`, `goals.node_asks`, `goals.run_notes`, `permissions.pairings`, `goals.area_repos` | Scheduled prompts/core jobs, notices, machine restart/sign-in asks, live run notes, paired devices, persistent areas |
 | `goals.goal_stand` | Live goal state (`done\|stopped\|not_started\|stuck\|running\|waiting`, `detail`, `waits`) |
-| `goals.items` | Unified `goal`/`task`/`todo` rows served by `GET /api/lina/work/items` |
+| `goals.items` | Unified `goal`/`task`/`todo` rows served by `GET /api/lina/goals/items` |
 | `world.agent_list` | Live non-deleted agents (`id`, `name`, `specialty`, `last_message_at`, `model`, `effort`) |
 
 ## Items, to-dos & decisions
 
-- **Web writes**: `POST /work/items` (adds `opened_by = person`), `POST /work/items/{id}/answer` (`{option}`, `{text}`, or `{rest: "as_recommended"}` skipping judgements), `POST /work/items/{id}/reopen` (`ended_by = person` only). Empty `todo.endable` ticks work on own to-dos or choiceless non-judgement agent to-dos outside open goals.
+- **Web writes**: `POST /goals/items` (adds `opened_by = person`), `POST /goals/items/{id}/answer` (`{option}`, `{text}`, or `{rest: "as_recommended"}` skipping judgements), `POST /goals/items/{id}/reopen` (`ended_by = person` only). Empty `todo.endable` ticks work on own to-dos or choiceless non-judgement agent to-dos outside open goals.
 - **Agent writes**: `todo_open` deduplicates matching choice sets via `same_as` groups and updates unclosed same-task `what` to-dos in place; `todo_close` requires `source` (`this_turn`, `earlier`, `evidence` — `this_turn` required for judgements).
 - **Decisions**: goal-linked to-do answers and `plan.decided` append immutable `goals.decisions` rows; ending a goal opens `keep`/`change` judgement to-dos (`once_key = decision:<id>`) for tier-3 agent decisions (`goal.md`).
 - **Areas**: lowercase repo slugs excluding `inbox` and `brain` (`400 invalid_area`); persisted in `goals.area_repos`.

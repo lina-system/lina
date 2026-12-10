@@ -260,7 +260,7 @@ describe("change stream, routesFor, settings events and socket lifecycle", () =>
     const posts: { url: string; token: string | undefined }[] = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
       if (url.includes("/events/ticket")) {
-        posts.push({ url, token: (init?.headers as Record<string, string>)["X-Hermes-Session-Token"] });
+        posts.push({ url, token: (init?.headers as Record<string, string>)["X-Lina-Token"] });
         return new Response(JSON.stringify({ ticket: "tk", expires_in: 30 }), { status: 200 });
       }
       return new Response(JSON.stringify({ items: [], agents: [], notices: [] }), { status: 200 });

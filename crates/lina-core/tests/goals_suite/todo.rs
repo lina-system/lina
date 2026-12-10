@@ -64,7 +64,7 @@ async fn post_reopen(core: &Core, id: Uuid, from: Option<&str>) -> (u16, Value) 
     api_json(
         core,
         Method::POST,
-        &format!("/work/items/{id}/reopen"),
+        &format!("/goals/items/{id}/reopen"),
         from,
         None,
     )
@@ -81,7 +81,7 @@ async fn ends_and_opens_again(s: &Store, core: &Core, from: Option<&str>) {
     let (st, body) = api_json(
         core,
         Method::POST,
-        &format!("/work/items/{}/answer", todo.0),
+        &format!("/goals/items/{}/answer", todo.0),
         from,
         Some(&json!({"text": "done"})),
     )
@@ -101,7 +101,7 @@ async fn the_person_opens_again_a_to_do_they_ended() {
     let (st, item) = post_reopen(&core, todo.0, Some(OWNER_ADDRESS)).await;
     eq! { (st, &item["state"], &item["on_person"], &item["todo"]["answer"], &item["todo"]["answered_by"]), (200, &json!("waiting"), &json!(true), &Value::Null, &Value::Null), "{item}" };
     eq! { (todo_row(&s, todo).await, events_after(&s, before).await), (("open".into(), None, None), vec![("work".into(), "todo".into(), todo.0.to_string())]) };
-    let open: Value = api_get(&core, "/work/items?on_person=true")
+    let open: Value = api_get(&core, "/goals/items?on_person=true")
         .await
         .json()
         .await
@@ -112,7 +112,7 @@ async fn the_person_opens_again_a_to_do_they_ended() {
         .iter()
         .map(|i| i["id"].as_str().unwrap().into())
         .collect();
-    let finished: Value = api_get(&core, "/work/items?final=true")
+    let finished: Value = api_get(&core, "/goals/items?final=true")
         .await
         .json()
         .await

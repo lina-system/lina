@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::{Value, json};
 
@@ -162,6 +162,59 @@ async fn a_report_taken_before_the_nodes_took_their_name_pairs_renamed_columns_a
     ]) };
 }
 
+#[tokio::test]
+async fn a_report_of_an_alpha_1_store_compares_after_the_upgrade_with_only_the_dropped_tables_missing()
+ {
+    let (store, c) = crate::migrate::alpha_1_store().await;
+    let dsn = store.owner_dsn("lina");
+    let before = file("data_report_upgrade_before");
+    cli_ok(&report(&dsn, &before, None));
+    let dropped: Vec<String> = read_json(&before)["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            format!(
+                "{}.{}",
+                t["schema"].as_str().unwrap(),
+                t["table"].as_str().unwrap()
+            )
+        })
+        .filter(|t| t.starts_with("ctx.") || crate::migrate::DROPPED.contains(&t.as_str()))
+        .collect();
+    ok! { dropped.len() > 20, "{dropped:?}" };
+    drop(c);
+    store.migrate("lina");
+
+    let after = file("data_report_upgrade_after");
+    let out = report(&dsn, &after, Some(&before));
+    // A table that is gone makes the verdict "changed": the person reads the list against the reviewed drops.
+    eq! { out.status.code(), Some(1), "{out:?}" };
+    let cmp = &read_json(&after)["compared"];
+    // Gone: the tables migrations 0204 and 0205 drop, and the one column 0205 drops from a table that stays.
+    let mut missing: Vec<(String, Value)> = cmp["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["table"].as_str().unwrap().to_owned(),
+                m["columns"].clone(),
+            )
+        })
+        .collect();
+    let mut gone: Vec<(String, Value)> = dropped.into_iter().map(|t| (t, json!([]))).collect();
+    gone.push(("memory.pages".to_owned(), json!(["root_id"])));
+    missing.sort_by(|a, b| a.0.cmp(&b.0));
+    gone.sort_by(|a, b| a.0.cmp(&b.0));
+    let only = |a: &[(String, Value)], b: &[(String, Value)]| -> Vec<(String, Value)> {
+        a.iter().filter(|x| !b.contains(x)).cloned().collect()
+    };
+    eq! { (only(&missing, &gone), only(&gone, &missing)), (vec![], vec![]) };
+    eq! { (&cmp["changed"], &cmp["rewritten"]), (&json!([]), &json!([{"table": "public.settings", "rows": 2}])) };
+    eq! { cmp["added_rows"], json!([{"table": "public.schema_migrations", "rows": crate::migrate::after_alpha_1()}]) };
+}
+
 #[rustfmt::skip]
 const LOSS: &[(&str, &str, &str, &str)] = &[
     ("update", "UPDATE sample.metadata SET value = 'ONE' WHERE agent_id = 'ada' AND key = 'k1'", "changed", r#"[{"table":"sample.metadata","before_rows":4,"rows":4}]"#),
@@ -192,46 +245,11 @@ async fn a_changed_or_lost_row_column_or_table_is_reported_and_fails() {
     }
 }
 
-fn succeed(cmd: &mut Command) {
-    let out = cmd.output().unwrap();
-    ok! { out.status.success(), "{cmd:?}: {out:?}" };
-}
-
-fn dump_and_restore(owner: &str, from: &str, into: &str) {
-    let listed = Command::new("docker")
-        .args(["ps", "--format", "{{.Names}}", "--filter"])
-        .arg(format!("name=^lina-core-test-{}-", std::process::id()))
-        .output();
-    match listed
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.lines().next().map(str::to_owned))
-    {
-        Some(name) => {
-            let dump = format!("/tmp/{from}.dump");
-            let exec = |t: &str| {
-                let mut c = Command::new("docker");
-                c.args(["exec", &name, t, "--username", "lina"]);
-                c
-            };
-            succeed(exec("pg_dump").args(["--format=custom", "--file", &dump, from]));
-            succeed(exec("pg_restore").args(["--exit-on-error", "--dbname", into, &dump]));
-        }
-        None => {
-            let dump = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{from}.dump"));
-            succeed(
-                Command::new("pg_dump")
-                    .args(["--format=custom", "--file"])
-                    .arg(&dump)
-                    .args(["--dbname", &in_store(owner, from)]),
-            );
-            succeed(
-                Command::new("pg_restore")
-                    .args(["--exit-on-error", "--dbname", &in_store(owner, into)])
-                    .arg(&dump),
-            );
-        }
-    }
+/// As a person does it: with the tools of the store that holds the databases.
+fn dump_and_restore(db: &support::Database, from: &str, into: &str) {
+    db.sh(&format!(
+        r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" {from} && pg_restore --exit-on-error --dbname {into} "$dump" && rm "$dump""#
+    ));
 }
 
 #[tokio::test]
@@ -240,7 +258,7 @@ async fn a_dump_restored_into_another_database_holds_the_same_data() {
     let owner = db.owner_dsn();
     let srv = connect_pg(&in_store(&owner, "postgres")).await;
     batch! { srv, "CREATE DATABASE data_report_restored TEMPLATE template0" };
-    dump_and_restore(&owner, "data_report_restore", "data_report_restored");
+    dump_and_restore(&db, "data_report_restore", "data_report_restored");
     let after = file("data_report_restored");
     cli_ok(&report(
         &in_store(&owner, "data_report_restored"),

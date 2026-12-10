@@ -51,8 +51,8 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect((await source.read("items")).kind).toBe("data");
     expect((await source.read("items")).kind).toBe("unchanged");
     await Promise.all([source.read("items", "final:50"), source.read("item", "a b"), source.read("agents"), source.read("reports", "k-101")]);
-    expect(calls.map((call) => call.url)).toEqual(["/api/lina/work/items", "/api/lina/work/items", "/api/lina/work/items?final=true&limit=50", "/api/lina/work/items/a%20b", "/api/lina/agents", "/api/lina/reports?item=k-101"]);
-    expect(calls[0].headers["X-Hermes-Session-Token"]).toBe("token-a");
+    expect(calls.map((call) => call.url)).toEqual(["/api/lina/goals/items", "/api/lina/goals/items", "/api/lina/goals/items?final=true&limit=50", "/api/lina/goals/items/a%20b", "/api/lina/agents", "/api/lina/reports?item=k-101"]);
+    expect(calls[0].headers["X-Lina-Token"]).toBe("token-a");
     expect(calls[0].headers["If-None-Match"]).toBeUndefined();
     expect(calls[1].headers["If-None-Match"]).toBe('"v1"');
     expect(calls[2].headers["If-None-Match"]).toBeUndefined();
@@ -109,11 +109,11 @@ describe("HttpSource, SyntheticSource and Store", () => {
     await src.answer("T2", { text: "네" });
     await src.answer("T2", { rest: "as_recommended" });
     expect(ansRec.calls.map((c) => [c.method, c.url, c.body])).toEqual([
-      ["POST", "/api/lina/work/items/T%202/answer", { option: "금요일 오후" }],
-      ["POST", "/api/lina/work/items/T2/answer", { text: "네" }],
-      ["POST", "/api/lina/work/items/T2/answer", { rest: "as_recommended" }],
+      ["POST", "/api/lina/goals/items/T%202/answer", { option: "금요일 오후" }],
+      ["POST", "/api/lina/goals/items/T2/answer", { text: "네" }],
+      ["POST", "/api/lina/goals/items/T2/answer", { rest: "as_recommended" }],
     ]);
-    expect(ansRec.calls.every((c) => c.headers["X-Hermes-Session-Token"] === "token-a" && c.headers["Content-Type"] === "application/json")).toBe(true);
+    expect(ansRec.calls.every((c) => c.headers["X-Lina-Token"] === "token-a" && c.headers["Content-Type"] === "application/json")).toBe(true);
 
     expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "not_waiting", message: "no open decision" } }), { status: 409 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 409, detail: "no open decision", code: "not_waiting" });
     expect(await new HttpSource({ fetch: recordingFetch(() => new Response("oops", { status: 500 })).fetchImpl }).answer("T4", { text: "네" })).toEqual({ ok: false, status: 500, detail: null, code: null });
@@ -124,9 +124,9 @@ describe("HttpSource, SyntheticSource and Store", () => {
     const addSrc = new HttpSource({ fetch: addRec.fetchImpl, token: () => "token-a" });
     expect(await addSrc.addItem({ agent: "ag-1", text: "영수증 정리", due: "2026-12-01" })).toEqual({ ok: true, data: row });
     await addSrc.addItem({ agent: "ag-1", text: "전화하기", due: null });
-    expect(addRec.calls.map((c) => [c.method, c.url, c.body, c.headers["X-Hermes-Session-Token"]])).toEqual([
-      ["POST", "/api/lina/work/items", { agent: "ag-1", text: "영수증 정리", due: "2026-12-01" }, "token-a"],
-      ["POST", "/api/lina/work/items", { agent: "ag-1", text: "전화하기", due: null }, "token-a"],
+    expect(addRec.calls.map((c) => [c.method, c.url, c.body, c.headers["X-Lina-Token"]])).toEqual([
+      ["POST", "/api/lina/goals/items", { agent: "ag-1", text: "영수증 정리", due: "2026-12-01" }, "token-a"],
+      ["POST", "/api/lina/goals/items", { agent: "ag-1", text: "전화하기", due: null }, "token-a"],
     ]);
     expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "bad_request", message: "text is required" } }), { status: 400 })).fetchImpl }).addItem({ agent: "ag-1", text: "", due: null })).toEqual({ ok: false, status: 400, detail: "text is required", code: "bad_request" });
 
@@ -226,10 +226,10 @@ describe("HttpSource, SyntheticSource and Store", () => {
     for await (const e of res.events) events.push(e);
     expect(events.map((e) => e.event)).toEqual(["talk.started", "assistant.delta"]);
     expect(events[1].event === "assistant.delta" && events[1].data.delta).toBe("안녕");
-    expect(calls[0].url).toBe("/api/lina/work/items/T1/talk");
+    expect(calls[0].url).toBe("/api/lina/goals/items/T1/talk");
     expect(calls[0].init.method).toBe("POST");
     expect(calls[0].init.body).toBe('{"message":"안녕","after_this":false,"images":[]}');
-    expect((calls[0].init.headers as Record<string, string>)["X-Hermes-Session-Token"]).toBe("token-a");
+    expect((calls[0].init.headers as Record<string, string>)["X-Lina-Token"]).toBe("token-a");
     expect((calls[0].init.headers as Record<string, string>).Accept).toBe("text/event-stream");
     expect(await http.talk("busy", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 429, code: null, message: null });
     expect(await http.talk("none", { message: "안녕", after_this: false, images: [] })).toEqual({ ok: false, status: 409, code: "no_owning_agent", message: "x" });
@@ -252,15 +252,15 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(await http.patchSettings(patch, "r3")).toEqual({ ok: false, status: 412, detail: null });
     await http.rollbackSettings("r4");
     expect(rec.calls.slice(1).filter((c) => c.method !== "GET")).toEqual([
-      { url: "/api/lina/work/settings", method: "PATCH", headers: { Accept: "application/json", "Content-Type": "application/merge-patch+json", "X-Hermes-Session-Token": "token-a", "If-Match": '"r3-aaa"' }, body: patch, credentials: "same-origin" },
-      { url: "/api/lina/work/settings/rollback", method: "POST", headers: { Accept: "application/json", "X-Hermes-Session-Token": "token-a", "If-Match": '"r4-bbb"' }, body: undefined, credentials: "same-origin" },
+      { url: "/api/lina/settings", method: "PATCH", headers: { Accept: "application/json", "Content-Type": "application/merge-patch+json", "X-Lina-Token": "token-a", "If-Match": '"r3-aaa"' }, body: patch, credentials: "same-origin" },
+      { url: "/api/lina/settings/rollback", method: "POST", headers: { Accept: "application/json", "X-Lina-Token": "token-a", "If-Match": '"r4-bbb"' }, body: undefined, credentials: "same-origin" },
     ]);
-    expect(rec.calls[2]).toMatchObject({ method: "GET", url: "/api/lina/work/settings", headers: { "If-None-Match": '"r3-aaa"' } });
+    expect(rec.calls[2]).toMatchObject({ method: "GET", url: "/api/lina/settings", headers: { "If-None-Match": '"r3-aaa"' } });
 
     const sUrls = recordingFetch(() => new Response("{}", { status: 200 }));
     const sSrc = new HttpSource({ fetch: sUrls.fetchImpl });
     await Promise.all([sSrc.read("settingsHistory", "5"), sSrc.read("settingsHistory"), sSrc.read("settingsModels")]);
-    expect(sUrls.calls.map((c) => c.url)).toEqual(["/api/lina/work/settings/history?limit=5", "/api/lina/work/settings/history?limit=5", "/api/lina/work/settings/models"]);
+    expect(sUrls.calls.map((c) => c.url)).toEqual(["/api/lina/settings/history?limit=5", "/api/lina/settings/history?limit=5", "/api/lina/settings/models"]);
 
     expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "stale", message: "the settings changed since you read them (now r5): read again" } }), { status: 412 })).fetchImpl }).patchSettings({ worker: { default_runner: "codex" } }, "r4")).toEqual({ ok: false, status: 412, detail: "the settings changed since you read them (now r5): read again", code: "stale" });
     expect(await new HttpSource({ fetch: recordingFetch(() => new Response(JSON.stringify({ error: { code: "invalid", message: "worker.default_runner: runner 'claude' is off" } }), { status: 422 })).fetchImpl }).rollbackSettings("r4")).toEqual({ ok: false, status: 422, detail: "worker.default_runner: runner 'claude' is off", code: "invalid" });
@@ -366,14 +366,14 @@ describe("HttpSource, SyntheticSource and Store", () => {
     try {
       const r1 = recordingFetch(png);
       const img = await new HttpSource({ fetch: r1.fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2);
-      expect(r1.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: "/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Hermes-Session-Token": "token-a" }, credentials: "same-origin" }]);
+      expect(r1.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: "/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Lina-Token": "token-a" }, credentials: "same-origin" }]);
       expect(img).toMatchObject({ ok: true, url: "blob:report-image-1" });
       if (img.ok) img.release();
       expect(revoked).toHaveBeenCalledWith("blob:report-image-1");
 
       const r2 = recordingFetch(png);
       expect(await new HttpSource({ fetch: r2.fetchImpl, token: () => "token-a" }).picture(`${BOARD_BASE}/person/avatar`)).toMatchObject({ ok: true, url: "blob:person-picture" });
-      expect(r2.calls[0].headers).toEqual({ Accept: "image/*", "X-Hermes-Session-Token": "token-a" });
+      expect(r2.calls[0].headers).toEqual({ Accept: "image/*", "X-Lina-Token": "token-a" });
       expect(r2.calls[0].credentials).toBe("same-origin");
 
       const gated = recordingFetch(png);

@@ -267,7 +267,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         .nest("/api/lina", api)
         // Beside `/api/lina`: work machines use a machine token, and `/pair` trades a pairing code before having one.
         .nest(
-            "/api/lina/runner",
+            "/api/lina/node",
             node::routes(large_files::file_limit(&app)).merge(large_files::routes()),
         )
         .route("/api/lina/pair", post(devices::pair))
@@ -344,7 +344,7 @@ async fn require_token(State(app): AppState, mut request: Request, next: Next) -
         .flatten();
     let token = request
         .headers()
-        .get("x-hermes-session-token")
+        .get("x-lina-token")
         .map(HeaderValue::as_bytes);
     match admits(&app, token).await {
         Ok(Some(caller)) => {

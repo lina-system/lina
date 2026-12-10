@@ -1,4 +1,4 @@
-//! Work view, reports and notices: `/agents`, `/work/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
+//! Work view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
@@ -83,13 +83,13 @@ const NOTICE_ONE: &str = concat!(
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
-        .route("/work/items", get(list).post(add))
-        .route("/work/items/{id}", get(one))
-        .route("/work/items/{id}/answer", post(answer))
-        .route("/work/items/{id}/done", post(done))
-        .route("/work/items/{id}/title", post(title))
-        .route("/work/items/{id}/area", post(area))
-        .route("/work/items/{id}/reopen", post(reopen))
+        .route("/goals/items", get(list).post(add))
+        .route("/goals/items/{id}", get(one))
+        .route("/goals/items/{id}/answer", post(answer))
+        .route("/goals/items/{id}/done", post(done))
+        .route("/goals/items/{id}/title", post(title))
+        .route("/goals/items/{id}/area", post(area))
+        .route("/goals/items/{id}/reopen", post(reopen))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))

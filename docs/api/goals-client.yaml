@@ -2,7 +2,7 @@ openapi: 3.0.3
 info: {title: LINA work API, version: 0.1.0, description: LINA work API}
 servers: [{url: /api/lina}]
 paths:
-  /work/items:
+  /goals/items:
     get:
       operationId: listItems
       parameters: [{name: on_person, in: query, required: false, schema: {type: boolean}}, {name: agent, in: query, required: false, schema: {type: string}}, {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}, {name: final, in: query, required: false, schema: {type: boolean}}, {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, default: 50}}, {$ref: '#/components/parameters/IfNoneMatch'}]
@@ -11,35 +11,35 @@ paths:
       operationId: addItem
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
       responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /work/items/{id}:
+  /goals/items/{id}:
     get:
       operationId: getItem
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /work/items/{id}/answer:
+  /goals/items/{id}/answer:
     post:
       operationId: answerItem
       parameters: [{$ref: '#/components/parameters/Id'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /work/items/{id}/done:
+  /goals/items/{id}/done:
     post:
       operationId: markGoalDone
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /work/items/{id}/title:
+  /goals/items/{id}/title:
     post:
       operationId: renameGoal
       parameters: [{$ref: '#/components/parameters/Id'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewTitle'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /work/items/{id}/area:
+  /goals/items/{id}/area:
     post:
       operationId: setGoalArea
       parameters: [{$ref: '#/components/parameters/Id'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewArea'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
-  /work/items/{id}/reopen:
+  /goals/items/{id}/reopen:
     post:
       operationId: reopenItem
       parameters: [{$ref: '#/components/parameters/Id'}]
@@ -231,7 +231,7 @@ components:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, todo] }, task: { type: string }, todo: { type: string }, machine: { type: string }, doer: { type: string } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
     TaskItem:
       type: object
       additionalProperties: false
@@ -275,15 +275,15 @@ components:
     Run:
       type: object
       additionalProperties: false
-      required: [run, attempt, state, no_machine, silent_since, line, machine, at, pull_request, artifacts]
+      required: [run, attempt, state, no_node, silent_since, line, node, at, pull_request, artifacts]
       properties:
         run: {type: string, format: uuid}
         attempt: {type: integer}
         state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
-        no_machine: {type: boolean}
+        no_node: {type: boolean}
         silent_since: {type: integer, nullable: true}
         line: {type: string, nullable: true}
-        machine: {type: string, nullable: true}
+        node: {type: string, nullable: true}
         at: {type: integer}
         pull_request: {type: string, nullable: true}
         artifacts: {type: array, items: {type: string}}
