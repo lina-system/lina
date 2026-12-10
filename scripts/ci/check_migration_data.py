@@ -28,6 +28,7 @@ DROPPED_FROM_A_DOMAIN = {"CONSTRAINT", "DEFAULT", "NOT NULL"}
 REVIEWED_DROPS = frozenset({
     "services/store/migrations/0204_unread_tables.sql",
     "services/store/migrations/0205_test_only_tables.sql",
+    "services/store/migrations/0206_domain_schemas.sql",
 })
 
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
