@@ -1,6 +1,6 @@
 # The runner protocol
 
-Work machines (`lina-runner`) pull tasks from `lina-server` via [`docs/api/runner.yaml`](../api/runner.yaml) under `/api/lina/runner`, authenticating with `Authorization: Bearer <token>` (machine SHA-256 tokens; revoked/unknown returns `401 unauthorized`).
+Work machines (**LINA Worker** / `lina-worker`, currently driven via `lina-runner`) pull tasks from `lina-server` via [`docs/api/runner.yaml`](../api/runner.yaml) under `/api/lina/runner`, authenticating with `Authorization: Bearer <token>` (machine SHA-256 tokens; revoked/unknown returns `401 unauthorized`).
 
 ## Joining & polling
 

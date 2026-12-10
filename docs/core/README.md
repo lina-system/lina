@@ -1,6 +1,6 @@
 # The Rust core (`lina-core`)
 
-`crates/lina-core` is LINA's core binary. Agent-scoped data uses `Store::scoped` (`SET LOCAL lina.agent_id`); cross-agent work/dispatch uses `Store::shared` where Postgres RLS hides agent-private tables.
+`crates/lina-core` is **LINA server**'s (`lina-server`) core binary. Agent-scoped data uses `Store::scoped` (`SET LOCAL lina.agent_id`); cross-agent work/dispatch uses `Store::shared` where Postgres RLS hides agent-private tables.
 
 ## Storage
 

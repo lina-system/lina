@@ -16,7 +16,7 @@ pub fn register(tools: &mut Tools) {
         "clarify",
         Entry {
             description: format!(
-                "Ask the user a question when you need a decision or feedback, one question per call. This opens the question card: when you do ask, ask here and do not write the question or its options in your reply. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The question is one sentence, the question alone: the recommendation goes only in `recommend`, and it never says which question of how many it is, what happens without an answer, or that the rest may be answered as recommended; the app shows those. The user may answer in their own words. The call does not wait: its result is {{asked}}, a note that the card is open, and the answer comes as a new message. Prefer deciding low-stakes questions yourself. A decision a goal of yours needs is asked with todo_open on that goal, never here, since clarify is for a question of this conversation."
+                "Ask the user a question when you need a decision or feedback, one question per call. This opens the question card: when you do ask, ask here and do not write the question or its options in your reply. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` to one of the choices when you have real ground for it, and leave it out when you do not. Options go ONLY in `choices`, never enumerated inside the question text. The question is one sentence, the question alone: the recommendation goes only in `recommend`, and it never says which question of how many it is, or that the rest may be answered as recommended (the app shows those), nor what happens without an answer (silence is never consent). The user may answer in their own words. The call does not wait: its result is {{asked}}, a note that the card is open, and the answer comes as a new message. Prefer deciding low-stakes questions yourself. A decision a goal of yours needs is asked with todo_open on that goal, never here, since clarify is for a question of this conversation."
             ),
             parameters: obj!({
                 "question": {"type": "string", "description": "The question text, options excluded"},
@@ -48,7 +48,7 @@ fn parse(args: &Value) -> Result<(String, Vec<String>, Option<String>, bool), St
         return Err("question must be non-empty text.".into());
     }
     if !crate::voice::checks::sole_sentence(question) {
-        return Err("question must be one sentence, the question alone. Put the recommendation in `recommend`, and leave out which question of how many it is, what happens without an answer and answering the rest as recommended.".into());
+        return Err("question must be one sentence, the question alone. Put the recommendation in `recommend`, and leave out which question of how many it is, answering the rest as recommended, or claiming silence picks an option.".into());
     }
     let choices = if args["choices"].is_null() {
         Vec::new()

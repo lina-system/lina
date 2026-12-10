@@ -233,3 +233,41 @@ async fn a_subagent_reply_slower_than_the_lease_keeps_its_run() {
     let csql = "SELECT count(*) FROM work.runs WHERE task_id = $1";
     assert_eq!(q1::<i64>(&s, csql, &[&task.0]).await, 1);
 }
+
+async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) -> (String, String) {
+    let (db, s) = store(name).await;
+    let (machine, _) = invite_join(&s, "box").await;
+    let (_, _, run) = queued_with(&s, None).await;
+    let cl = claim(&s, machine).await;
+    let end = work::End {
+        cause,
+        exit_code,
+        result: Some(RUN_RESULT),
+        head: None,
+    };
+    assert!(
+        shared(&s, async |tx| work::run_end(tx, cl.run, cl.claim, end)
+            .await)
+        .await
+    );
+    lina_core::verify::one(&s, run).await.unwrap();
+    let st = states(&s, run).await;
+    drop(db);
+    st
+}
+
+#[tokio::test]
+async fn a_timed_out_run_with_done_result_is_not_proven() {
+    assert_eq!(
+        run_verify_with_end("verify_timeout_not_proven", "timeout", None).await,
+        ("unverified".into(), "planned".into())
+    );
+}
+
+#[tokio::test]
+async fn a_non_zero_exit_run_with_done_result_is_not_proven() {
+    assert_eq!(
+        run_verify_with_end("verify_nonzero_not_proven", "exit", Some(1)).await,
+        ("unverified".into(), "planned".into())
+    );
+}

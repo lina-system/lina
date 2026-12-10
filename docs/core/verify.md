@@ -7,7 +7,7 @@
 Headers (`result`: `done|blocked`, required `stands`, `next`; optional `title`, `artifacts`, `needs`) followed by free body.
 - `result: blocked` -> `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
 - `TaskKind::Code`: only `blocked` runs transition here; `done` waits on forge checks.
-- `TaskKind::Other`: missing/unparseable `RESULT.md` -> `unverified`; `done` with missing upload -> `rejected`; `done` with all artifacts uploaded -> `proven` (marks task `done` atomically).
+- `TaskKind::Other`: non-`"exit"` ending or non-zero `exit_code` -> `unverified`; missing/unparseable `RESULT.md` -> `unverified`; `done` with missing upload -> `rejected`; `done` with all artifacts uploaded -> `proven` (marks task `done` atomically).
 
 ## Files
 

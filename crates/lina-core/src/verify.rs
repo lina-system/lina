@@ -6,7 +6,7 @@ use crate::run_result::{Outcome, RunResult};
 use crate::store::{Store, StoreError};
 use crate::work::{self, Check, RunId, TaskKind};
 
-const RUN: &str = "SELECT t.kind, r.result, ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause
+const RUN: &str = "SELECT t.kind, r.result, ARRAY(SELECT a.name FROM work.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause, r.exit_code
     FROM work.runs r JOIN work.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
 const CHECKING: &str = "SELECT run_id FROM work.runs WHERE state = 'checking' ORDER BY state_at";
 
@@ -22,6 +22,7 @@ pub enum Found {
 pub fn check(
     kind: &TaskKind,
     ended: &str,
+    exit_code: Option<i32>,
     text: Option<&str>,
     uploaded: &[String],
 ) -> Option<Found> {
@@ -42,6 +43,18 @@ pub fn check(
             "{ended}: RESULT.md is missing or does not parse"
         )));
     };
+    if ended != "exit" && !ended.starts_with("exit ") {
+        return Some(Found::Unverified(format!(
+            "{ended}: the run did not exit cleanly"
+        )));
+    }
+    if exit_code != Some(0) {
+        let msg = match exit_code {
+            Some(c) => format!("{ended}: the run exited with code {c}"),
+            None => format!("{ended}: the run has no exit code"),
+        };
+        return Some(Found::Unverified(msg));
+    }
     Some(
         match rr.artifacts.iter().find(|name| !uploaded.contains(name)) {
             Some(name) => Found::Rejected(format!("{ended}: {name} was not uploaded")),
@@ -64,9 +77,13 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
             } else {
                 TaskKind::Other { doer: None }
             };
-            let (text, uploaded, ended): (Option<String>, Vec<String>, String) =
-                (r.get(1), r.get(2), r.get(3));
-            if let Some(found) = check(&kind, &ended, text.as_deref(), &uploaded) {
+            let (text, uploaded, ended, exit_code): (
+                Option<String>,
+                Vec<String>,
+                String,
+                Option<i32>,
+            ) = (r.get(1), r.get(2), r.get(3), r.get(4));
+            if let Some(found) = check(&kind, &ended, exit_code, text.as_deref(), &uploaded) {
                 let check = match &found {
                     Found::Proven => Check::Proven,
                     Found::Rejected(c) => Check::Rejected(c),
