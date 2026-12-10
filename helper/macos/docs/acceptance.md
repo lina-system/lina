@@ -24,7 +24,7 @@ sudo /usr/bin/python3 tools/install.py status --user agent
 
 `/Library/Application Support/LINA Helper/policy.json` is `root:wheel 0644`.
 
-From agent-hub (`LINA_HELPER_SSH_HOST=agent-mac clients/lina-helper ...`):
+From agent-hub over SSH (`/usr/local/bin/lina-helperctl ...`):
 
 | Request | Result |
 |---|---|
@@ -70,7 +70,7 @@ Build of `main` at 29684f9 signed on agent-hub and installed with `upgrade`; `pe
 
 ## v0 result
 
-All exit conditions met: installed on agent-mac, grants given once and kept across a restart and repeated upgrades, Hermes on agent-hub served screenshot, accessibility tree, accessibility press and key input.
+All exit conditions met: installed on agent-mac, grants given once and kept across a restart and repeated upgrades, and remote calls from agent-hub served screenshot, accessibility tree, accessibility press, and key input.
 
 ## Embedded cua-driver (#20) — agent-mac, 2026-10-26 08:43 KST
 

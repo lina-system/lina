@@ -4,9 +4,9 @@ Status: v0 design, 2026-10-26. Target Mac: agent-mac (macOS 27.0.1, GUI user `ag
 
 ## 1. Problem
 
-macOS grants privacy permissions (TCC) per app. Today every tool that needs the screen, input or protected files on agent-mac gets its own grant: cua-driver holds Accessibility and Screen Recording, the Hermes Unlock agent holds Accessibility, Screen Sharing holds its own, and each new tool would need another round of clicks in System Settings over Screen Sharing. A new build of an unsigned or ad-hoc tool loses its grant.
+macOS grants privacy permissions (TCC) per app. Every tool that needs the screen, input or protected files on `agent-mac` gets its own grant: standalone `cua-driver` holds Accessibility and Screen Recording, the `unlock/` agent holds Accessibility, Screen Sharing holds its own, and each new tool would need another round of clicks in System Settings over Screen Sharing. A new build of an unsigned or ad-hoc tool loses its grant.
 
-LINA Helper is one signed app that holds the grants. Hermes tools, scripts and later LINA ask it to perform a bounded action through a local socket. Grants are given once, to one stable identity, and survive updates and reboots.
+LINA Helper is one signed app that holds the grants. LINA Worker (`lina-runner`), local tools, and scripts ask it to perform a bounded action through a local socket. Grants are given once, to one stable identity, and survive updates and reboots.
 
 Non-goals: MDM or configuration profiles (not used), a generic remote shell, bypassing system privacy prompts, FileVault/initial-login recovery.
 
@@ -56,7 +56,7 @@ macOS 15 and later periodically remind the user about apps that capture the scre
 
 Plan:
 
-1. v0: accept the cycle. The helper reads its own entry in the approval record (needs Full Disk Access, v1; until then the date is computed from the first grant) and `status` reports `screen_recording.next_alert`. The Hermes side warns a few days ahead so a person can answer the alert over Screen Sharing.
+1. v0: accept the cycle. The helper reads its own entry in the approval record (needs Full Disk Access, v1; until then the date is computed from the first grant) and `status` reports `screen_recording.next_alert`. LINA server and LINA web app can surface that warning a few days ahead so a person can answer the alert over Screen Sharing.
 2. Observe what happens when the alert is not answered (does capture keep working, stop, or block?). Record the result in `docs/acceptance.md`.
 3. Options that remove the cycle, each a decision for the owner:
    - Apple's Persistent Content Capture entitlement (`com.apple.developer.persistent-content-capture`) is meant for VNC-style remote-control apps and is granted by Apple through a request form. It is a request to Apple in the owner's name.
@@ -71,12 +71,12 @@ Transport: Unix domain stream socket, one request per connection.
 
 - Socket: `~/Library/Application Support/LINA Helper/run/helper.sock`, parent directory `0700` owned by the helper user.
 - Framing: one UTF-8 JSON object terminated by `\n`, at most 64 KiB; one JSON response line. 3 s I/O timeout; per-action deadline (default 10 s, screenshot 15 s).
-- XPC is not used in v0: Hermes reaches agent-mac over SSH, and an SSH session is outside the GUI session's Mach bootstrap namespace, so a LaunchAgent Mach service is not reachable from it. A file-system socket is. XPC can be added later for a LINA app running in the same GUI session.
+- XPC is not used in v0: an SSH session is outside the GUI session's Mach bootstrap namespace, so a LaunchAgent Mach service is not reachable from SSH callers. A file-system socket is. XPC can be added later for a LINA app running in the same GUI session.
 
 Request:
 
 ```json
-{"v":1,"id":"<uuid>","action":"screenshot","args":{"display":"main"},"caller":"hermes:agent-a"}
+{"v":1,"id":"<uuid>","action":"screenshot","args":{"display":"main"},"caller":"lina-worker:agent-a"}
 ```
 
 Response:
@@ -124,33 +124,28 @@ Screenshots and file copies go to `~/Library/Application Support/LINA Helper/out
 Every request, accepted or refused, appends one JSON line to `~/Library/Logs/LINA Helper/audit-YYYYMMDD.jsonl` (`0600`) and a summary to the unified log (subsystem `app.lina-os.helper`):
 
 ```json
-{"t":"2026-10-26T06:10:00.123+09:00","id":"…","action":"input.keys","caller":"hermes:agent-a","peer":{"uid":501,"pid":4242,"exe":"/usr/local/bin/lina-helperctl","team":"<TEAMID>","ssh":"100.x.y.z"},"args":{"text_len":12,"text_sha256":"…"},"ok":true,"ms":41}
+{"t":"2026-10-26T06:10:00.123+09:00","id":"…","action":"cua.call:type_text","caller":"lina-worker:agent-a","peer":{"uid":501,"pid":4242,"exe":"/usr/local/bin/lina-helperctl","team":"<TEAMID>","ssh":"100.x.y.z"},"args":{"text_len":12,"text_sha256":"…"},"ok":true,"ms":41}
 ```
 
 Typed text, file contents and screenshot pixels are never logged; only their length and SHA-256. Files older than 30 days are deleted by the helper at start and daily.
 
-## 8. Absorbing Hermes Unlock
+## 8. Absorbing macOS Unlock
 
-hermes-macos-unlock (imported under `unlock/` at upstream commit `e5a3204`) has four parts: an AuthorizationPlugin loaded by SecurityAgentHelper, a root helper `hermes-unlockctl`, a per-user GUI agent app that holds Accessibility and runs the keychain probes, and a transactional installer. Absorption (v1) replaces only the GUI agent:
+The unlock package imported under `unlock/` has four parts: an AuthorizationPlugin loaded by SecurityAgentHelper, a root helper `hermes-unlockctl`, a per-user GUI agent app that holds Accessibility and runs the keychain probes, and a transactional installer. Absorption (v1) replaces only the GUI agent:
 
 - LINA Helper serves the agent's root-only socket protocol (`HU_WIRE_MAGIC`, status/trigger/probe) on a second socket under `/var/run/lina-helper/gui-<uid>/`. The root helper keeps verifying that the peer is the installed agent executable by audit-token code hash, now pointing at `/Applications/LINA Helper.app/Contents/MacOS/lina-helper`.
 - The Data Protection keychain probe needs `keychain-access-groups` and `com.apple.application-identifier`, which are restricted entitlements: LINA Helper then needs a Developer ID provisioning profile for App ID `<TEAMID>.app.lina-os.helper` (person task, see §11). v0 has no restricted entitlement and no profile.
 - The AuthorizationPlugin and the root helper stay separate binaries (the plugin must live in `/Library/Security/SecurityAgentPlugins`; the root helper must run as root via the digest-pinned sudoers rule). They ship inside the app bundle (`Contents/Library/`) and the installer copies them into place.
 - The installer's staged install / separate activate / timed rollback / confirm flow is kept unchanged.
-- Migration on agent-mac: the current staged Hermes Unlock install is left alone during v0. In v1: `installer.py remove` the old package (it is staged, not active), install the absorbed version, check `status` (Accessibility now comes from LINA Helper), then run the activate → verify-unlock → confirm trial with the owner watching.
+- Migration on `agent-mac`: any staged `unlock/` install is left alone during v0. In v1: `unlock/tools/installer.py uninstall` removes the old package, install the absorbed version, check `status` (Accessibility now comes from LINA Helper), then run the activate → verify-unlock → confirm trial with the owner watching.
 
-## 9. Hermes-side client
+## 9. LINA client integration
 
-Historical (v0/v1 design). In LINA the client is the core package `tools/lina_helper/` and the device list is `devices.macs` in config.yaml; see [fleet.md](fleet.md) §7.
+LINA runs across the LINA server (`lina-core` + engine + store), the LINA web app, and LINA Worker (`lina-runner`) on each work machine.
 
-Hermes runs on agent-hub and reaches agent-mac over SSH.
-
-- `clients/lina-helper` (agent-hub script): `lina-helper [--host HOST] ACTION [--arg k=v …] [--out PATH]`. Runs `ssh -T -o BatchMode=yes HOST /usr/local/bin/lina-helperctl …`, a fixed command with JSON-quoted arguments; never a shell string from the caller. Host comes from `--host` or `LINA_HELPER_SSH_HOST`. Screenshots stream back over the same SSH connection to a local path. Exit code 0 only for `ok:true`.
-- v0 acceptance uses this script from a Hermes terminal tool.
-- v1: a Hermes standalone plugin (`clients/hermes/`) exposing `mac_helper_status`, `mac_screenshot`, `mac_ax_tree`, `mac_ax_press`, `mac_click`, `mac_keys`. The target host is operator configuration, not a model argument. Installing it into a profile is a Hermes configuration change for the operator.
-- LINA later talks to the same socket (or XPC when it runs on the same Mac).
-
-cua-driver moves inside the helper as an embedded child that inherits the helper's grants; see `docs/fleet.md` §5. Rollout to the other Macs, the user-mode install and the per-Mac policy profiles are in `docs/fleet.md`.
+- On macOS work machines, `lina-runner` runs `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` (with `CUA_DRIVER_HOST_BUNDLE_ID=app.lina-os.helper`) to report `screen_recording` and `accessibility` grants in machine facts so the LINA server schedules GUI tasks only where grants are active.
+- Direct helper calls from scripts or SSH sessions invoke `lina-helperctl` (`ACTION [--arg k=v ...] [--json ARGS] [--out PATH|-] [--caller NAME]`), passing JSON arguments without shell interpolation.
+- `cua-driver` runs inside the helper as an embedded child under `operate` and inherits the helper's grants; see `docs/fleet.md` §5. Rollout to the other Macs, the user-mode install and the per-Mac policy profiles are in `docs/fleet.md`.
 
 ## 10. Build, test, CI
 

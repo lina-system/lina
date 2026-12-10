@@ -4,17 +4,10 @@ import Darwin
 
 final class CLITests: XCTestCase {
     func testFileStreamAndLastStderrLine() throws {
-        let home = "/tmp/lh-cli-" + UUID().uuidString
-        defer { try? FileManager.default.removeItem(atPath: home) }
+        let home = try makeSocketHome(prefix: "lh-cli-")
         try FileManager.default.createDirectory(atPath: home + "/run", withIntermediateDirectories: true)
-        let path = home + "/run/helper.sock"
-        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
-        XCTAssertGreaterThanOrEqual(listener, 0)
+        let listener = try bindUnixListener(at: home + "/run/helper.sock", backlog: 1)
         defer { close(listener) }
-        let bound = try Transport.withAddress(path) { Darwin.bind(listener, $0, $1) }
-        if bound != 0 && errno == EPERM { throw XCTSkip("environment prohibits Unix listener bind (EPERM)") }
-        XCTAssertEqual(bound, 0)
-        XCTAssertEqual(listen(listener, 1), 0)
         let bytes = Data([137, 80, 78, 71, 13, 10, 26, 10]) + Data(repeating: 0xff, count: 130_000)
         let screenshot = home + "/fixture.png"
         try bytes.write(to: URL(fileURLWithPath: screenshot))

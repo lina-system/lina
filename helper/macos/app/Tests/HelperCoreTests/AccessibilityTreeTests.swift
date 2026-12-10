@@ -17,7 +17,7 @@ private final class FakeElement: AccessibilityElement {
 }
 
 final class AccessibilityTreeTests: XCTestCase {
-    private var context: ActionContext { ActionContext(args: [:], limits: [:], deadline: ProcessInfo.processInfo.systemUptime + 10) }
+    private var context: ActionContext { testContext() }
     func testTraversalLimitsAndStablePaths() throws {
         let button = FakeElement("AXButton")
         let root = FakeElement("AXApplication", [FakeElement("AXWindow", [button]), FakeElement("AXWindow")])

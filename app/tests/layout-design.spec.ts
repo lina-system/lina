@@ -1,0 +1,287 @@
+import { expect, test, type Page } from "@playwright/test";
+import { APP, drawnContrast, expectCounts, expectVisible, findClippedText, gotoSynthetic, onPhone, onTop, settledAnimations, stripTop } from "./helpers";
+
+test.describe("accent fill contrast", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const colorScheme of ["light", "dark"] as const) {
+    test.describe(colorScheme, () => {
+      test.use({ colorScheme });
+
+      test("the owner's bubble reaches 4.5:1", async ({ page }) => {
+        await gotoSynthetic(page, "#/talk/ag-1", "", null);
+        const bubble = page.getByTestId("talk-mine").first().locator(".talk-bubble");
+        await bubble.waitFor();
+        expect(await drawnContrast(bubble)).toBeGreaterThanOrEqual(4.5);
+      });
+
+      const selectM = async (page: Page) => {
+        await gotoSynthetic(page, "#/settings/rule-new", "", null);
+        const chip = page.getByRole("button", { name: "M", exact: true });
+        await chip.click();
+        await expect(chip).toHaveAttribute("aria-pressed", "true");
+        return chip;
+      };
+
+      test("a selected chip reaches 4.5:1", async ({ page }) => {
+        const chip = await selectM(page);
+        await page.mouse.move(0, 0);
+        await settledAnimations(chip);
+        expect(await drawnContrast(chip)).toBeGreaterThanOrEqual(4.5);
+      });
+
+      test("a selected chip under the pointer reaches 4.5:1", async ({ page }) => {
+        const [selected, other] = [await selectM(page), page.getByRole("button", { name: "S", exact: true })];
+        await expect(other).toHaveAttribute("aria-pressed", "false");
+        await selected.hover();
+        await settledAnimations(selected);
+        expect(await drawnContrast(selected)).toBeGreaterThanOrEqual(4.5);
+        if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
+          const [fill, rest] = await Promise.all([selected.evaluate((el) => getComputedStyle(el).backgroundColor), other.evaluate((el) => getComputedStyle(el).backgroundColor)]);
+          await other.hover();
+          await settledAnimations(other);
+          const hovered = await other.evaluate((el) => getComputedStyle(el).backgroundColor);
+          expect(hovered !== rest && hovered !== fill).toBe(true);
+        }
+      });
+
+      test("a rule's remove mark reaches 4.5:1", async ({ page }) => {
+        await gotoSynthetic(page, "#/settings", "", null);
+        await page.getByTestId("rules-edit").click();
+        const mark = page.locator(".settings-remove > span").first();
+        await mark.waitFor();
+        expect(await drawnContrast(mark)).toBeGreaterThanOrEqual(4.5);
+      });
+    });
+  }
+});
+
+test.describe("drawn design", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const hash of ["#/talk/ag-1", "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/rule-new"]) {
+    test(`every corner on ${hash} is square or one of the five radii`, async ({ page }) => {
+      await gotoSynthetic(page, hash);
+      const report = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement("div"));
+        const allowed = new Set(["0px"]);
+        for (const name of ["row", "ctl", "box", "bubble", "round"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
+        probe.remove();
+        const corners = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"] as const;
+        const bad = new Set<string>();
+        let seen = 0;
+        for (const el of document.querySelectorAll<HTMLElement>("#app *:not(svg *)")) { const s = getComputedStyle(el); seen += 1; for (const c of corners) if (!allowed.has(s[c])) bad.add(`${el.tagName.toLowerCase()}.${el.className}: ${s[c]}`); }
+        return { allowed: allowed.size, seen, bad: [...bad] };
+      });
+      expect(report.allowed).toBe(6);
+      expect(report.seen).toBeGreaterThan(20);
+      expect(report.bad).toEqual([]);
+    });
+  }
+
+  test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {
+    await page.goto(APP);
+    expect((await (await request.get(await page.locator('link[rel="manifest"]').evaluate((l: HTMLLinkElement) => l.href))).json()).display).toBe("standalone");
+    expect((await request.get(await page.locator('link[rel="apple-touch-icon"]').evaluate((l: HTMLLinkElement) => l.href))).headers()["content-type"]).toBe("image/png");
+    for (const name of ["apple-mobile-web-app-capable", "mobile-web-app-capable"]) await expect(page.locator(`meta[name="${name}"]`)).toHaveAttribute("content", "yes");
+  });
+});
+
+test.describe("phone head", () => {
+  test.use({ serviceWorkers: "block" });
+  const bar = (page: Page) => page.locator(".navbar").evaluate((el) => { const b = el.getBoundingClientRect(); const s = parseFloat(getComputedStyle(el).paddingTop); return { top: b.top + s, bottom: b.bottom, height: b.height - s }; });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test.describe(`at 390 ${colorScheme}`, () => {
+      test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
+      test.use({ colorScheme });
+
+      test("the conversation window and the screens the sidebar opens have one head height, 56-60 px", async ({ page }) => {
+        const heights: number[] = [];
+        for (const hash of ["#/talk/ag-1", "#/todos", "#/desk", "#/settings"]) { await gotoSynthetic(page, hash); await expectCounts([[page.getByTestId("screen-title"), 1]]); heights.push((await bar(page)).height); }
+        expect(heights.every((h) => h >= 56 && h <= 60) && new Set(heights).size === 1).toBe(true);
+      });
+
+      test("the window's picture is 36-40 px with room above and below it, and the name is one step over the body", async ({ page }) => {
+        await gotoSynthetic(page, "#/talk/ag-1");
+        await expectCounts([[page.getByTestId("screen-title"), 1]]);
+        const [head, mark] = [await bar(page), (await page.locator(".navbar .talk-head > .mark").boundingBox())!];
+        expect(mark.height >= 36 && mark.height <= 40 && mark.width === mark.height && mark.y - head.top >= 8 && head.bottom - (mark.y + mark.height) >= 8).toBe(true);
+        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 20, body: 17 });
+      });
+
+      test("the conversation is on screen and the card is absent", async ({ page }) => {
+        await gotoSynthetic(page, "#/talk/ag-1");
+        await expectCounts([[page.getByTestId("screen-title"), 1], [page.getByTestId("agent-card"), 0], [page.getByText("에이전트 · 목표"), 0]]);
+        await expectVisible(page.getByTestId("agent-talk"));
+      });
+    });
+  }
+});
+
+test.describe("bottom strip and detail frame", () => {
+  test.use({ serviceWorkers: "block" });
+  const field = (page: Page) => page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
+  const keyboard = (page: Page, px: number) => page.evaluate((inset) => document.documentElement.style.setProperty("--keyboard-inset", `${inset}px`), px);
+  const drawnLines = (page: Page, scroller: string) =>
+    page.locator(scroller).evaluate((box) => {
+      const [view, bottom] = [box.getBoundingClientRect(), box.getBoundingClientRect().top + box.clientHeight];
+      const lines: { text: string; top: number; bottom: number }[] = [];
+      for (const el of box.querySelectorAll("*")) {
+        const r = el.getBoundingClientRect();
+        if (!r.height || ![...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())) continue;
+        const [top, end] = [Math.max(r.top, view.top), Math.min(r.bottom, bottom)];
+        if (end > top) lines.push({ text: el.textContent!.trim().slice(0, 40), top, bottom: end });
+      }
+      return { lines: lines.sort((a, b) => a.bottom - b.bottom), view: { top: view.top, bottom } };
+    });
+
+  test("at 390 the strip covers no line of a goal's sheet at any scroll", async ({ page }, info) => {
+    test.skip((page.viewportSize()?.width ?? 0) > 500, "phone layout only");
+    await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
+    const body = page.locator(".detail-sheet-body");
+    await expectVisible(body.getByTestId("screen-goal"));
+    const strip = (await page.locator(".bottombar").boundingBox())!;
+    expect(strip.height).toBe(44);
+    const end = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
+    for (const at of [0, Math.floor(end / 2), end]) {
+      await body.evaluate((el, top) => el.scrollTo({ top, behavior: "instant" }), at);
+      const { lines, view } = await drawnLines(page, ".detail-sheet-body");
+      const last = lines[lines.length - 1];
+      info.annotations.push({ type: "coords", description: `scroll ${at}: strip ${strip.y}-${strip.y + strip.height}, sheet view ${view.top}-${view.bottom}, last drawn line "${last.text}" ${last.top}-${last.bottom}` });
+      expect(last.bottom, `scroll ${at}: ${last.text}`).toBeLessThanOrEqual(strip.y);
+    }
+    await page.screenshot({ path: info.outputPath("sheet-strip-390.png") });
+  });
+
+  test("at 1280 the head's 연결 중 covers no line of a goal's detail at any scroll", async ({ page }, info) => {
+    test.skip((page.viewportSize()?.width ?? 0) <= 500, "wide layout only");
+    await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
+    const pane = page.getByTestId("detail-pane");
+    await expectVisible(pane.getByTestId("screen-goal"));
+    const [head, end] = [(await page.getByTestId("freshness-line").boundingBox())!, await pane.evaluate((el) => el.scrollHeight - el.clientHeight)];
+    for (const at of [0, end]) {
+      await pane.evaluate((el, top) => el.scrollTo({ top, behavior: "instant" }), at);
+      const { lines, view } = await drawnLines(page, "[data-testid=detail-pane]");
+      info.annotations.push({ type: "coords", description: `scroll ${at}: word ${head.y}-${head.y + head.height}, pane view ${view.top}-${view.bottom}, first drawn line "${lines[0].text}" ${lines[0].top}` });
+      for (const line of lines) expect(line.top, line.text).toBeGreaterThanOrEqual(head.y + head.height);
+      expect(view.bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
+    }
+    await page.screenshot({ path: info.outputPath("detail-head-1280.png") });
+  });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test.describe(`at 390 ${colorScheme}`, () => {
+      test.skip(({ viewport }) => (viewport?.width ?? 0) > 500, "phone layout only");
+      test.use({ colorScheme });
+
+      for (const inset of [0, 300]) {
+        const assertFieldGap = async (page: Page, top: number) => {
+          const box = (await field(page).boundingBox())!;
+          expect(top - (box.y + box.height) >= 6 && top - (box.y + box.height) <= 14).toBe(true);
+          expect(await onTop(page, ".agent-talk-form textarea")).toBe(true);
+        };
+
+        test(`a quiet head draws no strip and the field sits at the bottom (keyboard ${inset}px)`, async ({ page }, info) => {
+          await gotoSynthetic(page, "#/talk/ag-1");
+          await expectVisible(page.getByTestId("talk-mine").first());
+          await keyboard(page, inset);
+          expect(await page.locator(".bottombar").evaluate((b) => getComputedStyle(b).display)).toBe("none");
+          expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bottom-strip").trim())).toBe("0px");
+          await assertFieldGap(page, await stripTop(page));
+          await page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight));
+          const [last, bar] = [(await page.getByTestId("talk-group").last().boundingBox())!, (await page.locator(".agent-talk-form").boundingBox())!];
+          expect(last.y + last.height).toBeLessThanOrEqual(bar.y);
+          await page.screenshot({ path: info.outputPath(`strip-quiet-390-${colorScheme}-kb${inset}.png`) });
+        });
+
+        test(`a word in the head shows the strip, which covers nothing (keyboard ${inset}px)`, async ({ page }, info) => {
+          await gotoSynthetic(page, "#/talk/ag-1", "&live=down", "연결 중");
+          await expectVisible(page.getByTestId("talk-mine").first());
+          await keyboard(page, inset);
+          expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bottom-strip").trim())).toBe("44px");
+          const strip = (await page.locator(".bottombar").boundingBox())!;
+          expect([strip.height, Math.round(strip.y + strip.height)]).toEqual([44, page.viewportSize()!.height - inset]);
+          expect(await onTop(page, "[data-testid=freshness-line]")).toBe(true);
+          await assertFieldGap(page, strip.y);
+          await page.screenshot({ path: info.outputPath(`strip-shown-390-${colorScheme}-kb${inset}.png`) });
+        });
+      }
+
+      test("a list screen ends above the strip whether it shows or not", async ({ page }) => {
+        for (const query of ["", "&live=down"]) {
+          await gotoSynthetic(page, "#/todos", `&todos=many${query}`, query ? "연결 중" : "");
+          const fold = page.getByRole("button", { name: /^내 할 일/ });
+          if (await fold.count()) await fold.first().click();
+          await page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight));
+          const [row, top] = [(await page.locator(".phone-main .list > *").last().boundingBox())!, await stripTop(page)];
+          expect(row.y + row.height <= top && top - (row.y + row.height) <= 40, query || "quiet").toBe(true);
+        }
+      });
+
+      test("a detail sheet leaves the strip showing, and its last line ends above it", async ({ page }) => {
+        await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
+        const body = page.locator(".detail-sheet-body");
+        await expectVisible(body);
+        await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
+        const strip = (await page.locator(".bottombar").boundingBox())!;
+        expect(await onTop(page, "[data-testid=freshness-line]")).toBe(true);
+        const last = body.locator("article.detail > *").last();
+        await expect.poll(async () => { const b = (await last.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(strip.y);
+      });
+
+      test("every word a phone shows in the 대화 window is at least 13 px", async ({ page }) => {
+        await gotoSynthetic(page, "#/talk/ag-1", "", null);
+        await expectVisible(page.getByTestId("talk-time").first());
+        const sizes = await page.getByTestId("talk-time").evaluateAll((nodes) => nodes.map((n) => parseFloat(getComputedStyle(n).fontSize)));
+        expect(sizes.length > 0 && sizes.every((s) => s >= 13)).toBe(true);
+      });
+    });
+  }
+});
+
+test("on a phone the bottom bar never covers the last row of #/todos brought into view", async ({ page }, info) => {
+  test.skip(!onPhone(info), "phone layout only");
+  await page.setViewportSize({ width: 390, height: 480 });
+  await gotoSynthetic(page, "#/todos", "&todos=many");
+  const fold = page.getByRole("button", { name: /^내 할 일/ });
+  if (await fold.count()) await fold.first().click();
+  const last = page.locator(".phone-main [data-testid=todo-row], .phone-main [data-testid=goal-row]").last();
+  for (const bring of [() => last.evaluate((r) => r.scrollIntoView({ block: "end" })), () => page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight))]) {
+    await bring();
+    const [row, bar] = [(await last.boundingBox())!, await stripTop(page)];
+    expect(row.y + row.height, `the last row ends at ${row.y + row.height}, the strip starts at ${bar}`).toBeLessThanOrEqual(bar);
+  }
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`on a phone nothing of the screen behind shows above the sheet's grab handle (${colorScheme})`, async ({ page }, info) => {
+    test.skip(!onPhone(info), "phone layout only");
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/goals/G2");
+    const frame = page.getByTestId("detail-frame");
+    await expect(frame).toHaveAttribute("data-frame", "sheet");
+    await settledAnimations(frame);
+    const [bar, grabber] = [(await page.locator(".navbar").boundingBox())!, (await page.locator(".detail-sheet-grabber").boundingBox())!];
+    const clip = { x: 24, y: bar.y + bar.height, width: 390 - 48, height: grabber.y - (bar.y + bar.height) };
+    expect(clip.height).toBeGreaterThan(0);
+    const withScreen = await page.screenshot({ clip, animations: "disabled" });
+    await page.locator(".phone-main").evaluate((m) => (m.style.visibility = "hidden"));
+    expect(withScreen.equals(await page.screenshot({ clip, animations: "disabled" })), "the screen behind the sheet shows through above its handle").toBe(true);
+  });
+}
+
+for (const { name, hash, prepare } of [
+  { name: "decision", hash: "#/items/T2" },
+  { name: "task with its own name", hash: "#/items/k-102", prepare: (p: Page) => p.locator("[data-frame] .detail-title").evaluate((el, t) => { el.textContent = t; }, "결제: 실패 화면에서 다시 시도 단추와 안내 문구를 휴대폰 폭에 맞게 다시 배치하고 확인하기") },
+  { name: "stopped task", hash: "#/items/k-103" },
+  { name: "to-do with a due date", hash: "#/items/T3" },
+  { name: "goal", hash: "#/goals/G2" },
+]) {
+  test(`nothing in the ${name} detail frame is cut`, async ({ page }) => {
+    await gotoSynthetic(page, hash);
+    const frame = page.locator("[data-frame]");
+    await expectVisible(frame.locator("article.detail"));
+    await expectCounts([[frame.getByTestId("detail-loading"), 0]]);
+    if (prepare) await prepare(page);
+    expect(await findClippedText(frame)).toEqual([]);
+  });
+}

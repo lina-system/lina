@@ -7,7 +7,7 @@ This directory is the maintained source for verifying what people see and do in 
 - Dependencies are installed with `npm ci` and Chromium is available to Playwright (`npx playwright install chromium`).
 - Each run has its own id: `export VERIFY_RUN_ID=<short-id>`. The run directory is `verify-runs/$VERIFY_RUN_ID/` in the repository root.
 - Launch a disposable instance with `node .agents/skills/verify-lina-app/scripts/verify.mjs launch`. It builds the client into the run directory and serves it on a free port on `127.0.0.1`.
-- The instance serves the app under `/app/`, like the core does. Drives load `/app/?source=synthetic`, which draws the synthetic scene (`src/fixtures/synthetic.ts`) instead of reading a core: 3 agents with invented names and `할 일 6`. `&error=quota` adds a failed quota source; `&live=down|drop|resync|token` changes how the change stream behaves (see live.md). `&cards=demo` adds the first agent's card rows and their card messages in its window (see item-card.md). `&chats=demo` gives the first and the third agent a last message, so the chat list has an order and a dot for a chat this device has not shown (see sidebar.md). `&settings=stale|race|readonly|empty|ocx-down|many-warnings` makes another device write the settings just before the page's first write or just after it lands, makes this device read-only, starts from settings never written, serves the models as the last good list because OCX did not answer, or leaves four models warned about (see settings.md); without it the settings are writable.
+- The instance serves the app under `/app/`, like the core does. Drives load `/app/?source=synthetic`, which draws the synthetic scene (`src/fixtures/synthetic.ts`) instead of reading a core: 3 agents with invented names and `할 일 6`. `&cards=demo` adds the first agent's card rows and their card messages in its window (see item-card.md). `&chats=demo` gives the first and the third agent a last message, so the chat list has an order and a dot for a chat this device has not shown (see sidebar.md). `&reports=demo` adds the first agent's report cards (see reports.md).
 - Run `verify.mjs doctor` and require `"healthy": true` before the first drive.
 - Never drive an instance this run did not start, and never point the app at the owner's live core.
 
@@ -75,12 +75,6 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [대화](./talk.md) covers a goal's one way to the agent's chat; it has no talk box.
 - [Item card](./item-card.md) covers an item's card in the chat: its row, marks, ring, checkbox pause, question tiles, rest control, typed answer, folded line and file strip.
 - [보고서](./reports.md) covers a report's card in the chat, the report in the agent's sidebar and its phone sheet, reading layout, images, blocks, updates and versions.
-- [설정](./settings.md) covers the work settings: runners, models, routing rules, machine caps, their history and the one-step rollback.
 - [Owner actions](./actions.md) covers done, undo, done with open to-dos, answers and retry.
-- [Freshness](./freshness.md) covers the toolbar's freshness line and read failures.
-- [Live updates](./live.md) covers the change stream: changes from anywhere without a reload, drops, resyncs and the stale line.
-- [알림](./bell.md) covers the bell, its notices and their read marks.
-- [Push notifications](./notifications-push.md) covers the bell's 알림 받기 row, this device's subscription and the service worker's notifications.
-- [Phone](./phone.md) covers hit areas, type, press feedback, bars, sheets and the push and pop on a phone.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.
 - [Install on the Home Screen](./install.md) covers the web app manifest, the icons and the service worker.

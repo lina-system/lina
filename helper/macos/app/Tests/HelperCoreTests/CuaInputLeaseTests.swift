@@ -9,13 +9,8 @@ final class CuaInputLeaseTests: XCTestCase {
         XCTAssertEqual(try lease.grant(holder: "hermes-a"), ["holder": .string("hermes-a"), "expires_in_s": .number(300)])
         clock.withLock { $0 += 50 }
         XCTAssertEqual(lease.status().object?["expires_in_s"], .number(250))
-        XCTAssertThrowsError(try lease.grant(holder: "hermes-b")) {
-            XCTAssertEqual(($0 as? HelperError)?.code, .busy)
-            XCTAssertEqual(($0 as? HelperError)?.detail, "hermes-a is using this Mac (250s left)")
-        }
-        XCTAssertThrowsError(try lease.release(holder: "hermes-b")) {
-            XCTAssertEqual(($0 as? HelperError)?.code, .busy)
-        }
+        assertHelperError(.busy, detail: "hermes-a is using this Mac (250s left)") { _ = try lease.grant(holder: "hermes-b") }
+        assertHelperError(.busy) { try lease.release(holder: "hermes-b") }
         XCTAssertEqual(try lease.grant(holder: "hermes-a")["expires_in_s"], .number(300))
         XCTAssertEqual(lease.status().object?["expires_in_s"], .number(300))
         XCTAssertEqual(try lease.grant(holder: "hermes-a", ttl: 20)["expires_in_s"], .number(20))
@@ -44,13 +39,11 @@ final class CuaInputLeaseTests: XCTestCase {
         }
         for holder in ["", "a b", "a\n", "é", "🙂", "a/b", String(repeating: "a", count: 65)] {
             for action in [{ _ = try lease.grant(holder: holder) }, { try lease.release(holder: holder) }] {
-                XCTAssertThrowsError(try action()) { XCTAssertEqual(($0 as? HelperError)?.code, .badRequest) }
+                assertHelperError(.badRequest) { try action() }
             }
         }
         for ttl in [0, -1, 300.01, .infinity, -.infinity, .nan] {
-            XCTAssertThrowsError(try lease.grant(holder: "valid", ttl: ttl)) {
-                XCTAssertEqual(($0 as? HelperError)?.code, .badRequest)
-            }
+            assertHelperError(.badRequest) { _ = try lease.grant(holder: "valid", ttl: ttl) }
         }
         XCTAssertEqual(lease.status(), .null)
     }

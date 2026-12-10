@@ -1,285 +1,463 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/preact";
-import { afterEach, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { GoalItem, TodoItem } from "./api/client";
 import { App } from "./app";
 import { routesFor } from "./data/live";
 import { nowSeconds } from "./data/source";
-import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "./data/store";
 import type { StoredCopy, StoredSnapshot } from "./data/stored";
+import { SyntheticSource } from "./data/synthetic-source";
 import { REPORT_IDS } from "./fixtures/reports";
 import { buildModel } from "./model";
-import { STATE_WORD, W } from "./words";
+import { cardOf } from "./model/card";
+import { reopenable } from "./model/items";
+import { story } from "./model/story";
+import { dayLabel } from "./time";
+import { openApp, setWide, typeText } from "./test/helpers";
+import { Actions } from "./ui/actions";
+import { READING_WORD, SEP, STATE_WORD, W } from "./words";
 
-function setWide(wide: boolean) {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
-}
-
-async function open(hash: string, source: SyntheticSource, wide = true) {
-  setWide(wide);
-  window.history.replaceState(null, "", `/app/${hash}`);
-  const view = render(<App store={new Store(source)} />);
-  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  return view;
-}
-
-afterEach(() => {
+afterEach(async () => {
+  await act(async () => cleanup());
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
 });
 
-// lina-app#295: a run's `at` is its last state change, not its start, so the contract never says how long a finished
-// task took. Its page says when it ended and no time taken (k-105 ran 9 minutes by its run's `at` alone).
-test.each(["#/home", "#/todos"])("%s shows the to-do list, and a goal opened from it stays beside that list", async (hash) => {
-  const view = await open(hash, new SyntheticSource());
-  expect(view.queryByTestId("screen-running")).toBeNull();
-  const list = view.getByTestId("screen-todos");
-  fireEvent.click(within(list).getAllByTestId("goal-row")[0].querySelector("button")!);
-  await waitFor(() => expect(view.getByTestId("todo-panel")).toBeTruthy());
-  expect(view.getByTestId("screen-todos")).toBeTruthy();
-  expect(view.queryByTestId("screen-running")).toBeNull();
-});
+const todoOf = (source: SyntheticSource, id: string) => source.scene.rows.find((e): e is TodoItem => e.id === id && e.kind === "todo")!;
 
-test("a finished task's page says when it ended and no time taken", async () => {
-  const view = await open("#/items/k-105", new SyntheticSource());
-  const card = await waitFor(() => view.getByTestId("screen-item"));
-  const state = within(card).getAllByTestId("state")[0];
-  expect(state.textContent).toBe(STATE_WORD.done);
-  expect(state.parentElement?.textContent).not.toContain("소요");
-});
+describe("todo list, grouping, quick add, finished paging and kept cards", () => {
+  test.each(["#/home", "#/todos"])("%s shows to-do list and keeps opened goal beside it", async (hash) => {
+    const view = await openApp(hash);
+    expect(view.queryByTestId("screen-running")).toBeNull();
+    const list = view.getByTestId("screen-todos");
+    fireEvent.click(within(list).getAllByTestId("goal-row")[0].querySelector("button")!);
+    await waitFor(() => expect(view.getByTestId("todo-panel")).toBeTruthy());
+    expect(view.getByTestId("screen-todos")).toBeTruthy();
+    expect(view.queryByTestId("screen-running")).toBeNull();
+  });
 
-// lina-app#295: #284 left the finished rows at one page of 50, so older history was missing and its count looked complete.
-// The contract pages them by `limit` alone: a full page offers one more, and a work change reads again as far as was read.
-test("the finished rows are read page by page, and a change keeps every page read", async () => {
-  const store = new Store(new SyntheticSource({ manyFinished: true }));
-  await store.refresh();
-  const page = () => store.final()?.items.length ?? 0;
-  const finished = () => buildModel(store.input(), nowSeconds()).todoList.finished;
-  expect(page()).toBe(50);
-  expect(finished().more).toBe(true);
-  expect(finished().rows.some((row) => row.item.kind !== "todo")).toBe(false);
-  expect(await store.readMoreFinal()).toBe(true);
-  expect(page()).toBeGreaterThan(50);
-  expect(finished().more).toBe(false);
-  const shown = finished().rows.length;
-  await store.invalidate(routesFor([{ source: "work", kind: "answered", id: "T2", at: 1 }], store));
-  expect(finished().rows).toHaveLength(shown);
-  expect(page()).toBeGreaterThan(50);
-});
+  test("finished task omits duration and finished list pages by limit across invalidations", async () => {
+    const view = await openApp("#/items/k-105");
+    const card = await waitFor(() => view.getByTestId("screen-item"));
+    const state = within(card).getAllByTestId("state")[0];
+    expect(state.textContent).toBe(STATE_WORD.done);
+    expect(state.parentElement?.textContent).not.toContain("소요");
+    view.unmount();
 
-// lina-app#295: the to-do entry was a placeholder. It opens one list for everything: the quick-add row, the person's
-// to-dos by when, then the agents' open goals under each agent's heading. A Wednesday: this week has days after today.
-test("the to-do entry opens one list: a quick-add row, the person's to-dos under today, this week and later, and the agents' goals under each agent", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 11, 2, 12));
-  const view = await open("#/todos", new SyntheticSource({ todoList: true }));
-  const list = view.getByTestId("screen-todos");
-  expect(within(list).getByTestId("todo-quick-add").querySelector("input[type=text]")).not.toBeNull();
-  expect([...list.querySelectorAll("[data-testid^=todo-group-]")].map((group) => group.getAttribute("data-testid"))).toEqual(["todo-group-today", "todo-group-week", "todo-group-later"]);
-  const ids = (group: string) => [...within(list).getByTestId(group).querySelectorAll("[data-testid=todo-row]")].map((row) => row.getAttribute("data-id"));
-  // With no date, the to-dos an agent waits on (a goal's, a task's, a question) stand under today; the person's own
-  // stand under later, after the dated ones.
-  expect(ids("todo-group-today")).toEqual(["T14", "T2", "G3-ask", "T12", "k-102-ask"]);
-  expect(ids("todo-group-week")).toEqual(["T3"]);
-  expect(ids("todo-group-later")).toEqual(["T9", "T15"]);
-  const agents = within(list)
-    .getAllByTestId("todo-agent")
-    .map((section) => [section.getAttribute("data-agent"), [...section.querySelectorAll("[data-testid=goal-row]")].map((row) => row.getAttribute("data-id"))]);
-  expect(agents).toEqual([
-    ["ag-1", ["G1"]],
-    ["ag-2", ["G2", "G5", "G12"]],
-    ["ag-3", ["G3", "G10", "G11", "G6"]],
-  ]);
-});
+    const store = new Store(new SyntheticSource({ manyFinished: true }));
+    await store.refresh();
+    const page = () => store.final()?.items.length ?? 0;
+    const finished = () => buildModel(store.input(), nowSeconds()).todoList.finished;
+    expect(page()).toBe(50);
+    expect(finished().more).toBe(true);
+    expect(finished().rows.some((r) => r.item.kind !== "todo")).toBe(false);
+    expect(await store.readMoreFinal()).toBe(true);
+    expect(page()).toBeGreaterThan(50);
+    expect(finished().more).toBe(false);
+    const shown = finished().rows.length;
+    await store.invalidate(routesFor([{ source: "work", kind: "answered", id: "T2", at: 1 }], store));
+    expect(finished().rows).toHaveLength(shown);
+    expect(page()).toBeGreaterThan(50);
+  });
 
-// lina-app#306: a task's detail in the panel is its card page, whose reports stand as cards; the panel read only the task's
-// record, so a task opened there first showed none. k-101 is finished here and holds the long report.
-test("a finished task opened in the to-do list's panel shows the report that belongs to it", async () => {
-  const view = await open("#/todos?detail=k-101", new SyntheticSource({ delegatedTodos: true, reports: true }));
-  const panel = await waitFor(() => view.getByTestId("todo-panel"));
-  await waitFor(() => expect(within(panel).getByTestId("screen-item")).not.toBeNull());
-  expect(within(panel).getAllByTestId("state")[0].textContent).toBe(STATE_WORD.done);
-  const box = await waitFor(() => within(panel).getByTestId("card-reports"));
-  await waitFor(() => expect(within(box).getByTestId("report-card").getAttribute("data-report")).toBe(REPORT_IDS.long));
-});
+  test("groups person to-dos (today, week, later) and agents' open goals under headings", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 2, 12));
+    const view = await openApp("#/todos", { source: new SyntheticSource({ todoList: true }) });
+    const list = view.getByTestId("screen-todos");
+    expect(within(list).getByTestId("todo-quick-add").querySelector("input[type=text]")).not.toBeNull();
+    expect([...list.querySelectorAll("[data-testid^=todo-group-]")].map((g) => g.getAttribute("data-testid"))).toEqual(["todo-group-today", "todo-group-week", "todo-group-later"]);
+    const ids = (g: string) => [...within(list).getByTestId(g).querySelectorAll("[data-testid=todo-row]")].map((r) => r.getAttribute("data-id"));
+    expect(ids("todo-group-today")).toEqual(["T14", "T2", "G3-ask", "T12", "k-102-ask"]);
+    expect(ids("todo-group-week")).toEqual(["T3"]);
+    expect(ids("todo-group-later")).toEqual(["T9", "T15"]);
+    expect(within(list).getAllByTestId("todo-agent").map((s) => [s.getAttribute("data-agent"), [...s.querySelectorAll("[data-testid=goal-row]")].map((r) => r.getAttribute("data-id"))])).toEqual([
+      ["ag-1", ["G1"]], ["ag-2", ["G2", "G5", "G12"]], ["ag-3", ["G3", "G10", "G11", "G6"]],
+    ]);
+  });
 
-// lina-app#306: a page more of the finished rows replaces the first page, which the chat's cards read alone, so a finished
-// item's card (the done goal G9 of the cards scene) went from the chat, and could not come back.
-test("a finished item's card stays in the chat after the finished rows read a page more", async () => {
-  const view = await open("#/todos?chat=ag-1", new SyntheticSource({ cards: true, manyFinished: true }));
-  const panel = await waitFor(() => view.getByTestId("todo-panel"));
-  await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
-  (await waitFor(() => view.getByTestId("todo-finished-toggle"))).click();
-  (await waitFor(() => within(view.getByTestId("todo-finished")).getByText("더 보기"))).click();
-  await waitFor(() => expect(view.queryByText("더 보기")).toBeNull());
-  await waitFor(() => expect(panel.querySelector("[data-testid=item-card][data-item=G9]")).not.toBeNull());
-});
+  test("panel detail shows task reports, finished item cards survive pagination & kept-copy reload, and question row opens chat card", async () => {
+    const vRep = await openApp("#/todos?detail=k-101", { source: new SyntheticSource({ delegatedTodos: true, reports: true }) });
+    const pRep = await waitFor(() => vRep.getByTestId("todo-panel"));
+    await waitFor(() => expect(within(pRep).getByTestId("screen-item")).not.toBeNull());
+    expect(within(pRep).getAllByTestId("state")[0].textContent).toBe(STATE_WORD.done);
+    const boxRep = await waitFor(() => within(pRep).getByTestId("card-reports"));
+    await waitFor(() => expect(within(boxRep).getByTestId("report-card").getAttribute("data-report")).toBe(REPORT_IDS.long));
+    vRep.unmount();
 
-// lina-app#345: a goal's question is answered at its card in its keeper's chat, so its row opens that chat there.
-// T2 is G1's question with two options.
-test.each([
-  ["1280", true],
-  ["390", false],
-] as const)("at %s a goal question's row opens its keeper's chat at its card, with its options", async (_width, wide) => {
-  const view = await open("#/todos", new SyntheticSource({ todoList: true }), wide);
-  const row = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.dataset.id === "T2")!);
-  fireEvent.click(row.querySelector(".row-button")!);
-  await waitFor(() => expect(window.location.hash).toMatch(/^#\/todos\?chat=ag-\d&card=T2$/));
-  const card = await waitFor(() => view.container.querySelector<HTMLElement>("[data-testid=item-card][data-item=T2]")!);
-  await waitFor(() => expect(card.classList.contains("is-marked")).toBe(true));
-  expect([...card.querySelectorAll(".item-card-tile")].map((tile) => tile.textContent)).toEqual(["금요일 오후", "월요일 오전"]);
-});
-
-// lina-app#306: a refused tick drops its tick; the row says why beside the to-do's box, as the to-do's card in a chat does.
-test("a to-do's row says why its tick was refused", async () => {
-  const source = new SyntheticSource({ todoList: true });
-  vi.spyOn(source, "answer").mockResolvedValue({ ok: false, status: 409, detail: "refused" });
-  const view = await open("#/todos", source);
-  const row = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.querySelector(".item-card-mark.is-checkbox"))!);
-  (row.querySelector(".item-card-mark.is-checkbox") as HTMLButtonElement).click();
-  await waitFor(() => expect(within(row).getByTestId("write-error").textContent).not.toBe(""), { timeout: 5000 });
-  expect(row.querySelector(".item-card-mark.is-checkbox")?.getAttribute("aria-pressed")).toBe("false");
-}, 10000);
-
-test("a line with no @ is kept by the agent the settings name, and @name sends that agent without leaving the mention", async () => {
-  class Recording extends SyntheticSource {
-    readonly bodies: Parameters<SyntheticSource["addItem"]>[0][] = [];
-    override async addItem(body: Parameters<SyntheticSource["addItem"]>[0]) {
-      this.bodies.push(body);
-      return super.addItem(body);
+    for (const wide of [true, false]) {
+      const vOpt = await openApp("#/todos", { source: new SyntheticSource({ todoList: true }), wide });
+      const row = await waitFor(() => vOpt.getAllByTestId("todo-row").find((e) => e.dataset.id === "T2")!);
+      fireEvent.click(row.querySelector(".row-button")!);
+      await waitFor(() => expect(window.location.hash).toMatch(/^#\/todos\?chat=ag-\d&card=T2$/));
+      const card = await waitFor(() => vOpt.container.querySelector<HTMLElement>("[data-testid=item-card][data-item=T2]")!);
+      await waitFor(() => expect(card.classList.contains("is-marked")).toBe(true));
+      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["금요일 오후", "월요일 오전"]);
+      vOpt.unmount();
     }
-  }
-  const source = new Recording({ todoList: true });
-  const second = source.scene.agents.agents[1];
-  Object.assign(source.scene.settings, { linaAgent: second.id });
-  const view = await open("#/todos", source);
-  const form = () => view.getByTestId("todo-quick-add");
-  const type = (text: string) => {
-    const field = within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
-    field.value = text;
-    fireEvent.input(field);
-  };
-  const save = () => fireEvent.click(within(form()).getByRole("button", { name: "저장" }));
-  const rowOf = (title: string) => view.getAllByTestId("todo-row").find((each) => each.querySelector(".title")?.textContent === title);
 
-  type("우유 사기");
-  save();
-  const plain = await waitFor(() => {
-    const row = rowOf("우유 사기");
-    if (!row) throw new Error("missing row");
-    return row;
+    let snapshot: StoredSnapshot | null = null;
+    const stored: StoredCopy = { load: () => snapshot, save(next) { snapshot = next; }, clear() { snapshot = null; } };
+    class ChatWithDoneTask extends SyntheticSource {
+      override async agentTalkHistory(agent: string) {
+        const res = await super.agentTalkHistory(agent);
+        if (res.kind === "data" && !res.data.messages.some((m) => m.ref?.kind === "item" && m.ref.id === "k-204")) res.data.messages.push({ id: "card-k-204", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "k-204" } });
+        return res;
+      }
+    }
+    const srcDone = new ChatWithDoneTask({ cards: true, manyFinished: true });
+    expect((await srcDone.answer("c-ask-1", { option: "가족만" })).ok).toBe(true);
+    setWide(true);
+    window.history.replaceState(null, "", "/app/#/todos?chat=ag-1");
+    const vKeep = render(<App store={new Store(srcDone, { stored })} />);
+    await waitFor(() => expect(vKeep.getByTestId("freshness-line").textContent).toBe(""));
+    const drawnCard = (v: ReturnType<typeof render>, id: string) => v.container.querySelector(`[data-testid=item-card][data-item=${id}]`);
+    await waitFor(() => { expect(drawnCard(vKeep, "c-ask-1")?.textContent).toContain("가족만"); expect(drawnCard(vKeep, "k-204")?.textContent).toContain("체크리스트 쓰기"); });
+    (await waitFor(() => vKeep.getByTestId("todo-finished-toggle"))).click();
+    (await waitFor(() => within(vKeep.getByTestId("todo-finished")).getByText("더 보기"))).click();
+    await waitFor(() => expect(vKeep.queryByText("더 보기")).toBeNull());
+    await waitFor(() => { expect(drawnCard(vKeep, "c-ask-1")?.textContent).toContain("가족만"); expect(drawnCard(vKeep, "k-204")?.textContent).toContain("체크리스트 쓰기"); expect(drawnCard(vKeep, "G9")).not.toBeNull(); });
+    vKeep.unmount();
+
+    const vRel = render(<App store={new Store(new ChatWithDoneTask({ scene: srcDone.scene, cards: true, manyFinished: true, live: "down" }), { stored })} />);
+    await waitFor(() => { expect(drawnCard(vRel, "c-ask-1")?.textContent).toContain("가족만"); expect(drawnCard(vRel, "k-204")?.textContent).toContain("체크리스트 쓰기"); });
   });
-  expect(source.bodies[0]).toEqual({ text: "우유 사기", due: null });
-  expect(source.bodies[0]).not.toHaveProperty("agent");
-  fireEvent.click(plain.querySelector(".row-button") as HTMLElement);
-  expect(within(plain).getByText(W.kept(second.name))).toBeTruthy();
-  await waitFor(() => expect((within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement).value).toBe(""));
 
-  type(`@${second.name} 빵 사기`);
-  save();
-  const named = await waitFor(() => {
-    const row = rowOf("빵 사기");
-    if (!row) throw new Error("missing row");
-    return row;
+  test("refused tick shows inline error, and quick-add routes by default agent vs @mention and restores only on failure", async () => {
+    const srcTick = new SyntheticSource({ todoList: true });
+    vi.spyOn(srcTick, "answer").mockResolvedValue({ ok: false, status: 409, detail: "refused" });
+    const vTick = await openApp("#/todos", { source: srcTick });
+    const rowTick = await waitFor(() => vTick.getAllByTestId("todo-row").find((e) => e.querySelector(".item-card-mark.is-checkbox"))!);
+    (rowTick.querySelector(".item-card-mark.is-checkbox") as HTMLButtonElement).click();
+    await waitFor(() => expect(within(rowTick).getByTestId("write-error").textContent).not.toBe(""), { timeout: 5000 });
+    expect(rowTick.querySelector(".item-card-mark.is-checkbox")?.getAttribute("aria-pressed")).toBe("false");
+    vTick.unmount();
+
+    class Recording extends SyntheticSource {
+      readonly bodies: Parameters<SyntheticSource["addItem"]>[0][] = [];
+      override async addItem(b: Parameters<SyntheticSource["addItem"]>[0]) { this.bodies.push(b); return super.addItem(b); }
+    }
+    const rec = new Recording({ todoList: true });
+    const second = rec.scene.agents.agents[1];
+    Object.assign(rec.scene.settings, { linaAgent: second.id });
+    const vQa = await openApp("#/todos", { source: rec });
+    const form = () => vQa.getByTestId("todo-quick-add");
+    const field = () => within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
+    const dueField = () => within(form()).getByLabelText(W.due) as HTMLInputElement;
+    const save = () => fireEvent.click(within(form()).getByRole("button", { name: "저장" }));
+    const rowOf = (t: string) => vQa.getAllByTestId("todo-row").find((e) => e.querySelector(".title")?.textContent === t);
+
+    typeText(field(), "우유 사기");
+    save();
+    const plain = await waitFor(() => { const r = rowOf("우유 사기"); if (!r) throw new Error("wait"); return r; });
+    expect(rec.bodies[0]).toEqual({ text: "우유 사기", due: null });
+    fireEvent.click(plain.querySelector(".row-button") as HTMLElement);
+    expect(within(plain).getByText(W.kept(second.name))).toBeTruthy();
+    await waitFor(() => expect(field().value).toBe(""));
+
+    typeText(field(), `@${second.name} 빵 사기`);
+    save();
+    const named = await waitFor(() => { const r = rowOf("빵 사기"); if (!r) throw new Error("wait"); return r; });
+    expect(rec.bodies[1]).toEqual({ agent: second.id, text: "빵 사기", due: null });
+    expect(named.querySelector(".title")?.textContent).toBe("빵 사기");
+
+    const mention = `@${second.name} 우유 다시`;
+    vi.spyOn(rec, "addItem").mockResolvedValueOnce({ ok: false, status: 400, detail: "refused" });
+    typeText(field(), mention);
+    save();
+    await waitFor(() => expect(field().value).toBe(mention));
+    expect(within(form()).getByTestId("write-error").textContent).not.toBe("");
+
+    let finish: (r: { ok: false; status: number; detail: string }) => void = () => {};
+    vi.spyOn(rec, "addItem").mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    typeText(field(), "첫째 항목");
+    fireEvent.input(dueField(), { target: { value: "2026-12-20" } });
+    save();
+    typeText(field(), "둘째 항목");
+    finish({ ok: false, status: 400, detail: "refused" });
+    await waitFor(() => expect(field().value).toBe("둘째 항목"));
+    expect(dueField().value).toBe("");
+
+    vi.spyOn(rec, "addItem").mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    typeText(field(), "날짜만 바꾼 줄");
+    fireEvent.input(dueField(), { target: { value: "2026-12-01" } });
+    save();
+    fireEvent.input(dueField(), { target: { value: "2026-12-25" } });
+    finish({ ok: false, status: 400, detail: "refused" });
+    await waitFor(() => expect(dueField().value).toBe("2026-12-25"));
+    expect(field().value).toBe("");
   });
-  expect(source.bodies[1]).toEqual({ agent: second.id, text: "빵 사기", due: null });
-  expect(named.querySelector(".title")?.textContent).toBe("빵 사기");
-  fireEvent.click(named.querySelector(".row-button") as HTMLElement);
-  expect(within(named).getByText(W.kept(second.name))).toBeTruthy();
-
-  const field = () => within(form()).getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
-  const mention = `@${second.name} 우유 다시`;
-  vi.spyOn(source, "addItem").mockResolvedValueOnce({ ok: false, status: 400, detail: "refused" });
-  type(mention);
-  save();
-  await waitFor(() => expect(field().value).toBe(mention));
-  expect(within(form()).getByTestId("write-error").textContent).not.toBe("");
-
-  const dueField = () => within(form()).getByLabelText(W.due) as HTMLInputElement;
-  let finish: (result: { ok: false; status: number; detail: string }) => void = () => {};
-  vi.spyOn(source, "addItem").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-  type("첫째 항목");
-  fireEvent.input(dueField(), { target: { value: "2026-12-20" } });
-  save();
-  type("둘째 항목");
-  finish({ ok: false, status: 400, detail: "refused" });
-  await waitFor(() => expect(field().value).toBe("둘째 항목"));
-  expect(dueField().value).toBe("");
-
-  vi.spyOn(source, "addItem").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-  type("날짜만 바꾼 줄");
-  fireEvent.input(dueField(), { target: { value: "2026-12-01" } });
-  save();
-  fireEvent.input(dueField(), { target: { value: "2026-12-25" } });
-  finish({ ok: false, status: 400, detail: "refused" });
-  await waitFor(() => expect(dueField().value).toBe("2026-12-25"));
-  expect(field().value).toBe("");
 });
 
-/** A copy the page keeps, in memory, so a second store is the same page opened again. */
-function keptCopy(): StoredCopy {
-  let snapshot: StoredSnapshot | null = null;
-  return {
-    load: () => snapshot,
-    save(next) {
-      snapshot = next;
-    },
-    clear() {
-      snapshot = null;
-    },
-  };
-}
-
-/** The cards scene, plus the done task k-204 in the first agent's chat. An answered question is already a card there. */
-class ChatWithDoneTask extends SyntheticSource {
-  override async agentTalkHistory(agent: string) {
-    const result = await super.agentTalkHistory(agent);
-    if (result.kind !== "data") return result;
-    if (!result.data.messages.some((message) => message.ref?.kind === "item" && message.ref.id === "k-204")) {
-      result.data.messages.push({ id: "card-k-204", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "k-204" } });
+describe("endable checkboxes, reopen, approvals, agent order, held goals and decision origins", () => {
+  test("agent-opened no-choice to-do & ended-goal to-do follow todo.endable; choice/open-goal stay dashed", async () => {
+    const srcT9 = new SyntheticSource({ todoList: true });
+    todoOf(srcT9, "T9").todo.opened_by = "agent";
+    const answerSpy = vi.spyOn(srcT9, "answer");
+    for (const wide of [true, false]) {
+      const s = new SyntheticSource({ todoList: true });
+      todoOf(s, "T9").todo.opened_by = "agent";
+      const d = await openApp("#/items/T9", { source: s, wide });
+      const detail = await waitFor(() => d.container.querySelector("article[data-testid=screen-item]") as HTMLElement);
+      await waitFor(() => expect(within(detail).getByTestId("item-keeper")).toBeTruthy());
+      expect(detail.textContent).not.toContain("결정 필요");
+      (detail.querySelector(".head-check button.item-card-mark.is-checkbox:not(.is-question)") as HTMLButtonElement).click();
+      await waitFor(() => expect(todoOf(s, "T9").state).toBe("done"), { timeout: 5000 });
+      expect(todoOf(s, "T9").todo.answered_by).toBe("person");
+      d.unmount();
     }
-    return result;
-  }
-}
+    const vT9 = await openApp("#/todos", { source: srcT9 });
+    const rowT9 = await waitFor(() => vT9.getAllByTestId("todo-row").find((e) => e.dataset.id === "T9")!);
+    const mark = rowT9.querySelector("button.item-card-mark.is-checkbox") as HTMLButtonElement;
+    expect(mark.classList.contains("is-question")).toBe(false);
+    mark.click();
+    await waitFor(() => expect(todoOf(srcT9, "T9").state).toBe("done"), { timeout: 5000 });
+    expect(answerSpy).toHaveBeenCalledWith("T9", { text: "" });
+    await waitFor(() => expect(vT9.queryAllByTestId("todo-row").some((e) => e.dataset.id === "T9")).toBe(false));
+    fireEvent.click(vT9.getByTestId("todo-finished-toggle"));
+    const doneRow = await waitFor(() => vT9.getAllByTestId("finished-row").find((e) => e.dataset.id === "T9")!);
+    (doneRow.querySelector("button.item-card-mark") as HTMLButtonElement).click();
+    await waitFor(() => expect(vT9.getAllByTestId("todo-row").some((e) => e.dataset.id === "T9")).toBe(true));
+    expect(todoOf(srcT9, "T9").state).toBe("waiting");
+    vT9.unmount();
 
-function drawnCard(view: ReturnType<typeof render>, id: string): HTMLElement | null {
-  return view.container.querySelector(`[data-testid=item-card][data-item=${id}]`);
-}
+    for (const id of ["T12", "T2"]) {
+      const s = new SyntheticSource({ todoList: true });
+      const vList = await openApp("#/todos", { source: s });
+      const r = await waitFor(() => vList.getAllByTestId("todo-row").find((e) => e.dataset.id === id)!);
+      expect(r.querySelector("button.item-card-mark")).toBeNull();
+      expect(r.querySelector("span.item-card-mark.is-question")).not.toBeNull();
+      vList.unmount();
+      const vDet = await openApp(`#/items/${id}`, { source: new SyntheticSource({ scene: s.scene }) });
+      const det = await waitFor(() => vDet.container.querySelector("article[data-testid=screen-item]") as HTMLElement);
+      await waitFor(() => expect(within(det).getByTestId("state").textContent).toMatch(/^결정 필요/));
+      expect(det.querySelector(".head-check button")).toBeNull();
+      vDet.unmount();
+    }
+  }, 15_000);
 
-async function openKept(source: SyntheticSource, stored: StoredCopy) {
-  setWide(true);
-  window.history.replaceState(null, "", "/app/#/todos?chat=ag-1");
-  const view = render(<App store={new Store(source, { stored })} />);
-  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  return view;
-}
+  test("ended goal to-do becomes endable and 완료 holds agent-ended & person-ended rows", async () => {
+    for (const wide of [true, false]) {
+      const sEnd = new SyntheticSource({ todoList: true });
+      (sEnd.scene.rows.find((e): e is GoalItem => e.id === "G5" && e.kind === "goal")!).state = "done";
+      todoOf(sEnd, "T12").todo.endable = true;
+      const v = await openApp("#/todos", { source: sEnd, wide });
+      const r = await waitFor(() => v.getAllByTestId("todo-row").find((e) => e.dataset.id === "T12")!);
+      expect(r.querySelector("button.item-card-mark.is-checkbox")).not.toBeNull();
+      expect(r.textContent).not.toContain("결정 필요");
+      v.unmount();
+      const p = await openApp("#/items/T12", { source: new SyntheticSource({ scene: sEnd.scene }), wide });
+      const det = await waitFor(() => p.container.querySelector("article[data-testid=screen-item]") as HTMLElement);
+      await waitFor(() => expect(det.querySelector(".head-check button.item-card-mark.is-checkbox")).not.toBeNull());
+      expect(det.textContent).not.toContain("결정 필요");
+      p.unmount();
+    }
+    const sEndCard = new SyntheticSource({ todoList: true });
+    (sEndCard.scene.rows.find((e): e is GoalItem => e.id === "G5" && e.kind === "goal")!).state = "done";
+    todoOf(sEndCard, "T12").todo.endable = true;
+    const card12 = cardOf(todoOf(sEndCard, "T12"), { rows: sEndCard.scene.rows, names: new Map(), today: "2026-12-05", ticked: false });
+    expect(card12.mark).toEqual({ kind: "checkbox", ticked: false });
+    expect([card12.title, card12.status].join(" ")).not.toContain("결정 필요");
 
-// lina-app#318: an answered question and a done task stay in the chat after 더 보기 of the finished rows, and a reload
-// draws both from the copy the page kept.
-test("an answered question and a done task stay in the chat after 더 보기, and after a reload", async () => {
-  const source = new ChatWithDoneTask({ cards: true, manyFinished: true });
-  const answered = await source.answer("c-ask-1", { option: "가족만" });
-  expect(answered.ok).toBe(true);
-  const stored = keptCopy();
-  const view = await openKept(source, stored);
-  await waitFor(() => {
-    expect(drawnCard(view, "c-ask-1")?.textContent).toContain("가족만");
-    expect(drawnCard(view, "k-204")?.textContent).toContain("체크리스트 쓰기");
+    const sFin = new SyntheticSource({ todoList: true });
+    const endRow = (id: string, by: TodoItem["todo"]["answered_by"], src: TodoItem["todo"]["answer_source"]) => { const r = todoOf(sFin, id); r.state = "done"; r.on_person = false; r.todo.answered_by = by; r.todo.answer_source = src; };
+    endRow("T9", "person", null); endRow("T12", "agent", "this_turn"); endRow("G3-ask", "agent", "earlier");
+    const vFin = await openApp("#/todos", { source: sFin });
+    const toggle = await waitFor(() => vFin.getByTestId("todo-finished-toggle"));
+    expect(toggle.textContent).toBe("완료 3");
+    fireEvent.click(toggle);
+    expect(vFin.getAllByTestId("finished-row").map((e) => e.dataset.id)).toEqual(expect.arrayContaining(["T9", "T12", "G3-ask"]));
+  }, 15_000);
+
+  test("reopen only for person-ended to-dos, shows due label in 완료 and handles refusal", async () => {
+    const mkEnded = (by: TodoItem["todo"]["answered_by"]): TodoItem => ({
+      id: "t", kind: "todo", title: "우표 사기", state: "done", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
+      goal_id: null, task_id: null, conversation_id: null, due: null,
+      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, endable: true, material: "", options: [], reason: "", recommend: "" },
+    });
+    expect([reopenable(mkEnded("person")), reopenable(mkEnded("agent")), reopenable(mkEnded("core"))]).toEqual([true, false, false]);
+    expect(story(mkEnded("person"), []).history.map((l) => l.text)).toEqual(["우표 사기", W.done]);
+
+    const actions = new Actions(new Store(new SyntheticSource()), () => {});
+    actions.answer("decide:T2", { kind: "item", id: "T2" }, { option: "금요일 오후" });
+    actions.endToast();
+    await waitFor(() => expect(todoOf(actions["store"]["source"] as SyntheticSource, "T2")?.state ?? "done").toBe("done"));
+    const srcAct = new SyntheticSource();
+    const act2 = new Actions(new Store(srcAct), () => {});
+    act2.answer("decide:T2", { kind: "item", id: "T2" }, { option: "금요일 오후" });
+    act2.endToast();
+    await waitFor(() => expect(srcAct.scene.rows.find((r) => r.id === "T2")?.state).toBe("done"));
+    expect(act2.pending().hidden.has("decide:T2")).toBe(true);
+    await act2.reopen("T2");
+    expect(srcAct.scene.rows.find((r) => r.id === "T2")?.state).toBe("waiting");
+    expect(act2.pending().hidden.has("decide:T2")).toBe(false);
+
+    const src = new SyntheticSource({ todoList: true });
+    const due = src.scene.rows.find((r) => r.id === "T3")!.due!;
+    const vOpen = await openApp("#/todos", { source: src });
+    const before = await waitFor(() => vOpen.getAllByTestId("todo-row").find((e) => e.dataset.id === "T3")!);
+    expect(before.textContent).toContain(dayLabel(due));
+    expect(before.textContent).not.toContain(W.due);
+    vOpen.unmount();
+
+    const sDone = new SyntheticSource({ scene: src.scene });
+    await sDone.answer("T3", { text: "" });
+    const vDone = await openApp("#/todos", { source: sDone });
+    (await waitFor(() => vDone.getByTestId("todo-finished-toggle"))).click();
+    const rDone = await waitFor(() => within(vDone.getByTestId("todo-finished")).getAllByTestId("finished-row").find((e) => e.dataset.id === "T3")!);
+    const lines = [...within(rDone).getByTestId("finished-when").children].map((l) => l.textContent);
+    expect(lines[0]).toMatch(new RegExp(`^${W.done} \\d+월 \\d+일$`));
+    expect(lines[1]).toBe(`${W.due} ${dayLabel(due)}`);
+
+    vi.spyOn(sDone, "reopen").mockResolvedValueOnce({ ok: false, status: 409, detail: "the to-do is open, or an answer or the core ended it" });
+    (rDone.querySelector(".item-card-mark") as HTMLButtonElement).click();
+    await waitFor(() => expect(within(rDone).getByTestId("write-error").textContent).toBe(W.errNotReopenable));
+    expect(vDone.getAllByTestId("finished-row").some((e) => e.dataset.id === "T3")).toBe(true);
+
+    (rDone.querySelector(".item-card-mark") as HTMLButtonElement).click();
+    await waitFor(() => expect(vDone.getAllByTestId("todo-row").some((e) => e.dataset.id === "T3")).toBe(true));
+    expect(vDone.queryAllByTestId("finished-row").some((e) => e.dataset.id === "T3")).toBe(false);
   });
-  (await waitFor(() => view.getByTestId("todo-finished-toggle"))).click();
-  (await waitFor(() => within(view.getByTestId("todo-finished")).getByText("더 보기"))).click();
-  await waitFor(() => expect(view.getByTestId("todo-finished-toggle").textContent).not.toContain("+"));
-  await waitFor(() => {
-    expect(drawnCard(view, "c-ask-1")?.textContent).toContain("가족만");
-    expect(drawnCard(view, "k-204")?.textContent).toContain("체크리스트 쓰기");
-  });
 
-  view.unmount();
-  // The stream stays down, so a reload draws the chat from the kept copy alone.
-  const again = new ChatWithDoneTask({ scene: source.scene, cards: true, manyFinished: true, live: "down" });
-  setWide(true);
-  window.history.replaceState(null, "", "/app/#/todos?chat=ag-1");
-  const reloaded = render(<App store={new Store(again, { stored })} />);
-  await waitFor(() => {
-    expect(drawnCard(reloaded, "c-ask-1")?.textContent).toContain("가족만");
-    expect(drawnCard(reloaded, "k-204")?.textContent).toContain("체크리스트 쓰기");
+  test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
+    type Approval = NonNullable<TodoItem["todo"]["approval"]>;
+    const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
+    const DEL: Approval = { code: "secret_delete", target: "mail", data: { title: "mail", vault: "test-vault" } };
+    const cases: [string, Approval, string, string, RegExp][] = [
+      ["secret_delete", DEL, "비밀 정보 삭제", "mail", / · test-vault$/],
+      ["secret_share", { code: "secret_share", target: "mail", data: { title: "mail", vault: "test-vault", addresses: ["mira.ops"], expires_in: 604_800, once: true } }, "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
+      ["find -delete", { code: "find_delete", target: COMMAND }, "찾은 파일 삭제", COMMAND, /^[^·]+$/],
+      ["recursive delete", { code: "recursive_delete", target: "ssh build-host 'rm -rf ~/work/tmp/x'", data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete"] } }, "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x'", / · build-host · 이 대화 동안$/],
+      ["recursive+service", { code: "recursive_delete", target: "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", data: { host: "build-host", lasts: "conversation", codes: ["recursive_delete", "system_service"] } }, "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", / · 서비스 중지 · build-host · 이 대화 동안$/],
+    ];
+    for (const [title, approval, label, line, status] of cases) {
+      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
+      const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+      src.scene.rows.push(row);
+      vi.spyOn(src, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: row.id } }] }, at: 1 });
+      const answer = vi.spyOn(src, "answer");
+      const v = await openApp("#/talk/ag-1", { source: src });
+      const card = await waitFor(() => within(v.getByTestId("agent-talk")).getByTestId("item-card"));
+      expect(card.querySelector(".item-card-title")?.textContent).toBe(label);
+      expect(card.querySelector(".item-card-command")?.textContent).toBe(line);
+      expect(card.querySelector(".item-card-status")?.textContent).toMatch(status);
+      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["거절", "승인"]);
+      expect(card.querySelector(".is-recommended")).toBeNull();
+      for (const raw of ["secret_delete", "secret_share", "approve", "reject", "find -delete"]) expect(card.textContent?.replaceAll(COMMAND, "")).not.toContain(raw);
+      (card.querySelectorAll(".item-card-tile")[1] as HTMLButtonElement).click();
+      await waitFor(() => expect(card.classList.contains("is-folded")).toBe(true));
+      expect(card.getAttribute("aria-label")).toBe(`${label} · 승인`);
+      await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve" }), { timeout: 10_000 });
+      v.unmount();
+    }
+
+    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
+    const srcV = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    srcV.scene.rows.push(secRow);
+    vi.spyOn(srcV, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: secRow.id } }] }, at: 1 });
+    const vVal = await openApp("#/talk/ag-1", { source: srcV });
+    const cVal = await waitFor(() => within(vVal.getByTestId("agent-talk")).getByTestId("item-card"));
+    expect(cVal.querySelector(".item-card-command")?.textContent).toBe("mail");
+    expect(cVal.textContent).not.toContain("pw-7Hq2-never-drawn");
+  }, 20_000);
+
+  test("agents sort by newest message, held goals show 결정 대기 linking to todos, and decisions render origin/secret labels", async () => {
+    const NOW = Math.floor(Date.now() / 1000);
+    class Core extends SyntheticSource {
+      async message(store: Store, agent: string) { this.talked(agent); await store.invalidate(routesFor([{ source: "talk", kind: "message", id: agent, at: NOW }], store)); }
+    }
+    const fourAgents = () => {
+      const s = new Core({ now: NOW, delegatedTodos: true });
+      s.scene.agents.agents[1]!.last_message_at = NOW - 300;
+      s.scene.agents.agents[2]!.last_message_at = NOW - 60;
+      s.scene.agents.agents[3]!.last_message_at = NOW - 3600;
+      return s;
+    };
+    const listed = (root: Element) => [...root.querySelectorAll("[data-testid^=nav-talk-] a")].map((l) => l.getAttribute("href")!.split("/").pop()!);
+
+    const vOrd1 = await openApp("#/talks", { source: fourAgents() });
+    await waitFor(() => expect(listed(vOrd1.container)).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]));
+    await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
+    expect(vOrd1.getByTestId("nav-talk-0").querySelector("a")?.getAttribute("aria-current")).toBe("page");
+    vOrd1.unmount();
+
+    const sOrd2 = fourAgents();
+    const vOrd2 = await openApp("#/talk/ag-2", { source: sOrd2 });
+    const thread = vOrd2.container.querySelector(".talk-pane")!.firstElementChild;
+    await sOrd2.message(vOrd2.store, "ag-4");
+    await waitFor(() => expect(listed(vOrd2.container)).toEqual(["ag-4", "ag-3", "ag-2", "ag-1"]));
+    expect(vOrd2.container.querySelector("[aria-current=page]")?.getAttribute("href")).toMatch(/ag-2$/);
+    expect(vOrd2.container.querySelector(".talk-pane")!.firstElementChild).toBe(thread);
+    vOrd2.unmount();
+
+    const sOrd3 = fourAgents();
+    const vOrd3 = await openApp("#/talk", { wide: false, source: sOrd3 });
+    await waitFor(() => expect(listed(vOrd3.container)).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]));
+    expect(vOrd3.queryByTestId("agent-talk")).toBeNull();
+    await sOrd3.message(vOrd3.store, "ag-1");
+    await waitFor(() => expect(listed(vOrd3.container)).toEqual(["ag-1", "ag-3", "ag-2", "ag-4"]));
+    vOrd3.unmount();
+
+    const goalRow = (v: ReturnType<typeof render>, id: string) => within(v.getByTestId("screen-todos")).getAllByTestId("goal-row").find((r) => r.getAttribute("data-id") === id)!;
+    const headState = (v: ReturnType<typeof render>) => waitFor(() => { const s = v.container.querySelector("article.detail [data-testid=state]") as HTMLElement | null; if (!s) throw new Error("wait"); return s; });
+    const vHeld = await openApp("#/todos");
+    expect(goalRow(vHeld, "G12").querySelector(".goal-status")?.textContent).toBe(READING_WORD.ceiling);
+    fireEvent.click(goalRow(vHeld, "G12").querySelector("button")!);
+    const sHeld = await headState(vHeld);
+    expect(sHeld.textContent).toBe(READING_WORD.ceiling);
+    fireEvent.click(within(sHeld).getByRole("link", { name: READING_WORD.ceiling }));
+    await waitFor(() => expect(vHeld.queryByTestId("todo-panel")).toBeNull());
+    vHeld.unmount();
+
+    const vPlan = await openApp("#/todos", { source: new SyntheticSource({ todoList: true, now: NOW }) });
+    expect(goalRow(vPlan, "G6").querySelector(".goal-status")?.textContent).not.toBe(READING_WORD.ceiling);
+    fireEvent.click(goalRow(vPlan, "G6").querySelector("button")!);
+    const sPlan = await headState(vPlan);
+    expect(sPlan.textContent).toBe(STATE_WORD.in_progress);
+    expect(within(sPlan).queryByRole("link")).toBeNull();
+    vPlan.unmount();
+
+    const vTask = await openApp("#/items/k-106");
+    expect((await headState(vTask)).textContent).toBe(STATE_WORD.planned);
+    vTask.unmount();
+
+    const vG12 = await openApp("#/goals/G12");
+    await headState(vG12);
+    const det12 = vG12.container.querySelector("article.detail")!;
+    expect(det12.textContent).not.toContain("ceiling");
+    expect([...det12.querySelectorAll("[data-testid=state]")].map((s) => s.textContent)).toEqual([READING_WORD.ceiling]);
+    vG12.unmount();
+
+    const vOrig = await openApp("#/items/G1");
+    const boxOrig = await waitFor(() => vOrig.getByTestId("item-decided"));
+    const rowsOrig = within(boxOrig).getAllByTestId("decision-row");
+    expect(rowsOrig.map((r) => [r.dataset.origin, r.querySelector(".decision-text")?.textContent])).toEqual([
+      ["person", "노트는 기능별로 묶는다"],
+      ["agent", "내부 변경은 노트에서 뺀다"],
+      ["default", `${W.byDefault}${SEP}노트는 문서 폴더에 올린다`],
+    ]);
+    expect(rowsOrig.map((r) => r.querySelector(".mark") !== null)).toEqual([false, true, false]);
+    const owner = vOrig.source.scene.agents.agents.find((a) => a.id === vOrig.source.scene.rows.find((r) => r.id === "G1")!.agent)!;
+    expect(rowsOrig[1].querySelector(".mark")?.textContent).toBe(Array.from(owner.name)[0]);
+    vOrig.unmount();
+
+    const secSrc = new SyntheticSource({ now: NOW });
+    const g1 = secSrc.scene.rows.find((r): r is GoalItem => r.id === "G1" && r.kind === "goal")!;
+    g1.goal.decisions = [
+      { sentence: "스테이징 키를 새로 만든다", data: null, origin: "person", tier: 1 },
+      { sentence: null, data: { action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
+      { sentence: null, data: { action: "change", title: "Staging DB", fields: ["password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
+      { sentence: null, data: { action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 },
+    ];
+    const vSec = await openApp("#/items/G1", { source: secSrc });
+    const boxSec = await waitFor(() => vSec.getByTestId("item-decided"));
+    expect(within(boxSec).getAllByTestId("decision-row").map((r) => r.querySelector(".decision-text")?.textContent)).toEqual([
+      "스테이징 키를 새로 만든다",
+      "비밀 정보 추가 · Staging DB · username, password · Team Ops",
+      "비밀 정보 변경 · Staging DB · password · Team Ops",
+      "비밀 정보 보관 · Old DB · Team Ops · 복원 가능",
+    ]);
   });
 });

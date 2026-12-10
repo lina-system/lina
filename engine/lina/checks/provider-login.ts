@@ -1,12 +1,9 @@
 #!/usr/bin/env bun
 /**
  * LINA reaches models only through its gateway (base URL + key), so the engine carries no
- * model-provider sign-in path and stores no provider token (#98). The removal is cut at seams:
- * files that exist only to sign in are deleted, and shared upstream files keep upstream's text
- * apart from one small cut each. This check fails when an upstream merge brings a deleted login
- * file back, adds a new one beside them, or wires a login engine or login command in again.
- * Dead branches left in shared files are not findings: lina/test/no-provider-login.test.ts runs
- * the real engine and proves none of them can be reached.
+ * model-provider sign-in path and stores no provider token (#98). This check fails when any
+ * login file returns beside them, or a login engine or login command is wired in again.
+ * `lina/test/no-provider-login.test.ts` runs the real engine to verify none can be reached.
  *
  *   bun lina/checks/provider-login.ts [root]      (run from engine/; root defaults to engine/)
  *

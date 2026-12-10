@@ -1,7 +1,7 @@
 /**
  * The engine offers no model-provider sign-in, stores no provider token and poses as no other
- * program (#98). The removal is cut at seams and leaves dead branches in upstream's files, so
- * these tests run the real engine and assert what a caller can reach, not what the source says.
+ * program (#98). These tests run the real engine and assert what a caller can reach, not what
+ * the source says.
  */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";

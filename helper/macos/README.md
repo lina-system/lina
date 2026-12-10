@@ -1,10 +1,10 @@
 # LINA Helper
 
-One signed macOS app that holds the privacy permissions (Accessibility, Screen Recording, later Full Disk Access and Automation) on an agent Mac. Hermes tools, scripts and later LINA ask it to do a bounded action (take a screenshot, read the accessibility tree, press an element, type keys) over a local socket instead of each tool getting its own grant.
+One signed macOS app that holds the privacy permissions (Accessibility, Screen Recording, later Full Disk Access and Automation) on an agent Mac. LINA Worker (`lina-runner`), local tools, and scripts ask it to perform bounded actions (take a screenshot, read the accessibility tree, or drive the screen through the bundled `cua-driver`) over a local socket instead of each tool getting its own grant.
 
-- Bundle ID `app.lina-os.helper`, installed at `/Applications/LINA Helper.app`, signed by the team Developer ID. Same bundle ID and same team signature → grants survive updates and reboots.
+- Bundle ID `app.lina-os.helper`, installed at `/Applications/LINA Helper.app`, signed by the team Developer ID. Same bundle ID and same team signature keep grants across updates and reboots.
 - Requests: newline-delimited JSON over a Unix socket in the user's Application Support folder; peer UID and code signature checked; actions limited by a root-owned policy file; every request in an audit log.
-- LINA's core tools (`tools/lina_helper/` in the repository root) run `lina-helperctl` on this Mac or over SSH on the Macs in `devices.macs` (config.yaml); `computer_use` reaches the helper through the `lina_helper` provider (`plugins/computer_use/lina_helper/`). `lina install` installs or updates the app on a Mac.
+- On macOS work machines, LINA Worker (`lina-runner`) queries `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` to report macOS `screen_recording` and `accessibility` grants back to the LINA server and LINA web app. Local callers and SSH scripts invoke `lina-helperctl`. See [docs/install.md](docs/install.md) for installation and upgrades.
 - No MDM, no generic command execution, no edits to the TCC database.
 
 Full design: [docs/design.md](docs/design.md).
@@ -14,8 +14,8 @@ Full design: [docs/design.md](docs/design.md).
 | Path | What |
 |---|---|
 | `docs/design.md` | design: identity, permissions, API, audit, updates, unlock absorption, client |
-| `app/` | LINA Helper app and `lina-helperctl` (Swift) — v0 |
-| `unlock/` | imported Hermes Unlock package (upstream commit `e5a3204`): AuthorizationPlugin, root helper, GUI agent, installer. Absorbed into the app in v1 |
+| `app/` | LINA Helper app and `lina-helperctl` (Swift) |
+| `unlock/` | imported macOS unlock package (`AuthorizationPlugin`, root helper, GUI agent, installer); planned for v1 absorption |
 
 ## Build and test
 
@@ -71,33 +71,34 @@ The policy schema is `{"actions":{"action.name":{"limit_name":123}}}`. The
 default file is `/Library/Application Support/LINA Helper/policy.json`. Only a
 regular, root-owned file without group/world write bits is accepted; symlinks,
 invalid JSON and unreadable files fail closed to `status` and `permissions`.
-A missing policy selects built-in `observe` (`status`, `permissions`, `screenshot`
-and `ax.tree`). A safe file can also select `{"profile":"observe"}` or
-`{"profile":"operate"}`; operate adds all v0 input actions and `app.open`.
+A missing policy selects built-in `observe` (`status`, `permissions`, `cua.status`,
+`screenshot` and `ax.tree`). A safe file can also select `{"profile":"observe"}` or
+`{"profile":"operate"}`; operate adds `cua.restart`, `cua.lease`, `cua.release`,
+and starts the bundled `cua-driver` daemon.
 `status` reports the active policy and `lina-helperctl policy` prints just that
 metadata. `LINA_HELPER_POLICY` overrides the path only in ad-hoc builds when
 `LINA_HELPER_DEV=1`; team-signed helpers ignore both variables. Ownership checks
 still apply. Action implementations receive their policy limits and a
 deadline through `ActionContext`. The helper serves `status`, `permissions`,
-`screenshot`, `ax.tree`, `ax.press`,
-`input.click`, `input.keys`, and `app.open` through `ActionDispatcher`.
+`screenshot`, `ax.tree`, `cua.status`, `cua.restart`, `cua.lease`, and
+`cua.release` through `ActionDispatcher`.
 
 See [docs/install.md](docs/install.md) for root and admin-user installation over SSH.
 
 ## Status
 
-v0 in progress. Milestone "LINA Helper v0" ends when the helper is installed on agent-mac, its grants were given once and survive a reboot, and one Hermes request (screenshot or accessibility click) succeeds.
+v0 accepted on `agent-mac` ([docs/acceptance.md](docs/acceptance.md)), with embedded `cua-driver` 0.38.0 and gate enforcement. Unlock integration (`unlock/`) and Full Disk Access/Automation actions (`file.read`, `events.send`) remain planned work.
 
 ## Desktop actions
 
-Enable actions with policy objects, for example:
+Enable actions with a profile or policy object, for example:
 
 ```json
-{"actions":{"screenshot":{"timeout_s":15},"ax.tree":{"max_depth":8,"max_nodes":2000},"ax.press":{},"input.click":{},"input.keys":{},"app.open":{}}}
+{"profile":"operate"}
 ```
 
-Screenshot requires Screen Recording; AX and input actions require Accessibility.
-`app.open` needs no privacy grant. Missing grants return `permission_missing` with
+Screenshot requires Screen Recording; `ax.tree` and `cua-driver` input actions
+require Accessibility. Missing grants return `permission_missing` with
 `screen_recording` or `accessibility`. Every action rejects unknown argument keys.
 Numeric arguments require `--json`; `--arg` supplies strings.
 
@@ -105,11 +106,9 @@ Numeric arguments require `--json`; `--arg` supplies strings.
 lina-helperctl screenshot --arg display=main --out - > screenshot.png
 lina-helperctl screenshot --json '{"window":123}' --out window.png
 lina-helperctl ax.tree --arg app=frontmost --json '{"depth":4,"max_nodes":100}'
-lina-helperctl ax.press --arg app=com.example.Test --arg path=0/0/3 --arg expect_role=AXButton
-lina-helperctl input.click --json '{"x":100,"y":200,"button":"left","count":2}'
-lina-helperctl input.keys --json '{"text":"Hello"}'
-lina-helperctl input.keys --json '{"key":"tab","modifiers":["shift"]}'
-lina-helperctl app.open --arg bundle_id=com.example.Test
+lina-helperctl cua.status
+lina-helperctl cua.lease --json '{"holder":"lina-worker-1","ttl_s":300}'
+lina-helperctl cua.release --json '{"holder":"lina-worker-1"}'
 ```
 
 Screenshot defaults to the main display and accepts a numeric display ID or window
@@ -125,18 +124,13 @@ has `path`, `role`, `subrole`, `title`, `value`, `frame` (`x`, `y`, `width`, `he
 in global points), and `enabled`; unavailable attributes are `null`. Strings are
 truncated to 512 characters. Depth and node budgets default to the policy limits
 (8 and 2000 when absent). Requests above those limits are rejected. Defensive
-ceilings are depth 64 and 10,000 nodes. `ax.press` resolves a path afresh and can
-check `expect_role`; paths are positions, not persistent element identities.
+ceilings are depth 64 and 10,000 nodes.
 
-Clicks default to left/single and accept left/right, count 1/2. Keys accept text
-up to 512 characters, or one of return, tab, escape, space, delete, up, down, left,
-right, home, end, pageup, pagedown, f1–f12. Named keys accept a unique subset of
-cmd, shift, option, ctrl in `modifiers`; text does not accept modifiers.
 Policy `timeout_s` can shorten the built-in deadline (15 seconds for screenshots,
 10 seconds otherwise). AX responses have a separate 128 MiB transport ceiling;
 requests retain their 64 KiB limit.
 
 For manual checks against a running helper with grants and enabled policy, use
-`tools/smoke.sh BUNDLE_ID AX_PATH X Y [EXPECT_ROLE]`. Set `LINA_HELPERCTL` if the
-CLI is not on PATH. Pick a disposable window: the script activates it, presses
-the supplied element, clicks the supplied point, and types. This is not run by CI.
+`tools/smoke.sh BUNDLE_ID`. Set `LINA_HELPERCTL` if the CLI is not on PATH. The
+script checks `status`, `permissions`, `screenshot`, `ax.tree` on the supplied
+bundle ID, and `cua.status`. This is not run by CI.

@@ -13,7 +13,7 @@ final class ActionIntegrationTests: XCTestCase {
             try context.checkDeadline()
             return [:]
         }])
-        let policy = Policy.parse(Data(#"{"actions":{"screenshot":{"timeout_s":0.2}}}"#.utf8), owner: 0, mode: 0o644)
+        let policy = parsePolicy(#"{"actions":{"screenshot":{"timeout_s":0.2}}}"#)
         XCTAssertEqual(dispatcher.dispatch(Request(action: "screenshot"), policy: policy).error?.code, .timeout)
         XCTAssertGreaterThan(observed.withLock { $0 }, 0)
         XCTAssertLessThanOrEqual(observed.withLock { $0 }, 0.2)

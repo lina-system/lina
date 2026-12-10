@@ -3,17 +3,13 @@ import Darwin
 @testable import HelperCore
 
 final class PolicyProfileTests: XCTestCase {
-    private func parse(_ raw: String, owner: uid_t = 0, mode: mode_t = 0o644) -> Policy {
-        Policy.parse(Data(raw.utf8), owner: owner, mode: mode)
-    }
-
     private func metadata(_ profile: String, _ source: String) -> JSONValue {
         .object(["profile": .string(profile), "source": .string(source)])
     }
 
     func testProfilesAndLimits() {
-        let observe = parse(#"{"profile":"observe"}"#)
-        let operate = parse(#"{"profile":"operate"}"#)
+        let observe = parsePolicy(#"{"profile":"observe"}"#)
+        let operate = parsePolicy(#"{"profile":"operate"}"#)
         for action in ["status", "permissions", "screenshot", "ax.tree"] {
             XCTAssertTrue(observe.allows(action), action)
             XCTAssertTrue(operate.allows(action), action)
@@ -31,7 +27,7 @@ final class PolicyProfileTests: XCTestCase {
     }
 
     func testLegacyLinaMacPolicyKeepsReadsAndRemovedActionsAreUnknown() throws {
-        let policy = parse(#"{"actions":{"screenshot":{},"ax.tree":{},"ax.press":{},"input.click":{},"input.keys":{},"app.open":{}}}"#)
+        let policy = parsePolicy(#"{"actions":{"screenshot":{},"ax.tree":{},"ax.press":{},"input.click":{},"input.keys":{},"app.open":{}}}"#)
         XCTAssertEqual(policy.profile, "custom")
         XCTAssertFalse(policy.runsCuaDriver)
         var actions = SystemActions.registry(home: NSTemporaryDirectory(), probe: { [:] })
@@ -44,7 +40,7 @@ final class PolicyProfileTests: XCTestCase {
         for name in ["screenshot", "ax.tree"] {
             XCTAssertEqual(dispatcher.dispatch(Request(action: name), policy: policy).result?["served"], .bool(true))
         }
-        let operate = parse(#"{"profile":"operate"}"#)
+        let operate = parsePolicy(#"{"profile":"operate"}"#)
         for name in ["ax.press", "input.click", "input.keys", "app.open"] {
             XCTAssertTrue(policy.allows(name))
             XCTAssertNil(actions[name])
@@ -54,9 +50,7 @@ final class PolicyProfileTests: XCTestCase {
     }
 
     func testMissingPolicyObservesButUnsafeOrInvalidRestricts() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dir = try makeTempDir()
         let missing = dir.appendingPathComponent("missing.json")
         XCTAssertTrue(Policy.load(path: missing.path).allows("screenshot"))
         XCTAssertFalse(Policy.load(path: missing.path).allows("cua.lease"))
@@ -71,9 +65,9 @@ final class PolicyProfileTests: XCTestCase {
         let fifo = dir.appendingPathComponent("fifo")
         XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
         XCTAssertFalse(Policy.load(path: fifo.path).allows("screenshot"))
-        XCTAssertFalse(parse(#"{"profile":"observe"}"#, owner: 501).allows("screenshot"))
+        XCTAssertFalse(parsePolicy(#"{"profile":"observe"}"#, owner: 501).allows("screenshot"))
         for mode: mode_t in [0o664, 0o646] {
-            XCTAssertFalse(parse(#"{"profile":"observe"}"#, mode: mode).allows("screenshot"))
+            XCTAssertFalse(parsePolicy(#"{"profile":"observe"}"#, mode: mode).allows("screenshot"))
         }
         let oversized = Data((#"{"profile":"observe"}"# + String(repeating: " ", count: 1_048_576)).utf8)
         try oversized.write(to: file)
@@ -81,7 +75,7 @@ final class PolicyProfileTests: XCTestCase {
         XCTAssertFalse(Policy.parse(oversized, owner: 0, mode: 0o644).allows("screenshot"))
         for raw in [#"{"profile":"unknown"}"#, #"{"profile":"observe","actions":{}}"#,
                     #"{"profile":null,"actions":{}}"#, #"{"profile":1}"#, "{}", "invalid"] {
-            let policy = parse(raw)
+            let policy = parsePolicy(raw)
             XCTAssertTrue(policy.allows("status"))
             XCTAssertTrue(policy.allows("permissions"))
             XCTAssertFalse(policy.allows("screenshot"), raw)
@@ -93,9 +87,9 @@ final class PolicyProfileTests: XCTestCase {
         let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: "/nonexistent-lina-test", probe: { [:] }))
         let cases: [(Policy, JSONValue)] = [
             (Policy.load(path: "/nonexistent-lina-policy"), metadata("observe", "builtin")),
-            (parse(#"{"profile":"observe"}"#), metadata("observe", "root")),
-            (parse(#"{"profile":"operate"}"#), metadata("operate", "root")),
-            (parse(#"{"actions":{"ax.tree":{}}}"#), metadata("custom", "root")),
+            (parsePolicy(#"{"profile":"observe"}"#), metadata("observe", "root")),
+            (parsePolicy(#"{"profile":"operate"}"#), metadata("operate", "root")),
+            (parsePolicy(#"{"actions":{"ax.tree":{}}}"#), metadata("custom", "root")),
             (.restricted, metadata("restricted", "restricted")),
         ]
         for (policy, expected) in cases {
@@ -103,7 +97,7 @@ final class PolicyProfileTests: XCTestCase {
             XCTAssertTrue(response.ok)
             XCTAssertEqual(response.result?["policy"], expected)
         }
-        let custom = parse(#"{"actions":{"ax.tree":{}}}"#)
+        let custom = parsePolicy(#"{"actions":{"ax.tree":{}}}"#)
         XCTAssertFalse(custom.allows("screenshot"))
         XCTAssertTrue(custom.allows("ax.tree"))
     }
@@ -142,8 +136,7 @@ final class PolicyProfileTests: XCTestCase {
 
     func testCompiledProfilesMatchInstallerResource() throws {
         // The installer reads app/Resources/PolicyProfiles.json; the helper compiles the same table in.
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Resources/PolicyProfiles.json")
+        let url = packageRoot().appendingPathComponent("Resources/PolicyProfiles.json")
         let decoded = try JSONDecoder().decode([String: [String: JSONValue]].self, from: Data(contentsOf: url))
         XCTAssertEqual(decoded, Policy.profiles)
     }

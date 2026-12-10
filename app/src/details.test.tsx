@@ -1,0 +1,304 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { act } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { GoalItem, Run, TaskItem } from "./api/client";
+import { HttpSource } from "./data/http-source";
+import { SyntheticSource } from "./data/synthetic-source";
+import { REPORT_IDS } from "./fixtures/reports";
+import { CARD_IDS, generateScene, MANY_FINISHED } from "./fixtures/synthetic";
+import { story } from "./model/story";
+import { navigate } from "./router";
+import { openApp, typeText } from "./test/helpers";
+import { stateLabel, W } from "./words";
+
+afterEach(async () => {
+  await act(async () => cleanup());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+describe("item and goal details, runs, purpose and rename", () => {
+  test("follows link, task reports, done history, checked runs, run metadata suppression and two-run order", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const fSrc = new SyntheticSource({ now, manyFinished: true });
+    const earlier = fSrc.scene.rows.find((r) => r.id === "k-105")!;
+    (earlier as { since: number }).since = now - (MANY_FINISHED + 10) * 3 * 3600;
+    const vFollow = await openApp("#/items/k-106", { source: fSrc });
+    expect(within(await waitFor(() => vFollow.getByTestId("item-follows"))).getByRole("link").textContent).toBe(earlier.title);
+    vFollow.unmount();
+
+    const vRep = await openApp("#/items/k-101", { source: new SyntheticSource({ delegatedTodos: true, reports: true }) });
+    const box = await waitFor(() => vRep.getByTestId("card-reports"));
+    await waitFor(() => expect(within(box).getByTestId("report-card").getAttribute("data-report")).toBe(REPORT_IDS.long));
+    vRep.unmount();
+
+    const scene = generateScene(undefined, { now: 1_800_000_000 });
+    const done = scene.rows.find((r) => r.id === "k-105")!;
+    expect(story(done, scene.rows).history.at(-1)?.text).toContain(done.line);
+
+    const k103 = scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-103")!;
+    const base103 = k103.task.runs[0];
+    k103.task.runs = [{ ...base103, attempt: 1, state: "rejected", line: "초안을 남김", at: base103.at }, { ...base103, attempt: 2, state: "unverified", line: null, at: base103.at + 1200 }];
+    expect(story(k103, scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 실패 · 초안을 남김", "검증 중"]);
+
+    const runSrc = new SyntheticSource({ now });
+    const k104 = runSrc.scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-104")!;
+    const b104 = k104.task.runs[0];
+    k104.task.runs = [1, 2, 3, 4].map((n, i) => ({ ...b104, attempt: n, state: (["unverified", "proven", "accepted", "rejected"] as const)[i], line: null, artifacts: [], at: b104.at + n }));
+    expect(story(k104, runSrc.scene.rows).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual(["검증 중", "검증 통과", "검증 통과", "검증 실패"]);
+    const vRun = await openApp("#/items/k-104", { source: runSrc });
+    const itemRows = [...(await waitFor(() => vRun.getByTestId("item-history"))).querySelectorAll("[data-testid=history-row]")].map((r) => r.textContent ?? "");
+    expect(itemRows.filter((r) => r.includes("검증"))).toEqual([expect.stringContaining("검증 중"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 통과"), expect.stringContaining("검증 실패")]);
+    expect(itemRows.find((r) => r.includes("검증 중"))).not.toContain("완료");
+    vRun.unmount();
+
+    const metaSrc = new SyntheticSource({ now });
+    const kMeta = metaSrc.scene.rows.find((r): r is TaskItem => r.kind === "task" && r.id === "k-103")!;
+    const machines = kMeta.task.runs.map((r) => r.machine ?? "");
+    kMeta.task.runs = kMeta.task.runs.map((r) => ({ ...r, tool: "codex", cause: "timeout" }) as Run);
+    const vMeta = await openApp("#/items/k-103", { source: metaSrc });
+    const rMeta = [...(await waitFor(() => vMeta.getByTestId("item-history"))).querySelectorAll("[data-kind=run]")].map((r) => r.textContent ?? "");
+    expect(rMeta).toHaveLength(3);
+    expect(rMeta[0]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과 · 오류 문구 초안을 남김$/);
+    expect(rMeta[1]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 검증 통과$/);
+    expect(rMeta[2]).toMatch(/^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · 중단됨$/);
+    for (const row of rMeta) for (const word of ["codex", "timeout", ...machines]) expect(row).not.toContain(word);
+  });
+
+  test("goal and task render purpose under 왜 (not direction or done_when) and format bullet lists", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const s1 = new SyntheticSource({ now });
+    (s1.scene.rows.find((r) => r.id === "G1") as GoalItem).goal.purpose = "릴리스 전에 끝낼 일:\n- 바뀐 점을 모두 적음\n* 노트를 한곳에 올림";
+    const v1 = await openApp("#/items/G1", { source: s1 });
+    const why1 = await waitFor(() => v1.getByTestId("item-why"));
+    expect(within(why1).getByText("릴리스 전에 끝낼 일:").tagName).toBe("P");
+    expect(within(why1).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["바뀐 점을 모두 적음", "노트를 한곳에 올림"]);
+    v1.unmount();
+
+    const s2 = new SyntheticSource({ now });
+    const g2 = s2.scene.rows.find((r): r is GoalItem => r.id === "G1")!;
+    g2.goal.purpose = "다음 달 안에 모임 날짜를 정하려고 (#1699 참고)";
+    g2.goal.direction = "모임 날짜가 달력에 올라감";
+    const v2 = await openApp("#/items/G1", { source: s2 });
+    expect(within(await waitFor(() => v2.getByTestId("item-why"))).getByText("다음 달 안에 모임 날짜를 정하려고 (#1699 참고)")).toBeTruthy();
+    expect(v2.container.textContent).not.toContain("모임 날짜가 달력에 올라감");
+    v2.unmount();
+
+    const s3 = new SyntheticSource({ now });
+    const g3 = s3.scene.rows.find((r): r is GoalItem => r.id === "G1")!;
+    g3.goal.purpose = null;
+    g3.goal.direction = "모임 날짜가 달력에 올라감";
+    const v3 = await openApp("#/items/G1", { source: s3 });
+    await waitFor(() => expect(v3.getByTestId("detail-pane").textContent).toContain(g3.title));
+    expect(v3.queryByTestId("item-why")).toBeNull();
+    expect(v3.container.textContent).not.toContain("모임 날짜가 달력에 올라감");
+    v3.unmount();
+
+    const s4 = new SyntheticSource({ now });
+    const tasks = s4.scene.rows.filter((r): r is TaskItem => r.kind === "task");
+    tasks[0].task.purpose = "모두가 올 수 있는 날을 고르려고";
+    const v4 = await openApp(`#/items/${tasks[0].id}`, { source: s4 });
+    const w4 = await waitFor(() => v4.getByTestId("item-why"));
+    expect(w4.textContent).toContain("모두가 올 수 있는 날을 고르려고");
+    expect(w4.textContent).not.toContain(tasks[0].task.done_when);
+    v4.unmount();
+
+    const v5 = await openApp(`#/items/${tasks[1].id}`, { source: new SyntheticSource({ scene: s4.scene }) });
+    await waitFor(() => v5.getByTestId("item-history"));
+    expect(v5.queryByTestId("item-why")).toBeNull();
+    expect(v5.container.textContent).not.toContain(tasks[1].task.done_when);
+  });
+
+  test("goal inline rename saves title, skips empty input, Escape cancels, and maps server refusals", async () => {
+    const startEdit = async () => {
+      const view = await openApp("#/goals/G1");
+      const scr = await waitFor(() => view.getByTestId("screen-goal"));
+      const old = view.source.scene.rows.find((r) => r.id === "G1")!.title;
+      fireEvent.click(within(scr).getByRole("button", { name: W.renameGoal(old) }));
+      const field = await waitFor(() => within(scr).getByRole("textbox", { name: W.goalTitle }) as HTMLInputElement);
+      expect(field.value).toBe(old);
+      expect(document.activeElement).toBe(field);
+      const enter = (title: string) => { typeText(field, title); fireEvent.keyDown(field, { key: "Enter" }); };
+      return { view, source: view.source, old, scr, field, enter };
+    };
+
+    const e1 = await startEdit();
+    e1.enter("배포 안내문 정리");
+    await waitFor(() => expect(within(e1.scr).getByRole("heading", { level: 1 }).textContent).toBe("배포 안내문 정리"));
+    expect(within(e1.scr).queryByRole("textbox")).toBeNull();
+    e1.view.unmount();
+
+    const sent: string[] = [];
+    const e2 = await startEdit();
+    const origRename = e2.source.rename.bind(e2.source);
+    e2.source.rename = (id, b) => (sent.push(b.title), origRename(id, b));
+    e2.enter("  ");
+    expect(sent).toEqual([]);
+    expect(within(e2.scr).getByRole("textbox", { name: W.goalTitle })).toBe(e2.field);
+    fireEvent.keyDown(e2.field, { key: "Escape" });
+    await waitFor(() => expect(within(e2.scr).getByRole("heading", { level: 1 }).textContent).toBe(e2.old));
+    e2.view.unmount();
+
+    for (const [status, code, line] of [[400, "empty_title", W.renameRefused.empty_title], [400, "unknown_item", W.renameRefused.unknown_item], [400, "title_locked", W.renameFailed], [403, "not_owner_device", "이 기기에서는 바꿀 수 없음"]] as const) {
+      const e = await startEdit();
+      e.source.rename = async () => ({ ok: false, status, detail: "core message text", code });
+      e.enter("배포 안내문 정리");
+      await waitFor(() => expect(within(e.scr).getByRole("alert").textContent).toBe(line));
+      expect(e.scr.textContent).not.toContain("core message text");
+      if (code === "not_owner_device") expect(e.scr.textContent).not.toContain(W.retry);
+      else expect(e.source.scene.rows.find((r) => r.id === "G1")!.title).toBe(e.old);
+      e.view.unmount();
+    }
+
+    const calls: unknown[] = [];
+    const http = new HttpSource({ fetch: (async (url: string, init?: RequestInit) => { calls.push([init?.method, url, init?.body ? JSON.parse(String(init.body)) : null]); return new Response("{}", { status: 200 }); }) as typeof fetch, token: () => "token-a" });
+    await http.rename("G 1", { title: "배포 안내문 정리" });
+    expect(calls).toEqual([["POST", "/api/lina/work/items/G%201/title", { title: "배포 안내문 정리" }]]);
+    const errRes = await new HttpSource({ fetch: (async () => new Response(JSON.stringify({ error: { code: "empty_title", message: "the title is empty" } }), { status: 400 })) as typeof fetch }).rename("G1", { title: "" });
+    expect(errRes).toEqual({ ok: false, status: 400, detail: "the title is empty", code: "empty_title" });
+  });
+});
+
+describe("goal card live updates, todo detail, pane chrome and status reading", () => {
+  test("goal card in chat updates line/done state live and opens attached run file in sidebar", async () => {
+    class GoalSession extends SyntheticSource {
+      writeLine(id: string, line: string) { this.scene.rows.find((r) => r.id === id)!.line = line; this.changed({ source: "work", kind: "goal", id }); }
+    }
+    const id = CARD_IDS.goals[0];
+    const s1 = new GoalSession({ cards: true, now: Math.floor(Date.now() / 1000) });
+    const v1 = await openApp("#/talk/ag-1", { wide: false, source: s1 });
+    const cardText = () => v1.container.querySelector(`[data-testid=item-card][data-item="${id}"] .item-card-status .one-line`)?.textContent;
+    expect(cardText()).toBe(s1.scene.rows.find((r) => r.id === id)!.line);
+    await waitFor(() => expect(v1.store.live).toBe("open"));
+    s1.writeLine(id, "견적서 세 장을 모았어요.");
+    await waitFor(() => expect(cardText()).toBe("견적서 세 장을 모았어요."), { timeout: 3_000 });
+    Object.assign(s1.scene.rows.find((r) => r.id === id)!, { state: "done", since: Math.floor(Date.now() / 1000) });
+    s1.writeLine(id, "견적서 세 장을 보냈어요.");
+    await waitFor(() => expect(v1.container.querySelector(`[data-testid=item-card][data-item="${id}"]`)?.classList.contains("is-struck")).toBe(true), { timeout: 3_000 });
+    expect(cardText()).toBe("견적서 세 장을 보냈어요.");
+    expect(v1.store.get("items")?.items.some((r) => r.id === id)).toBe(false);
+    v1.unmount();
+
+    const s2 = new SyntheticSource({ cards: true, now: Math.floor(Date.now() / 1000) });
+    const task = s2.scene.rows.find((r) => r.id === "k-204")!;
+    const run = task.kind === "task" ? task.task.runs[0].run : "";
+    const v2 = await openApp("#/talk/ag-1", { wide: false, source: s2 });
+    const find = () => v2.container.querySelector<HTMLButtonElement>("[data-testid=item-card][data-item=G9] .item-card-file");
+    await waitFor(() => expect(find()?.textContent).toBe("이사 체크리스트.pdf"));
+    find()!.click();
+    expect(decodeURIComponent(window.location.hash)).toBe(`#/talk/ag-1/runs/${run}/이사 체크리스트.pdf`);
+    await waitFor(() => expect(v2.getByTestId("screen-file").textContent).toContain("240"));
+    expect(v2.getByTestId("side-title").textContent).toBe("이사 체크리스트.pdf");
+  });
+
+  test("todo detail omits reply field, links keeper chat unless beside it, and shows due day without 결정 필요", async () => {
+    const detailEl = (v: ReturnType<typeof render>) => waitFor(() => {
+      const el = v.container.querySelector("article[data-testid=screen-item]") as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    for (const wide of [true, false]) {
+      for (const id of ["T2", "T3", "G3-ask"]) {
+        const view = await openApp(`#/items/${id}`, { wide });
+        const det = await detailEl(view);
+        expect(within(det).queryAllByRole("textbox")).toHaveLength(0);
+        expect(within(det).queryByTestId("talk")).toBeNull();
+        expect(within(det).getByTestId("item-keeper").textContent).toMatch(/^\S+ 챙김$/);
+        const link = within(det).getByTestId("item-chat");
+        expect(link.textContent).toMatch(/^\S+[와과] 대화 ›$/);
+        fireEvent.click(link);
+        await waitFor(() => expect(window.location.hash).toMatch(new RegExp(`^#/talk/ag-\\d\\?card=${id}$`)));
+        view.unmount();
+      }
+      const vT3 = await openApp("#/items/T3", { wide });
+      const dT3 = await detailEl(vT3);
+      expect(within(dT3).getByTestId("item-due")).toBeTruthy();
+      expect(dT3.textContent).not.toContain("결정 필요");
+      vT3.unmount();
+    }
+    const chat = await openApp("#/talk/ag-1", { wide: true });
+    await act(async () => navigate({ name: "item", id: "T2" }));
+    const dSide = await detailEl(chat);
+    expect(within(dSide).queryByTestId("item-chat")).toBeNull();
+    await waitFor(() => expect(chat.getAllByRole("textbox")).toHaveLength(1));
+  });
+
+  test("QA detail chrome: desktop pane 닫기/Esc (except IME), phone sheet single 닫기, and goal in talk adds no textbox", async () => {
+    for (const close of ["button", "escape"] as const) {
+      const v = await openApp("#/items/k-101");
+      const pane = v.getByTestId("detail-frame");
+      const btn = within(pane.querySelector(".detail-head") as HTMLElement).getByRole("button", { name: "닫기" });
+      if (close === "button") fireEvent.click(btn);
+      else fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(v.queryByTestId("detail-pane")).toBeNull());
+      expect(v.getByTestId("screen-todos")).toBeTruthy();
+      v.unmount();
+    }
+    const vIme = await openApp("#/items/k-101");
+    fireEvent.keyDown(document, { key: "Escape", isComposing: true });
+    expect(vIme.queryByTestId("detail-pane")).not.toBeNull();
+    vIme.unmount();
+
+    const vPhone = await openApp("#/items/k-101", { wide: false });
+    const sheet = vPhone.getByTestId("detail-frame");
+    expect(within(sheet).getAllByRole("button", { name: "닫기" })).toHaveLength(1);
+    expect(sheet.querySelector(".detail-head [data-testid=frame-close]")).toBeNull();
+    vPhone.unmount();
+
+    const vWideTalk = await openApp("#/talk/ag-1/items/G1", { wide: true });
+    await waitFor(() => expect(vWideTalk.getByTestId("side-panel").querySelector("[data-testid=screen-goal]")).not.toBeNull());
+    expect(vWideTalk.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
+    expect(within(vWideTalk.getByTestId("side-panel")).queryByRole("textbox", { name: "메시지" })).toBeNull();
+    vWideTalk.unmount();
+
+    const vPhoneTalk = await openApp("#/talk/ag-1/items/G1", { wide: false });
+    const gEl = await waitFor(() => { const s = vPhoneTalk.container.querySelector("[data-testid=screen-goal]"); expect(s).not.toBeNull(); return s as HTMLElement; });
+    expect(within(gEl).queryByRole("textbox", { name: "메시지" })).toBeNull();
+    expect(vPhoneTalk.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
+    expect(vPhoneTalk.getByTestId("side-panel").getAttribute("data-form")).toBe("sheet");
+    expect(vPhoneTalk.queryByTestId("agent-card")).toBeNull();
+  });
+
+  test("status reading never doubles 대기 and accurately distinguishes queue, no-machine and 결정 필요", async () => {
+    expect(stateLabel("waiting", "feedback")).toBe("승인 필요");
+    expect(stateLabel("waiting", "decision")).toBe("결정 필요");
+    expect(stateLabel("waiting", "blocked_by_item")).toBe("다른 일 대기");
+    expect(stateLabel("waiting", "hold")).toBe("대기 · 보류");
+    expect(stateLabel("stopped", "feedback")).toBe("중단됨 · 승인 필요");
+    for (const reason of ["feedback", "decision", "blocked_by_item", "hold", "review", null])
+      for (const state of ["planned", "in_progress", "waiting", "stopped", "done"] as const) expect(stateLabel(state, reason)).not.toMatch(/대기.*대기/);
+
+    const vk109 = await openApp("#/items/k-109");
+    expect((await waitFor(() => vk109.container.querySelector("article.detail [data-testid=state]")))?.textContent).toBe("머신 없음");
+    vk109.unmount();
+
+    for (const [hash, word] of [["#/goals/G11", "머신 없음"], ["#/goals/G10", "대기열"]]) {
+      const vg = await openApp(hash);
+      const det = await waitFor(() => vg.container.querySelector("article.detail")!);
+      await waitFor(() => expect(det.querySelector("[data-testid=row]")).not.toBeNull());
+      expect(det.querySelector("[data-testid=state]")?.textContent).toBe(word);
+      const states = [...det.querySelectorAll("[data-testid=state]")].map((s) => s.textContent);
+      expect(states).not.toContain("대기");
+      if (hash === "#/goals/G10") {
+        expect(det.querySelector(`[data-testid=row] a[href="#/items/k-107"] [data-testid=state]`)?.parentElement?.textContent).toBe("대기열");
+        expect(states).toContain("대기열");
+        expect(det.textContent).not.toContain("진행 중");
+      }
+      vg.unmount();
+    }
+
+    const vg3 = await openApp("#/goals/G3");
+    const d3 = await waitFor(() => vg3.container.querySelector("article.detail")!);
+    expect(d3.querySelector("[data-testid=state]")?.textContent).toBe("결정 필요");
+    expect(d3.textContent!.replace(/대기열|다른 일 대기/g, "")).not.toContain("대기");
+    expect((d3.textContent?.match(/결정 필요|승인 필요/g) ?? []).length).toBe(1);
+    vg3.unmount();
+
+    const vAsk = await openApp("#/items/G3-ask");
+    const pAsk = await waitFor(() => vAsk.container.querySelector("article.detail")!);
+    expect(pAsk.querySelector("[data-testid=state]")?.textContent).toBe("결정 필요");
+    expect((pAsk.textContent?.match(/결정 필요|승인 필요/g) ?? []).length).toBe(1);
+  });
+});

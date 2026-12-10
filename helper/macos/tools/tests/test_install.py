@@ -101,6 +101,8 @@ class FakeBackend(install.Backend):
 
 
 class InstallTestCase(unittest.TestCase):
+    user = 'agent'
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -118,12 +120,63 @@ class InstallTestCase(unittest.TestCase):
     def path(self, logical):
         return Path(self.b.p(logical))
 
+    def read_plist(self, logical):
+        return plistlib.loads(self.path(logical).read_bytes())
+
+    def read_json(self, logical):
+        return json.loads(self.path(logical).read_text())
+
+    def mode(self, logical):
+        return stat.S_IMODE(self.path(logical).stat().st_mode)
+
     def version(self, logical):
-        return plistlib.loads((self.path(logical) / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+        return self.read_plist(logical + '/Contents/Info.plist')['CFBundleShortVersionString']
 
     def install(self, **kw):
-        return install.cmd_install(self.b, 'agent', self.candidate(**kw), TEAM, False)
+        return install.cmd_install(self.b, self.user, self.candidate(**kw), TEAM, False)
 
+    def upgrade(self, **kw):
+        return install.cmd_upgrade(self.b, self.user, self.candidate(**kw), False)
+
+    def assert_agent_plist(self, path=AGENT_PLIST, dev=False):
+        expected = {'Label': install.LABEL, 'ProgramArguments': [install.EXE, 'serve'],
+                    'KeepAlive': True, 'RunAtLoad': True,
+                    'LimitLoadToSessionType': 'Aqua', 'ProcessType': 'Interactive'}
+        if dev:
+            expected['EnvironmentVariables'] = {'LINA_HELPER_DEV': '1'}
+        self.assertEqual(self.read_plist(path), expected)
+
+    def assert_event_order(self, *events):
+        indices = [self.b.events.index(e) for e in events]
+        self.assertEqual(indices, sorted(indices))
+
+    def assert_install_refused(self, regex, **kw):
+        with self.assertRaisesRegex(install.InstallError, regex):
+            self.install(**kw)
+        self.assertFalse(self.path(APP).exists())
+
+    def stub_launchctl_print(self, codes):
+        real = self.b.launchctl
+        seq = iter(codes) if not isinstance(codes, int) else None
+
+        def launchctl(*args):
+            if args[0] == 'print':
+                self.b.log('launchctl', *args)
+                return (next(seq) if seq is not None else codes), ''
+            return real(*args)
+        self.b.launchctl = launchctl
+
+    def fail_staged_rename(self):
+        rename = self.b.rename
+
+        def wrapped(src, dst):
+            if src == self.b.paths.STAGED and dst == APP:
+                raise OSError('injected rename failure')
+            return rename(src, dst)
+        self.b.rename = wrapped
+
+
+class InstallTests(InstallTestCase):
     def test_nested_upstream_driver_verified_with_its_own_team_even_in_lab_mode(self):
         for adhoc in (False, True):
             self.b.cua_team = 'YCK386LBJ7'; self.b.cua_valid = True
@@ -142,18 +195,10 @@ class InstallTestCase(unittest.TestCase):
             with self.assertRaises(install.InstallError):
                 install.verify_candidate(self.b, app, TEAM, adhoc)
 
-    def event_index(self, event):
-        return self.b.events.index(event)
-
-
-class InstallTests(InstallTestCase):
     def test_install_creates_everything(self):
         self.install()
         self.assertEqual(self.version(APP), '1.0')
-        agent = plistlib.loads(self.path(AGENT_PLIST).read_bytes())
-        self.assertEqual(agent, {'Label': 'app.lina-os.helper', 'ProgramArguments': [APP + '/Contents/MacOS/lina-helper', 'serve'],
-                                 'KeepAlive': True, 'RunAtLoad': True, 'LimitLoadToSessionType': 'Aqua',
-                                 'ProcessType': 'Interactive'})
+        self.assert_agent_plist()
         self.assertTrue(self.path(CTL_LINK).is_symlink())
         self.assertEqual(os.readlink(self.path(CTL_LINK)), APP + '/Contents/Helpers/lina-helperctl')
         self.assertIn(('launchctl', 'bootstrap', 'gui/501', AGENT_PLIST), self.b.events)
@@ -161,9 +206,9 @@ class InstallTests(InstallTestCase):
 
     def test_policy_file_mode_and_owner_request(self):
         self.install()
-        self.assertEqual(stat.S_IMODE(self.path(POLICY).stat().st_mode), 0o644)
+        self.assertEqual(self.mode(POLICY), 0o644)
         self.assertIn(('chown', POLICY + '.tmp-lina', 'root', 'wheel'), self.b.events)
-        policy = json.loads(self.path(POLICY).read_text())
+        policy = self.read_json(POLICY)
         self.assertEqual(sorted(policy['actions']), ['ax.tree', 'screenshot'])
         self.assertTrue(all(isinstance(v, dict) for v in policy['actions'].values()))
         self.assertEqual(policy['actions']['ax.tree'], {'max_depth': 8, 'max_nodes': 2000})
@@ -171,16 +216,14 @@ class InstallTests(InstallTestCase):
 
     def test_state_is_root_only_and_lists_created_paths(self):
         self.install()
-        self.assertEqual(stat.S_IMODE(self.path(STATE).stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.path('/var/db/lina-helper').stat().st_mode), 0o700)
+        self.assertEqual(self.mode(STATE), 0o600)
+        self.assertEqual(self.mode('/var/db/lina-helper'), 0o700)
         self.assertIn(('chown', STATE + '.tmp-lina', 'root', 'wheel'), self.b.events)
-        paths = {e['path'] for e in json.loads(self.path(STATE).read_text())['created']}
+        paths = {e['path'] for e in self.read_json(STATE)['created']}
         self.assertTrue({APP, AGENT_PLIST, POLICY, CTL_LINK} <= paths)
 
     def test_refuses_ad_hoc(self):
-        with self.assertRaisesRegex(install.InstallError, 'ad-hoc'):
-            self.install(adhoc=True)
-        self.assertFalse(self.path(APP).exists())
+        self.assert_install_refused('ad-hoc', adhoc=True)
         self.assertFalse(self.path(STATE).exists())
         self.assertFalse(self.path('/Applications/.lina-helper-staging').exists())
 
@@ -191,28 +234,22 @@ class InstallTests(InstallTestCase):
     def test_ad_hoc_lab_install_runs_the_helper_in_development_mode(self):
         # Without it the teamless helper rejects every client, even permissions and status (lina#60).
         install.cmd_install(self.b, 'agent', self.candidate(adhoc=True), None, True)
-        agent = plistlib.loads(self.path(AGENT_PLIST).read_bytes())
-        self.assertEqual(agent['EnvironmentVariables'], {'LINA_HELPER_DEV': '1'})
+        self.assert_agent_plist(dev=True)
 
     def test_ad_hoc_upgrade_repairs_an_agent_without_development_mode(self):
         install.cmd_install(self.b, 'agent', self.candidate(adhoc=True, version='1.0'), None, True)
         self.path(AGENT_PLIST).write_bytes(install.agent_plist(False))  # as written before lina#60
         install.cmd_upgrade(self.b, 'agent', self.candidate(adhoc=True, version='2.0'), True, skip_grant_check=True)
-        agent = plistlib.loads(self.path(AGENT_PLIST).read_bytes())
-        self.assertEqual(agent['EnvironmentVariables'], {'LINA_HELPER_DEV': '1'})
+        self.assert_agent_plist(dev=True)
 
     def test_refuses_wrong_bundle_id(self):
-        with self.assertRaisesRegex(install.InstallError, 'bundle ID'):
-            self.install(bundle_id='com.example.other')
-        self.assertFalse(self.path(APP).exists())
+        self.assert_install_refused('bundle ID', bundle_id='com.example.other')
 
     def test_refuses_wrong_signing_identifier(self):
-        with self.assertRaisesRegex(install.InstallError, 'identifier'):
-            self.install(identifier='com.example.other')
+        self.assert_install_refused('identifier', identifier='com.example.other')
 
     def test_refuses_other_team(self):
-        with self.assertRaisesRegex(install.InstallError, 'requirement'):
-            self.install(team='ABCDE12345')
+        self.assert_install_refused('requirement', team='ABCDE12345')
 
     def test_install_requires_team_and_refuses_reinstall(self):
         with self.assertRaisesRegex(install.InstallError, '--team'):
@@ -224,25 +261,14 @@ class InstallTests(InstallTestCase):
 
 class LaunchdTimingTests(InstallTestCase):
     def test_bootout_waits_until_launchd_drops_the_service(self):
-        b = self.b
-        prints = iter([0, 0, 113])
-        real = b.launchctl
-
-        def launchctl(*args):
-            if args[0] == 'print':
-                b.log('launchctl', *args)
-                return next(prints), ''
-            return real(*args)
-        b.launchctl = launchctl
-        install.bootout(b, 501)
-        self.assertEqual(sum(1 for e in b.events if e[:2] == ('launchctl', 'print')), 3)
+        self.stub_launchctl_print([0, 0, 113])
+        install.bootout(self.b, 501)
+        self.assertEqual(sum(1 for e in self.b.events if e[:2] == ('launchctl', 'print')), 3)
 
     def test_bootout_gives_up_loudly(self):
-        b = self.b
-        real = b.launchctl
-        b.launchctl = lambda *a: (b.log('launchctl', *a), (0, ''))[1] if a[0] == 'print' else real(*a)
+        self.stub_launchctl_print(0)
         with self.assertRaisesRegex(install.InstallError, 'still lists'):
-            install.bootout(b, 501)
+            install.bootout(self.b, 501)
 
     def test_installed_bundle_is_chowned_to_root(self):
         self.install()
@@ -255,9 +281,6 @@ class UpgradeTests(InstallTestCase):
         self.install(version='1.0')
         self.b.events.clear()
         self.b.perm_results = [{'accessibility': True, 'screen_recording': True}]
-
-    def upgrade(self, **kw):
-        return install.cmd_upgrade(self.b, 'agent', self.candidate(**kw), False)
 
     def test_refuses_different_requirement(self):
         other = requirement('ABCDE12345')
@@ -282,24 +305,22 @@ class UpgradeTests(InstallTestCase):
 
     def test_atomic_replace_order(self):
         self.upgrade(version='2.0')
-        ev = self.b.events
-        bootout = ev.index(('launchctl', 'bootout', 'gui/501/app.lina-os.helper'))
-        to_prev = ev.index(('rename', APP, PREVIOUS))
-        into_place = ev.index(('rename', STAGED, APP))
-        bootstrap = ev.index(('launchctl', 'bootstrap', 'gui/501', AGENT_PLIST))
-        self.assertLess(bootout, to_prev)
-        self.assertLess(to_prev, into_place)
-        self.assertLess(into_place, bootstrap)
+        self.assert_event_order(
+            ('launchctl', 'bootout', 'gui/501/app.lina-os.helper'),
+            ('rename', APP, PREVIOUS),
+            ('rename', STAGED, APP),
+            ('launchctl', 'bootstrap', 'gui/501', AGENT_PLIST),
+        )
         self.assertEqual(self.version(APP), '2.0')
         self.assertEqual(self.version(PREVIOUS), '1.0')
         self.assertFalse(self.path('/Applications/.lina-helper-staging').exists())
-        self.assertEqual(json.loads(self.path(STATE).read_text())['installed_version'], '2.0')
+        self.assertEqual(self.read_json(STATE)['installed_version'], '2.0')
 
     def test_signed_upgrade_leaves_the_agent_unchanged(self):
         before = self.path(AGENT_PLIST).read_bytes()
         self.upgrade(version='2.0')
         self.assertEqual(self.path(AGENT_PLIST).read_bytes(), before)
-        self.assertNotIn('EnvironmentVariables', plistlib.loads(before))
+        self.assertNotIn('EnvironmentVariables', self.read_plist(AGENT_PLIST))
 
     def test_upgrade_keeps_existing_policy(self):
         self.path(POLICY).write_text('{"local": true}')
@@ -320,14 +341,14 @@ class UpgradeTests(InstallTestCase):
         install.cmd_rollback(self.b, 'agent')
         self.assertEqual(self.version(APP), '1.0')
         self.assertEqual(self.version(PREVIOUS), '2.0')
-        ev = self.b.events
-        order = [ev.index(('launchctl', 'bootout', 'gui/501/app.lina-os.helper')),
-                 ev.index(('rename', PREVIOUS, STAGED)),
-                 ev.index(('rename', APP, PREVIOUS)),
-                 ev.index(('rename', STAGED, APP)),
-                 ev.index(('launchctl', 'bootstrap', 'gui/501', AGENT_PLIST))]
-        self.assertEqual(order, sorted(order))
-        self.assertEqual(json.loads(self.path(STATE).read_text())['installed_version'], '1.0')
+        self.assert_event_order(
+            ('launchctl', 'bootout', 'gui/501/app.lina-os.helper'),
+            ('rename', PREVIOUS, STAGED),
+            ('rename', APP, PREVIOUS),
+            ('rename', STAGED, APP),
+            ('launchctl', 'bootstrap', 'gui/501', AGENT_PLIST),
+        )
+        self.assertEqual(self.read_json(STATE)['installed_version'], '1.0')
 
     def test_rollback_accepts_a_backup_built_before_cua_driver(self):
         # The installed 1.0 predates the embedded driver; upgrading to 2.0 keeps it as the backup.
@@ -372,8 +393,7 @@ class UpgradeTests(InstallTestCase):
 
     def test_upgrade_bootout_timeout_keeps_existing_backup(self):
         self.upgrade(version='2.0')
-        real = self.b.launchctl
-        self.b.launchctl = lambda *a: (0, '') if a[0] == 'print' else real(*a)
+        self.stub_launchctl_print(0)
         with self.assertRaisesRegex(install.InstallError, 'still lists'):
             self.upgrade(version='3.0')
         self.assertEqual(self.version(APP), '2.0')
@@ -381,8 +401,7 @@ class UpgradeTests(InstallTestCase):
 
     def test_rollback_bootout_timeout_keeps_both_bundles(self):
         self.upgrade(version='2.0')
-        real = self.b.launchctl
-        self.b.launchctl = lambda *a: (0, '') if a[0] == 'print' else real(*a)
+        self.stub_launchctl_print(0)
         with self.assertRaisesRegex(install.InstallError, 'still lists'):
             install.cmd_rollback(self.b, 'agent')
         self.assertEqual(self.version(APP), '2.0')
@@ -422,7 +441,7 @@ class StatusRemoveTests(InstallTestCase):
         victim = self.path('/etc/passwd')
         victim.parent.mkdir(parents=True)
         victim.write_text('x')
-        state = json.loads(self.path(STATE).read_text())
+        state = self.read_json(STATE)
         state['created'].append({'path': '/etc/passwd', 'kind': 'file'})
         self.path(STATE).write_text(json.dumps(state))
 
@@ -459,9 +478,6 @@ class UserModeTests(InstallTestCase):
         self.user = self.b.configure_mode('user')
         self.paths = self.b.paths
 
-    def install(self, **kw):
-        return install.cmd_install(self.b, self.user, self.candidate(**kw), TEAM, False)
-
     def test_user_layout_ownership_and_plist(self):
         self.install()
         self.assertEqual(self.user, 'test-admin')
@@ -469,12 +485,9 @@ class UserModeTests(InstallTestCase):
         self.assertEqual(self.paths.STATE, '/Users/test-admin/Library/Application Support/LINA Helper/install/state.json')
         for path in [self.paths.STAGED, self.paths.PREVIOUS]:
             self.assertEqual(Path(path).parent.parent, Path('/Applications'))
-        agent = plistlib.loads(self.path(self.paths.AGENT_PLIST).read_bytes())
-        self.assertEqual(agent, {'Label': install.LABEL, 'ProgramArguments': [install.EXE, 'serve'],
-                                'KeepAlive': True, 'RunAtLoad': True,
-                                'LimitLoadToSessionType': 'Aqua', 'ProcessType': 'Interactive'})
-        self.assertEqual(stat.S_IMODE(self.path(self.paths.AGENT_PLIST).stat().st_mode), 0o644)
-        self.assertEqual(stat.S_IMODE(self.path(self.paths.STATE).stat().st_mode), 0o600)
+        self.assert_agent_plist(self.paths.AGENT_PLIST)
+        self.assertEqual(self.mode(self.paths.AGENT_PLIST), 0o644)
+        self.assertEqual(self.mode(self.paths.STATE), 0o600)
         for path in [APP, self.paths.AGENT_PLIST, self.paths.STATE]:
             self.assertEqual(self.path(path).stat().st_uid, os.geteuid())
         self.assertIn(('launchctl', 'bootstrap', 'gui/501', self.paths.AGENT_PLIST), self.b.events)
@@ -495,20 +508,19 @@ class UserModeTests(InstallTestCase):
         for kwargs, message in [({'adhoc': True}, 'ad-hoc'), ({'team': 'ABCDE12345'}, 'requirement'),
                                 ({'bundle_id': 'com.example.other'}, 'bundle ID'),
                                 ({'ctl_identifier': 'com.example.other'}, 'identifier')]:
-            with self.assertRaisesRegex(install.InstallError, message):
-                self.install(**kwargs)
-            self.assertFalse(self.path(APP).exists())
+            self.assert_install_refused(message, **kwargs)
 
     def test_upgrade_rollback_status_remove(self):
         self.install(version='1.0')
         self.b.perm_results = [{'accessibility': True, 'screen_recording': True}]
         self.b.events.clear()
-        install.cmd_upgrade(self.b, self.user, self.candidate(version='2.0'), False)
-        order = [self.b.events.index(e) for e in [
+        self.upgrade(version='2.0')
+        self.assert_event_order(
             ('launchctl', 'bootout', 'gui/501/app.lina-os.helper'),
-            ('rename', APP, self.paths.PREVIOUS), ('rename', self.paths.STAGED, APP),
-            ('launchctl', 'bootstrap', 'gui/501', self.paths.AGENT_PLIST)]]
-        self.assertEqual(order, sorted(order))
+            ('rename', APP, self.paths.PREVIOUS),
+            ('rename', self.paths.STAGED, APP),
+            ('launchctl', 'bootstrap', 'gui/501', self.paths.AGENT_PLIST),
+        )
         self.assertEqual(self.version(APP), '2.0')
         self.assertEqual(self.version(self.paths.PREVIOUS), '1.0')
         self.assertIn(('run_as_user', self.user, install.CTL_IN_APP, 'permissions'), self.b.events)
@@ -524,7 +536,7 @@ class UserModeTests(InstallTestCase):
         # Even a tampered user state cannot delete root-mode artifacts or other home files.
         self.path(POLICY).parent.mkdir(parents=True)
         self.path(POLICY).write_text('keep root policy')
-        state = json.loads(self.path(self.paths.STATE).read_text())
+        state = self.read_json(self.paths.STATE)
         state['created'].append({'path': POLICY, 'kind': 'file'})
         self.path(self.paths.STATE).write_text(json.dumps(state))
         install.cmd_remove(self.b, self.user)
@@ -537,11 +549,11 @@ class UserModeTests(InstallTestCase):
         self.install()
         self.b.perm_results = [None]
         with self.assertRaisesRegex(install.InstallError, 'did not answer'):
-            install.cmd_upgrade(self.b, self.user, self.candidate(version='2.0'), False)
+            self.upgrade(version='2.0')
         self.assertEqual(self.version(APP), '1.0')
         self.b.perm_results = [{'accessibility': True}, {'accessibility': False}]
         with self.assertRaisesRegex(install.InstallError, 'permissions differ'):
-            install.cmd_upgrade(self.b, self.user, self.candidate(version='2.0'), False)
+            self.upgrade(version='2.0')
         self.assertEqual(self.version(self.paths.PREVIOUS), '1.0')
         self.b.perm_results = [{'accessibility': False}, {'accessibility': True}]
         with self.assertRaisesRegex(install.InstallError, 'permissions differ'):
@@ -552,23 +564,16 @@ class UserModeTests(InstallTestCase):
         self.install()
         self.b.events.clear()
         with self.assertRaisesRegex(install.InstallError, 'requirement'):
-            install.cmd_upgrade(self.b, self.user,
-                                self.candidate(req=requirement(TEAM) + ' and info[x] = "y"'), False)
+            self.upgrade(req=requirement(TEAM) + ' and info[x] = "y"')
         self.assertEqual(self.version(APP), '1.0')
         self.assertFalse(any(e[:2] == ('launchctl', 'bootout') for e in self.b.events))
 
     def test_swap_failure_restores_installed_bundle(self):
         self.install()
         self.b.perm_results = [{'accessibility': True}]
-        rename = self.b.rename
-
-        def fail_candidate(src, dst):
-            if src == self.paths.STAGED and dst == APP:
-                raise OSError('injected rename failure')
-            return rename(src, dst)
-        self.b.rename = fail_candidate
+        self.fail_staged_rename()
         with self.assertRaisesRegex(install.InstallError, 'previous bundle restored'):
-            install.cmd_upgrade(self.b, self.user, self.candidate(version='2.0'), False)
+            self.upgrade(version='2.0')
         self.assertEqual(self.version(APP), '1.0')
         self.assertTrue(self.b.loaded)
         self.assertFalse(self.path(self.paths.STAGING_DIR).exists())
@@ -576,14 +581,8 @@ class UserModeTests(InstallTestCase):
     def test_rollback_failure_preserves_both_versions(self):
         self.install()
         self.b.perm_results = [{'accessibility': True}]
-        install.cmd_upgrade(self.b, self.user, self.candidate(version='2.0'), False)
-        rename = self.b.rename
-
-        def fail_previous(src, dst):
-            if src == self.paths.STAGED and dst == APP:
-                raise OSError('injected rename failure')
-            return rename(src, dst)
-        self.b.rename = fail_previous
+        self.upgrade(version='2.0')
+        self.fail_staged_rename()
         with self.assertRaisesRegex(install.InstallError, 'nothing changed'):
             install.cmd_rollback(self.b, self.user)
         self.assertEqual(self.version(APP), '2.0')

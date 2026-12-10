@@ -1,6 +1,6 @@
 # LINA's engine
 
-This folder is LINA's independent fork of oh-my-pi, forked from `e8c09171198f8efaff4aefd54c8ce892a529b742` (`19.4.6`, recorded in `UPSTREAM`) and maintained directly for LINA without tracking upstream merges (`docs/core/engine.md` at the repository root).
+This folder is LINA's own agent engine (forked from oh-my-pi `19.4.6` at `e8c09171198f8efaff4aefd54c8ce892a529b742`, maintained directly for LINA; modify it freely to fit LINA, see `docs/core/engine.md` at the repository root).
 
 - LINA's own entry, build, checks, and integration tests live in `lina/`.
 - The engine has no model-provider sign-in path and stores no provider token. `lina/checks/provider-login.ts` fails CI if one comes back.
