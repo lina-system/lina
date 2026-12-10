@@ -1,10 +1,12 @@
 # Settings
 
-`work.settings` stores server settings (`version` + JSON blob, ETag `"v<version>"`). Mutating endpoints require `If-Match` (`428` missing, `412` stale, `422` invalid JSON or `work/settings_check.rs` failure).
+`work.settings` stores server settings (`rev` + JSON blob, with an `ETag` computed from the revision and person state). Mutating endpoints require `If-Match` (`428` missing, `412` stale, `422` invalid JSON or `work/settings_check.rs` failure).
 
-- `GET /settings` — returns settings + current ETag.
-- `PATCH /settings` — shallow-merges keys into `work.settings`, bumps `version`.
-- `POST /settings/rollback` — restores prior version snapshot.
+- `GET /api/lina/work/settings`: returns settings, person fields, `writable`, and the current ETag.
+- `PATCH /api/lina/work/settings`: shallow-merges keys into `work.settings` and writes a new revision.
+- `POST /api/lina/work/settings/rollback`: restores a prior revision snapshot.
+- `GET /api/lina/work/settings/history` and `GET /api/lina/work/settings/history/{rev}`: list or read stored revisions.
+- `POST /api/lina/work/settings/route`: previews which agent routes a label and size pair.
 
 ## To-dos
 
@@ -12,8 +14,10 @@
 
 ## Channels and person
 
-`channels` config maps inbound/outbound adapters and schedules.
+`channels` config maps inbound and outbound adapters and schedules.
 
-`work.person` stores `lina_agent`, `watch_agent`, `person_name`, and `person/avatar`:
-- Managed via `lina-core person set` and HTTP person endpoints.
-- Owner-sensitive settings, agent configuration, and desk writes require a Tailscale owner device (`--owner-agents`, `--owner-devices`, `--owner-login`).
+`work.person` stores `lina_agent`, `watch_agent`, `person_name`, and `person/avatar`, managed via `lina-core person set` and HTTP person endpoints.
+
+## Who writes
+
+Owner-sensitive settings, agent configuration (`PATCH /api/lina/agents/{agent}`), pairing mutations, and desk writes require a Tailscale owner device (`--owner-agents`, `--owner-devices`, `--owner-login`). Unadmitted callers receive `writable: false` on reads and `403` on writes.

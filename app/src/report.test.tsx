@@ -315,13 +315,19 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     const v1 = body(["# 점검한 것", "", "가상 백업 [안내](https://example.invalid/guide)대로", "## 결과", "### 자세히", "- 하나", "- 둘", "> 인용", "```", "restore --dry-run", "```", "| 백업 | 크기 |", "| --- | --- |", "| A | 1,240 GB |"].join("\n"));
     expect(v1.container.querySelector("h2")?.textContent).toBe("점검한 것");
     expect(v1.container.querySelector("h3")?.textContent).toBe("결과");
+    expect(v1.container.querySelector("h4")?.textContent).toBe("자세히");
+    expect([...v1.container.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["하나", "둘"]);
+    expect(v1.container.querySelector("blockquote")?.textContent).toBe("인용");
     expect(v1.getByRole("link", { name: "안내" }).getAttribute("href")).toBe("https://example.invalid/guide");
     expect(v1.container.querySelector("pre code")?.textContent).toBe("restore --dry-run");
     v1.unmount();
 
     const vTbl = body(["| 묶음 | 추가 줄 | 비율 | 검토 |", "| --- | --- | --- | --- |", "| 가상 1 | 1,200 | 7% | 통과 |"].join("\n"));
-    expect(within(vTbl.getByRole("table")).getAllByRole("columnheader").map((c) => c.classList.contains("is-number"))).toEqual([false, true, true, false]);
-    expect(within(vTbl.getByRole("table")).getAllByRole("cell")[1].getAttribute("data-label")).toBe("추가 줄");
+    const table = within(vTbl.getByRole("table"));
+    expect(table.getAllByRole("columnheader").map((c) => c.classList.contains("is-number"))).toEqual([false, true, true, false]);
+    const cells = table.getAllByRole("cell");
+    expect(cells.map((c) => c.classList.contains("is-number"))).toEqual([false, true, true, false]);
+    expect(cells.map((c) => c.getAttribute("data-label"))).toEqual(["묶음", "추가 줄", "비율", "검토"]);
     vTbl.unmount();
 
     expect([ownImage(ID, "images/2"), ownImage(ID, `/reports/${ID}/images/0`), ownImage(ID, "/reports/rep_000000000000/images/0"), ownImage(ID, "https://x/a.png"), ownImage(ID, "file:///etc/passwd"), ownImage(ID, "data:image/png;base64,A"), ownImage(ID, "../images/1")]).toEqual([2, 0, null, null, null, null, null]);
@@ -335,10 +341,12 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     await waitFor(() => expect(vGal.container.querySelectorAll("img")).toHaveLength(3));
     expect(vGal.container.querySelector(".report-gallery")?.querySelectorAll("img")).toHaveLength(2);
     fireEvent.click(vGal.getByRole("button", { name: "그림 크게 보기: 둘째" }));
+    expect(vGal.container.querySelector(".report-body [data-testid=report-lightbox]")).toBeNull();
     const box = within(vGal.getByTestId("report-lightbox"));
     expect(box.getByTestId("report-lightbox-count").textContent).toBe("2 / 3");
     fireEvent.click(box.getByRole("button", { name: "다음 그림" }));
     expect(box.getByTestId("report-lightbox-count").textContent).toBe("3 / 3");
+    expect((box.getByRole("button", { name: "다음 그림" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(box.getByRole("img").getAttribute("src")).toBe("/test-images/0.svg");
@@ -352,6 +360,7 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     const vFail = body(['![가](images/0 "첫째")', "", '![나](images/1 "둘째")', "", '![다](images/2 "셋째")'].join("\n"), (pos) => (pos === 2 ? lateP : pos === 1 ? Promise.resolve({ ok: false, status: 401 }) : Promise.resolve({ ok: true, url: `/test-images/${pos}.svg`, release: () => rels.push(pos) })));
     await waitFor(() => expect(vFail.container.querySelectorAll("img")).toHaveLength(1));
     expect(vFail.getByTestId("report-image-failed").textContent).toBe("[그림: 둘째] 그림을 불러오지 못함");
+    expect(vFail.getByTestId("report-image-loading")).toBeTruthy();
     vFail.unmount();
     await waitFor(() => expect(rels).toEqual([0]));
     ansLate({ ok: true, url: "/test-images/2.svg", release: () => rels.push(2) });
@@ -361,9 +370,26 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     const vNested = body(nested);
     await waitFor(() => expect(vNested.container.querySelectorAll("img")).toHaveLength(4));
     expect([vNested.container.querySelector("details.report-fold img")?.getAttribute("src"), vNested.container.querySelector(".report-callout img")?.getAttribute("src"), vNested.container.querySelector(".report-table td img")?.getAttribute("src")]).toEqual(["/test-images/1.svg", "/test-images/2.svg", "/test-images/3.svg"]);
+    fireEvent.click(vNested.getByRole("button", { name: "그림 크게 보기: 상자 안" }));
+    expect(vNested.getByTestId("report-lightbox-count").textContent).toBe("3 / 4");
+    fireEvent.click(within(vNested.getByTestId("report-lightbox")).getByRole("button", { name: "다음 그림" }));
+    expect(document.querySelector("[data-testid=report-lightbox] img")?.getAttribute("src")).toBe("/test-images/3.svg");
+    vNested.unmount();
+
+    const releasedNested: string[] = [];
+    const loadNested = (revision: string) => async (position: number): Promise<ReportImage> => ({ ok: true, url: `/${revision}/${position}.svg`, release: () => releasedNested.push(`${revision}/${position}`) });
+    const vRevNested = render(<ReportBody reportId={ID} body={nested} revision="a" loadImage={loadNested("a")} />);
+    await waitFor(() => expect(vRevNested.container.querySelectorAll("img")).toHaveLength(4));
+    vRevNested.rerender(<ReportBody reportId={ID} body={nested} revision="b" loadImage={loadNested("b")} />);
+    await waitFor(() => expect([...vRevNested.container.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["/b/0.svg", "/b/1.svg", "/b/2.svg", "/b/3.svg"]));
+    expect(releasedNested.sort()).toEqual(["a/0", "a/1", "a/2", "a/3"]);
+    vRevNested.unmount();
+    await waitFor(() => expect(releasedNested).toHaveLength(8));
 
     const near = "![](!)" + " ![](!)".repeat(50_000);
     expect(imagesOnly('![가](images/0 "첫째")  ![나](images/1)')).toEqual([{ alt: "가", src: "images/0", title: "첫째" }, { alt: "나", src: "images/1", title: null }]);
+    expect(imagesOnly("![가](images/0) 그리고")).toBeNull();
+    expect(imagesOnly("   ")).toBeNull();
     expect(imagesOnly(`${near} x`)).toBeNull();
     expect(imagesOnly(near)).toHaveLength(50_001);
   });
@@ -380,6 +406,7 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     await waitFor(() => expect(answers.has("b:0")).toBe(true));
     vRev.rerender(<ReportBody reportId={ID} body='![가](images/0 "첫째")' revision="c" loadImage={loadRev("c")} />);
     await waitFor(() => expect(answers.has("c:0")).toBe(true));
+    expect(vRev.container.querySelector("img")?.getAttribute("src")).toBe("/r/a.svg");
     giveRev("b");
     await waitFor(() => expect(released).toEqual(["b"]));
     giveRev("c");
@@ -421,12 +448,36 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     expect(document.querySelector("[data-testid=report-lightbox]")).toBeNull();
   });
 
+  test("ArrowRight opens a middle image that arrives after the large view is open", async () => {
+    const answers = new Map<number, (img: ReportImage) => void>();
+    const load = (position: number) => new Promise<ReportImage>((resolve) => answers.set(position, resolve));
+    const give = (position: number) => answers.get(position)?.({ ok: true, url: `/test-images/${position}.svg`, release() {} });
+    const view = body(['![가](images/0 "첫째")', "", '![나](images/1 "둘째")', "", '![다](images/2 "셋째")'].join("\n"), load);
+    await waitFor(() => expect(answers.size).toBe(3));
+    give(0);
+    give(2);
+    await waitFor(() => expect(view.container.querySelectorAll(".report-body img")).toHaveLength(2));
+    fireEvent.click(view.getByRole("button", { name: "그림 크게 보기: 첫째" }));
+    give(1);
+    await waitFor(() => expect(view.container.querySelectorAll(".report-body img")).toHaveLength(3));
+    const caption = () => document.querySelector("[data-testid=report-lightbox] .report-lightbox-caption")?.textContent;
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(caption()).toBe("둘째");
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(caption()).toBe("첫째");
+    fireEvent.click(within(view.getByTestId("report-lightbox")).getByRole("button", { name: "다음 그림" }));
+    expect(caption()).toBe("둘째");
+    view.unmount();
+  });
+
   test("charts, broken blocks, fold+callout, Mermaid strict config and diagram zoom", async () => {
     expect(parseBlock("lina:chart bar 디스크 사용", TABLE)).toEqual({ kind: "chart", data: { kind: "bar", title: "디스크 사용", labels: ["가-1", "가-2"], series: [{ name: "사용", values: [412, 1230] }, { name: "남음", values: [88, 270] }] } });
     expect(parseBlock("lina:chart", ["type: line", "title: 추이", ...TABLE])).toMatchObject({ kind: "chart", data: { kind: "line", title: "추이" } });
     expect(parseBlock("lina:chart share", ["| 종류 | 건수 |", "| --- | --- |", "| 가 | 18 |", "| 나 | 9 |"])).toMatchObject({ data: { kind: "donut" } });
     expect(parseBlock("lina:chart bar", ["| 기기 | 사용 |", "| --- | --- |", "| 가 | 많음 |"])).toEqual({ kind: "broken", name: "차트", error: '숫자가 아닌 칸 "많음"' });
     expect(parseBlock("lina:chart", ["표 없음"])).toEqual({ kind: "broken", name: "차트", error: "표가 없음" });
+    expect(parseBlock("lina:chart bar", ["| a | b | c | d | e | f |", "|---|---|---|---|---|---|", "| x | 1 | 2 | 3 | 4 | 5 |"])).toMatchObject({ kind: "broken", error: "계열이 5개: 4개까지 그림" });
+    expect(parseBlock("lina:chart", ["type: pyramid", ...TABLE])).toMatchObject({ kind: "broken", error: '모르는 차트 종류 "pyramid"' });
     expect(parseBlock("ts", ["const a = 1;"])).toBeNull();
     expect(parseBlock("lina:map", ["x"])).toMatchObject({ kind: "broken", error: "모르는 블록 lina:map" });
     expect(parseBlock("mermaid", ["  "])).toMatchObject({ kind: "broken", error: "내용이 없음" });
@@ -439,9 +490,18 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
 
     const vBlocks = body(["```lina:chart bar 사용", ...TABLE, "```", "", "```lina:chart 합계", "| 항목 | 값 |", "| --- | --- |", "| 변경 | 42 |", "```", "", "````lina:fold 확인 기록", "안의 문단", "", "```lina:callout decision 정할 것", "넣을지 정해 주세요.", "```", "````"].join("\n"));
     expect(vBlocks.container.querySelector('.chart[data-kind="bar"]')?.querySelectorAll("rect.chart-mark")).toHaveLength(4);
+    expect(vBlocks.container.querySelector('.chart[data-kind="bar"] svg')?.getAttribute("aria-label")).toBe("사용: 막대 차트: 가-1 412/88, 가-2 1,230/270");
+    expect(vBlocks.container.querySelector('.chart[data-kind="stat"] dt')?.textContent).toBe("변경");
     expect(vBlocks.container.querySelector('.chart[data-kind="stat"] dd')?.textContent).toBe("42");
     expect(vBlocks.container.querySelector("details.report-fold summary")?.textContent).toBe("확인 기록안에 결정 필요");
     vBlocks.unmount();
+
+    const vBroken = body(["```lina:chart bar", "| 기기 | 사용 |", "| --- | --- |", "| 가 | 많음 |", "```", "", "뒤의 문단"].join("\n"));
+    const broken = vBroken.getByTestId("report-block-broken");
+    expect(broken.querySelector(".report-block-error")?.textContent).toBe('차트 블록을 그리지 못함: 숫자가 아닌 칸 "많음"');
+    expect(broken.querySelector("pre")?.textContent).toBe("```lina:chart bar\n| 기기 | 사용 |\n| --- | --- |\n| 가 | 많음 |\n```");
+    expect(vBroken.getByText("뒤의 문단")).toBeTruthy();
+    vBroken.unmount();
 
     mermaid.render.mockResolvedValue({ svg: '<svg viewBox="4 4 1200 190"><g class="node"></g></svg>' });
     const room = { width: 0 };
@@ -454,6 +514,8 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
       const vFit = body("```mermaid\nflowchart LR\n  A --> B\n```");
       await waitFor(() => expect(vFit.container.querySelector(".report-diagram-svg svg")).not.toBeNull());
       expect(mermaid.initialize.mock.calls[0][0]).toMatchObject({ startOnLoad: false, securityLevel: "strict", theme: "base" });
+      expect(Object.keys(mermaid.initialize.mock.calls[0][0].themeVariables)).toEqual(expect.arrayContaining(["primaryColor", "primaryTextColor", "lineColor", "background"]));
+      expect(mermaid.render.mock.calls[0][1]).toBe("flowchart LR\n  A --> B");
       fireEvent.click(vFit.getByRole("button", { name: "맞춤" }));
       expect(vFit.getByTestId("diagram-zoom").textContent).toBe("35%");
       expect((vFit.getByRole("button", { name: "축소" }) as HTMLButtonElement).disabled).toBe(true);
@@ -504,19 +566,52 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     expect([...draw("앞\n```ts\nconst a = 1;\n``` 같은 줄\n\n뒤").children].map((e) => e.tagName.toLowerCase())).toEqual(["p", "pre", "p", "p"]);
 
     const list = draw("- 하나\n* 둘\n+ **셋**\n\n3. 셋째\n4) 넷째");
+    expect([...list.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(["하나", "둘", "셋"]);
+    expect(list.querySelector("ul > li strong")?.textContent).toBe("셋");
     expect(list.querySelector("ol")?.getAttribute("start")).toBe("3");
+    expect([...list.querySelectorAll("ol > li")].map((li) => li.textContent)).toEqual(["셋째", "넷째"]);
+    const nested = draw("- 위\n  - 아래");
+    expect([...nested.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(["위", "아래"]);
+    expect(nested.querySelectorAll("ul")).toHaveLength(1);
+    const quote = draw("> 인용 **한 줄**\n> 둘째 줄\n\n본문");
+    expect(quote.querySelector("blockquote")?.textContent).toBe("인용 한 줄둘째 줄");
+    expect(quote.querySelector("blockquote")?.querySelectorAll("br")).toHaveLength(1);
+    expect(quote.querySelector(":scope > p")?.textContent).toBe("본문");
+    const heading = draw("## 요약\n내용");
+    expect(heading.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    expect(heading.querySelector("p.md-heading > strong")?.textContent).toBe("요약");
+    const mdTable = draw("| 이름 | 수 |\n| :--- | ---: |\n| 가 | 1 |\n| `나` | 22 |\n\n끝줄");
+    expect(mdTable.querySelector(".md-table")?.firstElementChild?.tagName).toBe("TABLE");
+    expect((mdTable.querySelector("tbody td:last-child") as HTMLElement).style.textAlign).toBe("right");
+    expect(mdTable.querySelector("tbody td code")?.textContent).toBe("나");
     const checks = [...draw("- [ ] 하나\n- [x] **둘**").querySelectorAll("li > input")] as HTMLInputElement[];
     expect(checks.map((c) => [c.checked, c.disabled, c.getAttribute("aria-label")])).toEqual([[false, true, "완료 안 됨"], [true, true, "완료"]]);
     expect(plainLine("- [x] **정리한** 일")).toBe("정리한 일");
 
+    const links = draw("[문서](https://example.com/a?b=1) [메일](mailto:owner) [옛](http://example.com)");
+    const anchors = [...links.querySelectorAll("a")];
+    expect(anchors.map((link) => link.getAttribute("href"))).toEqual(["https://example.com/a?b=1", "mailto:owner", "http://example.com"]);
+    for (const link of anchors) {
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    }
     expect(draw("[위키](https://en.wikipedia.org/wiki/Function_(mathematics))").querySelector("a")?.getAttribute("href")).toBe("https://en.wikipedia.org/wiki/Function_(mathematics)");
-    expect(draw("[x](javascript:alert(1)) [z](/relative)").querySelector("a")).toBeNull();
-    expect(draw('<img src=x onerror="alert(1)"> <script>alert(2)</script>').querySelector("img, script")).toBeNull();
+    const refused = draw("[x](javascript:alert(1)) [y](data:text/html,hi) [z](/relative)");
+    expect(refused.querySelector("a")).toBeNull();
+    expect(refused.textContent).toBe("[x](javascript:alert(1)) [y](data:text/html,hi) [z](/relative)");
+    const raw = draw('<img src=x onerror="alert(1)"> <script>alert(2)</script> <b>b</b>\n\n<a href="javascript:alert(3)">a</a>');
+    expect(raw.querySelector("img, script, b, a")).toBeNull();
+    expect(raw.textContent).toContain('<img src=x onerror="alert(1)">');
+    expect(raw.textContent).toContain("<b>b</b>");
     expect(draw("![그림](https://example.com/a.png) https://example.com ~~x~~").querySelector("img, a, s, del")).toBeNull();
     expect(draw("\\*별\\* 그대로").textContent).toBe("*별* 그대로");
     expect(draw("이건 **굵").querySelector("strong")).toBeNull();
+    expect(draw("이건 **굵").textContent).toBe("이건 **굵");
+    expect(draw("값은 `age").textContent).toBe("값은 `age");
+    expect(draw("[문서](https://exa").querySelector("a")).toBeNull();
     expect(draw("코드\n```ts\nconst a = 1;").querySelector("pre code")?.textContent).toBe("const a = 1;");
-    expect([plainLine("## 오늘 정리\n내용"), plainLine("> **배포**는 `금요일`"), plainLine("```sh\nnpm test\n```")]).toEqual(["오늘 정리", "배포는 금요일", "npm test"]);
+    expect([plainLine("## 오늘 정리\n내용"), plainLine("> **배포**는 `금요일`"), plainLine("```sh\nnpm test\n```"), plainLine("- [문서](https://example.com)를 _먼저_ 봐요"), plainLine("1. 첫째 *할 일*"), plainLine("snake_case_name 그대로"), plainLine("")]).toEqual(["오늘 정리", "배포는 금요일", "npm test", "문서를 먼저 봐요", "첫째 할 일", "snake_case_name 그대로", ""]);
+    expect(plainLine("[위키](https://en.wikipedia.org/wiki/Function_(mathematics)) 참고")).toBe("위키 참고");
 
     const style = document.createElement("style");
     style.textContent = readFileSync("src/app.css", "utf8");

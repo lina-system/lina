@@ -124,14 +124,10 @@ async fn migration_0017_runs_again_on_a_store_with_texts_and_keeps_them_and_thei
 }
 
 #[tokio::test]
-async fn the_taste_journal_and_voicing_tables_keep_each_agent_to_its_own_rows() {
+async fn the_taste_voicing_measurements_keep_each_agent_to_its_own_rows() {
     let (db, o) = open_owner("grants_taste_voicing").await;
-    let sql = "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_policy p ON p.polrelid = c.oid AND p.polname = 'lina_agent_rows' WHERE n.nspname = 'memory' AND c.relname IN ('taste_consumed', 'taste_voice_claims', 'taste_voice_measurements') ORDER BY c.relname";
-    let want = [
-        ("taste_consumed".into(), true, true),
-        ("taste_voice_claims".into(), true, true),
-        ("taste_voice_measurements".into(), true, true),
-    ];
+    let sql = "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_policy p ON p.polrelid = c.oid AND p.polname = 'lina_agent_rows' WHERE n.nspname = 'memory' AND c.relname = 'taste_voice_measurements'";
+    let want = [("taste_voice_measurements".into(), true, true)];
     let m = "INSERT INTO memory.taste_voice_measurements (agent_id, turn_id, task_kind, length, steps) VALUES ($1, 'turn', 'editing', 120, ARRAY['tests'])";
     let alpha = agent(&db, "alpha").await;
     run(&alpha, m, &[&"alpha"]).await;

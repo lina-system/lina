@@ -59,6 +59,8 @@ mod channels;
 mod data_report;
 #[path = "memory_suite/linking.rs"]
 mod linking;
+#[path = "memory_suite/migrate.rs"]
+mod migrate;
 #[path = "memory_suite/search.rs"]
 mod search;
 #[path = "memory_suite/search_work.rs"]

@@ -41,7 +41,7 @@ LINA is organized into three parts: the **LINA web app** ([`app/`](app/)), **LIN
 | --- | --- |
 | `crates/` | Rust core (`lina-core`), work-machine runner (`lina-runner`), Telegram bridge (`lina-telegram`), and mock gateway (`lina-mock-magpie`) |
 | `engine/` | Agent execution engine, built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
-| `app/` | Web, desktop, and mobile app, plus the smart-glasses lens |
+| `app/` | Web app and smart-glasses lens |
 | `helper/macos/` | Native macOS helper and screen/accessibility driver |
 | `services/store/` | PostgreSQL + `pgvector` schema migrations and row-level security |
 | `library/` | Base agent rules and work skills |
@@ -51,7 +51,9 @@ LINA is organized into three parts: the **LINA web app** ([`app/`](app/)), **LIN
 
 These steps install a release on one Linux machine (x86_64 or arm64) from the archives on the
 [releases page](https://github.com/lina-system/lina/releases), with no checkout of this repository. You need Docker
-(for the database), `git`, and an OpenAI-compatible model gateway: its address and a key.
+(for the database), `git`, and a Magpie model gateway: its address and a key. LINA requires a Magpie gateway because it
+uses Magpie's quota, usage, and account endpoints and `<provider>/<id>` model names, not an arbitrary OpenAI-compatible
+gateway.
 
 1. Download `lina-core-<version>-linux-<arch>.tar.gz`, `lina-app-<version>.tar.gz` and `SHA256SUMS` from the release,
    and check them:
@@ -70,7 +72,7 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
    cd ~/lina-server && ./lina-core --version
    ```
 
-3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the roles, schemas, and row-level security once on an empty volume. Pick two passwords.
+3. Start the database: Postgres 15 with pgvector (or use [services/store/compose.yaml](services/store/compose.yaml) with `PGDATA` inside `lina-server-pgdata`). The first-start script creates the app's login role, the schemas, and row-level security once on an empty volume. Pick two passwords.
 
    ```sh
    docker run -d --name lina-server-db --restart unless-stopped -p 127.0.0.1:54320:5432 \
@@ -80,37 +82,36 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
      pgvector/pgvector:0.8.7-pg15-bookworm
    ```
 
-4. Create the tables, the first agent and yourself. The model is a name your gateway lists.
+4. Create the tables, the first agent, and yourself. The model is a `<provider>/<id>` name your Magpie gateway lists.
 
    ```sh
    export LINA_STORE_OWNER_DSN=postgres://lina:<owner password>@127.0.0.1:54320/lina
    export LINA_STORE_DSN=postgres://lina_app:<app password>@127.0.0.1:54320/lina
    ./lina-core migrate
-   ./lina-core agent set lina --model <model> --display-name LINA --timezone <your time zone>
+   ./lina-core agent set lina --model <provider>/<id> --display-name LINA --timezone <your time zone>
    ./lina-core person set --lina-agent lina --name <your name>
    ```
 
-5. Make the file store: one Git repository per Desk folder. On one machine, two empty repositories will do.
+5. Make the file store: one bare Git repository per Desk folder. Keep the bare repositories outside `$LINA_HOME/forge`
+   (which `lina-core serve` clears on startup as its clone scratch folder). On one machine, two empty repositories will
+   do:
 
    ```sh
-   mkdir -p ~/lina-server/forge ~/lina-server/home && for r in inbox brain; do git init -q --bare ~/lina-server/forge/$r.git; done
+   mkdir -p ~/lina-server/repos && for r in inbox brain; do git init -q --bare ~/lina-server/repos/$r.git; done
    ```
 
-   Put the library skills where `lina-server` reads them, `$LINA_HOME/skills`:
+6. Start `lina-server` (or install [docs/systemd/lina-server.service](docs/systemd/lina-server.service)). Keep
+   `LINA_STORE_DSN` and `LINA_STORE_OWNER_DSN` from step 4 in the environment; `lina-core serve` requires both.
+   Setting `LINA_HOME=~/lina-server` lets `lina-core` read the unpacked `skills/` folder directly with no copy step.
+   `LINA_APP_TOKEN` is the token the LINA web app and your requests carry; keep it secret. `MAGPIE_BASE_URL` and
+   `MAGPIE_API_KEY` are the Magpie gateway's address and key (the key is required even when the gateway takes none).
+   `LINA_EMBEDDING_MODEL` must be an embedding model the gateway answers: `lina-core` tries it once at start, and when
+   the gateway refuses it memory search stays off and it says so.
 
    ```sh
-   rm -rf ~/lina-server/home/skills && cp -R ~/lina-server/skills ~/lina-server/home/skills
-   ```
-
-6. Start `lina-server` (or install [docs/systemd/lina-server.service](docs/systemd/lina-server.service)). `LINA_APP_TOKEN` is the token the LINA web app and your requests carry; keep it secret.
-   `MAGPIE_BASE_URL` and `MAGPIE_API_KEY` are the gateway's address and key (the key is required even when the
-   gateway takes none). `LINA_EMBEDDING_MODEL` must be an embedding model the gateway answers: `lina-core` tries it
-   once at start, and when the gateway refuses it memory search stays off and it says so.
-
-   ```sh
-   export LINA_HOME=~/lina-server/home LINA_APP_TOKEN=$(openssl rand -hex 24)
+   export LINA_HOME=~/lina-server LINA_APP_TOKEN=$(openssl rand -hex 24)
    export MAGPIE_BASE_URL=<gateway url>/v1 MAGPIE_API_KEY=<key> LINA_EMBEDDING_MODEL=<embedding model>
-   ./lina-core serve --listen 127.0.0.1:8642 --engine ~/lina-server/lina-engine --forge "file://$HOME/lina-server/forge/{repo}.git"
+   ./lina-core serve --listen 127.0.0.1:8642 --engine ~/lina-server/lina-engine --forge "file://$HOME/lina-server/repos/{repo}.git"
    ```
 
 7. Talk to LINA. The answer streams back as server-sent events, and `GET` on the same address returns the
@@ -146,20 +147,101 @@ These steps install a release on one Linux machine (x86_64 or arm64) from the ar
 
 ## Upgrade
 
-Run a safe manual upgrade for `lina-server` ([docs/core/storage.md](docs/core/storage.md), [docs/core/README.md](docs/core/README.md)):
+Manual upgrade steps for `lina-server` ([docs/core/storage.md](docs/core/storage.md),
+[docs/core/engine.md](docs/core/engine.md#cut-over-a-database), [docs/core/README.md](docs/core/README.md)). A shipped
+upgrade command with automated rollback is tracked in #554.
 
-1. Confirm no chat turn or active run is in flight (`POST /devices` / status checks), then back up the database and Desk repos (`./lina-core storage backup`) and record pre-upgrade row counts (`memory.messages`, `memory.turns`, `work.goals`, `work.todos`, `brain.lines`).
-2. Unpack the new `lina-core` and `lina-app` archives into a versioned release directory (keeping the previous release directory for rollback), replace `$LINA_HOME/skills` from the new `skills/` folder, and run `./lina-core migrate` (always idempotent).
-3. Verify post-migration row counts and run `./lina-core storage check`; on any mismatch, restore the backup dump and switch back to the previous release directory. Otherwise reload `lina-server.service` and upgrade `lina-runner` / `lina-engine` on LINA Worker machines.
+1. Confirm no work run or conversation turn is in flight: check registered work machines with
+   `GET /api/lina/devices` (read-only; it lists machines and active runs, not chat turns), check open work with
+   `GET /api/lina/work/items`, and wait until any active conversation turn settles. Then stop `lina-server` so no row
+   is written during backup and migration.
+2. Back up the database and Desk repositories with `LINA_STORE_OWNER_DSN` set, passing the instance's current `--forge`
+   URL, and record a pre-upgrade data report (use a fresh filename each time; `data report` refuses to overwrite an
+   existing file):
 
-Earlier installs using the legacy `lina-chat` folder, service, or database container keep their existing DB volume and applied migrations intact when switching unit paths to `lina-server`.
+   ```sh
+   ./lina-core storage backup <backup folder> --forge "file://$HOME/lina-server/repos/{repo}.git"
+   ./lina-core data report before-<version>.json
+   ```
+
+   If an earlier `dev` install kept its bare repositories in `~/lina-server/forge` with `LINA_HOME=~/lina-server/home`,
+   pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
+   binaries (`lina-core`, `lina-runner`, `lina-telegram`, `lina-engine`), `skills/`, and `www/` aside before unpacking
+   so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
+   persistent state (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
+   `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
+   `--forge "file://$HOME/lina-server/repos/{repo}.git"` in your service unit or environment before restarting
+   (`lina-core serve` clears `$LINA_HOME/forge` on startup).
+3. Clear `~/lina-server/skills`, unpack the new `lina-core` archive into `~/lina-server` and the new `lina-app` archive
+   into `~/lina-server/www`, apply pending migrations, and backfill session lines for any conversation that has none
+   yet (`data lines` skips conversations that already have session lines; see
+   [Cut over a database](docs/core/engine.md#cut-over-a-database)):
+
+   ```sh
+   rm -rf ~/lina-server/skills && tar -xzf lina-core-<version>-linux-<arch>.tar.gz -C ~/lina-server --strip-components=1
+   rm -rf ~/lina-server/www && mkdir -p ~/lina-server/www && tar -xzf lina-app-<version>.tar.gz -C ~/lina-server/www --strip-components=1
+   ./lina-core migrate
+   ./lina-core data lines
+   ```
+
+4. Compare the database before and after migration and check storage consistency:
+
+   ```sh
+   ./lina-core data report after-<version>.json --before before-<version>.json
+   ./lina-core data read-back --engine ~/lina-server/lina-engine
+   ./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"
+   ```
+
+   `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
+   tables under `missing`; verify any mismatch against `services/store/migrations/`). If a check fails unexpectedly, or
+   if the new release does not serve as expected, follow [The way back](docs/core/engine.md#the-way-back): stop
+   `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
+   `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), run
+   `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous release
+   binaries, `skills/`, and `www/`, and start the previous build. A dump taken before store migration `0204` names a
+   database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
+   ([docs/store.md](docs/store.md)). Otherwise start `lina-server` and upgrade `lina-runner` and `lina-engine` on LINA
+   Worker machines.
+
+### Moving an older install (`~/lina` and `lina-db`)
+
+Earlier installs (such as `v0.0.1-alpha.1`) used `~/lina` (with `LINA_HOME=~/lina/home` and `~/lina/forge`) and a
+database container and volume named `lina-db` (or `lina-store-pgdata` in `services/store/compose.yaml`), whereas new
+installs use `~/lina-server` and `lina-server-pgdata`. Switching container or volume names without moving data creates
+an empty database. Choose one path:
+
+- **Keep existing paths and volume.** Keep using `~/lina` and attach your existing volume with the same method that
+  created it: with `docker run`, keep `-v lina-db:/var/lib/postgresql/data`; if you started the store with
+  `services/store/compose.yaml`, set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point `services/store/compose.yaml`
+  at a `lina-db` volume created by `docker run`, because `compose.yaml` sets `PGDATA=/var/lib/postgresql/data/pgdata`
+  and will initialize an empty cluster in that subfolder.
+- **Move to `~/lina-server` and `lina-server-pgdata`.** Stop the old server, run
+  `./lina-core storage backup <backup folder> --forge "file://$HOME/lina/forge/{repo}.git"`, and start the new Postgres
+  container on `lina-server-pgdata`. On the new cluster, create `lina_refiner` (the first-start script does not create
+  it; see #470) and, for a dump taken before store migration `0204`, `honcho` ([docs/store.md](docs/store.md)), drop the
+  empty `lina` database, and restore `db.dump` as the owner role (never `--no-owner`):
+
+  ```sh
+  psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE lina_refiner NOLOGIN;"
+  psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "CREATE ROLE honcho NOLOGIN;" # dumps before migration 0204
+  psql "postgres://lina:<owner password>@127.0.0.1:54320/postgres" -c "DROP DATABASE lina;"
+  pg_restore --create --dbname "postgres://lina:<owner password>@127.0.0.1:54320/postgres" <backup folder>/<UTC date>/db.dump
+  ```
+
+  Move the bare Desk repositories from `~/lina/forge/` into `~/lina-server/repos/`, move persistent state
+  (`profiles/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from `~/lina/home/` into `~/lina-server/`,
+  and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data lines`,
+  `data report --before`, `data read-back`, and `storage check`).
 
 The core's other flags and variables (large files, secrets, push, channels) are in
 [docs/core/README.md](docs/core/README.md).
 
 ## Repository
 
-This repository continues the earlier `lina-system/lina` repository with the history of the code that carries over: the Rust core (`crates/`), the store migrations (`services/store/`), the app (`app/`), LINA Helper (`helper/`), the base texts and skills (`library/`) and the docs (`docs/`). The earlier Python tree stays in the earlier repository. `dev` is the default branch; `main` holds releases.
+This repository continues the earlier `lina-system/lina` repository with the history of the code that carries over: the
+Rust core (`crates/`), the agent engine (`engine/`), the store migrations (`services/store/`), the web app (`app/`),
+LINA Helper (`helper/`), the base texts and skills (`library/`), and the docs (`docs/`). The earlier Python tree stays
+in the earlier repository. `dev` is the default branch; `main` holds releases.
 
 ## License and contributions
 

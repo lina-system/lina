@@ -20,9 +20,10 @@ a folder's own `AGENTS.md` (read it before editing there), and in the skills und
 - **Rejected even when well-built:** outbound telemetry without an opt-in gate; third-party
   products in the core tree (ship it outside LINA, e.g. an MCP server); "fixes" that destroy the
   feature they secure.
-- **Security:** `SECURITY.md` is the scope authority. A §3.1 finding goes private (this repo's
-  Security Advisories, Report a vulnerability), never into a public issue, PR, commit or comment;
-  §3.2 hardening is ordinary public work. Name the §2 boundary crossed, with a repro on `dev`.
+- **Security:** `SECURITY.md` is the scope authority. An in-scope vulnerability goes private (this
+  repo's Security Advisories, Report a vulnerability), never into a public issue, PR, commit, or
+  comment. Hardening outside a live vulnerability is ordinary public work. Name the boundary or
+  control that fails, with a repro on `dev`.
 - **Manifesto:** `Manifesto freeze` guards it (`docs/ci.md`). A pull request's author never
   adds `manifesto-approved`; it is added only after the owner's own yes names the change.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge

@@ -15,7 +15,7 @@ import { answerOf } from "./model/timeline";
 import { approvalLabel } from "./model/todos";
 import { keptLines, lapsedInPlace, threadOf } from "./screens/talk";
 import { makeGoal, makeRun, makeTask, makeTodo } from "./test/helpers";
-import { W } from "./words";
+import { stateLabel, W } from "./words";
 
 const ctx = (rows: readonly Item[], today = "2026-12-04") => ({ rows, names: new Map([["ag", "리나"]]), today, ticked: false });
 
@@ -450,5 +450,36 @@ describe("todos, cards, goals, and agents", () => {
     expect(resultFile(g1, [g1, doneNoArt])).toBeNull();
     const doneArt = rf([makeRun({ run: "r1", attempt: 1, state: "rejected", artifacts: ["RESULT.md"], at: NOW + 1 }), makeRun({ run: "r2", attempt: 2, state: "proven", artifacts: ["notes.md"], at: NOW + 2 })]);
     expect(resultFile(doneArt, [doneArt])).toEqual({ run: "r2", name: "notes.md" });
+  });
+
+  test("a stored title names the card, a stopped child stops the goal, and a retry keeps the goal's start", () => {
+    const NOW = 1_796_353_000, goalSince = NOW - 21 * 60;
+    const goal = makeGoal({ id: "g", title: "가상 FakeHub 옮기기", state: "running", since: goalSince });
+    const own = makeTask({ id: "own", title: "위키: 배포 문서 정리", goal_id: "g", state: "running", since: NOW - 3 * 60 });
+    const stopped = makeTask({ id: "stopped", title: "멈춘 일", goal_id: "g", state: "stopped", since: NOW - 100 });
+    const refOnly = makeTask({ id: "ref", title: "(lina#9) a1b2c3d4e5", goal_id: null, state: "stopped", since: NOW - 50 });
+    const stored = [
+      "가상 허브 앱 반영 (QA 18회차 앞)",
+      "가상 회차 정리 (lina#12·#13)",
+      "가상 앱 반영: 묶음을 a1b2c3d4e5로 (가상 22회차 앞)",
+      "가짜 Docker 이미지 정리",
+      "가짜 src/model.ts 고치기",
+      "fake cleanup pass",
+      "LINA-41 release notes / CHANGES.md",
+    ];
+    const done = stored.map((title, i) => makeTask({ id: `d${i}`, title, goal_id: null, state: "done", since: NOW - (i + 1) * 60 }));
+    const waiting = makeGoal({ id: "calm", title: "조용한 목표", state: "waiting", since: NOW - 3 * 86_400 });
+    const folded = buildModel({ items: [goal, own, stopped, refOnly, waiting, ...done], agents: [], failed: [] }, NOW);
+    expect(folded.cards.get("own")).toMatchObject({ name: goal.title, title: goal.title, ownName: own.title, work: "docs" });
+    expect(folded.cards.get("stopped")).toMatchObject({ name: goal.title, title: goal.title, ownName: stopped.title });
+    expect(folded.cards.get("ref")).toMatchObject({ name: refOnly.title, title: refOnly.title });
+    stored.forEach((title, i) => expect(folded.cards.get(`d${i}`)).toMatchObject({ name: title, title }));
+    for (const card of folded.cards.values()) expect(card.name).not.toBe(W.untitled);
+    const stoppedGoal = goalState(folded, goal);
+    expect(stoppedGoal).toEqual({ state: "stopped", reason: null, stateSince: NOW - 100 });
+    expect(stateLabel(stoppedGoal.state, stoppedGoal.reason)).toBe("중단됨");
+    expect(goalState(folded, waiting)).toEqual({ state: "waiting", reason: null, stateSince: waiting.since });
+    const retried = buildModel({ items: [goal, own], agents: [], failed: [] }, NOW);
+    expect(goalState(retried, goal)).toEqual({ state: "in_progress", reason: null, stateSince: goalSince });
   });
 });

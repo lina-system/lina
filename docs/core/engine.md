@@ -25,7 +25,7 @@ Core and engine are two processes communicating solely over engine stdin/stdout 
 | `line` | `line` | Append one session line to store immediately. |
 | `rewrite` | `from`, `lines`, `size` | Replace lines `[from..]` cleanly with byte-size check. |
 | `tool_call` | `id`, `call`, `tool`, `arguments` | Run host tool; core responds with `tool_result`. |
-| `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate engine/MCP tool call; core responds with `verdict`. |
+| `ask` | `id`, `call`, `tool`, `arguments`, `tier` (`read\|write\|exec`), `targets?`, `server?` | Gate an engine or MCP tool call; core responds with `verdict`. |
 | `mask` | `id`, `texts` | Redact engine tool output texts before model sees them (`masked`). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
 | `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed` | Model call usage/timing for every completed, stopped, or failed assistant call. |
@@ -89,7 +89,37 @@ Core spawns engines in an isolated process group inheriting only `PATH`, `HOME`,
 
 ## The `lina` entry
 
-`lina-engine` (`engine/lina/bin.ts`) bypasses upstream interactive CLI/TUI/mode machinery and requires `LINA_ENGINE_HOME` plus `lina` subcommand. Tool calls emit `ask` unconditionally (never bypassing policy) except read/noop calls handled locally; shell tool inherits `tool_limit`; `file_path` arguments resolve relative to working folder or `TMPDIR` without expanding home shortcuts. `lina-core data lines` backfills historical messages to `memory.session_lines`, and `lina-core data read-back --engine <lina-engine>` validates round-trip decoding.
+`lina-engine` (`engine/lina/bin.ts`) bypasses the interactive CLI, TUI, and mode machinery and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Tool calls emit `ask` unconditionally (never bypassing policy) except read and noop calls handled locally; the shell tool inherits `tool_limit`; `file_path` arguments resolve relative to the working folder or `TMPDIR` without expanding home shortcuts. `lina-core data lines` backfills historical messages to `memory.session_lines`, and `lina-core data read-back --engine <lina-engine>` validates round-trip decoding.
+
+## Cut over a database
+
+Run these steps once on a database that holds conversations with message rows and no session lines. On a live instance, wait for the owner's yes before you start. The core has no turn loop of its own, so the only way back is the backup of step 2 and the release that ran before ([The way back](#the-way-back)). Steps 2 to 7 use the store owner connection (`LINA_STORE_OWNER_DSN`), because `lina_app` does not see every row.
+
+1. Stop `lina-core` and everything else that writes to the database. Any row written during the cut-over makes the comparison in step 6 fail.
+2. Back up the database with `pg_dump --format=custom --file <backup> <database>`. `lina-core storage backup <folder> --forge <git url with {repo}>` writes the same custom-format dump at `<folder>/<UTC date>/db.dump`, along with bundles of the Desk repositories ([storage.md](storage.md)). Keep the binaries and `skills/` of the previous release.
+3. Migrate the store with the new release by running `lina-core migrate`. `lina-core serve` does not run migrations, and `lina-core data lines` needs the `memory.session_lines` table.
+4. Record the data before backfilling: `lina-core data report before.json`.
+5. Backfill session lines: `lina-core data lines`.
+6. Compare before and after: `lina-core data report after.json --before before.json`. The command exits `0` only when the verdict is `only additions`.
+7. Check every agent's conversation through the real engine: `lina-core data read-back --engine <lina-engine>`. It exits `1` if any check fails.
+8. Start `lina-core serve --listen <addr> --engine <lina-engine>` (with the instance's flags) and anything else stopped in step 1.
+
+### The way back
+
+Use this procedure if step 6 or step 7 fails, or if the new release does not serve as expected.
+
+1. Stop `lina-core` and everything else connected to the database. PostgreSQL cannot drop a database with open connections.
+2. Drop the database, then restore the backup from step 2 using the owner role (`LINA_STORE_OWNER_DSN`):
+
+   ```sh
+   pg_restore --create --dbname postgres <backup>
+   ```
+
+   `--create` recreates the database with its grants. Never pass `--no-owner`, so each schema keeps its owner role. Nothing remains of the migrations the new release applied.
+3. If the instance uses a Desk forge, run `lina-core storage check --forge <git url with {repo}>` ([storage.md](storage.md)). Commits and large files written after the backup stay in the forge and the object store; the check lists them and they harm nothing.
+4. Start the previous release with its previous flags and anything else stopped in step 1.
+
+Every database row written after the backup is lost, including messages, turns, and work created on the new release. Roll back early, or not at all.
 
 ## Turns, goals, and subagents
 

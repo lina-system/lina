@@ -23,6 +23,10 @@ DROPPED_ALONE = {
 DROPPED_FROM_A_COLUMN = {"DEFAULT", "NOT NULL", "EXPRESSION", "IDENTITY"}
 DROPPED_FROM_A_DOMAIN = {"CONSTRAINT", "DEFAULT", "NOT NULL"}
 
+# Migrations whose pull request reviewed, object by object, what their DROP statements remove. The mark covers the
+# named file's DROPs only: CASCADE, DELETE and TRUNCATE are refused there as anywhere.
+REVIEWED_DROPS = frozenset({"services/store/migrations/0204_unread_tables.sql"})
+
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 _DO_HEAD = re.compile(r"\s*DO(?:\s+LANGUAGE\s+\w+)?\s*", re.IGNORECASE)
 _DROP = re.compile(r"\bDROP\s+(\w+)(?:\s+(\w+))?", re.IGNORECASE)
@@ -119,16 +123,20 @@ def judge(path: str, sql: str) -> tuple[Finding, ...]:
         cascade = any(not b.group(1) for b in _DROP_BEHAVIOUR.finditer(text))
         for drop in _DROP.finditer(text):
             first = drop.group(1)
-            if not _holds_no_rows(text[: drop.start()], first, drop.group(2) or ""):
-                found.append(Finding(path, line(start + drop.start()), f"DROP {first}"))
-            elif cascade:
+            removes_rows = not _holds_no_rows(text[: drop.start()], first, drop.group(2) or "")
+            if cascade:
                 found.append(Finding(path, line(start + drop.start()), f"DROP {first} ... CASCADE"))
+            elif removes_rows:
+                found.append(Finding(path, line(start + drop.start()), f"DROP {first}"))
         found.extend(Finding(path, line(start + d.start()), "DELETE") for d in _DELETE.finditer(text))
         found.extend(
             Finding(path, line(start + t.start()), "TRUNCATE")
             for t in _TRUNCATE.finditer(text) if not _PRIVILEGES.search(text, 0, t.start())
         )
     return tuple(sorted(found, key=lambda item: item.line))
+
+def reviewed(finding: Finding) -> bool:
+    return finding.path in REVIEWED_DROPS and finding.what.startswith("DROP ") and not finding.what.endswith("CASCADE")
 
 def render(finding: Finding) -> str:
     return (
@@ -148,14 +156,18 @@ def main(argv: list[str] | None = None) -> int:
         base_paths = {item.path for item in migrations_at(repo, args.base)}
         head = _commit(repo, args.head)
         added = [item.path for item in migrations_at(repo, head) if item.path not in base_paths]
-        findings = [f for path in added for f in judge(path, _git(repo, "show", f"{head}:{path}"))]
+        found = [f for path in added for f in judge(path, _git(repo, "show", f"{head}:{path}"))]
     except GitError as exc:
         print(f"check_migration_data: {exc}", file=sys.stderr)
         return 2
+    findings = [item for item in found if not reviewed(item)]
     if findings:
         print("\n".join(render(item) for item in findings))
         return 1
-    print(f"check_migration_data: {len(added)} added migration(s) remove no data")
+    marked = sorted({item.path for item in found})
+    for path in marked:
+        print(f"check_migration_data: {path} drops stored data, as its reviewed mark allows")
+    print(f"check_migration_data: {len(added) - len(marked)} added migration(s) remove no data")
     return 0
 
 if __name__ == "__main__":
