@@ -1,0 +1,103 @@
+"""scripts/ci/check_old_names.py: a name that gave way to a name of ARCHITECTURE.md fails when it comes back."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "scripts" / "ci" / "check_old_names.py"
+MAP = "table\twork.machines\tgoals.nodes\nfunction\twork.machine_has(uuid, text)\tgoals.node_has\nindex\twork.machines_pkey\tgoals.nodes_pkey\n"
+
+
+def _env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def _git(repo: Path, *args: str) -> None:
+    proc = subprocess.run(
+        ["git", *args], cwd=repo, env=_env(), capture_output=True, text=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, (args, proc.stderr)
+
+
+def _check(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    for rel, text in {"services/store/renames.tsv": MAP, **files}.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        _git(root, "add", "--", rel)
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(root)], cwd=root, env=_env(), capture_output=True, text=True,
+        encoding="utf-8", timeout=60, check=False,
+    )
+
+
+def test_the_new_names_pass(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "src/a.rs": 'const Q: &str = "SELECT name FROM goals.nodes"; // lina-node polls /api/lina/node\n',
+        "docs/a.md": "A LINA worker is a run in one of a node's slots. A web search engine is not ours.\n",
+        "app/a.ts": 'headers["X-Lina-Token"] = token; settings.devices?.nodes;\n',
+    })
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(("line", "kind"), [
+    ('const Q: &str = "SELECT name FROM work.machines";', "store"),
+    ("SELECT work.machine_has(m, 'gpu')", "store"),
+    ("Start lina-runner on the machine.", "program"),
+    ("LINA Worker (`lina-node`) polls the core.", "worker"),
+    ('headers["X-Hermes-Session-Token"] = token;', "header"),
+    ('fetch("/api/lina/work/items")', "route"),
+    ("if (run.no_machine) return;", "field"),
+    ("See docs/api/work-client.yaml.", "file"),
+    ("settings.devices?.workers ?? {}", "settings key"),
+    ("use crate::work::RunId;", "module"),
+    ("The memory engine keeps the pages.", "engine"),
+])
+def test_an_old_name_fails_and_the_message_names_the_line(tmp_path: Path, line: str, kind: str):
+    proc = _check(tmp_path, {"src/back.txt": f"fine\n{line}\n"})
+    assert proc.returncode == 1, proc.stderr
+    assert f"src/back.txt:2: old {kind} name" in proc.stderr
+
+
+def test_an_index_name_of_the_map_is_not_an_old_store_name(tmp_path: Path):
+    proc = _check(tmp_path, {"src/a.sql": "-- the index machines_pkey of goals.nodes, once work.machines_pkey_old\n"})
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_what_already_ran_or_was_released_keeps_its_names(tmp_path: Path):
+    old = "ALTER TABLE work.machines RENAME TO nodes; -- lina-runner\n"
+    proc = _check(tmp_path, {
+        "services/store/migrations/0207_nodes.sql": old,
+        "CHANGELOG.md": old,
+        "changelog.d/627.md": old,
+        "docs/releases/v0.0.1.md": old,
+        "ARCHITECTURE.md": old,
+    })
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_migration_written_after_the_move_is_checked(tmp_path: Path):
+    proc = _check(tmp_path, {"services/store/migrations/0209_next.sql": "ALTER TABLE work.machines ADD COLUMN note text;\n"})
+    assert proc.returncode == 1
+    assert "services/store/migrations/0209_next.sql:1: old store name 'work.machines'" in proc.stderr
+
+
+def test_a_listed_file_may_hold_only_the_kinds_it_is_listed_for(tmp_path: Path):
+    moved = 'home.join(".lina-runner")\n'
+    assert _check(tmp_path, {"crates/lina-core/src/bin/lina-node/main.rs": moved}).returncode == 0
+    (tmp_path / "b").mkdir()
+    proc = _check(tmp_path / "b", {"crates/lina-core/src/bin/lina-node/main.rs": moved + 'get("x-hermes-session-token")\n'})
+    assert proc.returncode == 1
+    assert "main.rs:2: old header name" in proc.stderr and "main.rs:1" not in proc.stderr
